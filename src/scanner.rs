@@ -224,7 +224,7 @@ fn progress_observation(reply: &Reply, baseline_cookie: bool) -> Value {
                 .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("PHPSESSID"))
     });
     // This observation omits session fixation/readback, LFI and fault requests.
-    // See docs/ikow-detection-review.md for the defensive verification workflow.
+    // See docs/php2shell-review.md for the defensive verification workflow.
     // Application session_start(), proxies and normal business logic can all set this cookie.
     // Neither a cookie nor a reflected marker proves parser reachability, a session write or CVE.
     let mut out = crate::assessment::observation(

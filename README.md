@@ -447,44 +447,75 @@ Rust 网页检查从常规响应保存 Apache 版本、`h2/h2c` 声明和该次�
 
 网页检查从常规响应保存 `Microsoft-IIS`、`Microsoft-HTTPAPI`、`X-AspNet-Version`、`X-AspNetMvc-Version`、会话 Cookie 名称、`__VIEWSTATE` 和 Exchange / SharePoint 等产品线索。3.5 分支的 `X-AspNet-Version` 自带 build 号，可与 `2.0.50727.9192` 参考线比较；`4.0.30319` 只是 CLR 版本，4.6.2 到 4.8.1 完全相同，因此 4.x 一律标记为“补丁级别未知”，需服务器侧核对 `mscorlib.dll` 的 ProductVersion 与站点 `targetFramework`。
 
+NemesIIS 的检查分三层：被动指纹、路径前置条件、注入验证。命令行参数与网页选项一一对应：
+
+| 参数 | 作用 | 默认 |
+| --- | --- | --- |
+| `--probe-nemes-iis` | 被动指纹 + 路径前置条件，不发注入请求 | 关闭 |
+| `--nemes-poc` | 允许本次注入验证；还须同时给出 `--nemes-poc-ack` | 关闭 |
+| `--nemes-poc-ack` | 本次运行的授权确认，不能写入配置或在线策略 | — |
+| `--nemes-poc-page <path>` | 前置探测与注入使用的页面路径 | 自动选取 |
+| `--nemes-poc-host <host>` | 覆盖注入请求的 `Host` 头 | 按目标推导 |
+| `--nemes-poc-dots <n>` | 注入路径中 `...` 的穿越段数，1–32 | 8 |
+| `--nemes-winsxs <dir>` | 覆盖 WinSxS 候选目录，可重复；给出后替换整张候选表 | 配置或内置 51 条 |
+| `--nemes-versions <file>` | 服务器侧版本核对文件；CLI 只接受文件路径 | 无 |
+| `--nemes-poc-verify-tls` | 强制校验 TLS 证书链 | 默认跳过校验 |
+| `--nemes-poc-insecure-tls` | 显式跳过 TLS 证书校验（与默认相同） | 跳过 |
+| `--no-fallback` | 关闭 https 失败回退 http | 开启回退 |
+| `--nemes-poc-dump` | 只打印注入请求模板，不发包 | — |
+| `--input <file>` | 追加目标清单，每行一个 URL，`#` 开头为注释 | 单目标 |
+| `--concurrency <n>` | 批量目标并发，1–32；同时写入本次 `nemes_poc.concurrency` | 1 |
+| `--json` | 输出 JSON | 文本 |
+
 ```bash
-# 被动指纹与影响分层（不发额外请求）
-x2shell-check check https://portal.example.com/login.aspx --json
+# 1) 被动指纹 + 路径前置条件（不发注入请求）
+x2shell-check check https://portal.example.com/login.aspx --probe-nemes-iis --json
 
-# 服务器侧版本核对：每行 host<TAB>4.8.4813.0 或 host<TAB>release=528372
-x2shell-check check https://portal.example.com/login.aspx --nemes-versions nemes-versions.txt --json
-
-# 完整注入验证：管理员允许 + 本次授权确认，二者缺一不发请求
+# 2) 完整注入验证：两个参数缺一不发请求
 x2shell-check check https://portal.example.com/login.aspx --probe-nemes-iis --nemes-poc --nemes-poc-ack --json
 
-# 与参考实现同名的参数：页面、Host 头、穿越段数、WinSxS 覆盖、模板打印
-x2shell-check check https://portal.example.com/ --nemes-poc --nemes-poc-ack \
+# 3) 服务器侧版本核对：每行 host<TAB>4.8.4813.0 或 host<TAB>release=528372
+x2shell-check check https://portal.example.com/login.aspx --probe-nemes-iis --nemes-versions nemes-versions.txt --json
+
+# 4) 覆盖目标专属的 WinSxS 目录名（可重复；替换整张候选表）
+x2shell-check check https://portal.example.com/ --probe-nemes-iis --nemes-poc --nemes-poc-ack \
+  --nemes-winsxs amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.14305.0_none_b50de10ff887351c
+
+# 5) 页面、Host 头、穿越段数、TLS 与协议回退
+x2shell-check check https://portal.example.com/ --probe-nemes-iis --nemes-poc --nemes-poc-ack \
   --nemes-poc-page /owa/auth/logon.aspx --nemes-poc-host mail.example.com \
-  --nemes-poc-dots 10 --nemes-winsxs amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.14305.0_none_b50de10ff887351c
+  --nemes-poc-dots 10 --nemes-poc-verify-tls --no-fallback
 
-# 只看注入模板（Host 用占位符，不发包）
-x2shell-check check https://portal.example.com/ --nemes-poc-dump --nemes-poc-page /login.aspx
-
-# 批量目标文件 + 并发（每行一个 URL，# 开头为注释）
+# 6) 批量目标（每行一个 URL，# 开头为注释）
 x2shell-check check https://portal.example.com/ --input targets.txt --concurrency 4 \
   --probe-nemes-iis --nemes-poc --nemes-poc-ack
 
-# 传输细节：默认跳过 TLS 校验、默认 https 失败回退 http，可分别收紧
-x2shell-check check https://portal.example.com/ --nemes-poc-verify-tls --no-fallback
+# 7) 只看注入模板（Host 用占位符，不发包）
+x2shell-check check https://portal.example.com/ --nemes-poc-dump --nemes-poc-page /login.aspx
 
-# 本地靶场：四种判定分支的自测与演示，只监听回环地址
+# 8) 本地靶场：四种判定分支的自测与演示，只监听回环地址
 x2shell-check nemes-self-test
 x2shell-check nemes-lab vuln --port 18443
 x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --nemes-poc-ack --json
 ```
 
-传输与默认值与参考实现对齐：跳过 TLS 证书校验（`--nemes-poc-verify-tls` 收紧）、`https` 握手失败回退 `http`（`--no-fallback` 关闭）、注入并发 2（`--concurrency` 调整）。回环与链路本地目标默认允许（`allow_local_targets`），因此可以直接对本地靶场、本机 IIS 做完整验证；云厂商元数据地址（`169.254.169.254`、`100.100.100.200`、`168.63.129.16`、`fd00:ec2::254`）始终拒绝。
+命令行与网页的差异：
+
+- CLI 读取 `--config` 指定的 `config.json`；后台在线设置保存在 SQLite，只作用于网页扫描，不会改变 CLI 行为。`init` 生成的配置已包含 51 条 WinSxS 候选和 `nemes-versions.txt` 路径。
+- 网页的“服务器侧版本核对”支持直接粘贴文本，随本次扫描生效；CLI 只接受 `--nemes-versions` 文件路径（相对当前目录）。
+- `--nemes-winsxs` 传一个目录名就用一次；只要给出，就整体替换配置/内置候选表。
+- 注入验证在 CLI 中由 `--nemes-poc` 允许、`--nemes-poc-ack` 确认；网页中则由管理员策略允许、操作者每次勾选，两者都不接受持久化的 `ack`。
+- `--concurrency` 是批量目标并发，同时写入本次 `nemes_poc.concurrency`；默认值 1 会覆盖配置文件中的值，单目标时它不影响注入过程。
+
+退出码：`0` 达到上游基线，`1` 疑似受影响或注入确认，`2` 参数/配置错误，`3` 未知；批量时取最严重的一条。
+
+传输与默认值与参考实现对齐：跳过 TLS 证书校验（`--nemes-poc-verify-tls` 收紧）、`https` 握手失败回退 `http`（`--no-fallback` 关闭）。回环与链路本地目标默认允许（`allow_local_targets`），因此可以直接对本地靶场、本机 IIS 做完整验证；云厂商元数据地址（`169.254.169.254`、`100.100.100.200`、`168.63.129.16`、`fd00:ec2::254`）始终拒绝。
 
 仓库根目录的 `nemes-versions.txt` 是版本核对模板：每行 `主机<TAB>版本或 release=键`，示例行默认全部注释，只有注释的文件不会改变判定。填写实际主机后重新扫描即可把“疑似受影响”折算为“确实受影响 / 不受影响”；管理员页面和开发者页面都可下载该模板，后台 IIS 分组中可修改文件路径，发布包也会附带该模板。
 
 仓库根目录的 `nemes-winsxs.txt` 是 WinSxS 目录名默认候选表（51 条，与 `scripts/CVE-2026-142748/winsxs.txt` 同步，按 amd64 优先、现役 Server 优先排序）。`init` 会把这 51 条写入 `config.json` 的 `nemes_poc.winsxs`，因此默认配置就带有完整候选；该字段留空时回到内置默认，`--nemes-winsxs` 或后台 IIS 分组可按目标补充/覆盖。管理员页面和发布包都提供该候选表。
 
-页面的 NemesIIS 可选检查直接暴露探测页面、Host 头、注入深度、注入并发、协议回退和证书校验，未勾选注入验证时这些参数不可用。服务器侧版本核对可在扫描前粘贴 `host<TAB>版本或 Release` 行，随本次扫描生效，不写回策略；版本只能解释已有响应，不发送请求。结果区提供目标统计、关键字筛选和“复制受影响清单”，便于批量复核。相关选项与参考实现的界面组织对齐，授权仍采用“管理员允许 + 本次确认”两层条件。
+页面的 NemesIIS 可选检查直接暴露探测页面、Host 头、注入深度、并发参数、协议回退和证书校验，未勾选注入验证时这些参数不可用。服务器侧版本核对可在扫描前粘贴 `host<TAB>版本或 Release` 行，随本次扫描生效，不写回策略；版本只能解释已有响应，不发送请求。结果区提供目标统计、关键字筛选和“复制受影响清单”，便于批量复核。相关选项与参考实现的界面组织对齐，授权仍采用“管理员允许 + 本次确认”两层条件。
 
 **三段式能力**（与参考实现 Ta0ing/EMN_NemesIIS 对齐）：
 
@@ -497,7 +528,7 @@ x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --neme
    - 命中即停，最大尝试次数为候选目录数；连接 reset / 超时会退避 800ms 重试一次；
    - 结果里保留实际请求行与响应采样（8 KiB），便于现场复核。
 
-安全边界：注入验证默认完全关闭，需要 **管理员策略允许**（`nemes_poc.enabled`）与 **每次运行的授权确认**（`--nemes-poc-ack` / 页面勾选）同时成立；`ack` 不允许写进运行时策略，避免“一次确认、长期生效”。TLS 校验默认跳过（与参考实现一致），需要时应显式 `--nemes-poc-verify-tls`。未复现一律为 `PATCHED` 语义、不把等级下调成“不受影响”；`INJECTION_SUSPECT` 只提示人工看错误页与 IIS 日志。演示与回归用 `nemes-self-test`（vuln / patched / core / waf 四种模式，全部在 127.0.0.1）。 [Searchlight Cyber 技术分析](https://www.slcyber.io/research/nemesiis-writeup) · [VulnCheck RCA](https://www.vulncheck.com/blog/cve-2026-142748-nemesiis)
+安全边界：注入验证默认完全关闭。网页需要 **管理员策略允许**（`nemes_poc.enabled`）与页面逐次勾选同时成立；CLI 需要 `--nemes-poc` 与 `--nemes-poc-ack` 同时给出。`ack` 不允许写进运行时策略，避免“一次确认、长期生效”。TLS 校验默认跳过（与参考实现一致），需要时应显式 `--nemes-poc-verify-tls`。未复现一律为 `PATCHED` 语义、不把等级下调成“不受影响”；`INJECTION_SUSPECT` 只提示人工看错误页与 IIS 日志。演示与回归用 `nemes-self-test`（vuln / patched / core / waf 四种模式，全部在 127.0.0.1）。 [Searchlight Cyber 技术分析](https://www.slcyber.io/research/nemesiis-writeup) · [VulnCheck RCA](https://www.vulncheck.com/blog/cve-2026-142748-nemesiis)
 
 ### 可选运行实例与厂商补丁参考核验
 
@@ -635,13 +666,13 @@ docker run -d --name x2shell-check --restart unless-stopped \
 
 结果位于 `assessment.upload_progress_probe`，记录状态、时间、IP、GET 是否已有会话 Cookie、POST 是否出现 `PHPSESSID` 名称，始终不保存 Cookie 值。`session_cookie_hint` 仅表示看到了 Cookie，配置仍未知：业务 `session_start()`、代理或普通处理逻辑都可能产生它。没有 Cookie 也不能判定关闭，默认字段名可能被修改。此观察不改变 CVE 判定，`exploitation_verified` 保持 false。
 
-主机/PHP/Web 报告同时采集 strict_mode、use_only_cookies、进度字段名、更新频率及最小间隔，供核对实际 Web 配置；不采集会话路径和会话内容。参见 [检测与复核流程](docs/ikow-detection-review.md)，其中说明社区判据的误报边界及已实现流程。
+主机/PHP/Web 报告同时采集 strict_mode、use_only_cookies、进度字段名、更新频率及最小间隔，供核对实际 Web 配置；不采集会话路径和会话内容。参见 [检测判据与离线证据](docs/php2shell-review.md)，其中说明社区判据的误报边界及已实现流程。
 
 ## 漏洞知识库
 
 访问 `/knowledge` 可按 Apache HTTP Server、NGINX、Java/JVM 和 PHP 查找 CVE。组件索引可直达各漏洞的影响范围和主机复核依据。PHP 的链路、补丁覆盖、修复前后证据和来源放在该组件的深入分析内。
 
-知识页无需登录，内容随服务发布。更详细的 PHP 复核说明见 [检测逻辑复核](docs/ikow-detection-review.md)。
+知识页无需登录，内容随服务发布。更详细的 PHP 复核说明见 [PHP2Shell 判据与证据](docs/php2shell-review.md)。
 
 ## 离线证据 PoC 与报告对比
 
@@ -661,7 +692,7 @@ x2shell-check compare-reports --before before.json --after after.json
 x2shell-check compare-reports --before before.json --after after.json --json
 ```
 
-命令只读取本地文件。达到上游版本基线、关闭 upload_progress 或提交完整修复字段都不会变成独立验证。字段和合成样本说明见 [离线证据实验](docs/evidence-lab.md)。
+命令只读取本地文件。达到上游版本基线、关闭 upload_progress 或提交完整修复字段都不会变成独立验证。字段和合成样本说明见 [离线证据实验](docs/php2shell-review.md#离线证据实验)。
 
 ## 管理员在线配置
 
@@ -701,7 +732,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 `node --test tests/ui-state.cjs` 可选验证前端任务状态（需 Node.js，运行服务不需要）。
 
-真实公司资产、企业证书/代理、Docker 构建、生产容量和跨架构分发仍需在对应部署环境验证。
+真实公司资产、企业证书/代理、Docker 构建、生产容量和跨架构分发仍需在对应部署环境验证。历史版本的验证记录与发布回执见 [验证记录归档](docs/validation-history.md)；文档索引见 [docs/README.md](docs/README.md)。
 
 ## 发布流程
 

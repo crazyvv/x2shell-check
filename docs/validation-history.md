@@ -171,7 +171,7 @@ v0.5.3 本地复核：Rust 1.91.1 locked/offline 共 70 项测试通过；Node �
 
 ## v0.6.0 — ikow 检测判据与最小基础观察
 
-仅阅读 ikow/php2shell-poc 提交 caffb96b0a165eb3796828a9a1dc7445ec7ff77d；不执行其 PoC/利用程序。新选项默认关闭，具备管理员权限与本次选择双重开关，独立 JSON 字段，向后兼容旧在线策略。单次有界普通 .txt 上传，不带 Cookie/Authorization/自选 SID，不回读或跟随跳转；Cookie 只保留布尔观察，不提升配置/CVE 结论。实际 Web 采集增加选定会话控制项，响应增加会话销毁错误类别。完整取舍、前提和误报说明见 docs/ikow-detection-review.md。
+仅阅读 ikow/php2shell-poc 提交 caffb96b0a165eb3796828a9a1dc7445ec7ff77d；不执行其 PoC/利用程序。新选项默认关闭，具备管理员权限与本次选择双重开关，独立 JSON 字段，向后兼容旧在线策略。单次有界普通 .txt 上传，不带 Cookie/Authorization/自选 SID，不回读或跟随跳转；Cookie 只保留布尔观察，不提升配置/CVE 结论。实际 Web 采集增加选定会话控制项，响应增加会话销毁错误类别。完整取舍、前提和误报说明见 php2shell-review.md。
 
 本地首轮双测试线程出现既有认证用例 408 超时；新基础观察传输与判据测试已通过。改用串行功能测试复核并同步 CI，保持应用请求 15 秒期限不变，避免受限 CPU 的认证测试争用。
 
