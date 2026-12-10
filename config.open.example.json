@@ -28,6 +28,7 @@
     "dots": 8,
     "insecure_tls": true,
     "fallback": true,
-    "concurrency": 2
+    "concurrency": 2,
+    "versions_file": "nemes-versions.txt"
   }
 }

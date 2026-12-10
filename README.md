@@ -115,6 +115,8 @@ cargo build --profile release-small --locked -j 4
 
 所有历史结果仍写入 SQLite，管理员访问 `/admin` 登录后可以查看全站汇总、搜索目标 URL/访问者标识/任务 ID、分页查看全部历史、展开证据并导出。普通扫描会话与管理员登录是两套独立权限，启用免密码扫描不会放开后台。
 
+管理员设置页按“访问与检测边界、PHP2Shell、Java4Shell、Nginx2Root、Apache2Root、NemesIIS、通用主机采集”分组；网段、域名、端口白名单和高级字段仍在同一页的在线 JSON 中编辑。
+
 ### 管理员账号
 
 在服务器终端创建管理员：
@@ -128,7 +130,7 @@ cargo build --profile release-small --locked -j 4
 
 命令默认读取 `config.json`，自定义路径可加 `--config /path/to/config.json`。只增加 `admins` 中的 PBKDF2 密码哈希，不修改既有账号或数据库、不覆盖已有同名管理员。管理员权限只由 `admins` 配置决定，`users` 中名为 admin 的普通账号不具有管理员权限；没有配置管理员时，后台始终拒绝登录。
 
-新执行 `init` 会同时生成首个管理员，账号由 `--user` 指定（默认 admin）。即使启用 `--allow-anonymous`，也会在终端显示独立管理员登录所需的随机密码；务必保存。`config.open.example.json` 提供免密码、无白名单扫描配置，但不包含可用管理员密码，复制后仍须执行 add-admin。
+新执行 `init` 会同时生成首个管理员，账号由 `--user` 指定（默认 admin）。即使启用 `--allow-anonymous`，也会在终端显示独立管理员登录所需的随机密码；务必保存。`init` 还会在配置文件旁生成 `nemes-versions.txt` 版本核对模板，并把 `nemes_poc.versions_file` 指向它；已有同名文件不会被覆盖。`config.open.example.json` 提供免密码、无白名单扫描配置，默认同样指向仓库内的 `nemes-versions.txt`，但不包含可用管理员密码，复制后仍须执行 add-admin。
 
 ### 后台结果筛选、排序与删除
 
@@ -477,6 +479,8 @@ x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --neme
 ```
 
 传输与默认值与参考实现对齐：跳过 TLS 证书校验（`--nemes-poc-verify-tls` 收紧）、`https` 握手失败回退 `http`（`--no-fallback` 关闭）、注入并发 2（`--concurrency` 调整）。回环与链路本地目标默认允许（`allow_local_targets`），因此可以直接对本地靶场、本机 IIS 做完整验证；云厂商元数据地址（`169.254.169.254`、`100.100.100.200`、`168.63.129.16`、`fd00:ec2::254`）始终拒绝。
+
+仓库根目录的 `nemes-versions.txt` 是版本核对模板：每行 `主机<TAB>版本或 release=键`，示例行默认全部注释，只有注释的文件不会改变判定。填写实际主机后重新扫描即可把“疑似受影响”折算为“确实受影响 / 不受影响”；管理员页面和开发者页面都可下载该模板，后台 IIS 分组中可修改文件路径，发布包也会附带该模板。
 
 页面的 NemesIIS 可选检查直接暴露探测页面、Host 头、注入深度、注入并发、协议回退和证书校验，未勾选注入验证时这些参数不可用。服务器侧版本核对可在扫描前粘贴 `host<TAB>版本或 Release` 行，随本次扫描生效，不写回策略；版本只能解释已有响应，不发送请求。结果区提供目标统计、关键字筛选和“复制受影响清单”，便于批量复核。相关选项与参考实现的界面组织对齐，授权仍采用“管理员允许 + 本次确认”两层条件。
 

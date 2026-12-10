@@ -480,6 +480,8 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 "账号仅允许 1–64 位字母、数字、下划线、点和横线"
             );
             let password = config::token(20);
+            let mut nemes_poc = config::NemesPoc::default();
+            nemes_poc.versions_file = Some("nemes-versions.txt".into());
             let cfg = Config {
                 collection_defaults: Default::default(),
                 public_origin: "http://127.0.0.1:8080".into(),
@@ -488,7 +490,7 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 probe_multipart: false,
                 probe_upload_progress: false,
                 probe_nemes_iis: false,
-                nemes_poc: Default::default(),
+                nemes_poc,
                 headers_only: false,
                 fingerprint_file: None,
                 fingerprint_library: None,
@@ -509,6 +511,19 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 },
             };
             config::write_config(&path, &cfg, true)?;
+            let versions_path = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("nemes-versions.txt");
+            if !versions_path.exists() {
+                std::fs::write(&versions_path, include_str!("../nemes-versions.txt"))
+                    .with_context(|| format!("写入版本核对模板 {} 失败", versions_path.display()))?;
+            }
+            println!(
+                "NemesIIS 版本核对模板：{}（按需填写，模板本身不改变判定）",
+                versions_path.display()
+            );
             if allow_anonymous {
                 println!(
                     "配置已生成。免密码扫描已启用，各浏览器会话独立隔离。\n管理员账号: {user}\n管理员随机密码: {password}\n管理员入口: /admin"

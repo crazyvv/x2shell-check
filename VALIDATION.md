@@ -243,3 +243,9 @@ Linux musl 静态程序通过本机启动和真实 Chromium 全流程：管理�
 参考 Ta0ing/EMN_NemesIIS 的页面组织（目标清单 + 扫描参数 + 服务器侧版本核对 + 统计/筛选/复制清单），把原先只在 CLI 暴露的 NemesIIS 运行参数放到页面：探测页面、Host 头、注入深度、注入并发、协议回退、证书校验；未勾选注入验证时这些参数保持禁用，仍要求管理员允许与本次授权两层条件。新增“服务器侧版本核对”折叠区，可粘贴 `host<TAB>版本或 Release` 行，随本次扫描生效且不写回策略；后端只接受不超过 20 KB 的文本，逐行解析失败返回 400，内联版本表优先于配置文件。结果区增加目标总数、需优先复核/注入确认计数、关键字筛选和“复制受影响清单”。
 
 本地复核：`cargo test --locked --lib` 61 项通过（新增 portal 参数校验与 scanner 内联版本用例）；`node --test tests/ui-state.cjs` 15 项通过；真实 Chromium 在 1440/390px 验证参数联动、版本面板、统计/筛选/复制按钮和结果卡筛选。使用本机 IIS 模拟响应提交 `nemes_versions=127.0.0.1<TAB>4.8.4813.0`，端到端得到 `NOT_AFFECTED`；畸形版本文本返回 400。
+
+## 未发布改动（基于 0.8.15）— 配置界面专项分组与默认版本核对模板
+
+管理员设置页从单一开关网格改为按专项分组：访问与检测边界、PHP2Shell、Java4Shell、Nginx2Root、Apache2Root、NemesIIS、通用主机采集。NemesIIS 分组始终显示注入参数和服务器侧版本核对文件，即使旧配置没有 `nemes_poc` 字段。新增仓库内 `nemes-versions.txt` 模板（每行 `host<TAB>版本或 release=键`，示例默认注释）；`init` 会在配置文件旁生成同名模板并把 `nemes_poc.versions_file` 指向它，`config.open.example.json` 也默认指向该文件。只有注释或空行的版本文件视为空表、保持判定不变；出现非注释内容却解析不出条目仍按格式错误处理。管理员页与开发者页均可下载模板。
+
+本地复核：`cargo check --all-targets`、`cargo test --lib`（62 项）通过，新增 comment-only 模板用例；`node --test tests/ui-state.cjs` 15 项通过；真实 Chromium 验证七个配置分组、版本文件字段与模板下载路由 `/nemes-versions.txt`，并使用 `init` 生成的预览配置确认模板文件和 `versions_file` 默认值。发布脚本 `package-release.py` 已把模板加入发布包，`smoke-release.py` 在临时配置目录同步复制模板，避免移动配置后版本文件缺失。

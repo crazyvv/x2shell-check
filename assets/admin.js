@@ -99,31 +99,55 @@ let settingsRevision=null,settingsGeneration=0,settingsBase='';
 function settingsNotice(message,error=false){$('settingsNotice').textContent=message;$('settingsNotice').className=error?'rule-error':'rule-success';}
 function clearSettingsEditor(){settingsGeneration++;settingsRevision=null;settingsBase='';$('settingsDocument').value='';$('settingsFile').value='';$('settingsSwitches').replaceChildren();$('settingsMeta').textContent='';$('settingsDeployment').textContent='';settingsNotice('');}
 function settingsSwitches(){
-  const doc=JSON.parse($('settingsDocument').value);$('settingsSwitches').replaceChildren();
-  for(const [key,label] of [['allow_anonymous','允许免密码访问'],['allow_without_whitelist','允许空白名单'],['probe_multipart','允许开发者选择小型 multipart 检查'],['probe_upload_progress','允许普通文本上传进度观察（可能产生业务写入）'],['probe_nemes_iis','允许 NemesIIS 主动验证（前置条件 + 注入探测，需操作者每次确认）'],['headers_only','强制仅响应头检查']]){
-    const input=node('input');input.type='checkbox';input.checked=doc[key]===true;input.disabled=settingsBusy;
-    input.onchange=()=>{try{const current=JSON.parse($('settingsDocument').value);current[key]=input.checked;$('settingsDocument').value=JSON.stringify(current,null,2);settingsNotice('草稿已修改，保存后生效。');}catch(e){settingsNotice(e.message,true);}};
-    const wrap=node('label');wrap.append(input,node('span',label));$('settingsSwitches').append(wrap);
-  }
-  if(doc.nemes_poc && typeof doc.nemes_poc==='object'){
-    const poc=doc.nemes_poc;
-    const toggle=(label,checked,onChange)=>{const input=node('input');input.type='checkbox';input.checked=checked;input.disabled=settingsBusy;input.onchange=()=>onChange(input.checked);const wrap=node('label');wrap.append(input,node('span',label));$('settingsSwitches').append(wrap);};
-    const edit=(label,value,onChange)=>{const input=node('input');input.type='text';input.value=value;input.disabled=settingsBusy;input.onchange=()=>onChange(input.value.trim());const wrap=node('label');wrap.append(input,node('span',label));$('settingsSwitches').append(wrap);};
-    const patch=(mutate)=>{try{const current=JSON.parse($('settingsDocument').value);current.nemes_poc=current.nemes_poc || {};mutate(current.nemes_poc);$('settingsDocument').value=JSON.stringify(current,null,2);settingsNotice('NemesIIS 注入验证参数草稿已修改，保存后生效。');}catch(e){settingsNotice(e.message,true);}};
-    toggle('允许 NemesIIS 注入验证（每次扫描仍需操作者确认授权）',poc.enabled===true,v=>patch(p=>{p.enabled=v;}));
-    edit('注入路径穿越段数（1–32，默认 8）',String(poc.dots ?? 8),v=>patch(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>32)throw Error('穿越段数需为 1–32 的整数');p.dots=n;}));
-    edit('服务器侧版本核对文件（每行 host<TAB>版本或 release=键）',poc.versions_file || '',v=>patch(p=>{if(v)p.versions_file=v;else delete p.versions_file;}));
-    edit('前置探测与注入页面路径（如 /login.aspx；留空自动选取）',poc.page || '',v=>patch(p=>{if(v)p.page=v;else delete p.page;}));
-    edit('注入请求 Host 头覆盖（留空按目标推导）',poc.host_header || '',v=>patch(p=>{if(v)p.host_header=v;else delete p.host_header;}));
-    edit('注入验证并发目标数（1–32，默认 2）',String(poc.concurrency ?? 2),v=>patch(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>32)throw Error('并发需为 1–32 的整数');p.concurrency=n;}));
-    toggle('https 握手失败时回退 http（参考实现 -fallback）',poc.fallback!==false,v=>patch(p=>{p.fallback=v;}));
-    toggle('跳过 TLS 证书校验（默认开启，与参考实现一致）',poc.insecure_tls!==false,v=>patch(p=>{p.insecure_tls=v;}));
-  }
-  for(const [key,label] of [['php_command','默认采集 PHP 命令配置'],['java_command','默认采集 Java4Shell 主机条件'],['java_attach','默认读取 JVM 生效参数（诊断附加）'],['nginx2root','默认采集 Nginx2Root 主机条件'],['apache2root','默认采集 Apache2Root 主机条件'],['package_audit','默认采集软件包补丁'],['middleware','默认采集中间件'],['php_modules','默认采集 PHP 模块'],['ports','默认采集监听端口'],['web_probe','默认本机 Web 探测']]){
-    const input=node('input');input.type='checkbox';input.checked=doc.collection_defaults?.[key]===true;input.disabled=settingsBusy;
-    input.onchange=()=>{try{const current=JSON.parse($('settingsDocument').value);current.collection_defaults=current.collection_defaults || {};current.collection_defaults[key]=input.checked;$('settingsDocument').value=JSON.stringify(current,null,2);settingsNotice('采集默认选项草稿已修改，保存后生效。');}catch(e){settingsNotice(e.message,true);}};
-    const wrap=node('label');wrap.append(input,node('span',label));$('settingsSwitches').append(wrap);
-  }
+  const doc=JSON.parse($('settingsDocument').value),root=$('settingsSwitches');
+  root.replaceChildren();root.className='settings-groups';
+  const persist=(mutate,message)=>{try{const current=JSON.parse($('settingsDocument').value);mutate(current);$('settingsDocument').value=JSON.stringify(current,null,2);settingsNotice(message);}catch(e){settingsNotice(e.message,true);}};
+  const group=(title,note)=>{const section=node('section',undefined,'settings-group');section.append(node('h3',title),node('p',note,'group-note'));root.append(section);return section;};
+  const toggle=(container,label,checked,onChange)=>{const input=node('input');input.type='checkbox';input.checked=checked;input.disabled=settingsBusy;input.onchange=()=>onChange(input.checked);const wrap=node('label',undefined,'settings-toggle');wrap.append(input,node('span',label));container.append(wrap);};
+  const edit=(container,label,value,onChange,placeholder)=>{const input=node('input');input.type='text';input.value=value;if(placeholder)input.placeholder=placeholder;input.disabled=settingsBusy;input.onchange=()=>onChange(input.value.trim());const wrap=node('label',undefined,'settings-field');wrap.append(node('span',label),input);container.append(wrap);};
+  const top=(container,key,label)=>toggle(container,label,doc[key]===true,v=>persist(c=>{c[key]=v;},'草稿已修改，保存后生效。'));
+  const collect=(container,key,label)=>toggle(container,label,doc.collection_defaults?.[key]===true,v=>persist(c=>{c.collection_defaults=c.collection_defaults||{};c.collection_defaults[key]=v;},'采集默认选项草稿已修改，保存后生效。'));
+  const poc=doc.nemes_poc&&typeof doc.nemes_poc==='object'?doc.nemes_poc:{};
+  const patchPoc=(mutate)=>persist(c=>{c.nemes_poc=c.nemes_poc||{};mutate(c.nemes_poc);},'NemesIIS 注入验证参数草稿已修改，保存后生效。');
+
+  const access=group('访问与检测边界','控制访问方式与强制模式；网段、域名和端口白名单仍在下方 JSON 中编辑。');
+  top(access,'allow_anonymous','允许免密码访问');
+  top(access,'allow_without_whitelist','允许空白名单');
+  top(access,'headers_only','强制仅响应头检查');
+
+  const php=group('PHP2Shell','PHP 专项检查与采集默认值。');
+  top(php,'probe_multipart','允许开发者选择小型 multipart 检查');
+  top(php,'probe_upload_progress','允许普通文本上传进度观察（可能产生业务写入）');
+  collect(php,'php_command','默认采集 PHP 命令配置');
+  collect(php,'php_modules','默认采集 PHP 模块');
+
+  const java=group('Java4Shell','Java 主机核验默认值；命令仍在目标主机手工执行。');
+  collect(java,'java_command','默认采集 Java4Shell 主机条件');
+  collect(java,'java_attach','默认读取 JVM 生效参数（诊断附加）');
+
+  const nginx=group('Nginx2Root','NGINX 主机核验默认值。');
+  collect(nginx,'nginx2root','默认采集 Nginx2Root 主机条件');
+
+  const apache=group('Apache2Root','Apache 主机核验默认值。');
+  collect(apache,'apache2root','默认采集 Apache2Root 主机条件');
+
+  const iis=group('NemesIIS（IIS / ASP.NET）','被动指纹始终可用；主动验证需管理员允许，并由操作者每次确认。版本文件相对路径按配置文件目录解析。');
+  top(iis,'probe_nemes_iis','允许 NemesIIS 主动验证（前置条件 + 注入探测）');
+  toggle(iis,'允许注入验证（每次扫描仍需操作者确认授权）',poc.enabled===true,v=>patchPoc(p=>{p.enabled=v;}));
+  edit(iis,'注入路径穿越段数（1–32，默认 8）',String(poc.dots??8),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>32)throw Error('穿越段数需为 1–32 的整数');p.dots=n;}));
+  edit(iis,'服务器侧版本核对文件（每行 host<TAB>版本或 release=键）',poc.versions_file||'',v=>patchPoc(p=>{if(v)p.versions_file=v;else delete p.versions_file;}),'nemes-versions.txt');
+  const template=node('a','下载版本核对模板');template.href='/nemes-versions.txt';template.download='nemes-versions.txt';template.className='group-link';iis.append(template);
+  edit(iis,'前置探测与注入页面路径（如 /login.aspx；留空自动选取）',poc.page||'',v=>patchPoc(p=>{if(v)p.page=v;else delete p.page;}),'/Default.aspx（可选）');
+  edit(iis,'注入请求 Host 头覆盖（留空按目标推导）',poc.host_header||'',v=>patchPoc(p=>{if(v)p.host_header=v;else delete p.host_header;}),'默认取目标');
+  edit(iis,'注入验证并发目标数（1–32，默认 2）',String(poc.concurrency??2),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>32)throw Error('并发需为 1–32 的整数');p.concurrency=n;}));
+  toggle(iis,'https 握手失败时回退 http（参考实现 -fallback）',poc.fallback!==false,v=>patchPoc(p=>{p.fallback=v;}));
+  toggle(iis,'跳过 TLS 证书校验（默认开启，与参考实现一致）',poc.insecure_tls!==false,v=>patchPoc(p=>{p.insecure_tls=v;}));
+
+  const host=group('通用主机采集','跨专项的本机采集默认值；实际采集仍需在目标主机运行命令。');
+  collect(host,'package_audit','默认采集软件包补丁');
+  collect(host,'middleware','默认采集中间件');
+  collect(host,'ports','默认采集监听端口');
+  collect(host,'web_probe','默认本机 Web 探测');
 }
 function acceptSettings(data){settingsRevision=data.revision;settingsBase=data.document;$('settingsDocument').value=data.document;$('settingsMeta').textContent=`配置修订 ${data.revision} · ${data.origin==='database'?'数据库保存':'启动 JSON'}`;if(data.deployment)$('settingsDeployment').textContent=JSON.stringify(data.deployment,null,2);settingsSwitches();}
 async function loadSettings(){const generation=++settingsGeneration;const data=await api('/api/admin/settings');if(generation!==settingsGeneration)return;acceptSettings(data);settingsNotice('');}

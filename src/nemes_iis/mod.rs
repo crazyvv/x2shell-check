@@ -433,6 +433,9 @@ pub(crate) struct Versions {
 
 impl Versions {
     /// 解析文本；无法识别的行会被拒绝而不是静默跳过，避免"以为核对了"。
+    ///
+    /// 只有空行和注释的模板文件返回空表，用于仓库内默认的版本核对模板；
+    /// 一旦出现非注释内容却解析不出条目，仍按格式错误处理。
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut entries = Vec::new();
         for (host, payload) in poc::parse_version_lines(text) {
@@ -441,7 +444,12 @@ impl Versions {
                 Err(error) => return Err(format!("{host} {payload}: {error}")),
             }
         }
-        if entries.is_empty() {
+        if entries.is_empty()
+            && text
+                .lines()
+                .map(str::trim)
+                .any(|line| !line.is_empty() && !line.starts_with('#'))
+        {
             return Err("没有可用的 host + 版本/Release 行".into());
         }
         Ok(Versions { entries })
@@ -1041,5 +1049,16 @@ mod tests {
             advertised("microsoft-iis/6.3", "Microsoft-IIS/"),
             Some("6.3".into())
         );
+    }
+
+    #[test]
+    fn comment_only_version_template_is_empty_not_an_error() {
+        let table = Versions::parse("# 模板\n# 10.0.0.1\t4.8.4813.0\n").unwrap();
+        assert!(
+            table
+                .lookup(&Url::parse("https://10.0.0.1/").unwrap())
+                .is_none()
+        );
+        assert!(Versions::parse("garbage\n").is_err());
     }
 }

@@ -52,6 +52,7 @@
       <p class="hint">远程只能看到 CLR 版本（4.6.2–4.8.1 都显示 4.0.30319），补丁级别必须由服务器侧 mscorlib.dll 的 ProductVersion 或 Release 键提供。版本只用于解释扫描结果，不发送任何请求；提交后随本次扫描生效。</p>
       <label for="nemesVersions">每行 <code>主机</code> + <code>版本 / Release</code>（Tab 或空格分隔）</label>
       <textarea id="nemesVersions" rows="4" spellcheck="false" placeholder="10.1.2.3&#9;4.8.4813.0&#10;10.1.2.4&#9;528372&#10;10.1.2.5&#9;win11-26h2 4.8.10011.0"></textarea>
+      <p class="fine">模板：<a href="/nemes-versions.txt" download="nemes-versions.txt">nemes-versions.txt</a>（仅注释，不改变判定）</p>
       <p class="fine">读取版本：<code>(Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll").VersionInfo.ProductVersion</code></p>
       <p class="fine">批量输出 IP + 版本：<code>$v=(Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll").VersionInfo.ProductVersion; Get-NetIPAddress -AddressFamily IPv4,IPv6 | Where-Object {$_.IPAddress -notmatch '^(127\.|::1$|fe80:|169\.254\.)'} | ForEach-Object { "$($_.IPAddress)`t$v" }</code></p>
     </details>

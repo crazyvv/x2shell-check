@@ -8,8 +8,8 @@
 <div id="dashboard" hidden><section class="card"><div class="sectionhead"><h1>全站扫描汇总</h1><div><span id="adminAccount"></span> <button id="logout" class="secondary">退出登录</button></div></div><div id="summary"></div></section>
 <nav class="admin-sections" aria-label="后台工作区"><a href="#settingsPanel">程序配置</a><a href="#fingerprintPanel">特征规则</a><a href="#historyPanel">历史记录</a></nav>
 <section class="card admin-panel" id="settingsPanel"><div class="sectionhead"><h2>扫描权限与程序配置</h2><button id="settingsReload" class="secondary">重新加载配置</button></div>
-<p class="hint">管理员控制检测权限，开发者选择本次启用。保存后立即用于新请求和新提交任务，正在执行/排队的任务保持提交时配置。配置持久化在数据库并优先于启动 JSON；不改写原文件。密码散列不在页面中返回。</p>
-<div id="settingsSwitches" class="importrow"></div><p id="settingsMeta" class="fine"></p><div id="settingsNotice" role="status"></div>
+<p class="hint">管理员控制检测权限，开发者选择本次启用。保存后立即用于新请求和新提交任务，正在执行/排队的任务保持提交时配置。配置按专项分组；网段、域名、端口白名单和高级字段仍在下方 JSON 中编辑。配置持久化在数据库并优先于启动 JSON；不改写原文件。密码散列不在页面中返回。</p>
+<div id="settingsSwitches" class="settings-groups"></div><p id="settingsMeta" class="fine"></p><div id="settingsNotice" role="status"></div>
 <div class="importrow"><div><label for="settingsFile">导入配置 JSON 为草稿（只提取在线字段）</label><input id="settingsFile" type="file" accept=".json,application/json"></div><button id="settingsExport" class="secondary">导出在线配置 JSON</button></div>
 <label for="settingsDocument">在线配置 JSON（可直接编辑白名单、开关及采集命令默认选项）</label><textarea id="settingsDocument" rows="20" spellcheck="false"></textarea><div class="importrow"><button id="settingsValidate" class="secondary">校验配置</button><button id="settingsSave" class="primary">保存并生效</button></div>
 <p class="fine">collection_defaults 只控制页面生成的本地采集命令默认值，不会远程运行命令，也无法限制用户自行运行独立采集程序。仅响应头强制模式会跳过 multipart。部署地址、数据库和账号凭据由服务器配置维护。</p><details><summary>查看部署信息（只读，无密码散列）</summary><pre id="settingsDeployment"></pre></details></section>

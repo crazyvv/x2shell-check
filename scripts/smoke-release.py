@@ -38,6 +38,8 @@ def smoke(binary):
         config["database"] = str(directory / "state.sqlite3")
         path = directory / "config.json"
         path.write_text(json.dumps(config), encoding="utf-8")
+        (directory / "nemes-versions.txt").write_text(
+            (ROOT / "nemes-versions.txt").read_text(encoding="utf-8"), encoding="utf-8")
         denied = run(binary, "check", "http://127.0.0.1", "--config", str(path),
                      "--headers-only", "--json", expected=3)
         assert json.loads(denied.stdout)["patch_status"] == "unknown"
