@@ -6,6 +6,7 @@ class Element {
   constructor(){this.children=[];this.textContent='';this.value='';this.files=[];this.disabled=false;}
   append(...children){this.children.push(...children);}
   replaceChildren(...children){this.children=children;}
+  querySelectorAll(){return [];}
 }
 function setup(initial=null,policy={}){
   const elements=new Map();const storage=new Map(initial?[['php-selfcheck-current-job',initial]]:[]);const calls=[],bodies=[];let sequence=0;
@@ -232,4 +233,22 @@ test('progress observation is opt-in and headers-only disables both POST choices
   get('targets').value='example.com';get('probeProgress').checked=true;await get('scan').onclick();assert.equal(app.bodies[0].probe_upload_progress,true);
   get('headersOnly').checked=true;get('headersOnly').onchange();assert.equal(get('probeProgress').disabled,true);assert.equal(get('probeProgress').checked,false);assert.equal(get('probeMultipart').disabled,true);
   get('headersOnly').checked=false;get('headersOnly').onchange();assert.equal(get('probeProgress').disabled,false);assert.equal(get('probeProgress').checked,false);
+});
+
+test('NemesIIS runtime options stay opt-in and travel with the scan',async()=>{
+  const app=setup(null,{probe_nemes_iis_allowed:true,nemes_poc_allowed:true,nemes_poc_dots:8,nemes_poc_concurrency:2,nemes_poc_insecure_tls:true,nemes_poc_fallback:true});await flush();const get=id=>app.document.getElementById(id);
+  assert.equal(get('nemesPage').disabled,true);assert.equal(get('nemesPocAck').disabled,true);
+  get('probeNemesIis').checked=true;get('probeNemesIis').onchange();
+  assert.equal(get('nemesPage').disabled,false);assert.equal(get('nemesPocAck').disabled,false);
+  get('nemesPage').value=' /Default.aspx ';get('nemesHost').value='app.example.com';get('nemesDots').value='12';get('nemesConcurrency').value='3';get('nemesVerifyTls').checked=true;get('nemesFallback').checked=false;get('nemesPocAck').checked=true;get('nemesVersions').value='10.1.2.3\t4.8.4813.0';
+  get('targets').value='https://app.example.com/';await get('scan').onclick();
+  const body=app.bodies[0];
+  assert.equal(body.nemes_page,'/Default.aspx');assert.equal(body.nemes_host,'app.example.com');assert.equal(body.nemes_dots,12);assert.equal(body.nemes_concurrency,3);
+  assert.equal(body.nemes_verify_tls,true);assert.equal(body.nemes_fallback,false);assert.equal(body.nemes_versions,'10.1.2.3\t4.8.4813.0');assert.equal(body.nemes_poc_ack,true);
+  get('headersOnly').checked=true;get('headersOnly').onchange();
+  assert.equal(get('nemesPage').disabled,true);assert.equal(get('nemesPocAck').checked,false);
+
+  const passive=setup(null,{probe_nemes_iis_allowed:false,nemes_poc_allowed:false});await flush();const other=id=>passive.document.getElementById(id);
+  other('nemesVersions').value='10.1.2.3\t4.8.4813.0';other('targets').value='example.com';await other('scan').onclick();
+  assert.equal(passive.bodies[0].nemes_versions,'10.1.2.3\t4.8.4813.0');assert(!('nemes_dots' in passive.bodies[0]));assert.equal(passive.bodies[0].nemes_poc,false);
 });

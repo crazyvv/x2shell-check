@@ -478,6 +478,8 @@ x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --neme
 
 传输与默认值与参考实现对齐：跳过 TLS 证书校验（`--nemes-poc-verify-tls` 收紧）、`https` 握手失败回退 `http`（`--no-fallback` 关闭）、注入并发 2（`--concurrency` 调整）。回环与链路本地目标默认允许（`allow_local_targets`），因此可以直接对本地靶场、本机 IIS 做完整验证；云厂商元数据地址（`169.254.169.254`、`100.100.100.200`、`168.63.129.16`、`fd00:ec2::254`）始终拒绝。
 
+页面的 NemesIIS 可选检查直接暴露探测页面、Host 头、注入深度、注入并发、协议回退和证书校验，未勾选注入验证时这些参数不可用。服务器侧版本核对可在扫描前粘贴 `host<TAB>版本或 Release` 行，随本次扫描生效，不写回策略；版本只能解释已有响应，不发送请求。结果区提供目标统计、关键字筛选和“复制受影响清单”，便于批量复核。相关选项与参考实现的界面组织对齐，授权仍采用“管理员允许 + 本次确认”两层条件。
+
 **三段式能力**（与参考实现 Ta0ing/EMN_NemesIIS 对齐）：
 
 1. **指纹**：`Microsoft-IIS`、`Microsoft-HTTPAPI`、`X-AspNet-Version`、`X-AspNetMvc-Version`、会话 Cookie 名称、`__VIEWSTATE`、动态编译特征，以及 Exchange / SharePoint / WSUS / AD FS / RD Web / Citrix 产品线索。3.5 分支的 `X-AspNet-Version` 自带 build 号，可直接与 `2.0.50727.9192` 比较；`4.0.30319` 只是 CLR 版本，4.6.2–4.8.1 完全相同，因此 4.x 只能标记补丁级别未知。

@@ -36,6 +36,11 @@ async function main(){
     const seeded=spawnSync('python3',['-c',"import sqlite3,sys,time; db=sqlite3.connect(sys.argv[1]); db.execute('INSERT INTO jobs VALUES(?,?,?,?,?)',('ui-fixture',sys.argv[2],time.time(),'done',open(sys.argv[3]).read())); db.execute('INSERT INTO reports VALUES(?,?,?,?,?)',('java-host',sys.argv[2],time.time(),'https://app.example.com/',open(sys.argv[4]).read())); db.commit()",config.database,me.user,fixtureFile,hostReportFile],{encoding:'utf8'});assert.equal(seeded.status,0,seeded.stderr);
     await page.evaluate(()=>sessionStorage.setItem('php-selfcheck-current-job','ui-fixture'));await page.reload();
     await page.locator('#jobs .result-module').first().waitFor();
+    assert(await page.locator('#resultTools').isVisible());
+    assert((await page.locator('#resultStats').textContent()).includes('需优先复核 1'));
+    await page.locator('#resultFilter').fill('no-such-target');
+    assert.equal(await page.locator('.target-result').first().isVisible(),false);
+    await page.locator('#resultFilter').fill('');
     assert.deepEqual(await page.locator('.result-module h4').allTextContents(),['Apache HTTP Server','NGINX','Java / JVM','PHP']);
     const php = page.locator('.result-module').filter({has:page.getByRole('link',{name:'PHP',exact:true})});
     assert.equal(await php.locator('details').first().getAttribute('open'),null);

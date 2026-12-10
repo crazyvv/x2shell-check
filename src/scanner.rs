@@ -247,6 +247,10 @@ fn progress_observation(reply: &Reply, baseline_cookie: bool) -> Value {
 fn load_nemes_versions(
     cfg: &Config,
 ) -> std::result::Result<Option<std::sync::Arc<crate::nemes_iis::Versions>>, String> {
+    if let Some(text) = cfg.nemes_poc.versions_inline.as_deref() {
+        let table = crate::nemes_iis::Versions::parse(text)?;
+        return Ok(Some(std::sync::Arc::new(table)));
+    }
     let Some(file) = cfg.nemes_poc.versions_file.as_deref() else {
         return Ok(None);
     };
@@ -1076,6 +1080,36 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_nemes_versions_take_precedence_over_file() {
+        let mut cfg = Config {
+            collection_defaults: Default::default(),
+            public_origin: "http://localhost".into(),
+            admins: Default::default(),
+            allow_anonymous: false,
+            probe_multipart: false,
+            probe_upload_progress: false,
+            probe_nemes_iis: false,
+            nemes_poc: Default::default(),
+            headers_only: false,
+            fingerprint_file: None,
+            fingerprint_library: None,
+            allow_without_whitelist: false,
+            allow_local_targets: true,
+            allowed_networks: vec![],
+            allowed_domains: vec![],
+            allowed_ports: vec![80, 443],
+            database: String::new(),
+            users: Default::default(),
+        };
+        cfg.nemes_poc.versions_file = Some("Z:/does/not/exist".into());
+        cfg.nemes_poc.versions_inline = Some("10.1.1.1\t4.8.4813.0".into());
+        let table = load_nemes_versions(&cfg).unwrap().unwrap();
+        let impact = table
+            .lookup(&Url::parse("https://10.1.1.1/").unwrap())
+            .unwrap();
+        assert_eq!(impact.level, "NOT_AFFECTED");
+    }
     #[test]
     fn scheme_fallback_swaps_protocol_and_default_ports_only() {
         let https = Url::parse("https://a.example.com/login.aspx").unwrap();

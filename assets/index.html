@@ -35,8 +35,26 @@
         <p class="hint">指纹与受影响等级只读响应，不需要额外请求。</p>
         <label class="switch-row"><input id="probeNemesIis" type="checkbox" disabled> <span>注入验证<small>需管理员允许；发送 3 条前置条件请求 + 逐目录注入探测，目标会记录请求</small></span></label>
         <label class="switch-row"><input id="nemesPocAck" type="checkbox" disabled> <span>我确认已获得授权<small>仅对自有或书面许可的环境执行注入验证</small></span></label>
+        <div class="nemes-options">
+          <div><label for="nemesPage">探测页面</label><input id="nemesPage" maxlength="512" placeholder="/Default.aspx（可选）"></div>
+          <div><label for="nemesHost">Host 头</label><input id="nemesHost" maxlength="255" placeholder="默认取目标（可选）"></div>
+          <div><label for="nemesDots">注入深度</label><input id="nemesDots" type="number" min="1" max="32" step="1" value="8"></div>
+          <div><label for="nemesConcurrency">注入并发</label><input id="nemesConcurrency" type="number" min="1" max="32" step="1" value="2"></div>
+        </div>
+        <div class="nemes-checks">
+          <label><input id="nemesFallback" type="checkbox" checked> 协议回退<small>https 失败时回退 http</small></label>
+          <label><input id="nemesVerifyTls" type="checkbox"> 校验证书<small>默认跳过，与参考实现一致</small></label>
+        </div>
       </details>
     </div>
+    <details class="version-check">
+      <summary>服务器侧版本核对<small>可选，把「疑似受影响」变成「确实受影响 / 不受影响」</small></summary>
+      <p class="hint">远程只能看到 CLR 版本（4.6.2–4.8.1 都显示 4.0.30319），补丁级别必须由服务器侧 mscorlib.dll 的 ProductVersion 或 Release 键提供。版本只用于解释扫描结果，不发送任何请求；提交后随本次扫描生效。</p>
+      <label for="nemesVersions">每行 <code>主机</code> + <code>版本 / Release</code>（Tab 或空格分隔）</label>
+      <textarea id="nemesVersions" rows="4" spellcheck="false" placeholder="10.1.2.3&#9;4.8.4813.0&#10;10.1.2.4&#9;528372&#10;10.1.2.5&#9;win11-26h2 4.8.10011.0"></textarea>
+      <p class="fine">读取版本：<code>(Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll").VersionInfo.ProductVersion</code></p>
+      <p class="fine">批量输出 IP + 版本：<code>$v=(Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll").VersionInfo.ProductVersion; Get-NetIPAddress -AddressFamily IPv4,IPv6 | Where-Object {$_.IPAddress -notmatch '^(127\.|::1$|fe80:|169\.254\.)'} | ForEach-Object { "$($_.IPAddress)`t$v" }</code></p>
+    </details>
     <button id="scan" class="primary">开始自查 <span>→</span></button>
     <p class="fine">不执行命令、不触发内存耗尽、不发送漏洞利用载荷。</p>
   </article>
@@ -55,6 +73,13 @@
 </section>
 <section class="card results">
   <div class="sectionhead"><div><p class="step">02 · 结果</p><h2>当前扫描结果</h2></div><button id="refresh" class="secondary">刷新当前结果</button></div>
+  <div id="resultTools" class="result-tools" hidden>
+    <div id="resultStats" class="result-stats"></div>
+    <div class="result-actions">
+      <input id="resultFilter" type="search" placeholder="搜索目标 / 结论 / 证据" aria-label="筛选扫描结果">
+      <button id="copyAffected" class="secondary" type="button">复制受影响清单</button>
+    </div>
+  </div>
   <div id="jobs"><p class="empty">提交目标后在此显示本次结果。</p></div>
 </section>
 <section id="host-report" class="card host-card">

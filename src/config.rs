@@ -30,6 +30,9 @@ pub struct NemesPoc {
     /// 服务器侧版本核对文件：每行 `host <TAB> 4.8.4813.0` 或 `host 528372`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub versions_file: Option<String>,
+    /// 本次扫描内联的版本核对文本；只来自请求，不写入策略或配置文件。
+    #[serde(skip)]
+    pub versions_inline: Option<String>,
     /// 注入验证时跳过 TLS 证书校验；与参考实现一致默认跳过，`--nemes-poc-verify-tls` 可收紧。
     #[serde(default = "default_true")]
     pub insecure_tls: bool,
@@ -71,6 +74,7 @@ impl Default for NemesPoc {
             dots: default_nemes_dots(),
             winsxs: Vec::new(),
             versions_file: None,
+            versions_inline: None,
             insecure_tls: true,
             page: None,
             host_header: None,
@@ -83,6 +87,16 @@ impl Default for NemesPoc {
 impl NemesPoc {
     /// 校验管理员可编辑部分；`ack` 不允许来自策略。
     pub fn validate(&self) -> Result<()> {
+        self.validate_params()?;
+        anyhow::ensure!(
+            !self.ack,
+            "注入验证授权确认不能写入策略，需每次单独提供（命令行 --nemes-poc-ack 或页面勾选）"
+        );
+        Ok(())
+    }
+
+    /// 校验本次运行参数；授权确认由调用方单独处理。
+    pub fn validate_params(&self) -> Result<()> {
         anyhow::ensure!(
             (1..=32).contains(&self.dots),
             "nemes_poc.dots 需在 1–32 之间"
@@ -123,10 +137,6 @@ impl NemesPoc {
                 "nemes_poc.host_header 只允许可打印 ASCII，且不能含空格"
             );
         }
-        anyhow::ensure!(
-            !self.ack,
-            "注入验证授权确认不能写入策略，需每次单独提供（命令行 --nemes-poc-ack 或页面勾选）"
-        );
         Ok(())
     }
 }

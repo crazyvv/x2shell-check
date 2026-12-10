@@ -310,7 +310,7 @@ function overviewResult(r) {
   const apache=r.apache2root;
   const nginx=r.nginx2root;
   const java=r.java4shell;
-  const phpVerdict=r.verdict?.includes('Java4Shell')?'未观测到 PHP 线索':r.verdict;
+  const phpVerdict=r.verdict?.includes('Java4Shell')||r.verdict?.includes('NemesIIS')?'未观测到 PHP 线索':r.verdict;
   const modules=[
     ['Apache HTTP Server','apache2root',apache?.status==='apache_hint',
       apache?.http2_screening?.status==='potential'?'HTTP/2 与版本线索命中，需优先核验':

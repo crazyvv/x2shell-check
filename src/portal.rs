@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, token, verify},
+    config::{Config, NemesPoc, token, verify},
     scanner,
 };
 use anyhow::{Context, Result};
@@ -440,7 +440,7 @@ fn get(state: &State, user: &str, path: &str, query: &str) -> Result<Response> {
         "/api/me" => {
             return Ok(json_response(
                 200,
-                json!({"probe_multipart_allowed":config.probe_multipart,"probe_upload_progress_allowed":config.probe_upload_progress,"probe_nemes_iis_allowed":config.probe_nemes_iis,"nemes_poc_allowed":config.nemes_poc.enabled,"nemes_poc_dots":config.nemes_poc.dots,"collection_defaults":state.settings.read().unwrap().policy.collection_defaults,"fingerprint_library":state.rulebook.read().unwrap().library.metadata(),"headers_only":config.headers_only,"user":user,"rule_date":scanner::RULE_DATE,"allowed_ports":config.allowed_ports,"scope_configured":config.allow_without_whitelist || !config.allowed_networks.is_empty(),"allow_anonymous":config.allow_anonymous,"allow_without_whitelist":config.allow_without_whitelist}),
+                json!({"probe_multipart_allowed":config.probe_multipart,"probe_upload_progress_allowed":config.probe_upload_progress,"probe_nemes_iis_allowed":config.probe_nemes_iis,"nemes_poc_allowed":config.nemes_poc.enabled,"nemes_poc_dots":config.nemes_poc.dots,"nemes_poc_concurrency":config.nemes_poc.concurrency,"nemes_poc_insecure_tls":config.nemes_poc.insecure_tls,"nemes_poc_fallback":config.nemes_poc.fallback,"nemes_poc_page":config.nemes_poc.page,"nemes_poc_host_header":config.nemes_poc.host_header,"collection_defaults":state.settings.read().unwrap().policy.collection_defaults,"fingerprint_library":state.rulebook.read().unwrap().library.metadata(),"headers_only":config.headers_only,"user":user,"rule_date":scanner::RULE_DATE,"allowed_ports":config.allowed_ports,"scope_configured":config.allow_without_whitelist || !config.allowed_networks.is_empty(),"allow_anonymous":config.allow_anonymous,"allow_without_whitelist":config.allow_without_whitelist}),
             ));
         }
         _ => {}
@@ -543,6 +543,63 @@ pub(crate) fn job_response(
     )?;
     Ok(r)
 }
+/// 合并页面提交的 NemesIIS 运行参数；只覆盖显式字段并沿用同一套校验。
+fn apply_nemes_overrides(body: &Value, poc: &mut NemesPoc) -> std::result::Result<(), String> {
+    if let Some(value) = body.get("nemes_page") {
+        let Some(page) = value.as_str() else {
+            return Err("nemes_page 必须是字符串".into());
+        };
+        let page = page.trim();
+        poc.page = (!page.is_empty()).then(|| page.to_owned());
+    }
+    if let Some(value) = body.get("nemes_host") {
+        let Some(host) = value.as_str() else {
+            return Err("nemes_host 必须是字符串".into());
+        };
+        let host = host.trim();
+        poc.host_header = (!host.is_empty()).then(|| host.to_owned());
+    }
+    if let Some(value) = body.get("nemes_dots") {
+        let Some(number) = value.as_u64().filter(|n| (1..=32).contains(n)) else {
+            return Err("nemes_dots 需为 1–32 的整数".into());
+        };
+        poc.dots = number as usize;
+    }
+    if let Some(value) = body.get("nemes_concurrency") {
+        let Some(number) = value.as_u64().filter(|n| (1..=32).contains(n)) else {
+            return Err("nemes_concurrency 需为 1–32 的整数".into());
+        };
+        poc.concurrency = number as usize;
+    }
+    if let Some(value) = body.get("nemes_verify_tls") {
+        let Some(verify) = value.as_bool() else {
+            return Err("nemes_verify_tls 必须是布尔值".into());
+        };
+        poc.insecure_tls = !verify;
+    }
+    if let Some(value) = body.get("nemes_fallback") {
+        let Some(fallback) = value.as_bool() else {
+            return Err("nemes_fallback 必须是布尔值".into());
+        };
+        poc.fallback = fallback;
+    }
+    if let Some(value) = body.get("nemes_versions") {
+        let Some(text) = value.as_str() else {
+            return Err("nemes_versions 必须是字符串".into());
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            if text.len() > 20_000 {
+                return Err("版本核对内容不能超过 20 KB".into());
+            }
+            crate::nemes_iis::Versions::parse(text)
+                .map_err(|error| format!("版本核对格式错误：{error}"))?;
+            poc.versions_inline = Some(text.to_owned());
+        }
+    }
+    poc.validate_params().map_err(|error| error.to_string())
+}
+
 fn post(state: Arc<State>, user: &str, path: &str, body: Value) -> Result<Response> {
     match path {
         "/api/scan" => {
@@ -588,6 +645,9 @@ fn post(state: Arc<State>, user: &str, path: &str, body: Value) -> Result<Respon
                 return Ok(error(403, "管理员未允许 NemesIIS 路径前置条件探测"));
             }
             scan_config.probe_nemes_iis = requested_nemes;
+            if let Err(message) = apply_nemes_overrides(&body, &mut scan_config.nemes_poc) {
+                return Ok(error(400, &message));
+            }
             if body.get("nemes_poc").is_some_and(|v| !v.is_boolean()) {
                 return Ok(error(400, "nemes_poc 必须为布尔值"));
             }
@@ -647,7 +707,7 @@ fn post(state: Arc<State>, user: &str, path: &str, body: Value) -> Result<Respon
             state.audit(
                 user,
                 "scan_submit",
-                json!({"job":id,"targets":targets,"settings_revision":settings_revision,"probe_multipart":scan_config.probe_multipart,"probe_upload_progress":scan_config.probe_upload_progress,"probe_nemes_iis":scan_config.probe_nemes_iis,"nemes_poc":scan_config.nemes_poc.enabled,"nemes_poc_ack":scan_config.nemes_poc.ack,"headers_only":scan_config.headers_only,"fingerprint_library":scan_config.fingerprint_library.as_ref().map(|l|l.metadata())}),
+                json!({"job":id,"targets":targets,"settings_revision":settings_revision,"probe_multipart":scan_config.probe_multipart,"probe_upload_progress":scan_config.probe_upload_progress,"probe_nemes_iis":scan_config.probe_nemes_iis,"nemes_poc":scan_config.nemes_poc.enabled,"nemes_poc_ack":scan_config.nemes_poc.ack,"nemes_page":scan_config.nemes_poc.page,"nemes_host_header":scan_config.nemes_poc.host_header,"nemes_dots":scan_config.nemes_poc.dots,"nemes_concurrency":scan_config.nemes_poc.concurrency,"nemes_insecure_tls":scan_config.nemes_poc.insecure_tls,"nemes_fallback":scan_config.nemes_poc.fallback,"nemes_versions_lines":scan_config.nemes_poc.versions_inline.as_deref().map(|t|t.lines().filter(|l|!l.trim().is_empty()).count()).unwrap_or(0),"headers_only":scan_config.headers_only,"fingerprint_library":scan_config.fingerprint_library.as_ref().map(|l|l.metadata())}),
             )?;
             let job_id = id.clone();
             tokio::spawn(async move {
@@ -728,6 +788,50 @@ pub async fn serve(config: Config, bind: SocketAddr) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nemes_overrides_validate_and_reject_bad_input() {
+        let mut poc = NemesPoc::default();
+        apply_nemes_overrides(
+            &json!({
+                "nemes_page": " /Default.aspx ",
+                "nemes_host": "app.example.com",
+                "nemes_dots": 12,
+                "nemes_concurrency": 3,
+                "nemes_verify_tls": true,
+                "nemes_fallback": false,
+                "nemes_versions": "10.0.0.5\t4.8.4813.0\n10.0.0.6\t528372"
+            }),
+            &mut poc,
+        )
+        .unwrap();
+        assert_eq!(poc.page.as_deref(), Some("/Default.aspx"));
+        assert_eq!(poc.host_header.as_deref(), Some("app.example.com"));
+        assert_eq!(poc.dots, 12);
+        assert_eq!(poc.concurrency, 3);
+        assert!(!poc.insecure_tls);
+        assert!(!poc.fallback);
+        assert!(poc.versions_inline.is_some());
+
+        assert!(
+            apply_nemes_overrides(&json!({"nemes_dots": 0}), &mut NemesPoc::default()).is_err()
+        );
+        assert!(
+            apply_nemes_overrides(&json!({"nemes_page": "Default.aspx"}), &mut NemesPoc::default())
+                .is_err()
+        );
+        assert!(
+            apply_nemes_overrides(&json!({"nemes_versions": "onlyoneword"}), &mut NemesPoc::default())
+                .is_err()
+        );
+        assert!(
+            apply_nemes_overrides(
+                &json!({"nemes_verify_tls": "yes"}),
+                &mut NemesPoc::default()
+            )
+            .is_err()
+        );
+    }
+
     fn fixture() -> (tempfile::TempDir, Arc<State>) {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config {
