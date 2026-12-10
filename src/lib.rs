@@ -32,8 +32,9 @@ mod nginx2root;
 
 mod nemes_iis;
 pub use crate::nemes_iis::{
-    lab_self_check as nemes_lab_self_check, serve_lab as serve_nemes_lab,
-    template_dump as nemes_template_dump, template_summary as nemes_template_summary,
+    default_winsxs as nemes_default_winsxs, lab_self_check as nemes_lab_self_check,
+    serve_lab as serve_nemes_lab, template_dump as nemes_template_dump,
+    template_summary as nemes_template_summary,
 };
 
 mod apache2root;

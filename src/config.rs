@@ -24,7 +24,7 @@ pub struct NemesPoc {
     /// 注入路径里 `...` 的段数；参考实现默认 8。
     #[serde(default = "default_nemes_dots")]
     pub dots: usize,
-    /// 覆盖 WinSxS 目录名候选（空表示用内置 35 条）。
+    /// 覆盖 WinSxS 目录名候选（空表示用仓库内 `nemes-winsxs.txt` 的默认 51 条）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub winsxs: Vec<String>,
     /// 服务器侧版本核对文件：每行 `host <TAB> 4.8.4813.0` 或 `host 528372`。

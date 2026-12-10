@@ -223,7 +223,7 @@
     <ul>
       <li><strong>指纹与影响分层</strong>只读本次响应，不额外发请求：给出 <code>CONFIRMED</code> / <code>LIKELY</code> / <code>NOT_AFFECTED</code> / <code>UNKNOWN</code> / <code>UNREACHABLE</code> 五档结论，并保留分支、修复线与理由。</li>
       <li><strong>路径前置条件</strong>（注入验证的第一步）先发三条路径：基线页面、<code>/(X(A))/</code> 无 Cookie 会话 token、<code>/&lt;填充&gt;/.../page</code> 三点遍历，判定“token 生效 / 未生效 / 被拦截”与“旧式路径处理被接受 / 拒绝 / 被拦截”。这三项决定后面为什么打不通，是排查清单的依据。</li>
-      <li><strong>注入验证</strong>用原始 socket 逐字节构造请求行（不经任何 HTTP 客户端归一化），让目标在动态编译时执行 <code>Shared Sub New</code>：正文回写 <code>NEMESIIS-RCE:&lt;主机名&gt;</code>，响应头回写本次随机 canary <code>X-NemesiIS</code>。先按 35 个 <code>aspnet_webadmin</code> 的 WinSxS 目录名逐个尝试，命中即停。</li>
+      <li><strong>注入验证</strong>用原始 socket 逐字节构造请求行（不经任何 HTTP 客户端归一化），让目标在动态编译时执行 <code>Shared Sub New</code>：正文回写 <code>NEMESIIS-RCE:&lt;主机名&gt;</code>，响应头回写本次随机 canary <code>X-NemesiIS</code>。先按 51 个 <code>aspnet_webadmin</code> 的 WinSxS 目录名逐个尝试，命中即停。</li>
       <li><strong>判定</strong>：canary 或正文标记出现 → <code>INJECTION_CONFIRMED</code>；500 且含编译错误特征，或仅通用 500 → <code>INJECTION_SUSPECT</code>（可能被 customErrors 遮蔽）；400/404/405 或与基线一致 → <code>PATCHED</code>；403/406/429/501 或命中 WAF 特征 → <code>BLOCKED</code>。</li>
       <li><strong>未复现不等于已修复</strong>：<code>PATCHED</code> 只说明本次请求没有触发执行，等级不会因此下调；<code>INJECTION_SUSPECT</code> 需要人工看错误页、IIS 日志与事件日志。</li>
     </ul>

@@ -444,6 +444,13 @@ fn get(state: &State, user: &str, path: &str, query: &str) -> Result<Response> {
                 "text/plain; charset=utf-8",
             ));
         }
+        "/nemes-winsxs.txt" => {
+            return Ok(response(
+                200,
+                include_str!("../nemes-winsxs.txt"),
+                "text/plain; charset=utf-8",
+            ));
+        }
         "/api/me" => {
             return Ok(json_response(
                 200,

@@ -130,7 +130,7 @@ cargo build --profile release-small --locked -j 4
 
 命令默认读取 `config.json`，自定义路径可加 `--config /path/to/config.json`。只增加 `admins` 中的 PBKDF2 密码哈希，不修改既有账号或数据库、不覆盖已有同名管理员。管理员权限只由 `admins` 配置决定，`users` 中名为 admin 的普通账号不具有管理员权限；没有配置管理员时，后台始终拒绝登录。
 
-新执行 `init` 会同时生成首个管理员，账号由 `--user` 指定（默认 admin）。即使启用 `--allow-anonymous`，也会在终端显示独立管理员登录所需的随机密码；务必保存。`init` 还会在配置文件旁生成 `nemes-versions.txt` 版本核对模板，并把 `nemes_poc.versions_file` 指向它；已有同名文件不会被覆盖。`config.open.example.json` 提供免密码、无白名单扫描配置，默认同样指向仓库内的 `nemes-versions.txt`，但不包含可用管理员密码，复制后仍须执行 add-admin。
+新执行 `init` 会同时生成首个管理员，账号由 `--user` 指定（默认 admin）。即使启用 `--allow-anonymous`，也会在终端显示独立管理员登录所需的随机密码；务必保存。`init` 还会在配置文件旁生成 `nemes-versions.txt` 版本核对模板，并把 `nemes_poc.versions_file` 指向它；已有同名文件不会被覆盖。同一命令会把 51 条默认 WinSxS 候选写入 `nemes_poc.winsxs`。`config.open.example.json` 提供免密码、无白名单扫描配置，默认同样指向仓库内的 `nemes-versions.txt`，但不包含可用管理员密码，复制后仍须执行 add-admin。
 
 ### 后台结果筛选、排序与删除
 
@@ -482,13 +482,15 @@ x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --neme
 
 仓库根目录的 `nemes-versions.txt` 是版本核对模板：每行 `主机<TAB>版本或 release=键`，示例行默认全部注释，只有注释的文件不会改变判定。填写实际主机后重新扫描即可把“疑似受影响”折算为“确实受影响 / 不受影响”；管理员页面和开发者页面都可下载该模板，后台 IIS 分组中可修改文件路径，发布包也会附带该模板。
 
+仓库根目录的 `nemes-winsxs.txt` 是 WinSxS 目录名默认候选表（51 条，与 `scripts/CVE-2026-142748/winsxs.txt` 同步，按 amd64 优先、现役 Server 优先排序）。`init` 会把这 51 条写入 `config.json` 的 `nemes_poc.winsxs`，因此默认配置就带有完整候选；该字段留空时回到内置默认，`--nemes-winsxs` 或后台 IIS 分组可按目标补充/覆盖。管理员页面和发布包都提供该候选表。
+
 页面的 NemesIIS 可选检查直接暴露探测页面、Host 头、注入深度、注入并发、协议回退和证书校验，未勾选注入验证时这些参数不可用。服务器侧版本核对可在扫描前粘贴 `host<TAB>版本或 Release` 行，随本次扫描生效，不写回策略；版本只能解释已有响应，不发送请求。结果区提供目标统计、关键字筛选和“复制受影响清单”，便于批量复核。相关选项与参考实现的界面组织对齐，授权仍采用“管理员允许 + 本次确认”两层条件。
 
 **三段式能力**（与参考实现 Ta0ing/EMN_NemesIIS 对齐）：
 
 1. **指纹**：`Microsoft-IIS`、`Microsoft-HTTPAPI`、`X-AspNet-Version`、`X-AspNetMvc-Version`、会话 Cookie 名称、`__VIEWSTATE`、动态编译特征，以及 Exchange / SharePoint / WSUS / AD FS / RD Web / Citrix 产品线索。3.5 分支的 `X-AspNet-Version` 自带 build 号，可直接与 `2.0.50727.9192` 比较；`4.0.30319` 只是 CLR 版本，4.6.2–4.8.1 完全相同，因此 4.x 只能标记补丁级别未知。
 2. **影响分层**：`CONFIRMED` / `LIKELY` / `NOT_AFFECTED` / `UNKNOWN` / `UNREACHABLE`，保留分支、修复线与理由。修复参考：3.5 `< 2.0.50727.9192`、4.6.2–4.7.2 `< 4.7.4152.0`、4.8 `< 4.8.4813.0`、4.8.1 `< 4.8.9366.0`（Windows 11 26H2 为 `< 4.8.10011.0`）；Release 键表 19 项可折算分支。服务器侧版本与站点结论分开：站点若不是经典 ASP.NET，即使同机 .NET 未打补丁也不改判站点结论。
-3. **注入验证**（`--nemes-poc` + `--nemes-poc-ack`，或后台管理员允许 + 页面逐次勾选）：原始 socket 逐字节上送请求行（不经 reqwest / url 归一化，保留 `\`、`?`、`%E2%80%A8`、连续 `...`），先跑三条前置条件路径（基线、`/(X(A))/page`、`/<填充>/.../page`），再按 35 个 WinSxS `aspnet_webadmin` 目录名逐个尝试注入：
+3. **注入验证**（`--nemes-poc` + `--nemes-poc-ack`，或后台管理员允许 + 页面逐次勾选）：原始 socket 逐字节上送请求行（不经 reqwest / url 归一化，保留 `\`、`?`、`%E2%80%A8`、连续 `...`），先跑三条前置条件路径（基线、`/(X(A))/page`、`/<填充>/.../page`），再按 51 个 WinSxS `aspnet_webadmin` 目录名逐个尝试注入：
 
    - 注入体让目标在动态编译时执行 `Shared Sub New`，正文回写 `NEMESIIS-RCE:<主机名>`，响应头回写本次随机 canary `X-NemesiIS: <nonce>`；
    - 只有 canary 或正文标记出现才算 `INJECTION_CONFIRMED`（HTTP 200 不算证据）；500 且含编译错误特征 → `INJECTION_SUSPECT`；400/404/405 或与基线一致 → `PATCHED`；403/406/429/501 或命中 WAF 特征 → `BLOCKED`；
@@ -663,7 +665,7 @@ x2shell-check compare-reports --before before.json --after after.json --json
 
 ## 管理员在线配置
 
-登录 `/admin` 后可在“扫描权限与程序配置”面板修改开关，或直接编辑配置 JSON。可在线维护 `allow_anonymous`、`allow_without_whitelist`、网段/域名/端口白名单、`probe_multipart`、`probe_upload_progress`、`probe_nemes_iis`、`headers_only` 和 `collection_defaults`。支持只校验、保存生效、修订冲突保护和变更审计；失败时保留原配置。后台保存到 SQLite 的 `runtime_settings`，重启恢复并优先于启动文件中的对应字段，原 JSON 不被改写。恢复启动文件管理时，请停服务并备份数据库后删除该表中 `id=1` 的覆盖记录。
+登录 `/admin` 后可在“扫描权限与程序配置”面板修改开关，或直接编辑配置 JSON。可在线维护 `allow_anonymous`、`allow_without_whitelist`、网段/域名/端口白名单、`probe_multipart`、`probe_upload_progress`、`probe_nemes_iis`、`nemes_poc`（含 WinSxS 候选）、`headers_only` 和 `collection_defaults`。支持只校验、保存生效、修订冲突保护和变更审计；失败时保留原配置。后台保存到 SQLite 的 `runtime_settings`，重启恢复并优先于启动文件中的对应字段，原 JSON 不被改写。恢复启动文件管理时，请停服务并备份数据库后删除该表中 `id=1` 的覆盖记录。
 
 `probe_multipart` 在 Web 服务中表示管理员允许。开发者还须为本次扫描勾选“小型 multipart 可达性检查”，默认不选；未获允许的 API 请求会被拒绝。强制 `headers_only` 无法被开发者关闭，并跳过 multipart。独立 CLI `check` 继续使用命令配置文件的行为，不受运行中后台策略控制。
 

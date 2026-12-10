@@ -17,7 +17,7 @@ TARGETS = {
 BASH_ASSETS = ("x2shell-check.sh", "x2shell-batch.sh")
 FILES = ["README.md", "THIRD_PARTY_NOTICES.md", "config.open.example.json",
          "collector.options.example.json", "fingerprints.example.json", "nginx.conf.example",
-         "nemes-versions.txt"]
+         "nemes-versions.txt", "nemes-winsxs.txt"]
 
 
 def version():

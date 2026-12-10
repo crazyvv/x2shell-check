@@ -33,7 +33,7 @@
 | Release 键 → 分支（19 项） | `--nemes-versions` 文件支持 `host<TAB>release=528372` 折算分支 |
 | 服务器侧 `mscorlib.dll` ProductVersion 导入 | `--nemes-versions`：每行 `host<TAB>版本`；不合规行直接报错而不静默跳过；站点结论与机器结论分开，非 ASP.NET 站点不改判 |
 | 路径前置条件（`(X(A))` token、三点遍历） | `run_poc` 前三次请求：基线、`/(X(A))/page`、`/<填充>/.../page`，按状态码判定 生效/未生效/接受/拒绝/被拦截 |
-| WinSxS 目录名枚举 | 内置 35 条 `aspnet_webadmin` 候选（amd64 优先 → 现役 Server → 离线包 → netfx），支持 `--nemes-winsxs` 覆盖 |
+| WinSxS 目录名枚举 | 内置 51 条 `aspnet_webadmin` 候选（与 `scripts/CVE-2026-142748/winsxs.txt` 同步；amd64 优先 → 现役 Server → 离线包 → netfx → arm64），`init` 写入配置，支持 `--nemes-winsxs` 覆盖 |
 | 批量目标文件与并发（`-in`/`-c`/`-poc-c`） | `--input targets.txt` 每行一个 URL，`--concurrency 1–32` 控制并发；Web 端一次最多 50 个目标，任务间由 workers 限流 |
 | 自定义前置页面（`-aspx`） | `--nemes-poc-page` 或策略 `nemes_poc.page`：同时决定前置探测与注入的应用前缀 |
 | Host 头覆盖（`-hosthdr`） | `--nemes-poc-host` 或策略 `nemes_poc.host_header`，逐字节写入请求行下游的 `Host:` |

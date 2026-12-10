@@ -21,6 +21,11 @@ pub(crate) use poc::{PoCResult, PocOptions, run_poc};
 pub use poc::{template_dump, template_summary};
 pub(crate) use raw::Target;
 
+/// 默认 WinSxS 候选目录，与仓库根目录的 `nemes-winsxs.txt` 同步。
+pub fn default_winsxs() -> Vec<String> {
+    poc::WIN_SXS_DIRS.clone()
+}
+
 use regex::Regex;
 use serde::Serialize;
 use std::sync::LazyLock;

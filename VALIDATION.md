@@ -249,3 +249,11 @@ Linux musl 静态程序通过本机启动和真实 Chromium 全流程：管理�
 管理员设置页从单一开关网格改为按专项分组：访问与检测边界、PHP2Shell、Java4Shell、Nginx2Root、Apache2Root、NemesIIS、通用主机采集。NemesIIS 分组始终显示注入参数和服务器侧版本核对文件，即使旧配置没有 `nemes_poc` 字段。新增仓库内 `nemes-versions.txt` 模板（每行 `host<TAB>版本或 release=键`，示例默认注释）；`init` 会在配置文件旁生成同名模板并把 `nemes_poc.versions_file` 指向它，`config.open.example.json` 也默认指向该文件。只有注释或空行的版本文件视为空表、保持判定不变；出现非注释内容却解析不出条目仍按格式错误处理。管理员页与开发者页均可下载模板。
 
 本地复核：`cargo check --all-targets`、`cargo test --lib`（62 项）通过，新增 comment-only 模板用例；`node --test tests/ui-state.cjs` 15 项通过；真实 Chromium 验证七个配置分组、版本文件字段与模板下载路由 `/nemes-versions.txt`，并使用 `init` 生成的预览配置确认模板文件和 `versions_file` 默认值。发布脚本 `package-release.py` 已把模板加入发布包，`smoke-release.py` 在临时配置目录同步复制模板，避免移动配置后版本文件缺失。
+
+## 未发布改动（基于 0.8.15）— WinSxS 候选默认写入配置
+
+`scripts/CVE-2026-142748/winsxs.txt` 是参考实现的 WinSxS 目录名配置集（51 条）。此前 Rust 版本只在代码里内置其中 35 条，`config.open.example.json` 和 `init` 生成的配置都不包含 `nemes_poc.winsxs`，因此“未配置”时实际使用的是缩小的内置集合。本轮新增仓库根目录 `nemes-winsxs.txt`：与参考配置集逐条一致（51 条），按 amd64 优先、现役 Server、离线包、netfx、arm64 排序，保留来源注释；编译期内嵌，`nemes_poc.winsxs` 为空时作为内置默认。
+
+`init` 现在把 51 条写入生成的 `config.json`，`config.open.example.json` 同样包含完整数组；管理员 IIS 分组新增多行编辑框和“下载默认 WinSxS 候选表”链接，`/nemes-winsxs.txt` 提供下载，发布包附带该文件。候选目录名尾部的哈希无法离线推导；补充目标专属目录时，优先修改配置或在扫描命令上使用 `--nemes-winsxs`。
+
+本地复核：`cargo test --locked` 全部通过（lib 63 项，含候选表 51 条、无重复与 amd64/x86/arm64 覆盖断言）；`node --check assets/admin.js`、`assets/ui.js` 通过。真实 Chromium 使用 `init` 生成的配置登录后台：七个分组仍正常，IIS 分组显示 51 行候选和两个模板链接，修改候选会更新 JSON 草稿，“校验配置”返回通过；`/nemes-winsxs.txt` 返回 200 `text/plain` 且解析出 51 条，396px 与 1440px 均无横向溢出。

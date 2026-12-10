@@ -482,6 +482,7 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
             let password = config::token(20);
             let mut nemes_poc = config::NemesPoc::default();
             nemes_poc.versions_file = Some("nemes-versions.txt".into());
+            nemes_poc.winsxs = x2shell_check::nemes_default_winsxs();
             let cfg = Config {
                 collection_defaults: Default::default(),
                 public_origin: "http://127.0.0.1:8080".into(),
@@ -523,6 +524,10 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
             println!(
                 "NemesIIS 版本核对模板：{}（按需填写，模板本身不改变判定）",
                 versions_path.display()
+            );
+            println!(
+                "NemesIIS WinSxS 候选：{} 条已写入配置的 nemes_poc.winsxs（留空则用内置默认）",
+                cfg.nemes_poc.winsxs.len()
             );
             if allow_anonymous {
                 println!(

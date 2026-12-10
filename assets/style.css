@@ -273,7 +273,9 @@ footer { display: flex; justify-content: space-between; gap: 20px; padding: 2px 
 .settings-group .settings-field { display: block; margin: 9px 0 0; }
 .settings-group .settings-field span { display: block; margin-bottom: 4px; color: #475467; font-size: 11px; font-weight: 620; }
 .settings-group .settings-field input { min-height: 34px; padding: 6px 8px; font-size: 12px; }
+.settings-group .settings-field textarea { width: 100%; padding: 6px 8px; font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; resize: vertical; }
 .settings-group .group-link { display: inline-block; margin-top: 6px; font-size: 11px; font-weight: 650; }
+.settings-group .group-link + .group-link { margin-left: 10px; }
 #settingsDocument { max-height: 430px; }
 #ruleObject { max-height: 330px; }
 #rulesDocument { max-height: 500px; }

@@ -105,6 +105,7 @@ function settingsSwitches(){
   const group=(title,note)=>{const section=node('section',undefined,'settings-group');section.append(node('h3',title),node('p',note,'group-note'));root.append(section);return section;};
   const toggle=(container,label,checked,onChange)=>{const input=node('input');input.type='checkbox';input.checked=checked;input.disabled=settingsBusy;input.onchange=()=>onChange(input.checked);const wrap=node('label',undefined,'settings-toggle');wrap.append(input,node('span',label));container.append(wrap);};
   const edit=(container,label,value,onChange,placeholder)=>{const input=node('input');input.type='text';input.value=value;if(placeholder)input.placeholder=placeholder;input.disabled=settingsBusy;input.onchange=()=>onChange(input.value.trim());const wrap=node('label',undefined,'settings-field');wrap.append(node('span',label),input);container.append(wrap);};
+  const area=(container,label,value,onChange)=>{const input=node('textarea');input.value=value;input.rows=6;input.disabled=settingsBusy;input.onchange=()=>onChange(input.value);const wrap=node('label',undefined,'settings-field');wrap.append(node('span',label),input);container.append(wrap);};
   const top=(container,key,label)=>toggle(container,label,doc[key]===true,v=>persist(c=>{c[key]=v;},'草稿已修改，保存后生效。'));
   const collect=(container,key,label)=>toggle(container,label,doc.collection_defaults?.[key]===true,v=>persist(c=>{c.collection_defaults=c.collection_defaults||{};c.collection_defaults[key]=v;},'采集默认选项草稿已修改，保存后生效。'));
   const poc=doc.nemes_poc&&typeof doc.nemes_poc==='object'?doc.nemes_poc:{};
@@ -137,6 +138,8 @@ function settingsSwitches(){
   edit(iis,'注入路径穿越段数（1–32，默认 8）',String(poc.dots??8),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>32)throw Error('穿越段数需为 1–32 的整数');p.dots=n;}));
   edit(iis,'服务器侧版本核对文件（每行 host<TAB>版本或 release=键）',poc.versions_file||'',v=>patchPoc(p=>{if(v)p.versions_file=v;else delete p.versions_file;}),'nemes-versions.txt');
   const template=node('a','下载版本核对模板');template.href='/nemes-versions.txt';template.download='nemes-versions.txt';template.className='group-link';iis.append(template);
+  const winsxsTemplate=node('a','下载默认 WinSxS 候选表');winsxsTemplate.href='/nemes-winsxs.txt';winsxsTemplate.download='nemes-winsxs.txt';winsxsTemplate.className='group-link';iis.append(winsxsTemplate);
+  area(iis,'WinSxS 候选目录（每行一个；留空使用内置 51 条默认）',(Array.isArray(poc.winsxs)?poc.winsxs:[]).join('\n'),v=>patchPoc(p=>{const lines=v.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);if(lines.length)p.winsxs=lines;else delete p.winsxs;}));
   edit(iis,'前置探测与注入页面路径（如 /login.aspx；留空自动选取）',poc.page||'',v=>patchPoc(p=>{if(v)p.page=v;else delete p.page;}),'/Default.aspx（可选）');
   edit(iis,'注入请求 Host 头覆盖（留空按目标推导）',poc.host_header||'',v=>patchPoc(p=>{if(v)p.host_header=v;else delete p.host_header;}),'默认取目标');
   edit(iis,'注入验证并发目标数（1–32，默认 2）',String(poc.concurrency??2),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>32)throw Error('并发需为 1–32 的整数');p.concurrency=n;}));
