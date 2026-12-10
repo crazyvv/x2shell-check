@@ -19,6 +19,9 @@ use std::sync::Arc;
 pub struct Policy {
     pub allow_anonymous: bool,
     pub allow_without_whitelist: bool,
+    /// 允许回环与链路本地地址作为目标，默认开启。
+    #[serde(default = "crate::config::default_true")]
+    pub allow_local_targets: bool,
     pub allowed_networks: Vec<String>,
     pub allowed_domains: Vec<String>,
     pub allowed_ports: Vec<u16>,
@@ -26,6 +29,12 @@ pub struct Policy {
     pub probe_multipart: bool,
     #[serde(default)]
     pub probe_upload_progress: bool,
+    /// Permission for three plain page-path probes, not an injection attempt.
+    #[serde(default)]
+    pub probe_nemes_iis: bool,
+    /// Permission for the NemesIIS injection verification (never an automatic step).
+    #[serde(default)]
+    pub nemes_poc: crate::config::NemesPoc,
     pub headers_only: bool,
     #[serde(default)]
     pub collection_defaults: CollectionDefaults,
@@ -63,11 +72,14 @@ impl Policy {
         Self {
             allow_anonymous: c.allow_anonymous,
             allow_without_whitelist: c.allow_without_whitelist,
+            allow_local_targets: c.allow_local_targets,
             allowed_networks: c.allowed_networks.clone(),
             allowed_domains: c.allowed_domains.clone(),
             allowed_ports: c.allowed_ports.clone(),
             probe_multipart: c.probe_multipart,
             probe_upload_progress: c.probe_upload_progress,
+            probe_nemes_iis: c.probe_nemes_iis,
+            nemes_poc: c.nemes_poc.clone(),
             headers_only: c.headers_only,
             collection_defaults: c.collection_defaults.clone(),
         }
@@ -76,11 +88,14 @@ impl Policy {
         c.collection_defaults = self.collection_defaults.clone();
         c.allow_anonymous = self.allow_anonymous;
         c.allow_without_whitelist = self.allow_without_whitelist;
+        c.allow_local_targets = self.allow_local_targets;
         c.allowed_networks = self.allowed_networks.clone();
         c.allowed_domains = self.allowed_domains.clone();
         c.allowed_ports = self.allowed_ports.clone();
         c.probe_multipart = self.probe_multipart;
         c.probe_upload_progress = self.probe_upload_progress;
+        c.probe_nemes_iis = self.probe_nemes_iis;
+        c.nemes_poc = self.nemes_poc.clone();
         c.headers_only = self.headers_only;
     }
     fn validate(&mut self, base: &Config) -> Result<()> {
@@ -98,6 +113,7 @@ impl Policy {
             "白名单条目过长"
         );
         self.collection_defaults.validate()?;
+        self.nemes_poc.validate()?;
         let mut candidate = base.clone();
         self.apply(&mut candidate);
         candidate.validate_online_fields()?;

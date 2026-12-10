@@ -1,6 +1,6 @@
 # 与社区项目的能力对照
 
-参考快照：ikow/php2shell-poc `caffb96b0a165eb3796828a9a1dc7445ec7ff77d`、murrez/php2shell `7de30d56887d20e4bfc1b3f90b47f067917742c7`、spcaeo/php2shell-check `78afcd9b8d88e76549f5d2fc9d61e9f077fe081e`。仅阅读源码与文档，没有运行其探测代码；以下实现为本项目独立编写，没有复制其利用载荷。
+参考快照：Ta0ing/EMN_NemesIIS `7a1d626e9809dc1bcc7d608f94083c718068b5ba`（NemesIIS 专项）、ikow/php2shell-poc `caffb96b0a165eb3796828a9a1dc7445ec7ff77d`、murrez/php2shell `7de30d56887d20e4bfc1b3f90b47f067917742c7`、spcaeo/php2shell-check `78afcd9b8d88e76549f5d2fc9d61e9f077fe081e`。仅阅读源码与文档，没有运行其探测代码；以下实现为本项目独立编写，没有复制其利用载荷。
 
 | 对方能力 | 本项目处理 |
 | --- | --- |
@@ -20,7 +20,40 @@
 | Web／CLI 范围 | 按实际 SAPI 强制分组；输入中的 scope 声明不能把 CLI 冒充为 Web |
 | 修复前后报告 | 页面自动比较同一目标最近两份主机材料，CLI 可离线比较本地 JSON；变化不升级为独立验证 |
 
-新增被动线索不会发送更多网络请求，不改变既有漏洞判定；发现表单、错误或序列化配置均不是漏洞确认。这里只覆盖能安全整合进开发团队共享扫描平台的能力，并未宣称完整复刻该利用框架。
+## NemesIIS（CVE-2026-142748）
+
+参考实现 Ta0ing/EMN_NemesIIS（固定 `7a1d626e9809dc1bcc7d608f94083c718068b5ba`）对 IIS + 经典 ASP.NET 做「指纹识别 → 影响匹配 → PoC 注入验证」，注入阶段通过原始 socket 原样发送含 VB 源码、Unicode 引号与行分隔符的请求，让目标编译并执行代码。**本版本完整移植这三段能力**，按下表逐项对齐。
+
+| 对方能力 | 本项目实现 |
+| --- | --- |
+| IIS / ASP.NET / CLR / Cookie / ViewState / 产品指纹 | `fingerprint`：只读本次响应头与已有页面标记；Cookie 只保留名称，不保留值 |
+| 五档影响结论 | `impact_level`：`CONFIRMED` / `LIKELY` / `NOT_AFFECTED` / `UNKNOWN` / `UNREACHABLE`，附分支、修复线、来源与理由数组 |
+| 3.5 分支 build 比较 | `2.0.50727.9192` 参考线；4.x 的 `4.0.30319` 一律标为补丁级别未知 |
+| 4.6.2–4.8.1 修复线 | `4.7.4152.0` / `4.8.4813.0` / `4.8.9366.0`，4.8 与 4.8.1 以 build ≥ 9000 分界；Windows 11 26H2 用 `4.8.10011.0` |
+| Release 键 → 分支（19 项） | `--nemes-versions` 文件支持 `host<TAB>release=528372` 折算分支 |
+| 服务器侧 `mscorlib.dll` ProductVersion 导入 | `--nemes-versions`：每行 `host<TAB>版本`；不合规行直接报错而不静默跳过；站点结论与机器结论分开，非 ASP.NET 站点不改判 |
+| 路径前置条件（`(X(A))` token、三点遍历） | `run_poc` 前三次请求：基线、`/(X(A))/page`、`/<填充>/.../page`，按状态码判定 生效/未生效/接受/拒绝/被拦截 |
+| WinSxS 目录名枚举 | 内置 35 条 `aspnet_webadmin` 候选（amd64 优先 → 现役 Server → 离线包 → netfx），支持 `--nemes-winsxs` 覆盖 |
+| 批量目标文件与并发（`-in`/`-c`/`-poc-c`） | `--input targets.txt` 每行一个 URL，`--concurrency 1–32` 控制并发；Web 端一次最多 50 个目标，任务间由 workers 限流 |
+| 自定义前置页面（`-aspx`） | `--nemes-poc-page` 或策略 `nemes_poc.page`：同时决定前置探测与注入的应用前缀 |
+| Host 头覆盖（`-hosthdr`） | `--nemes-poc-host` 或策略 `nemes_poc.host_header`，逐字节写入请求行下游的 `Host:` |
+| 只打印请求模板（`-raw-dump`） | `--nemes-poc-dump` 输出整段请求（Host 用 `TARGET-HOST`、canary 用等长占位符）；结果里的 `nemes_iis.template` 给出同一模板的摘要 |
+| 跳过 TLS 校验（`-k`，默认开） | `nemes_poc.insecure_tls` 默认 true；`--nemes-poc-verify-tls` 收紧为强制校验证书链 |
+| 协议回退（`-fallback`，默认开） | 抓取与注入两层都会在 `https` 失败时回退 `http`（反之亦然），结果标记 `scheme_fallback`；`--no-fallback` 关闭 |
+| 原始 socket 逐字节请求行 | `raw`：自建 HTTP/1.1，不经 reqwest / url 归一化；保留 `\`、`?`、`%E2%80%A8`、连续 `...`；chunked / Content-Length / EOF 三种正文，512 KiB 上限 |
+| `Shared Sub New` 注入、`NEMESIIS-RCE` 回显、`X-NemesiIS` canary | `poc`：VB 源码以 `%E2%80%A8` 拼接、引号用 `%E2%80%9C/%E2%80%9D`；正文分两半写标记 + 主机名，响应头回写本次随机 canary；canary 或标记出现才算确认 |
+| 判定分类与优先级 | `classify_injection` + `status_rank`：确认 > 疑似 > 被拦截 > 未复现；命中即停，reset/超时退避 800ms 重试一次 |
+| 前置条件排查清单 | `hints`：按 cookieless / legacy / PATCHED / BLOCKED / SUSPECT 给出可执行排查项 |
+| 本地演示与回归 | `nemes-lab <vuln\|patched\|core\|waf>` 起靶场；`nemes-self-test` 四种模式各跑一次注入验证，全部在 127.0.0.1 |
+| Web 界面、历史库、CSV/JSON 导出 | 复用现有任务、SQLite、导出与管理员汇总，新增 `nemes_iis` 字段、专项卡片与请求明细折叠面板 |
+
+与参考实现的差异（均为安全边界，不减少能力）：
+
+- 注入验证默认关闭，且需要**管理员允许**（`nemes_poc.enabled`）与**每次运行授权确认**（`--nemes-poc-ack` / 页面勾选）同时成立；`ack` 拒绝写入运行时策略，避免一次确认长期生效。
+- TLS 校验默认跳过、协议回退默认开启，与参考实现一致；`--nemes-poc-verify-tls` 与 `--no-fallback` 用于收紧。
+- 回环与链路本地目标默认允许，便于对本地靶场与本机站点自查；云厂商元数据地址仍强制拒绝。
+- 未复现不下调等级：`PATCHED` 只表示本次未复现，`impact_level` 保持原判定并在理由里说明。
+- 参考实现只用 `-versions` 文件导入服务器侧版本、没有本地模式；本项目保持一致，另加 `nemes-lab` 靶场仅绑定回环地址，用于演示与回归。
 
 本次尝试访问 CVE 官方记录时网络代理返回 403，未用社区声明替代官方证据。后续若有可核验的官方公告，应按各 CVE 独立维护适用条件与修复版本。
 

@@ -14,6 +14,7 @@
       <div><a class="component-link" href="#nginx2root">NGINX</a><div class="cve-links"><a href="#cve-2026-123007">CVE-2026-123007</a> <a href="#cve-2026-123633">CVE-2026-123633</a> <a href="#cve-2026-123634">CVE-2026-123634</a> <a href="#cve-2026-121810">CVE-2026-121810</a> <a href="#cve-2026-113425">CVE-2026-113425</a></div></div>
       <div><a class="component-link" href="#java4shell">Java / JVM</a><div class="cve-links"><a href="#cve-2026-114938">CVE-2026-114938</a></div></div>
       <div><a class="component-link" href="#php2shell">PHP</a><div class="cve-links"><a href="#cve-2026-109618">CVE-2026-109618</a> <a href="#cve-2026-109619">CVE-2026-109619</a></div></div>
+      <div><a class="component-link" href="#nemes-iis">Microsoft IIS / ASP.NET</a><div class="cve-links"><a href="#cve-2026-142748">CVE-2026-142748</a></div></div>
     </nav>
     <p>受影响实例应升级到厂商确认的修复版本，并复核升级后的运行进程。临时缓解用于在升级窗口前降低暴露。</p>
     <div class="knowledge-callout warning"><strong>证据边界</strong><p>社区研究的复现结论、在野情报和补丁分析需要分别核验。版本响应头、会话 Cookie、HTTP 500/502、响应时间或错误文本都不能单独确认漏洞、利用成功或修复完成。</p></div>
@@ -200,6 +201,55 @@
   <section class="card"><h3>在野情报与 IOC 的使用方式</h3><p>EXPLOITATION.md 汇总时间线、公开研究、攻击模式、恶意软件活动、网络基础设施、文件哈希和请求特征。这些内容变化快，不能作为永久黑名单。应保留来源和观测时间，在 SIEM 中把异常 multipart、PHP/worker 错误、子进程、会话文件和出站连接关联起来；单个 IP、User-Agent 或默认字段名都可能被复用或修改。</p>
     <div class="knowledge-callout"><strong>本项目的处理</strong><p>不把社区 IOC 内置为漏洞判定，也不自动拦截。管理员可将已验证的规则部署到现有 WAF/IDS/SIEM；上线前应做语法校验、TLS 可见性检查、请求体截断测试和合法上传误报基线。</p></div></section>
 
+
+  <section id="nemes-iis" class="card wide">
+    <h2>Microsoft IIS / ASP.NET（.NET Framework）</h2>
+    <h3 id="cve-2026-142748">CVE-2026-142748 · NemesIIS 运行时编译代码注入</h3>
+    <p>微软于 2026 年 12 月 8 日随 12 月安全更新修复，社区代号 NemesIIS，官方评分 CVSS 3.1 9.8（Critical），归类为代码生成控制不当（CWE-94）。缺陷位于 .NET Framework 上经典 ASP.NET 的<strong>运行时编译管线</strong>：请求路径中的特制字符（例如编码引号、行分隔符）可以跳出编译器伪指令，把攻击者控制的内容注入 ASP.NET 动态编译生成的源码，随后编译执行。单个未认证请求即可触发，不需要业务代码存在缺陷，默认站点同样是暴露面。</p>
+    <h3>受影响范围</h3>
+    <ul>
+      <li><strong>受影响</strong>：IIS 启用 ASP.NET，且站点允许运行时编译（未完全预编译）的 .NET Framework 3.5 与 4.x。Exchange、SharePoint、RD Web、WSUS、AD FS、各类 .NET Framework 业务系统都在这条路径上。</li>
+      <li><strong>不受影响</strong>：ASP.NET Core / .NET 5 及更高版本（Kestrel 或 IIS 承载的 Core 站点）。</li>
+      <li><strong>远程无法判定的部分</strong>：<code>X-AspNet-Version: 4.0.30319</code> 只是 CLR 版本，4.6.2 到 4.8.1 完全相同，因此 4.x 站点必须做服务器侧核对或授权验证。</li>
+    </ul>
+    <h3>证据分析与复核</h3>
+    <ul>
+      <li><strong>网页线索</strong>保存 <code>Server: Microsoft-IIS</code>、<code>X-AspNet-Version</code>、<code>X-AspNetMvc-Version</code>、会话 Cookie 名称、<code>__VIEWSTATE</code> 等标记，并识别 Exchange / SharePoint 等产品。仅有 <code>Microsoft-HTTPAPI</code> 时可能来自 HTTP.sys 前置，不能直接当作 IIS 站点。</li>
+      <li><strong>版本边界</strong>：3.5 分支的 <code>X-AspNet-Version</code> 自带 build 号（<code>2.0.50727.x</code>），可与 <code>2.0.50727.9192</code> 参考线比较；4.x 只能确认“存在经典 ASP.NET”，补丁状态一律标记为未知。</li>
+      <li><strong>主机核验</strong>：在服务器侧读取 <code>%windir%\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll</code> 的 ProductVersion，并核对目标站点的 <code>targetFramework</code> 与 12 月 .NET Framework 更新是否安装并<strong>重启</strong>生效。</li>
+      <li><strong>光看响应不足以判定已修复</strong>：错误页可能被 <code>customErrors</code> 遮蔽，500 既可能是编译报错也可能是被拦截后的通用页，必须结合 IIS 日志与事件日志。</li>
+    </ul>
+    <h3>三段式检测：指纹 → 影响分层 → 注入验证</h3>
+    <ul>
+      <li><strong>指纹与影响分层</strong>只读本次响应，不额外发请求：给出 <code>CONFIRMED</code> / <code>LIKELY</code> / <code>NOT_AFFECTED</code> / <code>UNKNOWN</code> / <code>UNREACHABLE</code> 五档结论，并保留分支、修复线与理由。</li>
+      <li><strong>路径前置条件</strong>（注入验证的第一步）先发三条路径：基线页面、<code>/(X(A))/</code> 无 Cookie 会话 token、<code>/&lt;填充&gt;/.../page</code> 三点遍历，判定“token 生效 / 未生效 / 被拦截”与“旧式路径处理被接受 / 拒绝 / 被拦截”。这三项决定后面为什么打不通，是排查清单的依据。</li>
+      <li><strong>注入验证</strong>用原始 socket 逐字节构造请求行（不经任何 HTTP 客户端归一化），让目标在动态编译时执行 <code>Shared Sub New</code>：正文回写 <code>NEMESIIS-RCE:&lt;主机名&gt;</code>，响应头回写本次随机 canary <code>X-NemesiIS</code>。先按 35 个 <code>aspnet_webadmin</code> 的 WinSxS 目录名逐个尝试，命中即停。</li>
+      <li><strong>判定</strong>：canary 或正文标记出现 → <code>INJECTION_CONFIRMED</code>；500 且含编译错误特征，或仅通用 500 → <code>INJECTION_SUSPECT</code>（可能被 customErrors 遮蔽）；400/404/405 或与基线一致 → <code>PATCHED</code>；403/406/429/501 或命中 WAF 特征 → <code>BLOCKED</code>。</li>
+      <li><strong>未复现不等于已修复</strong>：<code>PATCHED</code> 只说明本次请求没有触发执行，等级不会因此下调；<code>INJECTION_SUSPECT</code> 需要人工看错误页、IIS 日志与事件日志。</li>
+    </ul>
+    <h3>执行条件与边界</h3>
+    <p>注入验证默认完全关闭，必须同时满足两个条件：管理员在策略里允许（<code>nemes_poc.enabled</code>），以及操作者本次显式确认授权（<code>--nemes-poc-ack</code> 或页面勾选）。授权确认不允许写进运行时策略，避免“一次确认、长期生效”。TLS 校验默认跳过、<code>https</code> 失败时默认回退 <code>http</code>，与参考实现一致；需要收紧时用 <code>--nemes-poc-verify-tls</code> 与 <code>--no-fallback</code>。回环与链路本地目标默认允许，可直接对本机靶场与本机站点自查，云厂商元数据地址始终拒绝。</p>
+    <p>结果会保留实际请求行与响应采样（8 KiB），便于现场复核；这只在实际执行注入验证后产生，被动阶段报告不含任何注入内容。自测与演示请用 <code>x2shell-check nemes-self-test</code>：它在 127.0.0.1 上依次起 vuln / patched / core / waf 四种靶场，验证四条判定分支，不产生任何外部流量。</p>
+    <h3>服务器侧版本参考</h3>
+    <div class="knowledge-table"><table>
+      <thead><tr><th scope="col">分支</th><th scope="col">修复参考（ProductVersion）</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">3.5</th><td><code>2.0.50727.9192</code></td></tr>
+        <tr><th scope="row">4.6.2 / 4.7 / 4.7.1 / 4.7.2</th><td><code>4.7.4152.0</code></td></tr>
+        <tr><th scope="row">4.8</th><td><code>4.8.4813.0</code></td></tr>
+        <tr><th scope="row">4.8.1</th><td><code>4.8.9366.0</code>（Windows 11 26H2 为 <code>4.8.10011.0</code>）</td></tr>
+      </tbody>
+    </table></div>
+    <p class="fine">上表来自公开分析的修复参考，部署时以微软安全公告与更新 KB 为准；同一台机器上的不同应用程序池可能使用不同框架版本，需分别核对。</p>
+    <h3>加固与处置</h3>
+    <ul>
+      <li>安装 2026 年 12 月 .NET Framework 安全更新并<strong>重启</strong>服务器；仅安装不重启不生效。</li>
+      <li>无法立即升级时，短期可用 Azure WAF 自定义规则或前置 WAF 过滤编码引号与行分隔符，但微软明确说明这只是补充手段，不能替代补丁。</li>
+      <li>同批披露的 CVE-2026-145705（iis2bleed）由 Windows 累积更新修复，与 .NET Framework 更新相互独立，需分别安装。</li>
+      <li>已暴露在公网的实例应同时排查是否已被利用：w3wp.exe 派生的可疑子进程、异常出站连接、App_Web_* 临时编译产物与 IIS 日志中的怪异路径。</li>
+    </ul>
+    <p class="fine"><a href="https://www.slcyber.io/research/nemesiis-writeup" target="_blank" rel="noreferrer">Searchlight Cyber 技术分析</a> · <a href="https://www.vulncheck.com/blog/cve-2026-142748-nemesiis" target="_blank" rel="noreferrer">VulnCheck RCA</a> · <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noreferrer">CISA KEV</a></p>
+  </section>
   <section class="card sources wide"><h3>来源与版本</h3><p>本页在 2026-10-29 固定阅读三个 MIT 项目快照，并以 PHP 官方 GHSA 为版本基线。项目独立实现证据模型，没有复制可执行载荷。</p><ul>
     <li><a href="https://github.com/ikow/php2shell-poc" target="_blank" rel="noreferrer">ikow/php2shell-poc</a> · <code>caffb96b0a165eb3796828a9a1dc7445ec7ff77d</code>：五类链路、根因与补丁边界。</li>
     <li><a href="https://github.com/ikow/php2shell-poc/blob/main/docs/ANALYSIS.md" target="_blank" rel="noreferrer">ANALYSIS.md</a>：漏洞根因、五类利用链、版本矩阵、检测和缓解。</li>

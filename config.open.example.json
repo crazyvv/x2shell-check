@@ -2,6 +2,7 @@
   "public_origin": "http://127.0.0.1:8080",
   "allow_anonymous": true,
   "allow_without_whitelist": true,
+  "allow_local_targets": true,
   "allowed_networks": [],
   "allowed_domains": [],
   "allowed_ports": [],
@@ -20,5 +21,13 @@
     "ports": false,
     "web_probe": false
   },
-  "probe_upload_progress": false
+  "probe_upload_progress": false,
+  "probe_nemes_iis": false,
+  "nemes_poc": {
+    "enabled": false,
+    "dots": 8,
+    "insecure_tls": true,
+    "fallback": true,
+    "concurrency": 2
+  }
 }

@@ -440,7 +440,7 @@ fn get(state: &State, user: &str, path: &str, query: &str) -> Result<Response> {
         "/api/me" => {
             return Ok(json_response(
                 200,
-                json!({"probe_multipart_allowed":config.probe_multipart,"probe_upload_progress_allowed":config.probe_upload_progress,"collection_defaults":state.settings.read().unwrap().policy.collection_defaults,"fingerprint_library":state.rulebook.read().unwrap().library.metadata(),"headers_only":config.headers_only,"user":user,"rule_date":scanner::RULE_DATE,"allowed_ports":config.allowed_ports,"scope_configured":config.allow_without_whitelist || !config.allowed_networks.is_empty(),"allow_anonymous":config.allow_anonymous,"allow_without_whitelist":config.allow_without_whitelist}),
+                json!({"probe_multipart_allowed":config.probe_multipart,"probe_upload_progress_allowed":config.probe_upload_progress,"probe_nemes_iis_allowed":config.probe_nemes_iis,"nemes_poc_allowed":config.nemes_poc.enabled,"nemes_poc_dots":config.nemes_poc.dots,"collection_defaults":state.settings.read().unwrap().policy.collection_defaults,"fingerprint_library":state.rulebook.read().unwrap().library.metadata(),"headers_only":config.headers_only,"user":user,"rule_date":scanner::RULE_DATE,"allowed_ports":config.allowed_ports,"scope_configured":config.allow_without_whitelist || !config.allowed_networks.is_empty(),"allow_anonymous":config.allow_anonymous,"allow_without_whitelist":config.allow_without_whitelist}),
             ));
         }
         _ => {}
@@ -580,6 +580,33 @@ fn post(state: Arc<State>, user: &str, path: &str, body: Value) -> Result<Respon
                 return Ok(error(403, "管理员未允许上传进度基础观察"));
             }
             scan_config.probe_upload_progress = requested_progress;
+            if body.get("probe_nemes_iis").is_some_and(|v| !v.is_boolean()) {
+                return Ok(error(400, "probe_nemes_iis 必须为布尔值"));
+            }
+            let requested_nemes = body["probe_nemes_iis"].as_bool().unwrap_or(false);
+            if requested_nemes && !scan_config.probe_nemes_iis {
+                return Ok(error(403, "管理员未允许 NemesIIS 路径前置条件探测"));
+            }
+            scan_config.probe_nemes_iis = requested_nemes;
+            if body.get("nemes_poc").is_some_and(|v| !v.is_boolean()) {
+                return Ok(error(400, "nemes_poc 必须为布尔值"));
+            }
+            if body.get("nemes_poc_ack").is_some_and(|v| !v.is_boolean()) {
+                return Ok(error(400, "nemes_poc_ack 必须为布尔值"));
+            }
+            let requested_poc = body["nemes_poc"].as_bool().unwrap_or(false);
+            let confessed = body["nemes_poc_ack"].as_bool().unwrap_or(false);
+            if requested_poc && !scan_config.nemes_poc.enabled {
+                return Ok(error(403, "管理员未允许 NemesIIS 注入验证"));
+            }
+            if requested_poc && !confessed {
+                return Ok(error(400, "注入验证需要本次授权确认（nemes_poc_ack）"));
+            }
+            scan_config.nemes_poc.enabled = requested_poc;
+            scan_config.nemes_poc.ack = requested_poc && confessed;
+            if requested_poc {
+                scan_config.probe_nemes_iis = true;
+            }
 
             scan_config.fingerprint_library = Some(state.rulebook.read().unwrap().library.clone());
             scan_config.headers_only |= body["headers_only"].as_bool().unwrap_or(false);
@@ -620,7 +647,7 @@ fn post(state: Arc<State>, user: &str, path: &str, body: Value) -> Result<Respon
             state.audit(
                 user,
                 "scan_submit",
-                json!({"job":id,"targets":targets,"settings_revision":settings_revision,"probe_multipart":scan_config.probe_multipart,"probe_upload_progress":scan_config.probe_upload_progress,"headers_only":scan_config.headers_only,"fingerprint_library":scan_config.fingerprint_library.as_ref().map(|l|l.metadata())}),
+                json!({"job":id,"targets":targets,"settings_revision":settings_revision,"probe_multipart":scan_config.probe_multipart,"probe_upload_progress":scan_config.probe_upload_progress,"probe_nemes_iis":scan_config.probe_nemes_iis,"nemes_poc":scan_config.nemes_poc.enabled,"nemes_poc_ack":scan_config.nemes_poc.ack,"headers_only":scan_config.headers_only,"fingerprint_library":scan_config.fingerprint_library.as_ref().map(|l|l.metadata())}),
             )?;
             let job_id = id.clone();
             tokio::spawn(async move {
@@ -710,10 +737,13 @@ mod tests {
             allow_anonymous: false,
             probe_multipart: false,
             probe_upload_progress: false,
+            probe_nemes_iis: false,
+            nemes_poc: Default::default(),
             headers_only: false,
             fingerprint_file: None,
             fingerprint_library: None,
             allow_without_whitelist: false,
+        allow_local_targets: true,
             allowed_networks: vec![],
             allowed_domains: vec![],
             allowed_ports: vec![80, 443],

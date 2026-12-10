@@ -8,6 +8,7 @@
 | Java4Shell | JVM 映射、构建、CPU 特性与实际生效参数 |
 | Nginx2Root | 五个 NGINX CVE、运行映像、配置和 SCTP 线索 |
 | Apache2Root | CVE-2026-119618、httpd 与独立 mod_h2 版本、mod_http2 映射和 HTTP/2 线索 |
+| NemesIIS | CVE-2026-142748、IIS 与经典 ASP.NET 指纹、CLR 版本、版本核对、可选注入验证 |
 
 新发行包的可执行命令为 `x2shell-check`（Windows 为 `x2shell-check.exe`）。已有配置、数据库与主机报告格式可继续使用。 已发布的 v0.8.0 及更早附件沿用原文件名。当前源码可用 `cargo build --release --locked` 构建新命令。
 
@@ -438,6 +439,58 @@ Apache 官方披露的 httpd 影响范围为 `2.4.55–2.4.70`，`2.4.71` 发布
 
 Rust 网页检查从常规响应保存 Apache 版本、`h2/h2c` 声明和该次连接的实际协议。HTTP/1.1 响应只说明该次连接的协议，无法覆盖其他虚拟主机、监听地址或代理后的实例。`apache2root.http2_screening` 会在版本命中且本次使用 HTTP/2 时提示优先核验，证据不足时列出原因。独立安装的 mod_h2 版本与发行包回补仍需主机核验。 [Apache 官方安全公告](https://httpd.apache.org/security/vulnerabilities_24#CVE-2026-119618) · [mod_http2 文档](https://httpd.apache.org/docs/2.4/mod/mod_http2.html)
 
+### NemesIIS（CVE-2026-142748）
+
+微软 2026 年 12 月 8 日随月度更新修复，归类为代码生成控制不当（CWE-94），CVSS 3.1 为 9.8。缺陷位于 .NET Framework 上经典 ASP.NET 的运行时编译管线：请求路径中的编码引号与行分隔符可以跳出编译器伪指令，把攻击者内容注入动态编译生成的源码，单个未认证请求即可触发。ASP.NET Core / .NET 5+ 不受影响；仅 `Microsoft-HTTPAPI` 响应头可能来自 HTTP.sys 前置，不能直接当作 IIS 站点。
+
+网页检查从常规响应保存 `Microsoft-IIS`、`Microsoft-HTTPAPI`、`X-AspNet-Version`、`X-AspNetMvc-Version`、会话 Cookie 名称、`__VIEWSTATE` 和 Exchange / SharePoint 等产品线索。3.5 分支的 `X-AspNet-Version` 自带 build 号，可与 `2.0.50727.9192` 参考线比较；`4.0.30319` 只是 CLR 版本，4.6.2 到 4.8.1 完全相同，因此 4.x 一律标记为“补丁级别未知”，需服务器侧核对 `mscorlib.dll` 的 ProductVersion 与站点 `targetFramework`。
+
+```bash
+# 被动指纹与影响分层（不发额外请求）
+x2shell-check check https://portal.example.com/login.aspx --json
+
+# 服务器侧版本核对：每行 host<TAB>4.8.4813.0 或 host<TAB>release=528372
+x2shell-check check https://portal.example.com/login.aspx --nemes-versions nemes-versions.txt --json
+
+# 完整注入验证：管理员允许 + 本次授权确认，二者缺一不发请求
+x2shell-check check https://portal.example.com/login.aspx --probe-nemes-iis --nemes-poc --nemes-poc-ack --json
+
+# 与参考实现同名的参数：页面、Host 头、穿越段数、WinSxS 覆盖、模板打印
+x2shell-check check https://portal.example.com/ --nemes-poc --nemes-poc-ack \
+  --nemes-poc-page /owa/auth/logon.aspx --nemes-poc-host mail.example.com \
+  --nemes-poc-dots 10 --nemes-winsxs amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.14305.0_none_b50de10ff887351c
+
+# 只看注入模板（Host 用占位符，不发包）
+x2shell-check check https://portal.example.com/ --nemes-poc-dump --nemes-poc-page /login.aspx
+
+# 批量目标文件 + 并发（每行一个 URL，# 开头为注释）
+x2shell-check check https://portal.example.com/ --input targets.txt --concurrency 4 \
+  --probe-nemes-iis --nemes-poc --nemes-poc-ack
+
+# 传输细节：默认跳过 TLS 校验、默认 https 失败回退 http，可分别收紧
+x2shell-check check https://portal.example.com/ --nemes-poc-verify-tls --no-fallback
+
+# 本地靶场：四种判定分支的自测与演示，只监听回环地址
+x2shell-check nemes-self-test
+x2shell-check nemes-lab vuln --port 18443
+x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --nemes-poc-ack --json
+```
+
+传输与默认值与参考实现对齐：跳过 TLS 证书校验（`--nemes-poc-verify-tls` 收紧）、`https` 握手失败回退 `http`（`--no-fallback` 关闭）、注入并发 2（`--concurrency` 调整）。回环与链路本地目标默认允许（`allow_local_targets`），因此可以直接对本地靶场、本机 IIS 做完整验证；云厂商元数据地址（`169.254.169.254`、`100.100.100.200`、`168.63.129.16`、`fd00:ec2::254`）始终拒绝。
+
+**三段式能力**（与参考实现 Ta0ing/EMN_NemesIIS 对齐）：
+
+1. **指纹**：`Microsoft-IIS`、`Microsoft-HTTPAPI`、`X-AspNet-Version`、`X-AspNetMvc-Version`、会话 Cookie 名称、`__VIEWSTATE`、动态编译特征，以及 Exchange / SharePoint / WSUS / AD FS / RD Web / Citrix 产品线索。3.5 分支的 `X-AspNet-Version` 自带 build 号，可直接与 `2.0.50727.9192` 比较；`4.0.30319` 只是 CLR 版本，4.6.2–4.8.1 完全相同，因此 4.x 只能标记补丁级别未知。
+2. **影响分层**：`CONFIRMED` / `LIKELY` / `NOT_AFFECTED` / `UNKNOWN` / `UNREACHABLE`，保留分支、修复线与理由。修复参考：3.5 `< 2.0.50727.9192`、4.6.2–4.7.2 `< 4.7.4152.0`、4.8 `< 4.8.4813.0`、4.8.1 `< 4.8.9366.0`（Windows 11 26H2 为 `< 4.8.10011.0`）；Release 键表 19 项可折算分支。服务器侧版本与站点结论分开：站点若不是经典 ASP.NET，即使同机 .NET 未打补丁也不改判站点结论。
+3. **注入验证**（`--nemes-poc` + `--nemes-poc-ack`，或后台管理员允许 + 页面逐次勾选）：原始 socket 逐字节上送请求行（不经 reqwest / url 归一化，保留 `\`、`?`、`%E2%80%A8`、连续 `...`），先跑三条前置条件路径（基线、`/(X(A))/page`、`/<填充>/.../page`），再按 35 个 WinSxS `aspnet_webadmin` 目录名逐个尝试注入：
+
+   - 注入体让目标在动态编译时执行 `Shared Sub New`，正文回写 `NEMESIIS-RCE:<主机名>`，响应头回写本次随机 canary `X-NemesiIS: <nonce>`；
+   - 只有 canary 或正文标记出现才算 `INJECTION_CONFIRMED`（HTTP 200 不算证据）；500 且含编译错误特征 → `INJECTION_SUSPECT`；400/404/405 或与基线一致 → `PATCHED`；403/406/429/501 或命中 WAF 特征 → `BLOCKED`；
+   - 命中即停，最大尝试次数为候选目录数；连接 reset / 超时会退避 800ms 重试一次；
+   - 结果里保留实际请求行与响应采样（8 KiB），便于现场复核。
+
+安全边界：注入验证默认完全关闭，需要 **管理员策略允许**（`nemes_poc.enabled`）与 **每次运行的授权确认**（`--nemes-poc-ack` / 页面勾选）同时成立；`ack` 不允许写进运行时策略，避免“一次确认、长期生效”。TLS 校验默认跳过（与参考实现一致），需要时应显式 `--nemes-poc-verify-tls`。未复现一律为 `PATCHED` 语义、不把等级下调成“不受影响”；`INJECTION_SUSPECT` 只提示人工看错误页与 IIS 日志。演示与回归用 `nemes-self-test`（vuln / patched / core / waf 四种模式，全部在 127.0.0.1）。 [Searchlight Cyber 技术分析](https://www.slcyber.io/research/nemesiis-writeup) · [VulnCheck RCA](https://www.vulncheck.com/blog/cve-2026-142748-nemesiis)
+
 ### 可选运行实例与厂商补丁参考核验
 
 ```bash
@@ -604,7 +657,7 @@ x2shell-check compare-reports --before before.json --after after.json --json
 
 ## 管理员在线配置
 
-登录 `/admin` 后可在“扫描权限与程序配置”面板修改开关，或直接编辑配置 JSON。可在线维护 `allow_anonymous`、`allow_without_whitelist`、网段/域名/端口白名单、`probe_multipart`、`probe_upload_progress`、`headers_only` 和 `collection_defaults`。支持只校验、保存生效、修订冲突保护和变更审计；失败时保留原配置。后台保存到 SQLite 的 `runtime_settings`，重启恢复并优先于启动文件中的对应字段，原 JSON 不被改写。恢复启动文件管理时，请停服务并备份数据库后删除该表中 `id=1` 的覆盖记录。
+登录 `/admin` 后可在“扫描权限与程序配置”面板修改开关，或直接编辑配置 JSON。可在线维护 `allow_anonymous`、`allow_without_whitelist`、网段/域名/端口白名单、`probe_multipart`、`probe_upload_progress`、`probe_nemes_iis`、`headers_only` 和 `collection_defaults`。支持只校验、保存生效、修订冲突保护和变更审计；失败时保留原配置。后台保存到 SQLite 的 `runtime_settings`，重启恢复并优先于启动文件中的对应字段，原 JSON 不被改写。恢复启动文件管理时，请停服务并备份数据库后删除该表中 `id=1` 的覆盖记录。
 
 `probe_multipart` 在 Web 服务中表示管理员允许。开发者还须为本次扫描勾选“小型 multipart 可达性检查”，默认不选；未获允许的 API 请求会被拒绝。强制 `headers_only` 无法被开发者关闭，并跳过 multipart。独立 CLI `check` 继续使用命令配置文件的行为，不受运行中后台策略控制。
 

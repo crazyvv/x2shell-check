@@ -12,10 +12,13 @@ fn cfg() -> Config {
         allow_anonymous: false,
         probe_multipart: false,
         probe_upload_progress: false,
+        probe_nemes_iis: false,
+        nemes_poc: Default::default(),
         headers_only: false,
         fingerprint_file: None,
         fingerprint_library: None,
         allow_without_whitelist: false,
+        allow_local_targets: true,
         allowed_networks: vec!["10.0.0.0/8".into()],
         allowed_domains: vec![],
         allowed_ports: vec![80, 443],
@@ -23,6 +26,23 @@ fn cfg() -> Config {
         users: BTreeMap::from([("alice".into(), "unused".into())]),
     }
 }
+#[test]
+fn loopback_targets_follow_allow_local_targets_and_never_reach_metadata() {
+    let mut c = cfg();
+    c.allow_without_whitelist = true;
+    c.allowed_ports = vec![];
+    c.allowed_networks = vec![];
+    let loopback = scanner::normalize("http://127.0.0.1:18443/").unwrap();
+    let meta = scanner::normalize("http://169.254.169.254/").unwrap();
+    // 默认允许本机目标，便于对本地靶场和本机站点自查。
+    assert!(scanner::validate_addresses(&loopback, &c, &["127.0.0.1".parse().unwrap()]).is_ok());
+    assert!(scanner::validate_addresses(&meta, &c, &["169.254.169.254".parse().unwrap()]).is_err());
+    c.allow_local_targets = false;
+    assert!(
+        scanner::validate_addresses(&loopback, &c, &["127.0.0.1".parse().unwrap()]).is_err()
+    );
+}
+
 #[test]
 fn fix_boundaries_and_unknown() {
     for (branch, fix) in [("8.2", 35), ("8.3", 36), ("8.4", 27), ("8.5", 12)] {
@@ -46,7 +66,13 @@ fn fingerprints_are_php_specific() {
         ("Server".into(), "Apache/8.2.34".into()),
         ("X-Powered-By".into(), "ASP.NET/8.2.34".into()),
     ];
-    assert_eq!(scanner::inspect(&h, b"")["verdict"], "未发现 PHP 特征");
+    // ASP.NET 不是 PHP 特征；现在它会转为 NemesIIS 复核结论，但绝不判为 PHP。
+    let aspnet = scanner::inspect(&h, b"");
+    assert_eq!(aspnet["nemes_iis"]["verdict_kind"], "ASPNET-CONFIRMED");
+    assert_eq!(
+        aspnet["verdict"],
+        "发现 IIS 与经典 ASP.NET，需核验 NemesIIS"
+    );
     assert_eq!(
         scanner::inspect(&[], b"<a href='index.php'>")["verdict"],
         "疑似使用 PHP"
@@ -1363,7 +1389,8 @@ async fn administrator_fingerprint_editor_authorization_validation_conflicts_and
         .unwrap()
         .to_owned();
     let mut record = Value::Null;
-    for _ in 0..30 {
+    // 本机目标在 Windows 上可能先等连接超时再回退另一协议，留足轮询时间。
+    for _ in 0..200 {
         record = visitor
             .get(format!("{}/api/jobs/{id}", p.base))
             .send()
@@ -1485,6 +1512,7 @@ async fn administrator_settings_are_authorized_atomic_hot_and_persistent() {
     let mut doc: Value = serde_json::from_str(initial["document"].as_str().unwrap()).unwrap();
     doc["probe_multipart"] = json!(true);
     doc["probe_upload_progress"] = json!(true);
+    doc["probe_nemes_iis"] = json!(true);
     doc["headers_only"] = json!(true);
     let before = client
         .get(format!("{}/api/me", p.base))
@@ -1496,6 +1524,29 @@ async fn administrator_settings_are_authorized_atomic_hot_and_persistent() {
         .unwrap();
     assert_eq!(before["probe_multipart_allowed"], false);
     assert_eq!(before["probe_upload_progress_allowed"], false);
+    assert_eq!(before["probe_nemes_iis_allowed"], false);
+    assert_eq!(
+        admin_post(
+            &client,
+            &p,
+            "/api/scan",
+            json!({"targets":["127.0.0.1"],"probe_nemes_iis":true})
+        )
+        .await
+        .status(),
+        403
+    );
+    assert_eq!(
+        admin_post(
+            &client,
+            &p,
+            "/api/scan",
+            json!({"targets":["127.0.0.1"],"probe_nemes_iis":"true"})
+        )
+        .await
+        .status(),
+        400
+    );
     assert_eq!(
         admin_post(
             &client,
@@ -1602,6 +1653,7 @@ async fn administrator_settings_are_authorized_atomic_hot_and_persistent() {
         .unwrap();
     assert_eq!(active["probe_multipart_allowed"], true);
     assert_eq!(active["probe_upload_progress_allowed"], true);
+    assert_eq!(active["probe_nemes_iis_allowed"], true);
     assert_eq!(active["headers_only"], true);
     assert!(active.get("allowed_networks").is_none());
     assert!(active.get("deployment").is_none());

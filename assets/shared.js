@@ -8,7 +8,7 @@ async function api(path, body) {
   const data = await r.json(); if (!r.ok) {const error=new Error(data.error || '请求失败');error.status=r.status;throw error;} return data;
 }
 const states = {queued:'排队中',running:'检测中',done:'已完成',failed:'任务异常',interrupted:'服务重启中断，请复测'};
-function badge(verdict) { return node('span', verdict, 'badge ' + (verdict === '疑似受影响' ? 'risk' : /待核验|未知|疑似使用|受影响范围|证据受限/.test(verdict) ? 'pending' : '')); }
+function badge(verdict) { return node('span', verdict, 'badge ' + (verdict === '疑似受影响' ? 'risk' : /待核验|未知|疑似使用|受影响范围|证据受限|核验 NemesIIS|注入确认/.test(verdict) ? 'pending' : '')); }
 function details(label, data) { const d = node('details'); d.append(node('summary',label),node('pre',JSON.stringify(data,null,2))); return d; }
 const statusNames = {session_cookie_hint:'观测到会话 Cookie，配置仍未知',unknown:'未知',header_claim:'响应头声明',form_hint:'页面表单线索',field_hint:'页面字段线索',responded:'收到响应，未确认 PHP 解析',rejected:'当前请求被拒绝',below_upstream_fix:'低于上游修复基线',meets_upstream_fix:'达到上游基线，待核验',eol:'停止上游维护，补丁未知',supported_branch:'上游支持分支',enabled:'开启（提交材料声明）',disabled:'关闭（提交材料声明）',fixed_claimed:'已修复（提交材料声明）',missing_claimed:'未修复（提交材料声明）'};
 const sourceNames={minimal_upload_progress_observation:'普通文本文件 POST',response_header:'HTTP 响应头',page_reference:'页面线索',not_observed:'未观测到',not_tested:'未进行主动检查',minimal_multipart_control:'小型表单请求'};
@@ -21,7 +21,7 @@ function emphasizedText(text,terms,tone='info') {
 }
 function evidenceSummary(r) {
   const versions=Array.isArray(r.versions)?r.versions.filter(v=>typeof v==='string'):[];
-  const tone=r.verdict==='疑似受影响'?'risk':r.verdict==='无法完成检测' || r.verdict==='无法判断' || r.verdict?.includes('Java4Shell')?'warning':'info';
+  const tone=r.verdict==='疑似受影响'?'risk':r.verdict==='无法完成检测' || r.verdict==='无法判断' || r.verdict?.includes('Java4Shell') || r.verdict?.includes('NemesIIS')?'warning':'info';
   const wrap=node('div',undefined,'evidence-summary '+tone);
   wrap.append(node('strong',tone==='risk'?'优先复核 · 版本风险线索':tone==='warning'?'证据受限 · 需要复核':'已观测到的证据','evidence-heading'));
   if(versions.length){const row=node('p');row.append(node('span','PHP 版本声明：'));for(const version of versions.slice(0,8))row.append(node('code','PHP '+version,'evidence-value '+tone));wrap.append(row);}
@@ -31,7 +31,7 @@ function evidenceSummary(r) {
 }
 function nextStep(r){
   const wrap=node('div',undefined,'next-step');wrap.append(node('strong','下一步'));
-  const advice=r.verdict==='疑似受影响'?'核对实际 Web/FPM 版本、厂商回补记录并安排修复，逐个后端实例复核。':r.verdict?.includes('Java4Shell')?'在实际 Java 节点运行带 --java-command 的主机采集，核对 JVM build、VM、CPU、运行参数和全部实例重启状态。':r.verdict==='无法完成检测'?'先核对访问控制、防护页或服务异常，再从允许访问的环境复测。':r.verdict==='版本达到修复基线（待核验）'?'核对实际 Web 实例与完整修补包，确认更新后的进程已重启。':'补充实际 Web/FPM 运行时和软件包材料；隐藏版本或未命中特征不能认定安全。';
+  const advice=r.verdict?.includes('NemesIIS')?'在服务器侧核对 .NET Framework 补丁（2026-12-08 累积更新）、targetFramework 与 mscorlib.dll 的 ProductVersion；需要执行证据时由管理员允许并授权 NemesIIS 注入验证（只在你自有环境执行）。':r.verdict==='疑似受影响'?'核对实际 Web/FPM 版本、厂商回补记录并安排修复，逐个后端实例复核。':r.verdict?.includes('Java4Shell')?'在实际 Java 节点运行带 --java-command 的主机采集，核对 JVM build、VM、CPU、运行参数和全部实例重启状态。':r.verdict==='无法完成检测'?'先核对访问控制、防护页或服务异常，再从允许访问的环境复测。':r.verdict==='版本达到修复基线（待核验）'?'核对实际 Web 实例与完整修补包，确认更新后的进程已重启。':'补充实际 Web/FPM 运行时和软件包材料；隐藏版本或未命中特征不能认定安全。';
   wrap.append(node('p',advice));return wrap;
 }
 function assessmentView(a) {
@@ -96,6 +96,51 @@ function http2ScreeningView(report){
     version_reference:'版本比对见下方，实际补丁状态待核验'
   };
   return node('p',`本次响应协议 ${protocol} · ${screening.cve} · ${reasons[screening.reason] || '证据不足'}`,'fine');
+}
+function nemesIisView(n){
+  const wrap=node('div');
+  if(!n?.cve)return wrap;
+  if(n.verdict_kind==='NOT-ASPNET' || n.verdict_kind==='DOTNET-CORE'){
+    if(n.verdict_kind!=='DOTNET-CORE')return wrap;
+  }
+  const box=node('div',undefined,'runtime-comparison java4shell-evidence');
+  box.append(node('strong','NemesIIS · CVE-2026-142748'));
+  const level={CONFIRMED:'确实受影响',LIKELY:'疑似受影响',NOT_AFFECTED:'不受影响',UNKNOWN:'未知',UNREACHABLE:'不可达'}[n.impact_level] || n.impact_level || '未知';
+  box.append(node('p',`结论：${level} · ${n.verdict_label || ''}`,n.impact_level==='CONFIRMED'?'review-priority':'fine'));
+  const impact=n.impact || {};
+  if(impact.branch || impact.version || impact.fixed){
+    box.append(node('p',`版本分支：${impact.branch || '未知'} · 版本 ${impact.version || '未知'} · 修复线 ${impact.fixed || '未列入公告表'}`,'fine'));
+  }
+  for(const reason of (impact.reasons || []).slice(0,5))box.append(node('p','· '+reason,'fine'));
+  const fp=n.fingerprint || {};
+  const parts=[fp.iis&&'IIS '+fp.iis,fp.httpapi&&!fp.iis&&'HTTPAPI '+fp.httpapi,fp.aspnet_clr&&'ASP.NET '+fp.aspnet_clr,fp.aspnet_mvc&&'MVC '+fp.aspnet_mvc,(fp.products || []).join(' / '),(fp.cookies || []).join('、')].filter(Boolean);
+  box.append(node('p','指纹：'+(parts.join(' · ') || '未见 IIS / ASP.NET 特征'),'fine'));
+  if(fp.viewstate)box.append(node('p','页面含 __VIEWSTATE：Web Forms 页面，可作为动态编译落点线索。','fine'));
+  if(fp.compiled)box.append(node('p','响应含 ASP.NET 动态编译特征文本，需确认是否来自定制错误页。','fine'));
+
+  const p=n.poc;
+  if(p && p.status && p.status!=='SKIPPED'){
+    const states={INJECTION_CONFIRMED:'注入确认',INJECTION_SUSPECT:'注入疑似',PATCHED:'未复现',BLOCKED:'被拦截',ERROR:'验证失败',NOT_RUN:'未验证'};
+    box.append(node('p',`注入验证：${states[p.status] || p.status} · ${p.message || ''}`,p.status==='INJECTION_CONFIRMED'?'review-priority':'fine'));
+    const pre=p.precheck || {};
+    box.append(node('p',`前置条件：基线 HTTP ${pre.baseline || 0} · (X(A)) token ${pre.cookieless || '未知'} · 三点遍历 ${pre.legacy_path || '未知'} · 注入请求行 ${pre.request_line_len || 0} 字节`,'fine'));
+    for(const hint of (p.hints || []).slice(0,5))box.append(node('p','· '+hint,'fine'));
+    if((p.requests || []).length){
+      const detail=node('details');
+      detail.append(node('summary',`请求明细（${p.requests.length} 条）`));
+      for(const request of p.requests.slice(0,40)){
+        const line=`HTTP ${request.status || '-'} · ${request.note || ''} · ${(request.target || '').slice(0,160)}`;
+        detail.append(node('p',line,'fine'));
+      }
+      box.append(detail);
+    }
+  }else if(n.poc_note){
+    box.append(node('p','注入验证未执行：'+n.poc_note,'fine'));
+  }else{
+    box.append(node('p','注入验证未执行：需要管理员在策略中允许，并由操作者每次确认。','fine'));
+  }
+  box.append(node('p','未复现不等于已修复；4.x 的补丁级别需在服务器侧核对 mscorlib.dll 的 ProductVersion 与 targetFramework。','fine'));
+  wrap.append(box);return wrap;
 }
 function nginx2rootView(n) {
   const wrap=node('div');
@@ -273,6 +318,10 @@ function overviewResult(r) {
     ['NGINX','nginx2root',nginx?.status==='nginx_hint',
       nginx?.http2_screening?.status==='potential'?'HTTP/2 与版本线索命中，需优先核验':
         nginx?.cves?.some(cve=>cve.status==='potential')?'版本命中受影响范围':'观察到 NGINX 线索',()=>nginx2rootView(nginx)],
+    ['Microsoft IIS','nemes_iis',Boolean(r.nemes_iis?.cve) && !['NOT-ASPNET'].includes(r.nemes_iis.verdict_kind),
+      r.nemes_iis?.exploitability_confirmed?'注入验证确认代码执行':
+        r.nemes_iis?.impact_level==='CONFIRMED'?'版本低于修复基线，需优先核验':
+        r.nemes_iis?.impact_level==='LIKELY'?'观察到经典 ASP.NET，补丁级别未知':'观察到 IIS / ASP.NET 线索',()=>nemesIisView(r.nemes_iis)],
     ['Java / JVM','java4shell',java?.status==='java_product_hint',
       '观察到 Java 产品线索',()=>java4shellView(java)],
     ['PHP','php2shell',Boolean(phpVerdict && !phpVerdict.startsWith('未')),phpVerdict,()=>{
@@ -282,16 +331,22 @@ function overviewResult(r) {
       return content;
     }],
   ];
-  for(const [name,anchor,observed,label,view] of modules){
-    const card=node('section',undefined,'result-module');
-    const link=node('a',name);link.href='/knowledge#'+anchor;
-    const title=node('h4');title.append(link);
-    card.append(title,badge(blocked?'证据受限':observed?label:'未观测到线索'));
-    if(observed && (!blocked || anchor!=='php2shell')){
-      const detail=node('details');detail.append(node('summary','查看专项证据'),view());
-      card.append(detail);
+  const visible=modules.filter(([, , observed]) => observed);
+  if(!visible.length){
+    grid.append(node('p', blocked ? '检测受阻，本次没有取得可展示的专项证据。' : '未观测到五类专项线索。可导入主机报告进一步核对。', 'result-empty'));
+  } else {
+    for(const [name,anchor,,label,view] of visible){
+      const card=node('section',undefined,'result-module');
+      const link=node('a',name);link.href='/knowledge#'+anchor;
+      const title=node('h4');title.append(link);
+      card.append(title,badge(blocked?'证据受限':label));
+      if(!blocked || anchor!=='php2shell'){
+        const detail=node('details');detail.append(node('summary','查看专项证据'),view());
+        card.append(detail);
+      }
+      grid.append(card);
     }
-    grid.append(card);
+    if(blocked) grid.append(node('p','其余专项因检测受阻未展示。','fine'));
   }
   result.append(grid);
 
@@ -331,7 +386,7 @@ function renderJobs(jobs, endpoint='/api/jobs', showOwners=false, options={}) {
         const row=node('tr'), target=node('td'), verdict=node('td'), evidence=node('td');
         target.append(node('div',r.target),node('p',`${r.connected_ip || '—'} · HTTP ${r.http_status || '—'}`,'fine'));
         verdict.append(badge(r.verdict)); evidence.append(evidenceSummary(r));
-        evidence.append(assessmentView(r.assessment),fingerprintsView(r.fingerprints),java4shellView(r.java4shell),nginx2rootView(r.nginx2root),apache2rootView(r.apache2root));
+        evidence.append(assessmentView(r.assessment),fingerprintsView(r.fingerprints),java4shellView(r.java4shell),nginx2rootView(r.nginx2root),apache2rootView(r.apache2root),nemesIisView(r.nemes_iis));
         if(r.version_warnings?.length) evidence.append(node('p',`需优先复核的版本声明：${r.version_warnings.join('、')}。多版本冲突时仍需确认实际后端。`,'fine'));
         if(r.host_comparison) evidence.append(hostComparisonView(r.host_comparison));
         for(const h of r.host_evidence || []) evidence.append(hostEvidenceView(h.assessment));

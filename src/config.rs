@@ -9,6 +9,128 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+/// NemesIIS 注入验证参数。
+///
+/// 注入验证会把构造好的 `Shared Sub New` 源码送上目标，因此分成两层开关：
+/// `enabled` 由管理员在策略里长期允许，`ack` 由操作者每次显式确认；两者都为真
+/// 才会真正发请求。`ack` 不进入运行时策略，避免"一次确认、长期生效"。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NemesPoc {
+    #[serde(default)]
+    pub enabled: bool,
+    /// 逐次授权确认。
+    #[serde(default, skip_serializing_if = "skip_false")]
+    pub ack: bool,
+    /// 注入路径里 `...` 的段数；参考实现默认 8。
+    #[serde(default = "default_nemes_dots")]
+    pub dots: usize,
+    /// 覆盖 WinSxS 目录名候选（空表示用内置 35 条）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub winsxs: Vec<String>,
+    /// 服务器侧版本核对文件：每行 `host <TAB> 4.8.4813.0` 或 `host 528372`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versions_file: Option<String>,
+    /// 注入验证时跳过 TLS 证书校验；与参考实现一致默认跳过，`--nemes-poc-verify-tls` 可收紧。
+    #[serde(default = "default_true")]
+    pub insecure_tls: bool,
+    /// 前置探测与注入使用的页面路径（参考实现 `-aspx`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    /// 覆盖注入与前置探测请求的 Host 头（参考实现 `-hosthdr`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_header: Option<String>,
+    /// `https` 握手失败时回退 `http`（反之亦然），与参考实现 `-fallback` 一致默认开启。
+    #[serde(default = "default_true")]
+    pub fallback: bool,
+    /// 批量目标的注入验证并发数（参考实现 `-poc-c`）。
+    #[serde(default = "default_nemes_concurrency")]
+    pub concurrency: usize,
+}
+
+pub fn default_nemes_dots() -> usize {
+    8
+}
+
+pub fn default_nemes_concurrency() -> usize {
+    2
+}
+
+pub fn default_true() -> bool {
+    true
+}
+
+fn skip_false(value: &bool) -> bool {
+    !*value
+}
+
+impl Default for NemesPoc {
+    fn default() -> Self {
+        NemesPoc {
+            enabled: false,
+            ack: false,
+            dots: default_nemes_dots(),
+            winsxs: Vec::new(),
+            versions_file: None,
+            insecure_tls: true,
+            page: None,
+            host_header: None,
+            fallback: true,
+            concurrency: default_nemes_concurrency(),
+        }
+    }
+}
+
+impl NemesPoc {
+    /// 校验管理员可编辑部分；`ack` 不允许来自策略。
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            (1..=32).contains(&self.dots),
+            "nemes_poc.dots 需在 1–32 之间"
+        );
+        anyhow::ensure!(
+            self.winsxs.len() <= 64 && self.winsxs.iter().all(|d| d.len() <= 160),
+            "nemes_poc.winsxs 最多 64 条且单条不超过 160 字符"
+        );
+        anyhow::ensure!(
+            self.winsxs.iter().all(|d| d
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))),
+            "nemes_poc.winsxs 只允许字母、数字、下划线、点和横线"
+        );
+        anyhow::ensure!(
+            (1..=32).contains(&self.concurrency),
+            "nemes_poc.concurrency 需在 1–32 之间"
+        );
+        if let Some(page) = &self.page {
+            anyhow::ensure!(
+                page.starts_with('/') && page.len() <= 512,
+                "nemes_poc.page 需以 / 开头且不超过 512 字符"
+            );
+            anyhow::ensure!(
+                !page
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b == b' ' || b == b'\r' || b == b'\n'),
+                "nemes_poc.page 不能包含空白或控制字符"
+            );
+        }
+        if let Some(host) = &self.host_header {
+            anyhow::ensure!(
+                !host.is_empty() && host.len() <= 255,
+                "nemes_poc.host_header 长度需在 1–255 之间"
+            );
+            anyhow::ensure!(
+                host.bytes().all(|b| (0x21..=0x7e).contains(&b)),
+                "nemes_poc.host_header 只允许可打印 ASCII，且不能含空格"
+            );
+        }
+        anyhow::ensure!(
+            !self.ack,
+            "注入验证授权确认不能写入策略，需每次单独提供（命令行 --nemes-poc-ack 或页面勾选）"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
     pub public_origin: String,
@@ -26,11 +148,20 @@ pub struct Config {
     /// Optional ordinary text upload with the default progress field; never a CVE confirmation.
     #[serde(default)]
     pub probe_upload_progress: bool,
+    /// Three plain page paths for NemesIIS preconditions; never an injection payload.
+    #[serde(default)]
+    pub probe_nemes_iis: bool,
+    /// NemesIIS 注入验证相关参数：默认全部关闭，只有 `enabled` 与 `ack` 同时为真才发送注入请求。
+    #[serde(default)]
+    pub nemes_poc: NemesPoc,
     /// HEAD first, GET only for 405/501, no redirects or response bodies.
     #[serde(default)]
     pub headers_only: bool,
     #[serde(default)]
     pub allow_without_whitelist: bool,
+    /// 允许回环与链路本地地址作为目标；默认开启，便于对本地靶场与本机站点自查。
+    #[serde(default = "default_true")]
+    pub allow_local_targets: bool,
     #[serde(default)]
     pub allowed_networks: Vec<String>,
     #[serde(default)]
@@ -182,6 +313,19 @@ impl Config {
         } else {
             Some(crate::fingerprints::builtin())
         };
+        self.nemes_poc.validate()?;
+        if let Some(file) = &self.nemes_poc.versions_file {
+            let file = Path::new(file);
+            if !file.is_absolute() {
+                self.nemes_poc.versions_file = Some(
+                    path.parent()
+                        .unwrap_or(Path::new("."))
+                        .join(file)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
         Ok(())
     }
 }

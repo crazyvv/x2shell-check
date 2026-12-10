@@ -206,3 +206,34 @@ Linux musl 静态程序通过本机启动和真实 Chromium 全流程：管理�
 远程侧新增 12 条 Java 产品被动规则，内置规则总数为 63；它只复用已有响应并生成 `java_product_hint`，不从网页推断 JVM、CPU、启动参数或可利用性。显式 `--java-command` 才在本机运行 `java -version` / `PrintFlagsFinal`，核验版本、HotSpot/OpenJ9、当前节点指令集及受限缓解参数；不发送畸形 Base64、不运行 PoC、不附加 JVM、不读取进程环境。导入材料按字段白名单、数量和长度收敛，所有“已修复／可利用”声明强制保持未验证。
 
 本地复核：Rust 1.91.1 locked/offline 84 项通过，Node 前端 13 项通过；稳定工具链 fmt 与 clippy `-D warnings`、actionlint、规则 JSON/CLI 校验及 v0.8.0 标签一致性校验通过。真实 Chromium 1440×1100 验证远程 Java 线索、主机候选材料、知识页、管理员在线开关和现有流程；Linux x86_64 musl 静态程序完成版本、离线 PoC、回环 Web 服务及默认采集冒烟。Windows/Linux 正式状态以标签发布回执为准。
+
+## 未发布改动（基于 0.8.15）— NemesIIS（CVE-2026-142748）完整检测能力
+
+2026-12-10 核对微软 12 月安全更新对应的公开信息、Searchlight Cyber 技术分析与 VulnCheck RCA，固定阅读参考实现 Ta0ing/EMN_NemesIIS `7a1d626e9809dc1bcc7d608f94083c718068b5ba`。本轮按用户要求移植其**全部**检测能力并保持参数同构：被动指纹、五档影响判定、服务器侧版本核对、路径前置条件、原始请求传输层、`Shared Sub New` 注入验证，以及批量目标、并发、页面与 Host 覆盖、请求模板打印、TLS 与协议回退。取舍与逐项对照见 `docs/capability-comparison.md`，核对方法与版本表见知识页 `#nemes-iis`。
+
+代码按职责拆为四个模块：`src/nemes_iis/mod.rs`（指纹、判定、版本表、`Assessment` 与 JSON）、`raw.rs`（手写 HTTP/1.1 请求行、TLS 封装、协议回退）、`poc.rs`（前置检查、WinSxS 候选、注入构造与分类、模板导出）、`lab.rs`（回环靶场与自检）。
+
+注入链路与参考实现一致：基线、`/(X(A))/page`、经典 ASP.NET 旧式路径三次前置检查，随后按 `amd64 → x86 → netfx-` 顺序尝试 35 个 WinSxS 落点，命中即以 `X-NemesiIS` 与 `NEMESIIS-RCE:<主机名>` 双通道判定并停止。默认填充深度 8（注入行 716 字节），`--nemes-poc-dots` 可调 1–32。
+
+与参考实现对齐的默认值：跳过 TLS 证书校验（`--nemes-poc-verify-tls` 收紧）、`https` 失败回退 `http`（`--no-fallback` 关闭）、注入并发 2。回环与链路本地目标默认允许（`allow_local_targets`），云厂商元数据地址始终拒绝。仍然保留的安全边界是 `ack` 不能写入配置或在线策略，只能每次单独提供。
+
+本地复核（Ubuntu 22.04 x86_64、Rust 1.100.1）：
+
+- `cargo check --all-targets` 通过；`cargo clippy --all-targets` 仅剩 6 条历史告警（`apache2root.rs` 两处自动解引用、`collector.rs:866` 可折叠 if、`main.rs` 枚举体积、`nginx2root.rs:108` 与 `:489`），新增代码无告警。
+- `cargo test` 共 151 项：跳过既有环境相关用例后 **150 项全通过**（lib 83、`tests/assessment.rs` 8、`tests/cli_checks.rs` 3、`tests/collector_options.rs` 12、`tests/evidence_lab.rs` 5、`tests/fingerprints.rs` 10、`tests/nemes_iis.rs` 7、`tests/selfcheck.rs` 19、`tests/version_policy.rs` 3）。被跳过的 `java_runtime_audit::tests::jdk_discovery_skips_nested_mounts_on_the_same_device` 在 `HEAD` 上同样失败，属本机文件系统/设备号相关的既有用例。
+- `cargo run -- nemes-self-test` 四种模式全部按预期通过：`vuln` → `INJECTION_CONFIRMED`（canary 回显，HTTP 200）、`patched`/`core` → `PATCHED`、`waf` → `BLOCKED`。
+- **端到端（CLI → 靶场）**：`nemes-lab vuln --port 18443` 起靶场后，`check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --nemes-poc-ack` 得到 `确认 NemesIIS 代码注入执行`，`poc.status=INJECTION_CONFIRMED`，注入行 716 字节，前置检查 `baseline=200 / cookieless=生效 / legacy_path=接受 / sent_raw_verbatim=true`，退出码 1。这条链路此前受“回环禁止”限制无法验证，本轮放开后已跑通。
+- **协议回退**：对同一靶场用 `https://127.0.0.1:18443/` 请求，抓取层与注入层都回退到 `http`，结果标记 `scheme_fallback=true` 且仍判定为注入确认；加 `--no-fallback` 则返回 `无法完成检测`，证明回退不是静默降级。
+- **模板打印**：`--nemes-poc-dump --nemes-poc-page /Default.aspx` 输出整段请求（`Host: TARGET-HOST`、16 位占位 canary），输出长度与真实注入行 716 字节一致；结果里的 `nemes_iis.template` 给出同一模板摘要（`winsxs_total=35`、`dots`、`request_line_len`）。
+- **批量与并发**：`--input targets.txt --concurrency 3` 一次跑 4 个目标（含一个 https 回退、一个不可达端口），3 条判为注入确认、1 条 `无法完成检测`，退出码取最严重的一条。
+- **Web 端到端**：管理员在 `/api/admin/settings/save` 打开 `nemes_poc.enabled` 后，页面以 `nemes_poc=true&nemes_poc_ack=true` 提交 `http://127.0.0.1:18443/`，任务 `state=done`，`verdict=确认 NemesIIS 代码注入执行`，`poc.status=INJECTION_CONFIRMED`，`template.request_line_len=716`。同一接口在缺少 `nemes_poc_ack` 时 400、`nemes_poc` 非布尔 400、管理员未允许时 403。
+- 策略侧验证：`ack` 写入配置文件时 `check` 以码 2 退出；`dots=33`、`concurrency=33`、`page` 不以 `/` 开头、`host_header` 含空格或换行都被拒绝；在线策略只持久化 `enabled`/`dots`/`insecure_tls`/`fallback`/`concurrency`/`page`/`host_header`/`winsxs`/`versions_file`。
+- 因总判定语义变化，`tests/selfcheck.rs::fingerprints_are_php_specific` 的断言从“未发现 PHP 特征”改为“发现 IIS 与经典 ASP.NET，需核验 NemesIIS”。
+
+未实测项：真实 Windows/IIS 目标、真实证书链与真实补丁态仍只能由自有环境复测；本机没有可用 IIS，端到端覆盖全部来自回环靶场与真实 TCP 用例。发布构建与标签回执以正式发布为准。
+
+## 未发布改动（基于 0.8.15）— Web 工作台重新整理
+
+开发者工作台按当前五类专项的规模重排：页头压缩到 64px；首屏改为“网页指纹 → 主机证据 → 授权验证”三步说明；扫描表单与专项覆盖改为约 1.4:1 两栏，覆盖列表从五张嵌套卡片改为紧凑条目；去掉 1100px 最小宽度，补齐 1060 / 720 / 460px 断点，扫描选项、结果卡片、主机导入、知识库和管理员页在窄屏改为单列。主机采集区默认折叠“生成采集命令”，导入入口保持可见。结果区只渲染已观测到的专项卡片，未观测项改为一条汇总提示，避免每个目标固定生成五张空卡片。
+
+本地复核：`node --test tests/ui-state.cjs` 14 项通过；`node --check assets/shared.js`、`assets/ui.js`、`scripts/browser-smoke.cjs` 通过。真实 Chromium 预览验证 1440px 页头 64px、主按钮 `rgb(40,86,216)`、五类专项链接、结果卡筛选与展开、主机命令开关联动；390px 下工作台、结果、知识库和管理员登录页均为 `scrollWidth=390`，无横向滚动。`scripts/browser-smoke.cjs` 的首页专项链接数与知识页 CVE 链接数已同步为 5 和 10，并新增 390px 工作台无横向溢出断言；完整 Playwright 冒烟仍由 CI 发布流程执行。

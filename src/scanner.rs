@@ -64,6 +64,31 @@ pub fn normalize(value: &str) -> Result<Url> {
     }
     Ok(u)
 }
+/// 回环与链路本地地址：默认允许（`allow_local_targets`），用于本机站点与靶场自查。
+/// 换一种协议再试：`https` ↔ `http`，端口仅在其为原协议默认端口时改回默认。
+fn scheme_swapped(u: &Url) -> Option<Url> {
+    let mut v = u.clone();
+    let (next, was_default) = match v.scheme() {
+        "https" => ("http", 443),
+        "http" => ("https", 80),
+        _ => return None,
+    };
+    if v.port() == Some(was_default) {
+        v.set_port(None).ok()?;
+    }
+    v.set_scheme(next).ok()?;
+    Some(v)
+}
+
+pub fn local_target(ip: IpAddr) -> bool {
+    match ip {
+        // 云厂商元数据地址是链路本地地址，必须始终拒绝，否则等于把凭据服务暴露给网页。
+        IpAddr::V4(a) => {
+            (a.is_loopback() || a.is_link_local()) && a.to_string() != "169.254.169.254"
+        }
+        IpAddr::V6(a) => a.is_loopback() || a.is_unicast_link_local(),
+    }
+}
 pub fn forbidden(ip: IpAddr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
         return true;
@@ -117,7 +142,10 @@ pub fn validate_addresses(u: &Url, cfg: &Config, ips: &[IpAddr]) -> Result<()> {
         .collect::<std::result::Result<Vec<_>, _>>()?;
     ensure!(!ips.is_empty(), "DNS 没有返回地址");
     for ip in ips {
-        ensure!(!forbidden(*ip), "目标包含禁止访问的特殊地址");
+        ensure!(
+            !forbidden(*ip) || (cfg.allow_local_targets && local_target(*ip)),
+            "目标包含禁止访问的特殊地址"
+        );
         ensure!(
             (cfg.allow_without_whitelist && nets.is_empty()) || nets.iter().any(|n| n.contains(ip)),
             "目标或 DNS 地址不在资产网段白名单"
@@ -214,6 +242,140 @@ fn progress_observation(reply: &Reply, baseline_cookie: bool) -> Value {
     out["baseline_session_cookie_observed"] = json!(baseline_cookie);
     out["exploitation_verified"] = json!(false);
     out
+}
+/// 服务器侧版本核对表；未配置返回 `None`，读取失败由调用方记入结果。
+fn load_nemes_versions(
+    cfg: &Config,
+) -> std::result::Result<Option<std::sync::Arc<crate::nemes_iis::Versions>>, String> {
+    let Some(file) = cfg.nemes_poc.versions_file.as_deref() else {
+        return Ok(None);
+    };
+    let table = crate::nemes_iis::Versions::load(std::path::Path::new(file))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(std::sync::Arc::new(table)))
+}
+
+/// 注入验证的准入条件：管理员允许 + 本次授权 + 完整响应 + 目标落在影响面内。
+fn nemes_poc_applies(cfg: &Config, result: &Value) -> bool {
+    cfg.probe_nemes_iis
+        && cfg.nemes_poc.enabled
+        && cfg.nemes_poc.ack
+        && !cfg.headers_only
+        && result["verdict"] != "无法完成检测"
+        && matches!(
+            result["nemes_iis"]["impact_level"].as_str(),
+            Some("CONFIRMED" | "LIKELY" | "UNKNOWN")
+        )
+        && matches!(
+            result["nemes_iis"]["verdict_kind"].as_str(),
+            Some("ASPNET-CONFIRMED" | "ASPNET-SUSPECT")
+        )
+}
+
+/// 说明为什么没有执行注入验证，避免把"未测"读成"安全"。
+fn nemes_poc_skip_reason(cfg: &Config, result: &Value) -> &'static str {
+    if cfg.headers_only {
+        return "未执行：仅响应头模式不发送注入请求";
+    }
+    if result["verdict"] == "无法完成检测" {
+        return "未执行：目标响应来自拦截层或传输失败，不能据此验证";
+    }
+    if !cfg.nemes_poc.enabled {
+        return "未执行：管理员未允许 NemesIIS 注入验证";
+    }
+    if !cfg.nemes_poc.ack {
+        return "未执行：缺少本次授权确认（--nemes-poc-ack 或页面勾选）";
+    }
+    if !result["nemes_iis"]["verdict_kind"]
+        .as_str()
+        .is_some_and(|kind| matches!(kind, "ASPNET-CONFIRMED" | "ASPNET-SUSPECT"))
+    {
+        return "未执行：未观察到 IIS 或经典 ASP.NET 特征，不在影响面内";
+    }
+    "未执行：版本指纹显示该目标不受影响，无需注入验证"
+}
+
+/// 按结果页与目标构造原始 socket 请求并执行注入验证。
+async fn nemes_poc_run(
+    u: &Url,
+    ip: IpAddr,
+    cfg: &Config,
+    result: &Value,
+) -> Result<crate::nemes_iis::PoCResult> {
+    let page = cfg
+        .nemes_poc
+        .page
+        .clone()
+        .unwrap_or_else(|| crate::nemes_iis::pick_page(&[Some(u.as_str())]));
+    let eligible = result["nemes_iis"]["verdict_kind"]
+        .as_str()
+        .is_some_and(|kind| matches!(kind, "ASPNET-CONFIRMED" | "ASPNET-SUSPECT"));
+    let impact_level = result["nemes_iis"]["impact_level"]
+        .as_str()
+        .unwrap_or("UNKNOWN")
+        .to_owned();
+    let options = crate::nemes_iis::PocOptions {
+        page: Some(page.clone()),
+        dots: cfg.nemes_poc.dots,
+        winsxs: cfg.nemes_poc.winsxs.clone(),
+        host_header: cfg.nemes_poc.host_header.clone(),
+        ack: cfg.nemes_poc.ack,
+    };
+    let target = crate::nemes_iis::Target {
+        https: u.scheme() == "https",
+        host: u.host_str().unwrap_or_default().to_owned(),
+        ip,
+        port: u.port_or_known_default().unwrap_or(80),
+        insecure: cfg.nemes_poc.insecure_tls,
+        fallback: cfg.nemes_poc.fallback,
+        timeout: Duration::from_secs(15),
+        user_agent: format!("x2shell-check/{}", env!("CARGO_PKG_VERSION")),
+    };
+    Ok(crate::nemes_iis::run_poc(&target, &page, eligible, &impact_level, &options).await)
+}
+
+/// 把注入结果写回结果树；只有"确认执行"才升级影响等级与总判定。
+fn merge_nemes_poc(result: &mut Value, poc: &crate::nemes_iis::PoCResult) {
+    let confirmed = poc.exploitation_confirmed;
+    let tested = !matches!(poc.status.as_str(), "SKIPPED" | "NOT_RUN");
+    if let Some(nemes) = result["nemes_iis"].as_object_mut() {
+        nemes.insert("poc".into(), json!(poc));
+        nemes.insert("preconditions_verified".into(), json!(tested));
+        nemes.insert("patch_verified".into(), json!(poc.status == "PATCHED"));
+        nemes.insert("exploitability_confirmed".into(), json!(confirmed));
+        if confirmed {
+            nemes.insert("impact_level".into(), json!("CONFIRMED"));
+            nemes.insert("impact_label".into(), json!("确实受影响"));
+            nemes.insert("impact_source".into(), json!("poc"));
+            nemes.insert("review_priority".into(), json!("high"));
+        }
+        if let Some(impact) = nemes.get_mut("impact").and_then(|v| v.as_object_mut()) {
+            let mut reasons = impact
+                .get("reasons")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if confirmed {
+                impact.insert("level".into(), json!("CONFIRMED"));
+                impact.insert("source".into(), json!("poc"));
+                reasons.push(json!(
+                    "代码执行验证通过：注入的 Shared Sub New 已执行并回显 NEMESIIS-RCE:<主机名>"
+                ));
+            } else if tested {
+                reasons.push(json!(format!(
+                    "注入验证：{}（{}）",
+                    poc.label(),
+                    poc.message
+                )));
+            }
+            impact.insert("reasons".into(), json!(reasons));
+        }
+    }
+    if confirmed {
+        result["verdict"] = json!("确认 NemesIIS 代码注入执行");
+        result["reason"] = json!(poc.message.clone());
+        result["exploitation_verified"] = json!(true);
+    }
 }
 async fn request_method(u: &Url, ip: IpAddr, kind: RequestKind) -> Result<Reply> {
     let host = u.host_str().unwrap();
@@ -314,7 +476,10 @@ pub fn stable_version(value: &str) -> Option<[u32; 3]> {
 pub fn check_exit_code(result: &Value) -> u8 {
     match result["verdict"].as_str() {
         Some("版本达到修复基线（待核验）") => 0,
-        Some("疑似受影响") => 1,
+        // 注入验证确认、或 3.5 分支 build 低于公开修复参考，与 PHP 的“疑似受影响”同级。
+        Some(
+            "疑似受影响" | "发现旧版 ASP.NET，需优先核验 NemesIIS" | "确认 NemesIIS 代码注入执行",
+        ) => 1,
         _ => 3,
     }
 }
@@ -394,7 +559,7 @@ pub fn inspect_with_library(
     url: Option<&Url>,
     library: &crate::fingerprints::Library,
 ) -> Value {
-    inspect_response(headers, body, url, library, None)
+    inspect_response(headers, body, url, library, None, None)
 }
 fn inspect_response(
     headers: &[(String, String)],
@@ -402,6 +567,7 @@ fn inspect_response(
     url: Option<&Url>,
     library: &crate::fingerprints::Library,
     protocol: Option<&str>,
+    server_versions: Option<&crate::nemes_iis::Versions>,
 ) -> Value {
     let fingerprints = library.detect(url, headers, body);
     let mut evidence = vec![];
@@ -457,9 +623,43 @@ fn inspect_response(
         crate::nginx2root::remote(headers, fingerprints["blocked_hint"] == true, protocol);
     let apache2root =
         crate::apache2root::remote(headers, fingerprints["blocked_hint"] == true, protocol);
+    let observation = crate::nemes_iis::Observation {
+        headers,
+        body,
+        url,
+        protocol,
+        blocked: fingerprints["blocked_hint"] == true,
+    };
+    let mut nemes = crate::nemes_iis::assess(&observation);
+    if let Some(server) = server_versions.and_then(|table| url.and_then(|u| table.lookup(u))) {
+        nemes.apply_server(server);
+    }
+    let nemes_iis = nemes.to_json(&observation, None);
     if verdict == "未发现 PHP 特征" && java4shell["status"] == "java_product_hint" {
         verdict = "发现 Java 服务线索，需核验 Java4Shell";
         reason = "网页特征不能确认 JVM build、CPU 或启动参数；请提交主机核验材料";
+    }
+    // 版本已达标或不在影响面内时，不因为"是 IIS"而抬高总判定。
+    if verdict == "未发现 PHP 特征" && nemes.impact.level != crate::nemes_iis::LEVEL_NOT_AFFECTED
+    {
+        match (nemes.impact.level, nemes.verdict) {
+            (crate::nemes_iis::LEVEL_CONFIRMED, _) => {
+                verdict = "发现旧版 ASP.NET，需优先核验 NemesIIS";
+                reason = "版本信息显示该 ASP.NET 补丁级别低于修复基线；请核对实际补丁与运行实例";
+            }
+            (_, crate::nemes_iis::Verdict::AspnetConfirmed) => {
+                verdict = "发现 IIS 与经典 ASP.NET，需核验 NemesIIS";
+                reason = "4.x 的 X-AspNet-Version 只是 CLR 版本；补丁级别需服务器侧核对，或由管理员允许后执行注入验证";
+            }
+            (_, crate::nemes_iis::Verdict::AspnetSuspect) => {
+                verdict = "疑似 IIS 与经典 ASP.NET，需核验 NemesIIS";
+                reason = "仅观察到 IIS 或 .aspx 线索；需确认应用框架，再决定是否做注入验证";
+            }
+            _ => {}
+        }
+    }
+    if nemes.impact.level == crate::nemes_iis::LEVEL_CONFIRMED {
+        assessment["review_priority"] = json!("high");
     }
     let warnings: Vec<_> = versions
         .iter()
@@ -480,7 +680,7 @@ fn inspect_response(
             "挑战页响应不能确认业务实例的补丁状态；版本声明仅作为原始线索保留",
         );
     }
-    json!({"fingerprints":fingerprints,"java4shell":java4shell,"nginx2root":nginx2root,"apache2root":apache2root,"version_warnings":warnings,"assessment":assessment,"verdict":verdict,"reason":reason,"versions":versions,"evidence":evidence,"cves":["CVE-2026-109618","CVE-2026-109619"],"rule_date":RULE_DATE,"source":SOURCE,"rule_provenance":"2026-10-23 已核对 PHP 官方 GHSA 与 php-src NEWS；Java4Shell 独立证据见 java4shell 字段","exploitation_verified":false})
+    json!({"fingerprints":fingerprints,"java4shell":java4shell,"nginx2root":nginx2root,"apache2root":apache2root,"nemes_iis":nemes_iis,"version_warnings":warnings,"assessment":assessment,"verdict":verdict,"reason":reason,"versions":versions,"evidence":evidence,"cves":["CVE-2026-109618","CVE-2026-109619"],"rule_date":RULE_DATE,"source":SOURCE,"rule_provenance":"2026-10-23 已核对 PHP 官方 GHSA 与 php-src NEWS；Java4Shell 独立证据见 java4shell 字段","exploitation_verified":false})
 }
 async fn headers_using<F, Fut>(mut fetch: F) -> Result<(Reply, IpAddr, Vec<Value>)>
 where
@@ -506,19 +706,49 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
         .fingerprint_library
         .clone()
         .unwrap_or_else(crate::fingerprints::builtin);
+    let (server_versions, versions_error) = match load_nemes_versions(cfg) {
+        Ok(table) => (table, None),
+        Err(error) => (None, Some(error)),
+    };
     let trace = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let fallback: std::sync::Arc<std::sync::Mutex<Option<(String, String)>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
     let mut result = if cfg.headers_only {
         let trace = trace.clone();
+        let mark = fallback.clone();
         scan_using_library(
             target,
             move |u: Url| {
                 let trace = trace.clone();
+                let mark = mark.clone();
                 async move {
                     let (reply, ip, requests) = headers_using(|kind| {
                         let u = u.clone();
+                        let mark = mark.clone();
                         async move {
                             let ips = resolve(&u, cfg).await?;
-                            Ok((request_method(&u, ips[0], kind).await?, ips[0]))
+                            match request_method(&u, ips[0], kind).await {
+                                Ok(reply) => Ok((reply, ips[0])),
+                                Err(first) => {
+                                    // 与参考实现 `-fallback` 一致：换协议再试一次。
+                                    let Some(alt) =
+                                        scheme_swapped(&u).filter(|_| cfg.nemes_poc.fallback)
+                                    else {
+                                        return Err(first);
+                                    };
+                                    let ips = resolve(&alt, cfg).await?;
+                                    match request_method(&alt, ips[0], kind).await {
+                                        Ok(reply) => {
+                                            *mark.lock().unwrap() = Some((
+                                                u.scheme().to_owned(),
+                                                alt.scheme().to_owned(),
+                                            ));
+                                            Ok((reply, ips[0]))
+                                        }
+                                        Err(_) => Err(first),
+                                    }
+                                }
+                            }
                         }
                     })
                     .await?;
@@ -528,22 +758,50 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
             },
             false,
             library,
+            server_versions.clone(),
         )
         .await
     } else {
+        let mark = fallback.clone();
         scan_using_library(
             target,
-            |u: Url| async move {
-                let ips = resolve(&u, cfg).await?;
-                Ok((request_pinned(&u, ips[0]).await?, ips[0]))
+            move |u: Url| {
+                let mark = mark.clone();
+                async move {
+                    let ips = resolve(&u, cfg).await?;
+                    match request_pinned(&u, ips[0]).await {
+                        Ok(reply) => Ok((reply, ips[0])),
+                        Err(first) => {
+                            // 与参考实现 `-fallback` 一致：换协议再试一次，仍失败返回原始错误。
+                            let Some(alt) = scheme_swapped(&u).filter(|_| cfg.nemes_poc.fallback)
+                            else {
+                                return Err(first);
+                            };
+                            let ips = resolve(&alt, cfg).await?;
+                            match request_pinned(&alt, ips[0]).await {
+                                Ok(reply) => {
+                                    *mark.lock().unwrap() =
+                                        Some((u.scheme().to_owned(), alt.scheme().to_owned()));
+                                    Ok((reply, ips[0]))
+                                }
+                                Err(_) => Err(first),
+                            }
+                        }
+                    }
+                }
             },
             true,
             library,
+            server_versions.clone(),
         )
         .await
     };
     if cfg.headers_only {
         result["requests"] = json!(*trace.lock().unwrap());
+    }
+    if let Some((from, to)) = fallback.lock().unwrap().clone() {
+        result["scheme_fallback"] = json!(true);
+        result["scheme_note"] = json!(format!("{from} 传输失败，已回退 {to}"));
     }
     result["scan_mode"] = json!(if cfg.headers_only {
         "headers_only"
@@ -607,6 +865,63 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
                 "范围、TLS、DNS 或传输失败，不能据此认定不支持 multipart",
             ),
         };
+    }
+    if cfg.probe_nemes_iis && result["nemes_iis"].is_object() {
+        if let Some(error) = versions_error.clone() {
+            result["nemes_iis"]["versions_note"] = json!(format!(
+                "服务器侧版本核对文件读取失败：{}",
+                error.chars().take(200).collect::<String>()
+            ));
+        }
+        // 与 `-raw-dump` 对齐：把本次将要使用的注入模板放进结果，便于现场复核。
+        if cfg.nemes_poc.enabled {
+            let host = cfg
+                .nemes_poc
+                .host_header
+                .clone()
+                .or_else(|| {
+                    result["final_url"]
+                        .as_str()
+                        .and_then(|v| Url::parse(v).ok())
+                        .and_then(|u| u.host_str().map(str::to_owned))
+                })
+                .unwrap_or_default();
+            let page = cfg
+                .nemes_poc
+                .page
+                .clone()
+                .unwrap_or_else(|| crate::nemes_iis::pick_page(&[Some(target)]));
+            result["nemes_iis"]["template"] = crate::nemes_iis::template_summary(
+                &host,
+                &page,
+                cfg.nemes_poc.dots,
+                &cfg.nemes_poc.winsxs,
+            );
+        }
+        if nemes_poc_applies(cfg, &result) {
+            let probe: Result<crate::nemes_iis::PoCResult> = async {
+                let u = normalize(
+                    result["final_url"]
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("缺少目标"))?,
+                )?;
+                let ips = resolve(&u, cfg).await?;
+                nemes_poc_run(&u, ips[0], cfg, &result).await
+            }
+            .await;
+            match probe {
+                Ok(poc) => merge_nemes_poc(&mut result, &poc),
+                Err(error) => {
+                    result["nemes_iis"]["poc"] = json!({
+                        "status":"ERROR",
+                        "message":error.to_string().chars().take(300).collect::<String>(),
+                    });
+                    result["nemes_iis"]["preconditions_verified"] = json!(false);
+                }
+            }
+        } else {
+            result["nemes_iis"]["poc_note"] = json!(nemes_poc_skip_reason(cfg, &result));
+        }
     }
     if cfg.probe_upload_progress {
         let mut observation = crate::assessment::observation(
@@ -677,6 +992,7 @@ where
         fetch,
         follow_redirects,
         crate::fingerprints::builtin(),
+        None,
     )
     .await
 }
@@ -685,6 +1001,7 @@ async fn scan_using_library<F, Fut>(
     mut fetch: F,
     follow_redirects: bool,
     library: std::sync::Arc<crate::fingerprints::Library>,
+    server_versions: Option<std::sync::Arc<crate::nemes_iis::Versions>>,
 ) -> Value
 where
     F: FnMut(Url) -> Fut,
@@ -695,7 +1012,14 @@ where
         let mut u = normalize(target)?;
         for hop in 0..4 {
             let (r, ip) = fetch(u.clone()).await?;
-            let findings = inspect_response(&r.headers, &r.body, Some(&u), &library, r.protocol);
+            let findings = inspect_response(
+                &r.headers,
+                &r.body,
+                Some(&u),
+                &library,
+                r.protocol,
+                server_versions.as_deref(),
+            );
             result["hops"].as_array_mut().unwrap().push(
                 json!({"url":u.as_str(),"ip":ip.to_string(),"status":r.status,"findings":findings}),
             );
@@ -752,6 +1076,40 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scheme_fallback_swaps_protocol_and_default_ports_only() {
+        let https = Url::parse("https://a.example.com/login.aspx").unwrap();
+        assert_eq!(
+            scheme_swapped(&https).unwrap().as_str(),
+            "http://a.example.com/login.aspx"
+        );
+        let custom = Url::parse("https://a.example.com:8443/login.aspx").unwrap();
+        assert_eq!(
+            scheme_swapped(&custom).unwrap().as_str(),
+            "http://a.example.com:8443/login.aspx"
+        );
+        let explicit_default = Url::parse("https://a.example.com:443/x").unwrap();
+        assert_eq!(
+            scheme_swapped(&explicit_default).unwrap().as_str(),
+            "http://a.example.com/x"
+        );
+        let up = Url::parse("http://a.example.com:80/x").unwrap();
+        assert_eq!(
+            scheme_swapped(&up).unwrap().as_str(),
+            "https://a.example.com/x"
+        );
+        assert!(scheme_swapped(&Url::parse("ftp://a.example.com/x").unwrap()).is_none());
+    }
+
+    #[test]
+    fn local_targets_are_allowed_but_metadata_endpoints_are_not() {
+        assert!(local_target("127.0.0.1".parse().unwrap()));
+        assert!(local_target("::1".parse().unwrap()));
+        assert!(local_target("169.254.10.10".parse().unwrap()));
+        assert!(!local_target("169.254.169.254".parse().unwrap()));
+        assert!(!local_target("10.0.0.1".parse().unwrap()));
+    }
+
     #[tokio::test]
     async fn passive_nginx_screening_combines_version_and_connection_evidence() {
         for (server, protocol, via, expected_status, expected_reason) in [
@@ -852,6 +1210,7 @@ mod tests {
             },
             false,
             crate::fingerprints::builtin(),
+            None,
         )
         .await;
         assert_eq!(result["apache2root"]["version_status"], "potential");
@@ -886,6 +1245,7 @@ mod tests {
             },
             true,
             library,
+            None,
         )
         .await;
         assert_eq!(calls, 1);
@@ -918,6 +1278,7 @@ mod tests {
             },
             true,
             crate::fingerprints::builtin(),
+            None,
         )
         .await;
         assert_eq!(calls, 1);
@@ -1032,10 +1393,13 @@ mod tests {
             allow_anonymous: false,
             probe_multipart: false,
             probe_upload_progress: false,
+            probe_nemes_iis: false,
+            nemes_poc: Default::default(),
             headers_only: false,
             fingerprint_file: None,
             fingerprint_library: None,
             allow_without_whitelist: false,
+            allow_local_targets: true,
             allowed_networks: vec!["10.0.0.0/8".into()],
             allowed_domains: vec![],
             allowed_ports: vec![80],
@@ -1102,6 +1466,121 @@ mod tests {
         .await;
         assert_eq!(result["hops"].as_array().unwrap().len(), 4);
         assert_eq!(result["reason"], "重定向次数超过限制");
+    }
+    #[test]
+    fn nemes_poc_only_runs_on_eligible_authorised_targets() {
+        let mut cfg = Config {
+            collection_defaults: Default::default(),
+            public_origin: "http://localhost".into(),
+            admins: Default::default(),
+            allow_anonymous: false,
+            probe_multipart: false,
+            probe_upload_progress: false,
+            probe_nemes_iis: true,
+            nemes_poc: Default::default(),
+            headers_only: false,
+            fingerprint_file: None,
+            fingerprint_library: None,
+            allow_without_whitelist: true,
+            allow_local_targets: true,
+            allowed_networks: vec![],
+            allowed_domains: vec![],
+            allowed_ports: vec![],
+            database: String::new(),
+            users: Default::default(),
+        };
+        let clr = json!({"nemes_iis":{"impact_level":"LIKELY","verdict_kind":"ASPNET-CONFIRMED"},"verdict":"发现 IIS 与经典 ASP.NET，需核验 NemesIIS"});
+        // 默认策略：未允许、未授权 → 不执行
+        assert!(!nemes_poc_applies(&cfg, &clr));
+        cfg.nemes_poc.enabled = true;
+        assert!(!nemes_poc_applies(&cfg, &clr));
+        cfg.nemes_poc.ack = true;
+        assert!(nemes_poc_applies(&cfg, &clr));
+        let below = json!({"nemes_iis":{"impact_level":"CONFIRMED","verdict_kind":"ASPNET-CONFIRMED"},"verdict":"发现旧版 ASP.NET，需优先核验 NemesIIS"});
+        assert!(nemes_poc_applies(&cfg, &below));
+        let offline = json!({"nemes_iis":{"impact_level":"UNREACHABLE","verdict_kind":"UNREACHABLE"},"verdict":"无法完成检测"});
+        assert!(!nemes_poc_applies(&cfg, &offline));
+        assert!(nemes_poc_skip_reason(&cfg, &offline).contains("拦截层"));
+        let nginx = json!({"nemes_iis":{"impact_level":"NOT_AFFECTED","verdict_kind":"NOT-ASPNET"},"verdict":"未发现 PHP 特征"});
+        assert!(!nemes_poc_applies(&cfg, &nginx));
+        let missing = json!({"verdict":"未发现 PHP 特征"});
+        assert!(!nemes_poc_applies(&cfg, &missing));
+        let no_fingerprints = Config {
+            probe_nemes_iis: false,
+            ..cfg.clone()
+        };
+        assert!(!nemes_poc_applies(&no_fingerprints, &clr));
+        let headers = Config {
+            headers_only: true,
+            ..cfg.clone()
+        };
+        assert!(!nemes_poc_applies(&headers, &clr));
+        let mut unacked = cfg.clone();
+        unacked.nemes_poc.ack = false;
+        assert_eq!(
+            nemes_poc_skip_reason(&unacked, &clr),
+            "未执行：缺少本次授权确认（--nemes-poc-ack 或页面勾选）"
+        );
+    }
+    #[tokio::test]
+    async fn nemes_poc_confirms_against_the_local_lab() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        tokio::spawn(async move {
+            let _ = crate::serve_nemes_lab("vuln", "127.0.0.1", port).await;
+        });
+        // 等靶场起来
+        for _ in 0..40 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut cfg = Config {
+            collection_defaults: Default::default(),
+            public_origin: "http://localhost".into(),
+            admins: Default::default(),
+            allow_anonymous: false,
+            probe_multipart: false,
+            probe_upload_progress: false,
+            probe_nemes_iis: true,
+            nemes_poc: Default::default(),
+            headers_only: false,
+            fingerprint_file: None,
+            fingerprint_library: None,
+            allow_without_whitelist: true,
+            allow_local_targets: true,
+            allowed_networks: vec![],
+            allowed_domains: vec![],
+            allowed_ports: vec![port],
+            database: String::new(),
+            users: Default::default(),
+        };
+        cfg.nemes_poc.enabled = true;
+        cfg.nemes_poc.ack = true;
+        cfg.nemes_poc.winsxs =
+            vec!["x86_netfx4-aspnet_webadmin_test_4.0.30319.0_none_0000000000000000".to_owned()];
+        let u = Url::parse(&format!("http://127.0.0.1:{port}/default.aspx")).unwrap();
+        let result = json!({
+            "final_url": u.as_str(),
+            "verdict": "发现 IIS 与经典 ASP.NET，需核验 NemesIIS",
+            "nemes_iis": {"impact_level":"LIKELY","verdict_kind":"ASPNET-CONFIRMED"},
+        });
+        let poc = nemes_poc_run(&u, "127.0.0.1".parse().unwrap(), &cfg, &result)
+            .await
+            .unwrap();
+        assert_eq!(poc.status, "INJECTION_CONFIRMED", "{}", poc.message);
+        let mut merged = result.clone();
+        merge_nemes_poc(&mut merged, &poc);
+        assert_eq!(merged["verdict"], "确认 NemesIIS 代码注入执行");
+        assert_eq!(merged["exploitation_verified"], true);
+        assert_eq!(merged["nemes_iis"]["impact_level"], "CONFIRMED");
+        assert_eq!(merged["nemes_iis"]["preconditions_verified"], true);
+        assert_eq!(check_exit_code(&merged), 1);
     }
     #[tokio::test]
     async fn tls_does_not_accept_plaintext_endpoint() {

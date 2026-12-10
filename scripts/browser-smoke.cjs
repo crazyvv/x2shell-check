@@ -52,16 +52,22 @@ async function main(){
     const jobsText=await page.locator('#jobs').textContent();assert(jobsText.includes('外部表单引用'));assert(jobsText.includes('会话解码错误文本不能确认特定 CVE'));assert(jobsText.includes('最近两份主机材料'));assert(jobsText.includes('Java4Shell / CVE-2026-114938'));assert(jobsText.includes('没有发送畸形 Base64'));assert(jobsText.includes('候选，尚未确认输入路径'),jobsText);
     await page.locator('#jobs').screenshot({path:path.join(output,'evidence.png')});
     await page.screenshot({path:path.join(output,'developer-page.png'),fullPage:true});
-    await page.goto(base+'/knowledge');assert.equal(await page.locator('.cve-links a').count(),9);await page.locator('#php-analysis > summary').click();await page.locator('.chain-grid article').first().waitFor();assert.equal(await page.locator('.chain-grid article').count(),5);assert.equal(await page.locator('.chain-matrix tbody tr').count(),5);assert.equal(await page.locator('.evidence-rules>div').count(),6);assert.equal(await page.locator('.sources a').count(),8);for(const name of ['ANALYSIS.md','EXPLOITATION.md','PATCH_ANALYSIS.md'])assert(await page.getByRole('link',{name,exact:true}).isVisible());const knowledgeText=await page.locator('main').textContent();assert(knowledgeText.includes('不提供可执行载荷'));assert(knowledgeText.includes('Web／CLI 运行时'));assert(knowledgeText.includes('网络请求'));const runtimeBox=await page.locator('.runtime-card').boundingBox(),pocBox=await page.locator('.poc-card').boundingBox();assert(runtimeBox && pocBox);assert(Math.abs(runtimeBox.y-pocBox.y)<2);assert(pocBox.x>runtimeBox.x);await page.screenshot({path:path.join(output,'knowledge.png'),fullPage:true});
+    await page.goto(base+'/knowledge');assert.equal(await page.locator('.cve-links a').count(),10);await page.locator('#php-analysis > summary').click();await page.locator('.chain-grid article').first().waitFor();assert.equal(await page.locator('.chain-grid article').count(),5);assert.equal(await page.locator('.chain-matrix tbody tr').count(),5);assert.equal(await page.locator('.evidence-rules>div').count(),6);assert.equal(await page.locator('.sources a').count(),8);for(const name of ['ANALYSIS.md','EXPLOITATION.md','PATCH_ANALYSIS.md'])assert(await page.getByRole('link',{name,exact:true}).isVisible());const knowledgeText=await page.locator('main').textContent();assert(knowledgeText.includes('不提供可执行载荷'));assert(knowledgeText.includes('Web／CLI 运行时'));assert(knowledgeText.includes('网络请求'));const runtimeBox=await page.locator('.runtime-card').boundingBox(),pocBox=await page.locator('.poc-card').boundingBox();assert(runtimeBox && pocBox);assert(Math.abs(runtimeBox.y-pocBox.y)<2);assert(pocBox.x>runtimeBox.x);await page.screenshot({path:path.join(output,'knowledge.png'),fullPage:true});
     await page.goto(base);
     const modules = page.locator('.module-grid a');
-    assert.equal(await modules.count(), 4);
+    assert.equal(await modules.count(), 5);
     for (const link of await modules.all()) {
       const href = await link.getAttribute('href');
       await link.click();
       await page.locator(href.slice(href.indexOf('#'))).waitFor();
       await page.goto(base);
     }
+    const homeMobile = await context.newPage();
+    await homeMobile.setViewportSize({width:390,height:844});
+    await homeMobile.goto(base);
+    assert.equal(await homeMobile.evaluate(()=>document.documentElement.scrollWidth),390);
+    await homeMobile.screenshot({path:path.join(output,'workbench-mobile.png'),fullPage:true});
+    await homeMobile.close();
     await page.getByRole('link', {name: 'Bash 主机巡检', exact: true}).click();
     await page.getByRole('heading', {name: 'Bash 主机巡检', exact: true}).waitFor();
     await context.grantPermissions(['clipboard-read','clipboard-write']);

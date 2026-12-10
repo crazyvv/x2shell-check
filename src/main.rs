@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{collections::BTreeMap, net::IpAddr, path::PathBuf};
 use x2shell_check::{
@@ -69,9 +69,66 @@ enum Command {
         config: PathBuf,
         #[arg(long)]
         headers_only: bool,
+        /// 探测 NemesIIS：被动指纹 + 路径前置条件；注入验证另需 --nemes-poc
+        #[arg(long)]
+        probe_nemes_iis: bool,
+        /// 允许 NemesIIS 注入验证；必须与 --nemes-poc-ack 同时给出才会真正发请求
+        #[arg(long)]
+        nemes_poc: bool,
+        /// 本次运行的注入验证授权确认（每次都要显式提供）
+        #[arg(long)]
+        nemes_poc_ack: bool,
+        /// 注入路径中 ... 的穿越段数，默认 8
+        #[arg(long)]
+        nemes_poc_dots: Option<usize>,
+        /// 覆盖 WinSxS 目录名候选，可重复
+        #[arg(long = "nemes-winsxs")]
+        nemes_winsxs: Vec<String>,
+        /// 服务器侧版本核对文件：每行 host<TAB>4.8.4813.0 或 host<TAB>release=528372
+        #[arg(long)]
+        nemes_versions: Option<PathBuf>,
+        /// 注入验证时跳过 TLS 证书校验（默认跳过，与参考实现一致）
+        #[arg(long)]
+        nemes_poc_insecure_tls: bool,
+        /// 注入验证时强制校验 TLS 证书
+        #[arg(long)]
+        nemes_poc_verify_tls: bool,
+        /// 前置探测与注入使用的页面路径（参考实现 -aspx）
+        #[arg(long)]
+        nemes_poc_page: Option<String>,
+        /// 覆盖注入请求的 Host 头（参考实现 -hosthdr）
+        #[arg(long)]
+        nemes_poc_host: Option<String>,
+        /// 关闭协议回退；默认 https 失败时回退 http（参考实现 -fallback）
+        #[arg(long, alias = "nemes-poc-no-fallback")]
+        no_fallback: bool,
+        /// 只打印注入请求模板（Host 用占位符），不发包（参考实现 -raw-dump）
+        #[arg(long)]
+        nemes_poc_dump: bool,
+        /// 追加目标清单文件，每行一个 URL（参考实现 -in）
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// 批量目标的并发数（参考实现 -c）
+        #[arg(long, default_value_t = 1)]
+        concurrency: usize,
         /// 覆盖 config.json 中的特征库文件（相对当前目录）
         #[arg(long)]
         fingerprints: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 启动本地 NemesIIS 靶场（vuln/patched/core/waf），仅监听回环地址
+    NemesLab {
+        /// 靶场模式：vuln=注入生效，patched=拒绝特制路径，core=Kestrel，waf=前置拦截
+        #[arg(default_value = "vuln")]
+        mode: String,
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
+        #[arg(long, default_value_t = 18443)]
+        port: u16,
+    },
+    /// 用本地靶场自测 NemesIIS 注入验证的四条判定分支（不产生外部流量）
+    NemesSelfTest {
         #[arg(long)]
         json: bool,
     },
@@ -109,6 +166,51 @@ enum FingerprintCommand {
         file: PathBuf,
     },
 }
+/// 批量目标：并发数来自 `nemes_poc.concurrency`（参考实现 `-c`），结果按输入顺序返回。
+async fn check_many(
+    targets: &[String],
+    cfg: &Config,
+    _quiet: bool,
+) -> Vec<(String, serde_json::Value)> {
+    let concurrency = cfg.nemes_poc.concurrency.clamp(1, 32);
+    let mut out: Vec<(String, serde_json::Value)> = Vec::with_capacity(targets.len());
+    if concurrency <= 1 || targets.len() <= 1 {
+        for target in targets {
+            let result = scanner::scan(target, cfg).await;
+            out.push((target.clone(), result));
+            if targets.len() > 1 {
+                // 串行时保持固定间隔，避免对同一资产造成突发压力。
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+        return out;
+    }
+    for chunk in targets.chunks(concurrency) {
+        let mut set = tokio::task::JoinSet::new();
+        for (offset, target) in chunk.iter().enumerate() {
+            let cfg = cfg.clone();
+            let target = target.clone();
+            set.spawn(async move { (offset, scanner::scan(&target, &cfg).await) });
+        }
+        let mut slot: Vec<Option<serde_json::Value>> = vec![None; chunk.len()];
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok((offset, result)) => slot[offset] = Some(result),
+                Err(error) => {
+                    eprintln!("目标扫描任务异常: {error}");
+                }
+            }
+        }
+        for (offset, target) in chunk.iter().enumerate() {
+            let result = slot[offset].take().unwrap_or_else(
+                || serde_json::json!({"verdict": "无法完成检测", "reason": "扫描任务异常退出"}),
+            );
+            out.push((target.clone(), result));
+        }
+    }
+    out
+}
+
 fn fingerprint_override(cfg: &mut Config, file: Option<PathBuf>) -> Result<()> {
     if let Some(file) = file {
         cfg.fingerprint_file = Some(std::fs::canonicalize(file)?.to_string_lossy().into_owned());
@@ -385,10 +487,13 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 allow_anonymous,
                 probe_multipart: false,
                 probe_upload_progress: false,
+                probe_nemes_iis: false,
+                nemes_poc: Default::default(),
                 headers_only: false,
                 fingerprint_file: None,
                 fingerprint_library: None,
                 allow_without_whitelist,
+                allow_local_targets: true,
                 allowed_networks: vec![],
                 allowed_domains: vec![],
                 allowed_ports: if allow_without_whitelist {
@@ -455,6 +560,20 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
             target,
             config: path,
             headers_only,
+            probe_nemes_iis,
+            nemes_poc,
+            nemes_poc_ack,
+            nemes_poc_dots,
+            nemes_winsxs,
+            nemes_versions,
+            nemes_poc_insecure_tls,
+            nemes_poc_verify_tls,
+            nemes_poc_page,
+            nemes_poc_host,
+            no_fallback,
+            nemes_poc_dump,
+            input,
+            concurrency,
             json: as_json,
             fingerprints,
         } => {
@@ -466,6 +585,42 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                     cfg.fingerprint_library = Some(fingerprints::Library::load(&file)?);
                 }
                 cfg.headers_only |= headers_only;
+                cfg.probe_nemes_iis |= probe_nemes_iis;
+                if nemes_poc
+                    || nemes_poc_ack
+                    || !nemes_winsxs.is_empty()
+                    || nemes_versions.is_some()
+                {
+                    cfg.probe_nemes_iis = true;
+                }
+                cfg.nemes_poc.enabled |= nemes_poc;
+                if let Some(dots) = nemes_poc_dots {
+                    cfg.nemes_poc.dots = dots;
+                }
+                if !nemes_winsxs.is_empty() {
+                    cfg.nemes_poc.winsxs = nemes_winsxs;
+                }
+                if let Some(file) = nemes_versions {
+                    cfg.nemes_poc.versions_file =
+                        Some(std::fs::canonicalize(file)?.to_string_lossy().into_owned());
+                }
+                cfg.nemes_poc.insecure_tls |= nemes_poc_insecure_tls;
+                if nemes_poc_verify_tls {
+                    cfg.nemes_poc.insecure_tls = false;
+                }
+                if no_fallback {
+                    cfg.nemes_poc.fallback = false;
+                }
+                if let Some(page) = nemes_poc_page {
+                    cfg.nemes_poc.page = Some(page);
+                }
+                if let Some(host) = nemes_poc_host {
+                    cfg.nemes_poc.host_header = Some(host);
+                }
+                cfg.nemes_poc.concurrency = concurrency.clamp(1, 32);
+                // 先校验管理员可编辑部分（`ack` 必须为 false），再写入本次授权确认。
+                cfg.nemes_poc.validate()?;
+                cfg.nemes_poc.ack = nemes_poc_ack;
                 Ok(cfg)
             })();
             let cfg = match loaded {
@@ -475,25 +630,95 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                     std::process::exit(2);
                 }
             };
-            let mut result = scanner::scan(&target, &cfg).await;
-            let code = scanner::check_exit_code(&result);
-            result["exit_code"] = serde_json::json!(code);
-            result["patch_status"] = serde_json::json!(match code {
-                0 => "ok",
-                1 => "potentially_vulnerable",
-                _ => "unknown",
-            });
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
-            } else {
-                println!(
-                    "{}: {}\n{}",
-                    result["verdict"].as_str().unwrap_or("无法判断"),
-                    target,
-                    result["reason"].as_str().unwrap_or("")
+            if nemes_poc_dump {
+                let page = cfg.nemes_poc.page.clone().unwrap_or_else(|| "/".to_owned());
+                let host = cfg.nemes_poc.host_header.clone().unwrap_or_default();
+                print!(
+                    "{}",
+                    x2shell_check::nemes_template_dump(
+                        &host,
+                        &page,
+                        cfg.nemes_poc.dots,
+                        &cfg.nemes_poc.winsxs
+                    )
+                );
+                return Ok(());
+            }
+            let mut targets = vec![target];
+            if let Some(file) = input {
+                let text = std::fs::read_to_string(&file)
+                    .with_context(|| format!("读取目标清单失败: {}", file.display()))?;
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    targets.push(line.to_owned());
+                }
+            }
+            if targets.len() > 1 && !as_json {
+                eprintln!(
+                    "共 {} 个目标，并发 {}",
+                    targets.len(),
+                    cfg.nemes_poc.concurrency
                 );
             }
-            std::process::exit(code.into());
+            let results = check_many(&targets, &cfg, as_json).await;
+            let mut worst = 0u8;
+            for (target, mut result) in results {
+                let code = scanner::check_exit_code(&result);
+                worst = worst.max(code);
+                result["exit_code"] = serde_json::json!(code);
+                result["patch_status"] = serde_json::json!(match code {
+                    0 => "ok",
+                    1 => "potentially_vulnerable",
+                    _ => "unknown",
+                });
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    println!(
+                        "{}: {}\n{}",
+                        result["verdict"].as_str().unwrap_or("无法判断"),
+                        target,
+                        result["reason"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            // 退出码取最严重的一条：1（疑似受影响）> 3（未知）> 0。
+            let code = if worst == 1 {
+                1
+            } else if worst == 3 {
+                3
+            } else {
+                0
+            };
+            std::process::exit(code);
+        }
+        Command::NemesLab { mode, bind, port } => {
+            x2shell_check::serve_nemes_lab(&mode, &bind, port).await?;
+        }
+        Command::NemesSelfTest { json: as_json } => {
+            let report = x2shell_check::nemes_lab_self_check().await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("本地靶场自测（仅回环地址，无外部流量）");
+                for row in report["modes"].as_array().cloned().unwrap_or_default() {
+                    println!(
+                        "  {:<8} 期望 {:<20} 实际 {:<20} {}",
+                        row["mode"].as_str().unwrap_or("-"),
+                        row["expected"].as_str().unwrap_or("-"),
+                        row["status"].as_str().unwrap_or("-"),
+                        if row["ok"] == true {
+                            "通过"
+                        } else {
+                            "不符合预期"
+                        }
+                    );
+                }
+            }
+            anyhow::ensure!(report["all_passed"] == true, "靶场自测未全部通过");
         }
         Command::Collect(args) => {
             let fail_on_risk = args.fail_on_risk;
