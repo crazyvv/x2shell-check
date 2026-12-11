@@ -1,0 +1,45 @@
+{
+  "state": "published",
+  "tag": "v0.8.17",
+  "repository": "crazyvv/x2shell-check",
+  "source_commit": "f1bb621a31374510cdce85e45e4b2be56bd06e2e",
+  "release_url": "https://github.com/crazyvv/x2shell-check/releases/tag/v0.8.17",
+  "published_at": "2026-12-11T03:54:48Z",
+  "checksums": {
+    "x2shell-check-v0.8.17-linux-x86_64.tar.gz": "8ebe6578e2dc3e6fcf682ada35e493ad0525cc32a180fe83d21df7049d778fe2",
+    "x2shell-check-v0.8.17-windows-x86_64.zip": "074d51641e9011f018c8504df9db665c8a64a2113291da1092ee256d68febf1d",
+    "x2shell-check.sh": "cd07ae4eb77670316a40881cb02f6b4c496037a257a3bb40650be076a5220826",
+    "x2shell-batch.sh": "419d312e8d5ccb4083a4f2b3abdcf00ebdf43320cc3fc0c500b2b8181035d615"
+  },
+  "verified_by_download": true,
+  "workflow_run": "https://github.com/crazyvv/x2shell-check/actions/runs/48708427135",
+  "browser_check": {
+    "state": "passed",
+    "checks": [
+      "java4shell-passive-and-host-evidence",
+      "desktop-density-and-palette",
+      "desktop-knowledge-grid",
+      "module-links-and-script-download",
+      "evidence-fonts-colors",
+      "text-only-rendering",
+      "knowledge-page-attribution",
+      "runtime-report-comparison",
+      "rule-edit-validation-save",
+      "live-activation",
+      "conflict-preserves-draft",
+      "logout-cleanup",
+      "passive-surface-clues",
+      "settings-import-validation-save",
+      "settings-live-policy",
+      "settings-conflict-preserves-draft",
+      "progress-permissions-and-defaults"
+    ],
+    "evidence_style": {
+      "family": "ui-monospace, \"Cascadia Code\", Consolas, monospace",
+      "weight": "700",
+      "color": "rgb(159, 29, 20)",
+      "background": "rgb(255, 220, 216)"
+    }
+  },
+  "recorded_at": "2026-12-11T03:54:48.791416+00:00"
+}
