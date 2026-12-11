@@ -153,7 +153,7 @@ cargo build --profile release-small --locked -j 4
 
 - 普通扫描页仅展示当前标签页提交的任务；免密码访问按浏览器会话隔离，密码访问按个人账号隔离。任务与材料持久保存至 SQLite。
 - `/admin` 为独立账号密码保护的历史与汇总页，支持搜索、分页、详情与 JSON/CSV 导出；管理员操作写入 `audit`。
-- 一次 1–50 个目标，去重，默认 HTTPS，支持域名、IP、端口、完整 URL 与 IPv6 URL；兼容 `erp_api.example.com` 等带下划线的实际主机名，仍须能被扫描节点 DNS 解析。
+- 一次 1–50 行目标，去重，默认 HTTPS，支持域名、IP、端口、完整 URL、IPv6 URL、CIDR、IP 段与裸 IP × 端口展开（展开后最多 2048 个）；兼容 `erp_api.example.com` 等带下划线的实际主机名，仍须能被扫描节点 DNS 解析。
 - 后台最多 4 个任务运行，最多 8 个待完成任务，每人最多 2 个；任务内目标串行，间隔至少 0.5 秒。每账号每分钟最多 120 个入站请求，同一客户端每分钟 12 次失败认证后暂时拒绝。
 - HTTP 头、PHPSESSID 名称、页面 `.php` 引用作为证据；Cookie 值不进入结果；仅从 PHP 专属版本声明提取 PHP 版本。
 - 每次请求及每个重定向重新校验全部 DNS 结果，再固定已验证的 IP 连接；保留原域名 Host 和 TLS SNI，不使用环境 HTTP 代理，不跳过 TLS 校验。最多 4 次请求，正文最多保留 128 KiB。
@@ -447,28 +447,44 @@ Rust 网页检查从常规响应保存 Apache 版本、`h2/h2c` 声明和该次�
 
 网页检查从常规响应保存 `Microsoft-IIS`、`Microsoft-HTTPAPI`、`X-AspNet-Version`、`X-AspNetMvc-Version`、会话 Cookie 名称、`__VIEWSTATE` 和 Exchange / SharePoint 等产品线索。3.5 分支的 `X-AspNet-Version` 自带 build 号，可与 `2.0.50727.9192` 参考线比较；`4.0.30319` 只是 CLR 版本，4.6.2 到 4.8.1 完全相同，因此 4.x 一律标记为“补丁级别未知”，需服务器侧核对 `mscorlib.dll` 的 ProductVersion 与站点 `targetFramework`。
 
-NemesIIS 的检查分三层：被动指纹、路径前置条件、注入验证。命令行参数与网页选项一一对应：
+NemesIIS 的检查分三层：被动指纹、注入验证与命令执行验证。被动指纹只复用本次扫描已有的 GET 响应，不额外发请求；注入验证包含基线、路径前置条件与逐目录注入；命令执行验证在授权目标上启动 `cmd /c` 并读回 stdout/stderr，作为漏洞确实可利用的直接证据。后两层都须管理员允许并逐次确认授权。命令行参数与网页选项一一对应：
 
 | 参数 | 作用 | 默认 |
 | --- | --- | --- |
-| `--probe-nemes-iis` | 被动指纹 + 路径前置条件，不发注入请求 | 关闭 |
+| `--probe-nemes-iis` | 被动指纹，只复用已有响应，不额外发请求 | 关闭 |
 | `--nemes-poc` | 允许本次注入验证；还须同时给出 `--nemes-poc-ack` | 关闭 |
 | `--nemes-poc-ack` | 本次运行的授权确认，不能写入配置或在线策略 | — |
-| `--nemes-poc-page <path>` | 前置探测与注入使用的页面路径 | 自动选取 |
+| `--nemes-poc-page <path>` | 注入验证（含三条路径前置条件）使用的页面路径 | 自动选取 |
 | `--nemes-poc-host <host>` | 覆盖注入请求的 `Host` 头 | 按目标推导 |
 | `--nemes-poc-dots <n>` | 注入路径中 `...` 的穿越段数，1–32 | 8 |
-| `--nemes-winsxs <dir>` | 覆盖 WinSxS 候选目录，可重复；给出后替换整张候选表 | 配置或内置 51 条 |
+| `--nemes-winsxs <dir>` | 覆盖 WinSxS 候选目录，可重复；也接受 `Windows/WinSxS/<dir>/default.aspx` 完整相对路径（参考实现 `--page-path`） | 配置或内置 51 条 |
 | `--nemes-versions <file>` | 服务器侧版本核对文件；CLI 只接受文件路径 | 无 |
 | `--nemes-poc-verify-tls` | 强制校验 TLS 证书链 | 默认跳过校验 |
 | `--nemes-poc-insecure-tls` | 显式跳过 TLS 证书校验（与默认相同） | 跳过 |
 | `--no-fallback` | 关闭 https 失败回退 http | 开启回退 |
 | `--nemes-poc-dump` | 只打印注入请求模板，不发包 | — |
-| `--input <file>` | 追加目标清单，每行一个 URL，`#` 开头为注释 | 单目标 |
+| `--nemes-technique <name>` | 注入技术：`universal` / `page-cookieless` / `page` | universal |
+| `--nemes-max-segment <n>` | http.sys 段长度上限，按解码后长度校验，1–4096 | 260 |
+| `--nemes-stop-on-first` | 首个候选落点失败后停止 | 关闭 |
+| `--nemes-nonce <text>` | 固定 canary（字母数字，最多 64 位），便于复现 | 每次随机 |
+| `--nemes-exec` | 允许本次命令执行验证；还须同时给出 `--nemes-exec-ack` | 关闭 |
+| `--nemes-exec-ack` | 本次运行的命令执行授权确认，不能写入配置或在线策略 | — |
+| `--nemes-exec-cmd <cmd>` | 要执行的命令（`check` 的附加选项） | whoami |
+| `--read-retries <n>` | 命令输出读回重试次数，1–10 | 3 |
+| `--read-delay <ms>` | 命令输出重试间隔，0–5000 | 500 |
+| `--nemes-timeout <s>` | 原始注入/执行请求超时秒数，1–120 | 15 |
+| `--ports <list>` | 裸 IP / CIDR 展开端口，逗号分隔 | 10 个常用端口 |
+| `--proxy <url>` | 扫描 HTTP 请求经 http/https 代理发送，也接受 `host:port` | 直连 |
+| `--proxy-env` | 读取 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` | 关闭 |
+| `--noproxy` | 忽略配置与环境的代理，直连目标 | — |
+| `--input <file>` | 追加目标清单，每行一个 URL、IP、CIDR 或 IP 段，`#` 开头为注释 | 单目标 |
 | `--concurrency <n>` | 批量目标并发，1–32；同时写入本次 `nemes_poc.concurrency` | 1 |
 | `--json` | 输出 JSON | 文本 |
 
+独立的命令执行子命令 `nemes-exec` 接受同一组 NemesIIS 参数和 `--cmd`，退出码为 `0` 未确认、`1` 命令执行确认、`2` 参数/配置错误、`3` 验证失败或未知。
+
 ```bash
-# 1) 被动指纹 + 路径前置条件（不发注入请求）
+# 1) 被动指纹（只复用本次响应，不额外发请求）
 x2shell-check check https://portal.example.com/login.aspx --probe-nemes-iis --json
 
 # 2) 完整注入验证：两个参数缺一不发请求
@@ -497,6 +513,15 @@ x2shell-check check https://portal.example.com/ --nemes-poc-dump --nemes-poc-pag
 x2shell-check nemes-self-test
 x2shell-check nemes-lab vuln --port 18443
 x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --nemes-poc-ack --json
+
+# 9) 命令执行验证：读回 stdout/stderr 才算确认；两个授权参数缺一不发请求
+x2shell-check check https://portal.example.com/ --nemes-exec --nemes-exec-ack --nemes-exec-cmd whoami --json
+x2shell-check nemes-exec https://portal.example.com/ --nemes-exec-ack --cmd whoami --json
+
+# 10) 目标展开：CIDR / IP 段 / 裸 IP × 端口，Web 页面同样支持
+x2shell-check check 192.168.10.0/28 --ports 80,443,8080 --nemes-poc --nemes-poc-ack
+x2shell-check check 192.168.10.10-192.168.10.20 --ports 443 --probe-nemes-iis
+x2shell-check check 192.168.10.5 --proxy http://127.0.0.1:7890 --json
 ```
 
 命令行与网页的差异：
@@ -507,7 +532,7 @@ x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --neme
 - 注入验证在 CLI 中由 `--nemes-poc` 允许、`--nemes-poc-ack` 确认；网页中则由管理员策略允许、操作者每次勾选，两者都不接受持久化的 `ack`。
 - `--concurrency` 是批量目标并发，同时写入本次 `nemes_poc.concurrency`；默认值 1 会覆盖配置文件中的值，单目标时它不影响注入过程。
 
-退出码：`0` 达到上游基线，`1` 疑似受影响或注入确认，`2` 参数/配置错误，`3` 未知；批量时取最严重的一条。
+退出码：`0` 达到上游基线，`1` 疑似受影响、注入确认或命令执行确认，`2` 参数/配置错误，`3` 未知；批量时取最严重的一条。
 
 传输与默认值与参考实现对齐：跳过 TLS 证书校验（`--nemes-poc-verify-tls` 收紧）、`https` 握手失败回退 `http`（`--no-fallback` 关闭）。回环与链路本地目标默认允许（`allow_local_targets`），因此可以直接对本地靶场、本机 IIS 做完整验证；云厂商元数据地址（`169.254.169.254`、`100.100.100.200`、`168.63.129.16`、`fd00:ec2::254`）始终拒绝。
 
@@ -515,9 +540,9 @@ x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --neme
 
 仓库根目录的 `nemes-winsxs.txt` 是 WinSxS 目录名默认候选表（51 条，与 `scripts/CVE-2026-142748/winsxs.txt` 同步，按 amd64 优先、现役 Server 优先排序）。`init` 会把这 51 条写入 `config.json` 的 `nemes_poc.winsxs`，因此默认配置就带有完整候选；该字段留空时回到内置默认，`--nemes-winsxs` 或后台 IIS 分组可按目标补充/覆盖。管理员页面和发布包都提供该候选表。
 
-页面的 NemesIIS 可选检查直接暴露探测页面、Host 头、注入深度、并发参数、协议回退和证书校验，未勾选注入验证时这些参数不可用。服务器侧版本核对可在扫描前粘贴 `host<TAB>版本或 Release` 行，随本次扫描生效，不写回策略；版本只能解释已有响应，不发送请求。结果区提供目标统计、关键字筛选和“复制受影响清单”，便于批量复核。相关选项与参考实现的界面组织对齐，授权仍采用“管理员允许 + 本次确认”两层条件。
+页面的 NemesIIS 可选检查直接暴露探测页面、Host 头、注入深度、并发参数、注入技术、段长度上限、固定 nonce、读回重试、协议回退、证书校验与命令执行；命令执行需管理员在后台额外允许，并由操作者每次勾选授权。目标框支持域名、URL、裸 IP、CIDR 与 IP 段，端口框决定裸 IP/CIDR 的展开端口。运行中的任务可点击“停止”，当前请求结束后不再发起新目标；页面下方列出最近 30 条任务，可直接切回查看。服务器侧版本核对可在扫描前粘贴 `host<TAB>版本或 Release` 行，随本次扫描生效，不写回策略；版本只能解释已有响应，不发送请求。结果区提供目标统计、关键字筛选和“复制受影响清单”，便于批量复核。相关选项与参考实现的界面组织对齐，授权仍采用“管理员允许 + 本次确认”两层条件。
 
-**三段式能力**（与参考实现 Ta0ing/EMN_NemesIIS 对齐）：
+**四段式能力**（与参考实现 Ta0ing/EMN_NemesIIS 对齐）：
 
 1. **指纹**：`Microsoft-IIS`、`Microsoft-HTTPAPI`、`X-AspNet-Version`、`X-AspNetMvc-Version`、会话 Cookie 名称、`__VIEWSTATE`、动态编译特征，以及 Exchange / SharePoint / WSUS / AD FS / RD Web / Citrix 产品线索。3.5 分支的 `X-AspNet-Version` 自带 build 号，可直接与 `2.0.50727.9192` 比较；`4.0.30319` 只是 CLR 版本，4.6.2–4.8.1 完全相同，因此 4.x 只能标记补丁级别未知。
 2. **影响分层**：`CONFIRMED` / `LIKELY` / `NOT_AFFECTED` / `UNKNOWN` / `UNREACHABLE`，保留分支、修复线与理由。修复参考：3.5 `< 2.0.50727.9192`、4.6.2–4.7.2 `< 4.7.4152.0`、4.8 `< 4.8.4813.0`、4.8.1 `< 4.8.9366.0`（Windows 11 26H2 为 `< 4.8.10011.0`）；Release 键表 19 项可折算分支。服务器侧版本与站点结论分开：站点若不是经典 ASP.NET，即使同机 .NET 未打补丁也不改判站点结论。
@@ -527,8 +552,9 @@ x2shell-check check http://127.0.0.1:18443/ --probe-nemes-iis --nemes-poc --neme
    - 只有 canary 或正文标记出现才算 `INJECTION_CONFIRMED`（HTTP 200 不算证据）；500 且含编译错误特征 → `INJECTION_SUSPECT`；400/404/405 或与基线一致 → `PATCHED`；403/406/429/501 或命中 WAF 特征 → `BLOCKED`；
    - 命中即停，最大尝试次数为候选目录数；连接 reset / 超时会退避 800ms 重试一次；
    - 结果里保留实际请求行与响应采样（8 KiB），便于现场复核。
+4. **命令执行验证**（`--nemes-exec` + `--nemes-exec-ack`，或后台允许执行 + 页面逐次勾选）：先发一条带 `X-C` 头的 spawn 请求，让目标启动 `cmd /c (<命令>) > %TEMP%\o 2> %TEMP%\e & echo NEMESIIS-END>>%TEMP%\o`，再发一条 `r.WriteFile(%TEMP%\o)` / `r.WriteFile(%TEMP%\e)` 请求读回输出。只有响应正文包含 `NEMESIIS-END` 才算 `EXEC_CONFIRMED`，并同时记录命令、stdout、stderr 与两条原始请求；未读回输出只标记 `EXEC_FAILED` / `EXEC_BLOCKED`，不据此认定“已修复”。Web 结果卡片直接展示执行输出，独立 `nemes-exec` 子命令可用于批量演示与回归。
 
-安全边界：注入验证默认完全关闭。网页需要 **管理员策略允许**（`nemes_poc.enabled`）与页面逐次勾选同时成立；CLI 需要 `--nemes-poc` 与 `--nemes-poc-ack` 同时给出。`ack` 不允许写进运行时策略，避免“一次确认、长期生效”。TLS 校验默认跳过（与参考实现一致），需要时应显式 `--nemes-poc-verify-tls`。未复现一律为 `PATCHED` 语义、不把等级下调成“不受影响”；`INJECTION_SUSPECT` 只提示人工看错误页与 IIS 日志。演示与回归用 `nemes-self-test`（vuln / patched / core / waf 四种模式，全部在 127.0.0.1）。 [Searchlight Cyber 技术分析](https://www.slcyber.io/research/nemesiis-writeup) · [VulnCheck RCA](https://www.vulncheck.com/blog/cve-2026-142748-nemesiis)
+安全边界：注入验证与命令执行验证默认完全关闭。网页需要 **管理员策略允许**（`nemes_poc.enabled` / `nemes_poc.exec_enabled`）与页面逐次勾选同时成立；CLI 需要 `--nemes-poc` 与 `--nemes-poc-ack`（或 `--nemes-exec` 与 `--nemes-exec-ack`）同时给出。`ack` 不允许写进运行时策略，避免“一次确认、长期生效”；命令只来自本次请求。TLS 校验默认跳过（与参考实现一致），需要时应显式 `--nemes-poc-verify-tls`。未复现一律为 `PATCHED` 语义、不把等级下调成“不受影响”；`INJECTION_SUSPECT` 只提示人工看错误页与 IIS 日志。演示与回归用 `nemes-self-test`（vuln / patched / core / waf 四种模式，全部在 127.0.0.1）。 [Searchlight Cyber 技术分析](https://www.slcyber.io/research/nemesiis-writeup) · [VulnCheck RCA](https://www.vulncheck.com/blog/cve-2026-142748-nemesiis)
 
 ### 可选运行实例与厂商补丁参考核验
 

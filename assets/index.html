@@ -13,14 +13,18 @@
       <div>
         <p class="eyebrow">WEB EXPOSURE · 五类专项</p>
         <h1>服务暴露面扫描</h1>
-        <p class="card-sub">先看网页响应，再导入主机采集报告；被动优先，注入验证需管理员允许与本次授权。不执行命令、不触发内存耗尽、不发送利用载荷。</p>
+        <p class="card-sub">先看网页响应，再导入主机采集报告；被动优先，注入与命令执行验证需管理员允许与逐次授权。不触发内存耗尽、不发送未授权载荷。</p>
       </div>
-      <div class="scan-meta"><span class="tag tag-blue">CVE 知识库</span><span class="tag tag-gray">最多 50 个目标</span></div>
+      <div class="scan-meta"><span class="tag tag-blue">CVE 知识库</span><span class="tag tag-gray">最多 50 行 / 2048 个目标</span></div>
     </div>
-    <label class="field-label" for="targets">目标清单 <span>每行一个域名、IP 或完整 URL；# 开头为注释</span></label>
-    <textarea id="targets" class="target-input" rows="7" spellcheck="false" placeholder="https://业务域名.example.com/&#10;http://业务IP:8080/&#10;# 提交后仅访问这些入口"></textarea>
+    <label class="field-label" for="targets">目标清单 <span>每行一个域名、IP、CIDR、IP 范围或完整 URL；裸 IP 按端口展开；# 开头为注释</span></label>
+    <textarea id="targets" class="target-input" rows="7" spellcheck="false" placeholder="https://业务域名.example.com/&#10;http://业务IP:8080/&#10;192.168.1.0/28&#10;192.168.1.10-192.168.1.20&#10;# 提交后仅访问这些入口"></textarea>
+    <div class="nemes-options">
+      <div><label for="ports">裸 IP / CIDR 端口</label><input id="ports" placeholder="80,443,8080…（留空用默认 10 个常用端口）"></div>
+    </div>
     <div class="scan-actions">
       <button id="scan" class="primary btn-lg">开始扫描</button>
+      <button id="stop" class="btn-outline" hidden>停止</button>
       <span id="scanStatus" class="status"><i class="dot"></i><span id="scanStatusText">就绪</span></span>
       <span class="scan-count" id="targetCount">0 个目标</span>
     </div>
@@ -32,19 +36,31 @@
         <label class="switch-row"><input id="probeProgress" type="checkbox" disabled> <span>上传进度基础观察<small>需管理员允许；提交普通 .txt 文件，可能产生业务写入</small></span></label>
       </details>
       <details class="scan-options nemes-option"><summary>NemesIIS（IIS / ASP.NET）</summary>
-        <p class="hint">被动指纹始终只读响应。前置探测发送 3 条请求；注入验证按 WinSxS 目录逐条尝试，需要管理员允许和本次授权。</p>
-        <label class="switch-row"><input id="probeNemesIis" type="checkbox" disabled> <span>路径前置条件探测<small>基线、cookieless token、三点遍历；不发送注入请求</small></span></label>
+        <p class="hint">被动指纹只读响应；前置探测发送 3 条请求。注入与命令执行均按所选技术与 WinSxS 目录逐条尝试，需要管理员允许和本次授权。</p>
+        <label class="switch-row"><input id="probeNemesIis" type="checkbox" disabled> <span>NemesIIS 被动指纹<small>只读当前响应，不额外发请求；路径前置条件随注入验证执行</small></span></label>
         <label class="switch-row"><input id="nemesPoc" type="checkbox" disabled> <span>注入验证<small>发送 Shared Sub New 注入请求，目标会记录请求</small></span></label>
-        <label class="switch-row"><input id="nemesPocAck" type="checkbox" disabled> <span>我确认已获得授权<small>仅对自有或书面许可的环境执行注入验证</small></span></label>
+        <label class="switch-row"><input id="nemesPocAck" type="checkbox" disabled> <span>我确认已获得注入授权<small>仅对自有或书面许可的环境执行注入验证</small></span></label>
         <div class="nemes-options">
           <div><label for="nemesPage">探测页面</label><input id="nemesPage" maxlength="512" placeholder="/Default.aspx（可选）"></div>
           <div><label for="nemesHost">Host 头</label><input id="nemesHost" maxlength="255" placeholder="默认取目标（可选）"></div>
           <div><label for="nemesDots">注入深度</label><input id="nemesDots" type="number" min="1" max="32" step="1" value="8"></div>
           <div><label for="nemesConcurrency">并发参数</label><input id="nemesConcurrency" type="number" min="1" max="32" step="1" value="2"></div>
+          <div><label for="nemesTechnique">注入技术</label><select id="nemesTechnique"><option value="universal">universal（默认）</option><option value="page-cookieless">page-cookieless</option><option value="page">page</option></select></div>
+          <div><label for="nemesMaxSegment">段长度上限</label><input id="nemesMaxSegment" type="number" min="1" max="4096" step="1" value="260"></div>
+          <div><label for="nemesNonce">固定 nonce</label><input id="nemesNonce" maxlength="64" placeholder="可选，字母数字"></div>
+          <div><label for="nemesReadRetries">读回重试</label><input id="nemesReadRetries" type="number" min="1" max="10" step="1" value="3"></div>
+          <div><label for="nemesReadDelay">重试间隔 ms</label><input id="nemesReadDelay" type="number" min="0" max="5000" step="100" value="500"></div>
+          <div><label for="nemesTimeout">请求超时 s</label><input id="nemesTimeout" type="number" min="1" max="120" step="1" value="15"></div>
         </div>
         <div class="nemes-checks">
           <label><input id="nemesFallback" type="checkbox" checked> 协议回退<small>https 失败时回退 http</small></label>
           <label><input id="nemesVerifyTls" type="checkbox"> 校验证书<small>默认跳过，与参考实现一致</small></label>
+          <label><input id="nemesStopOnFirst" type="checkbox"> 首个落点失败即停<small>--stop-on-first</small></label>
+        </div>
+        <label class="switch-row"><input id="nemesExec" type="checkbox" disabled> <span>命令执行验证<small>需要管理员允许；会在目标上真正启动 cmd 并读回输出</small></span></label>
+        <label class="switch-row"><input id="nemesExecAck" type="checkbox" disabled> <span>我确认已获得命令执行授权<small>仅对自有或书面许可的环境执行</small></span></label>
+        <div class="nemes-options">
+          <div><label for="nemesExecCmd">执行命令</label><input id="nemesExecCmd" maxlength="2048" value="whoami" placeholder="whoami"></div>
         </div>
       </details>
       <details class="version-check"><summary>服务器侧版本核对<small>可选，把「疑似受影响」变成「确实受影响 / 不受影响」</small></summary>
@@ -61,7 +77,7 @@
   <section class="stats" id="resultStats" hidden>
     <div class="stat gray"><div class="stat-k"><i></i>已扫描</div><div class="stat-v" id="statTotal">0</div></div>
     <div class="stat orange"><div class="stat-k"><i></i>需优先复核</div><div class="stat-v" id="statReview">0</div></div>
-    <div class="stat red"><div class="stat-k"><i></i>注入确认</div><div class="stat-v" id="statConfirmed">0</div></div>
+    <div class="stat red"><div class="stat-k"><i></i>执行 / 注入确认</div><div class="stat-v" id="statConfirmed">0</div></div>
     <div class="stat gray"><div class="stat-k"><i></i>检测受阻</div><div class="stat-v" id="statBlocked">0</div></div>
     <div class="stat orange"><div class="stat-k"><i></i>版本风险线索</div><div class="stat-v" id="statVersion">0</div></div>
     <div class="stat blue"><div class="stat-k"><i></i>已关联主机材料</div><div class="stat-v" id="statHost">0</div></div>
@@ -85,6 +101,11 @@
       </div>
     </div>
     <div id="jobs"><p class="empty">提交目标后在此显示本次结果。</p></div>
+  </section>
+
+  <section class="card results" id="history-card">
+    <div class="sectionhead"><div><p class="step">历史</p><h2>最近任务</h2></div><button id="historyRefresh" class="btn-outline">刷新历史</button></div>
+    <div id="historyList"><p class="empty">暂无历史任务。</p></div>
   </section>
 
   <section id="host-report" class="card host-card">

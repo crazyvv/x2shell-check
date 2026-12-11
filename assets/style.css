@@ -583,6 +583,7 @@ pre.command-line, pre.command-line code { white-space: pre-wrap; overflow-wrap: 
 .pkt-sep { padding: 2px 9px; background: #f2f3f5; color: var(--muted); font-size: 10px; }
 .pkt.hit { border-color: #f53f3f; box-shadow: 0 0 0 1px #f53f3f inset; }
 .pkt.hit .pkt-head { background: #ffece8; }
+pre.exec-output { border-color: #f53f3f; background: #fff7f7; color: #1d2129; }
 .pkt.suspect { border-color: #ff7d00; box-shadow: 0 0 0 1px #ff7d00 inset; }
 .pkt.suspect .pkt-head { background: #fff7e8; }
 

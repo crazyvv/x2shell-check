@@ -16,6 +16,7 @@ function setup(initial=null,policy={}){
     fetch:async(path,options)=>{
       calls.push(path);let data;
       if(path==='/api/me') data={allow_anonymous:true,scope_configured:true,...policy};
+      else if(path==='/api/jobs/history')data=[];
       else if(path==='/api/scan'){bodies.push(JSON.parse(options.body));sequence++;data={id:'job'+sequence};}
       else if(path.startsWith('/api/jobs/'))data={id:path.split('/').pop(),created:1,state:'done',results:[{target:path.split('/').pop(),verdict:'未发现 PHP 特征',reason:'test'}]};
       else throw new Error('Unexpected request: '+path);
@@ -27,17 +28,17 @@ function setup(initial=null,policy={}){
   return {context,document,storage,calls,bodies};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-test('developer page fetches only the current tab job, never a history list',async()=>{
-  const app=setup();await flush();assert.deepEqual(app.calls,['/api/me']);
+test('developer page fetches the current job and a compact history list',async()=>{
+  const app=setup();await flush();assert.deepEqual(app.calls,['/api/me','/api/jobs/history']);
   app.document.getElementById('targets').value='example.com';
   await app.document.getElementById('scan').onclick();
   assert.equal(app.storage.get('php-selfcheck-current-job'),'job1');
   await app.document.getElementById('scan').onclick();
   assert.equal(app.storage.get('php-selfcheck-current-job'),'job2');
   assert.equal(app.document.getElementById('jobs').children.length,1);
-  assert(!app.calls.includes('/api/jobs'));assert(!app.calls.includes('/api/reports'));
-  const restored=setup('job2');await flush();assert.deepEqual(restored.calls,['/api/me','/api/jobs/job2']);
-  const freshTab=setup();await flush();assert.deepEqual(freshTab.calls,['/api/me']);
+  assert(app.calls.includes('/api/jobs/history'));assert(!app.calls.includes('/api/reports'));
+  const restored=setup('job2');await flush();assert.deepEqual(restored.calls,['/api/me','/api/jobs/job2','/api/jobs/history']);
+  const freshTab=setup();await flush();assert.deepEqual(freshTab.calls,['/api/me','/api/jobs/history']);
 });
 
 test('administrator filters, filtered exports and deletion confirmation',async()=>{

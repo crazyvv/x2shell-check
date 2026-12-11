@@ -17,7 +17,10 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::Path,
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Semaphore;
@@ -34,6 +37,8 @@ pub struct State {
     pub(crate) rulebook: RwLock<crate::rulebook::Snapshot>,
     pub(crate) db: Mutex<Connection>,
     rates: Mutex<HashMap<String, Vec<Instant>>>,
+    /// 运行中任务的停止标记；任务结束后移除。
+    pub(crate) cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub(crate) failures: Mutex<HashMap<String, Vec<Instant>>>,
     workers: Arc<Semaphore>,
     connections: Arc<Semaphore>,
@@ -85,6 +90,7 @@ impl State {
             config,
             db: Mutex::new(db),
             rates: Mutex::new(HashMap::new()),
+            cancels: Mutex::new(HashMap::new()),
             failures: Mutex::new(HashMap::new()),
             workers: Arc::new(Semaphore::new(4)),
             connections: Arc::new(Semaphore::new(32)),
@@ -454,7 +460,7 @@ fn get(state: &State, user: &str, path: &str, query: &str) -> Result<Response> {
         "/api/me" => {
             return Ok(json_response(
                 200,
-                json!({"probe_multipart_allowed":config.probe_multipart,"probe_upload_progress_allowed":config.probe_upload_progress,"probe_nemes_iis_allowed":config.probe_nemes_iis,"nemes_poc_allowed":config.nemes_poc.enabled,"nemes_poc_dots":config.nemes_poc.dots,"nemes_poc_concurrency":config.nemes_poc.concurrency,"nemes_poc_insecure_tls":config.nemes_poc.insecure_tls,"nemes_poc_fallback":config.nemes_poc.fallback,"nemes_poc_page":config.nemes_poc.page,"nemes_poc_host_header":config.nemes_poc.host_header,"collection_defaults":state.settings.read().unwrap().policy.collection_defaults,"fingerprint_library":state.rulebook.read().unwrap().library.metadata(),"headers_only":config.headers_only,"user":user,"rule_date":scanner::RULE_DATE,"allowed_ports":config.allowed_ports,"scope_configured":config.allow_without_whitelist || !config.allowed_networks.is_empty(),"allow_anonymous":config.allow_anonymous,"allow_without_whitelist":config.allow_without_whitelist}),
+                json!({"probe_multipart_allowed":config.probe_multipart,"probe_upload_progress_allowed":config.probe_upload_progress,"probe_nemes_iis_allowed":config.probe_nemes_iis,"nemes_poc_allowed":config.nemes_poc.enabled,"nemes_exec_allowed":config.nemes_poc.exec_enabled,"nemes_poc_dots":config.nemes_poc.dots,"nemes_poc_concurrency":config.nemes_poc.concurrency,"nemes_poc_insecure_tls":config.nemes_poc.insecure_tls,"nemes_poc_fallback":config.nemes_poc.fallback,"nemes_poc_page":config.nemes_poc.page,"nemes_poc_host_header":config.nemes_poc.host_header,"nemes_technique":config.nemes_poc.technique,"nemes_max_segment":config.nemes_poc.max_segment,"nemes_stop_on_first":config.nemes_poc.stop_on_first,"nemes_timeout":config.nemes_poc.timeout_secs,"collection_defaults":state.settings.read().unwrap().policy.collection_defaults,"fingerprint_library":state.rulebook.read().unwrap().library.metadata(),"headers_only":config.headers_only,"user":user,"rule_date":scanner::RULE_DATE,"allowed_ports":config.allowed_ports,"scope_configured":config.allow_without_whitelist || !config.allowed_networks.is_empty(),"allow_anonymous":config.allow_anonymous,"allow_without_whitelist":config.allow_without_whitelist}),
             ));
         }
         _ => {}
@@ -469,6 +475,38 @@ fn get(state: &State, user: &str, path: &str, query: &str) -> Result<Response> {
             enrich(&db, user, record)?;
         }
         return Ok(json_response(200, json!(records)));
+    }
+    if path == "/api/jobs/history" {
+        let db = state.db.lock().unwrap();
+        let mut q = db.prepare(
+            "SELECT id,owner,created,state,results FROM jobs WHERE owner=? ORDER BY created DESC LIMIT 30",
+        )?;
+        let records = q
+            .query_map([user], job)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let history: Vec<Value> = records
+            .into_iter()
+            .map(|record| {
+                let results = record["results"].as_array().cloned().unwrap_or_default();
+                let confirmed = results
+                    .iter()
+                    .filter(|r| {
+                        r["nemes_iis"]["command_execution_confirmed"] == true
+                            || r["nemes_iis"]["exploitability_confirmed"] == true
+                            || r["exploitation_verified"] == true
+                    })
+                    .count();
+                json!({
+                    "id": record["id"],
+                    "created": record["created"],
+                    "state": record["state"],
+                    "total": results.len(),
+                    "confirmed": confirmed,
+                    "targets": results.iter().filter_map(|r| r["target"].as_str()).take(8).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        return Ok(json_response(200, json!(history)));
     }
     if path == "/api/reports" {
         let db = state.db.lock().unwrap();
@@ -597,6 +635,55 @@ fn apply_nemes_overrides(body: &Value, poc: &mut NemesPoc) -> std::result::Resul
         };
         poc.fallback = fallback;
     }
+    if let Some(value) = body.get("nemes_technique") {
+        let Some(technique) = value.as_str() else {
+            return Err("nemes_technique 必须是字符串".into());
+        };
+        if !matches!(technique, "universal" | "page-cookieless" | "page") {
+            return Err("nemes_technique 需为 universal / page-cookieless / page".into());
+        }
+        poc.technique = technique.to_owned();
+    }
+    if let Some(value) = body.get("nemes_max_segment") {
+        let Some(number) = value.as_u64().filter(|n| (1..=4096).contains(n)) else {
+            return Err("nemes_max_segment 需为 1–4096 的整数".into());
+        };
+        poc.max_segment = number as usize;
+    }
+    if let Some(value) = body.get("nemes_stop_on_first") {
+        let Some(enabled) = value.as_bool() else {
+            return Err("nemes_stop_on_first 必须是布尔值".into());
+        };
+        poc.stop_on_first = enabled;
+    }
+    if let Some(value) = body.get("nemes_nonce") {
+        let Some(nonce) = value.as_str() else {
+            return Err("nemes_nonce 必须是字符串".into());
+        };
+        let nonce = nonce.trim();
+        if nonce.len() > 64 || !nonce.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("nemes_nonce 只允许不超过 64 位字母数字".into());
+        }
+        poc.nonce = (!nonce.is_empty()).then(|| nonce.to_owned());
+    }
+    if let Some(value) = body.get("nemes_read_retries") {
+        let Some(number) = value.as_u64().filter(|n| (1..=10).contains(n)) else {
+            return Err("nemes_read_retries 需为 1–10 的整数".into());
+        };
+        poc.read_retries = number as usize;
+    }
+    if let Some(value) = body.get("nemes_read_delay") {
+        let Some(number) = value.as_u64().filter(|n| *n <= 5000) else {
+            return Err("nemes_read_delay 需为 0–5000 毫秒".into());
+        };
+        poc.read_delay_ms = number;
+    }
+    if let Some(value) = body.get("nemes_timeout") {
+        let Some(number) = value.as_u64().filter(|n| (1..=120).contains(n)) else {
+            return Err("nemes_timeout 需为 1–120 秒".into());
+        };
+        poc.timeout_secs = number;
+    }
     if let Some(value) = body.get("nemes_versions") {
         let Some(text) = value.as_str() else {
             return Err("nemes_versions 必须是字符串".into());
@@ -656,7 +743,7 @@ fn post(state: Arc<State>, user: &str, path: &str, body: Value) -> Result<Respon
             }
             let requested_nemes = body["probe_nemes_iis"].as_bool().unwrap_or(false);
             if requested_nemes && !scan_config.probe_nemes_iis {
-                return Ok(error(403, "管理员未允许 NemesIIS 路径前置条件探测"));
+                return Ok(error(403, "管理员未允许 NemesIIS 被动指纹"));
             }
             scan_config.probe_nemes_iis = requested_nemes;
             if let Err(message) = apply_nemes_overrides(&body, &mut scan_config.nemes_poc) {
@@ -681,21 +768,75 @@ fn post(state: Arc<State>, user: &str, path: &str, body: Value) -> Result<Respon
             if requested_poc {
                 scan_config.probe_nemes_iis = true;
             }
+            if body.get("nemes_exec").is_some_and(|v| !v.is_boolean()) {
+                return Ok(error(400, "nemes_exec 必须为布尔值"));
+            }
+            if body.get("nemes_exec_ack").is_some_and(|v| !v.is_boolean()) {
+                return Ok(error(400, "nemes_exec_ack 必须为布尔值"));
+            }
+            let requested_exec = body["nemes_exec"].as_bool().unwrap_or(false);
+            let exec_confessed = body["nemes_exec_ack"].as_bool().unwrap_or(false);
+            if requested_exec && !scan_config.nemes_poc.exec_enabled {
+                return Ok(error(403, "管理员未允许 NemesIIS 命令执行"));
+            }
+            if requested_exec && !exec_confessed {
+                return Ok(error(400, "命令执行需要本次授权确认（nemes_exec_ack）"));
+            }
+            if requested_exec {
+                let Some(command) = body["nemes_exec_cmd"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                else {
+                    return Ok(error(400, "命令执行需要提供 nemes_exec_cmd"));
+                };
+                scan_config.nemes_poc.exec_command = command.to_owned();
+                if let Err(message) = scan_config.nemes_poc.validate_params() {
+                    return Ok(error(400, &message.to_string()));
+                }
+                scan_config.probe_nemes_iis = true;
+            }
+            scan_config.nemes_poc.exec_ack = requested_exec && exec_confessed;
 
             scan_config.fingerprint_library = Some(state.rulebook.read().unwrap().library.clone());
             scan_config.headers_only |= body["headers_only"].as_bool().unwrap_or(false);
+            let ports = match body.get("ports") {
+                None => scanner::DEFAULT_PORTS.to_vec(),
+                Some(value) => {
+                    let Some(text) = value.as_str() else {
+                        return Ok(error(400, "ports 必须是逗号分隔的端口字符串"));
+                    };
+                    scanner::parse_ports(text)
+                }
+            };
+            if ports.len() > 64 {
+                return Ok(error(400, "端口最多 64 个"));
+            }
             let mut targets = vec![];
+            let mut seen = std::collections::HashSet::new();
             for t in raw {
                 let Some(t) = t.as_str() else {
                     return Ok(error(400, "目标必须是字符串"));
                 };
-                let u = match scanner::normalize(t) {
-                    Ok(u) => u.to_string(),
-                    Err(e) => return Ok(error(400, &e.to_string())),
+                let expanded = match scanner::expand_target_line(t, &ports) {
+                    Ok(expanded) => expanded,
+                    Err(message) => return Ok(error(400, &message)),
                 };
-                if !targets.contains(&u) {
-                    targets.push(u)
+                for candidate in expanded {
+                    let u = match scanner::normalize(&candidate) {
+                        Ok(u) => u.to_string(),
+                        Err(e) => return Ok(error(400, &e.to_string())),
+                    };
+                    if seen.insert(u.clone()) {
+                        targets.push(u);
+                    }
                 }
+            }
+            if targets.is_empty() {
+                return Ok(error(400, "目标为空"));
+            }
+            if targets.len() > 2_048 {
+                return Ok(error(400, "目标展开后超过 2048 个，请缩小网段或减少端口"));
             }
             let id = token(16);
             {
@@ -721,37 +862,125 @@ fn post(state: Arc<State>, user: &str, path: &str, body: Value) -> Result<Respon
             state.audit(
                 user,
                 "scan_submit",
-                json!({"job":id,"targets":targets,"settings_revision":settings_revision,"probe_multipart":scan_config.probe_multipart,"probe_upload_progress":scan_config.probe_upload_progress,"probe_nemes_iis":scan_config.probe_nemes_iis,"nemes_poc":scan_config.nemes_poc.enabled,"nemes_poc_ack":scan_config.nemes_poc.ack,"nemes_page":scan_config.nemes_poc.page,"nemes_host_header":scan_config.nemes_poc.host_header,"nemes_dots":scan_config.nemes_poc.dots,"nemes_concurrency":scan_config.nemes_poc.concurrency,"nemes_insecure_tls":scan_config.nemes_poc.insecure_tls,"nemes_fallback":scan_config.nemes_poc.fallback,"nemes_versions_lines":scan_config.nemes_poc.versions_inline.as_deref().map(|t|t.lines().filter(|l|!l.trim().is_empty()).count()).unwrap_or(0),"headers_only":scan_config.headers_only,"fingerprint_library":scan_config.fingerprint_library.as_ref().map(|l|l.metadata())}),
+                json!({"job":id,"targets":targets,"settings_revision":settings_revision,"probe_multipart":scan_config.probe_multipart,"probe_upload_progress":scan_config.probe_upload_progress,"probe_nemes_iis":scan_config.probe_nemes_iis,"nemes_poc":scan_config.nemes_poc.enabled,"nemes_poc_ack":scan_config.nemes_poc.ack,"nemes_page":scan_config.nemes_poc.page,"nemes_host_header":scan_config.nemes_poc.host_header,"nemes_dots":scan_config.nemes_poc.dots,"nemes_concurrency":scan_config.nemes_poc.concurrency,"nemes_insecure_tls":scan_config.nemes_poc.insecure_tls,"nemes_fallback":scan_config.nemes_poc.fallback,"nemes_technique":scan_config.nemes_poc.technique,"nemes_max_segment":scan_config.nemes_poc.max_segment,"nemes_stop_on_first":scan_config.nemes_poc.stop_on_first,"nemes_exec":scan_config.nemes_poc.exec_ack,"nemes_exec_command_lines":scan_config.nemes_poc.exec_command.lines().count(),"nemes_versions_lines":scan_config.nemes_poc.versions_inline.as_deref().map(|t|t.lines().filter(|l|!l.trim().is_empty()).count()).unwrap_or(0),"headers_only":scan_config.headers_only,"fingerprint_library":scan_config.fingerprint_library.as_ref().map(|l|l.metadata())}),
             )?;
             let job_id = id.clone();
+            let cancel = Arc::new(AtomicBool::new(false));
+            state
+                .cancels
+                .lock()
+                .unwrap()
+                .insert(job_id.clone(), cancel.clone());
             tokio::spawn(async move {
                 let done: Result<()> = async {
                     let _permit = state.workers.clone().acquire_owned().await?;
+                    if cancel.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
                     state
                         .db
                         .lock()
                         .unwrap()
                         .execute("UPDATE jobs SET state='running' WHERE id=?", [&job_id])?;
-                    let mut results = vec![];
-                    for target in targets {
-                        let mut result = scanner::scan(&target, &scan_config).await;
-                        result["settings_revision"] = json!(settings_revision);
-                        results.push(result);
+                    let concurrency = scan_config.nemes_poc.concurrency.clamp(1, 32);
+                    let mut results: Vec<Value> = Vec::new();
+                    for chunk in targets.chunks(concurrency) {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let mut set = tokio::task::JoinSet::new();
+                        for (offset, target) in chunk.iter().enumerate() {
+                            let cfg = scan_config.clone();
+                            let target = target.clone();
+                            set.spawn(async move { (offset, scanner::scan(&target, &cfg).await) });
+                        }
+                        let mut slot: Vec<Option<Value>> = vec![None; chunk.len()];
+                        while let Some(joined) = set.join_next().await {
+                            match joined {
+                                Ok((offset, mut result)) => {
+                                    result["settings_revision"] = json!(settings_revision);
+                                    slot[offset] = Some(result);
+                                }
+                                Err(error) => {
+                                    eprintln!("目标扫描任务异常: {error}");
+                                }
+                            }
+                        }
+                        for (offset, target) in chunk.iter().enumerate() {
+                            let result = slot[offset].take().unwrap_or_else(|| {
+                                json!({
+                                    "target": target,
+                                    "verdict": "无法完成检测",
+                                    "reason": "扫描任务异常退出",
+                                })
+                            });
+                            results.push(result);
+                        }
                         state.db.lock().unwrap().execute(
                             "UPDATE jobs SET results=? WHERE id=?",
                             params![serde_json::to_string(&results)?, job_id],
                         )?;
-                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if targets.len() > chunk.len() {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
                     }
                     Ok(())
                 }
                 .await;
+                state.cancels.lock().unwrap().remove(&job_id);
+                let stopped = cancel.load(Ordering::Relaxed);
+                if let Err(error) = &done {
+                    eprintln!("扫描任务异常: {error}");
+                }
+                // 停止标记优先：即使任务在停止请求后完成，也保留“已停止”状态。
+                let final_state = if stopped {
+                    "stopped"
+                } else if done.is_ok() {
+                    "done"
+                } else {
+                    "failed"
+                };
                 let _ = state.db.lock().unwrap().execute(
                     "UPDATE jobs SET state=? WHERE id=?",
-                    params![if done.is_ok() { "done" } else { "failed" }, job_id],
+                    params![final_state, job_id],
                 );
             });
             Ok(json_response(202, json!({"id":id})))
+        }
+        path if path.starts_with("/api/jobs/") && path.ends_with("/stop") => {
+            let id = &path["/api/jobs/".len()..path.len() - "/stop".len()];
+            if id.is_empty() || id.contains('/') {
+                return Ok(error(404, "记录不存在"));
+            }
+            let current: Option<String> = {
+                use rusqlite::OptionalExtension;
+                state
+                    .db
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        "SELECT state FROM jobs WHERE id=? AND owner=?",
+                        params![id, user],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+            };
+            let Some(current) = current else {
+                return Ok(error(404, "记录不存在"));
+            };
+            if !matches!(current.as_str(), "queued" | "running") {
+                return Ok(error(409, "任务已结束，无法停止"));
+            }
+            if let Some(flag) = state.cancels.lock().unwrap().get(id) {
+                flag.store(true, Ordering::Relaxed);
+            }
+            state
+                .db
+                .lock()
+                .unwrap()
+                .execute("UPDATE jobs SET state='stopped' WHERE id=?", [id])?;
+            state.audit(user, "scan_stop", json!({"job":id}))?;
+            Ok(json_response(200, json!({"id":id,"state":"stopped"})))
         }
         "/api/reports" => {
             let Some(target) = body["target"].as_str() else {
@@ -830,12 +1059,18 @@ mod tests {
             apply_nemes_overrides(&json!({"nemes_dots": 0}), &mut NemesPoc::default()).is_err()
         );
         assert!(
-            apply_nemes_overrides(&json!({"nemes_page": "Default.aspx"}), &mut NemesPoc::default())
-                .is_err()
+            apply_nemes_overrides(
+                &json!({"nemes_page": "Default.aspx"}),
+                &mut NemesPoc::default()
+            )
+            .is_err()
         );
         assert!(
-            apply_nemes_overrides(&json!({"nemes_versions": "onlyoneword"}), &mut NemesPoc::default())
-                .is_err()
+            apply_nemes_overrides(
+                &json!({"nemes_versions": "onlyoneword"}),
+                &mut NemesPoc::default()
+            )
+            .is_err()
         );
         assert!(
             apply_nemes_overrides(
@@ -861,10 +1096,11 @@ mod tests {
             fingerprint_file: None,
             fingerprint_library: None,
             allow_without_whitelist: false,
-        allow_local_targets: true,
+            allow_local_targets: true,
             allowed_networks: vec![],
             allowed_domains: vec![],
             allowed_ports: vec![80, 443],
+            proxy: None,
             database: dir
                 .path()
                 .join("test.sqlite3")

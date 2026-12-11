@@ -133,7 +133,7 @@ function settingsSwitches(){
   collect(apache,'apache2root','默认采集 Apache2Root 主机条件');
 
   const iis=group('NemesIIS（IIS / ASP.NET）','被动指纹始终可用；主动验证需管理员允许，并由操作者每次确认。版本文件相对路径按配置文件目录解析。');
-  top(iis,'probe_nemes_iis','允许 NemesIIS 主动验证（前置条件 + 注入探测）');
+  top(iis,'probe_nemes_iis','允许 NemesIIS 被动指纹（复用已有响应，不额外发请求）');
   toggle(iis,'允许注入验证（每次扫描仍需操作者确认授权）',poc.enabled===true,v=>patchPoc(p=>{p.enabled=v;}));
   edit(iis,'注入路径穿越段数（1–32，默认 8）',String(poc.dots??8),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>32)throw Error('穿越段数需为 1–32 的整数');p.dots=n;}));
   edit(iis,'服务器侧版本核对文件（每行 host<TAB>版本或 release=键）',poc.versions_file||'',v=>patchPoc(p=>{if(v)p.versions_file=v;else delete p.versions_file;}),'nemes-versions.txt');
@@ -145,6 +145,13 @@ function settingsSwitches(){
   edit(iis,'注入验证并发目标数（1–32，默认 2）',String(poc.concurrency??2),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>32)throw Error('并发需为 1–32 的整数');p.concurrency=n;}));
   toggle(iis,'https 握手失败时回退 http（参考实现 -fallback）',poc.fallback!==false,v=>patchPoc(p=>{p.fallback=v;}));
   toggle(iis,'跳过 TLS 证书校验（默认开启，与参考实现一致）',poc.insecure_tls!==false,v=>patchPoc(p=>{p.insecure_tls=v;}));
+  edit(iis,'注入技术 universal / page-cookieless / page（默认 universal）',poc.technique||'universal',v=>patchPoc(p=>{if(!['universal','page-cookieless','page'].includes(v))throw Error('注入技术需为 universal / page-cookieless / page');p.technique=v;}));
+  edit(iis,'段长度上限 http.sys UrlSegmentMaxLength（1–4096，默认 260）',String(poc.max_segment??260),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>4096)throw Error('段长度上限需为 1–4096 的整数');p.max_segment=n;}));
+  toggle(iis,'第一个候选落点失败后停止（--stop-on-first）',poc.stop_on_first===true,v=>patchPoc(p=>{p.stop_on_first=v;}));
+  edit(iis,'命令输出读回重试次数（1–10，默认 3）',String(poc.read_retries??3),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>10)throw Error('重试次数需为 1–10 的整数');p.read_retries=n;}));
+  edit(iis,'命令输出重试间隔毫秒（0–5000，默认 500）',String(poc.read_delay_ms??500),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<0||n>5000)throw Error('重试间隔需为 0–5000 的整数');p.read_delay_ms=n;}));
+  edit(iis,'原始注入请求超时秒数（1–120，默认 15）',String(poc.timeout_secs??15),v=>patchPoc(p=>{const n=Number(v);if(!Number.isInteger(n)||n<1||n>120)throw Error('超时需为 1–120 的整数');p.timeout_secs=n;}));
+  toggle(iis,'允许命令执行验证（每次扫描仍需操作者确认授权）',poc.exec_enabled===true,v=>patchPoc(p=>{p.exec_enabled=v;}));
 
   const host=group('通用主机采集','跨专项的本机采集默认值；实际采集仍需在目标主机运行命令。');
   collect(host,'package_audit','默认采集软件包补丁');

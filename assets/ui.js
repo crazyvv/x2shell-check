@@ -41,7 +41,7 @@ function updateResultTools(){
     for(const id of ['exportJson','exportCsv'])$(id).hidden=true;
     return;
   }
-  const confirmed=results.filter(r=>r.nemes_iis?.exploitability_confirmed).length;
+  const confirmed=results.filter(r=>r.nemes_iis?.command_execution_confirmed || r.nemes_iis?.exploitability_confirmed).length;
   const review=results.filter(needsReview).length;
   const blocked=results.filter(r=>r.verdict==='无法完成检测').length;
   const version=results.filter(hasVersionRisk).length;
@@ -56,7 +56,7 @@ function updateResultTools(){
   applyResultFilter();
 }
 async function refresh() {
-  if(!currentJob){lastJob=null;renderJobs([]);$('resultTools').hidden=true;busy=false;setProgress(0);say('就绪');return;}
+  if(!currentJob){lastJob=null;renderJobs([]);$('resultTools').hidden=true;busy=false;$('stop').hidden=true;setProgress(0);say('就绪');return;}
   const requested=currentJob;
   try {
     const job=await api('/api/jobs/'+encodeURIComponent(requested));
@@ -64,15 +64,17 @@ async function refresh() {
     lastJob=job;renderJobs([job],'/api/jobs',false,{overview:true});updateResultTools();
     const active=['queued','running'].includes(job.state);
     busy=active;
+    $('stop').hidden=!active;
     if(active){
       const total=Math.max(scanTotal,job.results.length);
       setProgress(total?Math.min(96,Math.round(job.results.length/total*100)):6);
       say(`检测中 · 已返回 ${job.results.length}${scanTotal?`/${scanTotal}`:''} 个目标`,'running');
     }else if(job.state==='done'){setProgress(100);say(`已完成 · ${job.results.length} 个结果`,'ok');}
     else{say(states[job.state]||job.state,'error');}
+    if(!active)loadHistory();
   }catch(e){
     if(currentJob!==requested) return;
-    if(e.status===404){currentJob=null;lastJob=null;busy=false;try{sessionStorage.removeItem('php-selfcheck-current-job');}catch(_){}renderJobs([]);$('resultTools').hidden=true;setProgress(0);say('就绪');return;}
+    if(e.status===404){currentJob=null;lastJob=null;busy=false;$('stop').hidden=true;try{sessionStorage.removeItem('php-selfcheck-current-job');}catch(_){}renderJobs([]);$('resultTools').hidden=true;setProgress(0);say('就绪');return;}
     throw e;
   }
 }
@@ -80,14 +82,32 @@ $('scan').onclick = async () => {
   $('scan').disabled=true;
   try {
     const targets=$('targets').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-    if (!targets.length || targets.length>50) throw new Error('请输入 1–50 个目标，每行一个');
+    if (!targets.length || targets.length>50) throw new Error('请输入 1–50 行目标；CIDR/范围会展开，最多 2048 个');
     const probe=Boolean($('probeNemesIis').checked),poc=Boolean($('nemesPoc').checked),ack=Boolean($('nemesPocAck').checked);
-    if(poc&&!ack)throw new Error('注入验证需要先勾选“我确认已获得授权”');
+    const exec=Boolean($('nemesExec').checked),execAck=Boolean($('nemesExecAck').checked);
+    if(poc&&!ack)throw new Error('注入验证需要先勾选“我确认已获得注入授权”');
+    if(exec&&!execAck)throw new Error('命令执行需要先勾选“我确认已获得命令执行授权”');
     const nemes=probe||poc;
-    const body={targets,headers_only:Boolean($('headersOnly').checked),probe_multipart:Boolean($('probeMultipart').checked),probe_upload_progress:Boolean($('probeProgress').checked),probe_nemes_iis:nemes,nemes_poc:poc,nemes_poc_ack:poc&&ack};
+    const body={targets,headers_only:Boolean($('headersOnly').checked),probe_multipart:Boolean($('probeMultipart').checked),probe_upload_progress:Boolean($('probeProgress').checked),probe_nemes_iis:nemes,nemes_poc:poc,nemes_poc_ack:poc&&ack,nemes_exec:exec,nemes_exec_ack:exec&&execAck};
+    const ports=$('ports').value.trim();if(ports)body.ports=ports;
     const versions=$('nemesVersions').value.trim();if(versions)body.nemes_versions=versions;
-    if(nemes){
+    if(nemes||exec){
       body.nemes_page=$('nemesPage').value.trim();body.nemes_host=$('nemesHost').value.trim();
+      body.nemes_technique=$('nemesTechnique').value;
+      const maxSegment=Number.parseInt($('nemesMaxSegment').value,10);
+      if(Number.isFinite(maxSegment))body.nemes_max_segment=maxSegment;
+      body.nemes_stop_on_first=Boolean($('nemesStopOnFirst').checked);
+      const nonce=$('nemesNonce').value.trim();if(nonce)body.nemes_nonce=nonce;
+      const retries=Number.parseInt($('nemesReadRetries').value,10),delay=Number.parseInt($('nemesReadDelay').value,10);
+      if(Number.isFinite(retries))body.nemes_read_retries=retries;
+      if(Number.isFinite(delay))body.nemes_read_delay=delay;
+      const timeout=Number.parseInt($('nemesTimeout').value,10);
+      if(Number.isFinite(timeout))body.nemes_timeout=timeout;
+    }
+    if(exec){
+      const command=$('nemesExecCmd').value.trim();
+      if(!command)throw new Error('请填写要执行的命令（默认 whoami）');
+      body.nemes_exec_cmd=command;
     }
     if(poc){
       const dots=Number.parseInt($('nemesDots').value,10),concurrency=Number.parseInt($('nemesConcurrency').value,10);
@@ -102,6 +122,38 @@ $('scan').onclick = async () => {
   } catch(e) { notice(e.message,true); } finally { $('scan').disabled=false; }
 };
 $('refresh').onclick=()=>refresh().catch(e=>notice(e.message,true));
+$('stop').onclick=async()=>{
+  if(!currentJob)return;
+  $('stop').disabled=true;
+  try{
+    await api('/api/jobs/'+encodeURIComponent(currentJob)+'/stop',{});
+    notice('已请求停止：当前请求结束后不再发起新目标。');
+    await refresh();
+  }catch(e){notice(e.message,true);}
+  finally{$('stop').disabled=false;}
+};
+$('historyRefresh').onclick=()=>loadHistory().catch(e=>notice(e.message,true));
+async function loadHistory(){
+  const rows=await api('/api/jobs/history');
+  const box=$('historyList');box.replaceChildren();
+  if(!rows.length){box.append(node('p','暂无历史任务。','empty'));return;}
+  const table=node('table'),thead=node('thead'),tr=node('tr');
+  ['提交时间','状态','目标数','执行 / 注入确认','目标','操作'].forEach(t=>tr.append(node('th',t)));
+  thead.append(tr);table.append(thead);
+  const tbody=node('tbody');
+  for(const j of rows){
+    const row=node('tr');
+    row.append(node('td',new Date(j.created*1000).toLocaleString()),node('td',states[j.state]||j.state),node('td',String(j.total)),node('td',j.confirmed?String(j.confirmed):'0'),node('td',(j.targets||[]).join('、')));
+    const open=node('button','查看','secondary');
+    open.onclick=()=>{
+      currentJob=j.id;lastJob=null;scanTotal=j.total;
+      try{sessionStorage.setItem('php-selfcheck-current-job',currentJob);sessionStorage.setItem('php-selfcheck-current-targets',String(scanTotal));}catch(_){}
+      refresh().catch(e=>notice(e.message,true));
+    };
+    const td=node('td');td.append(open);row.append(td);tbody.append(row);
+  }
+  table.append(tbody);const wrap=node('div',undefined,'tablewrap');wrap.append(table);box.append(wrap);
+}
 $('targets').oninput=updateTargetCount;
 $('resultFilter').oninput=applyResultFilter;
 for(const button of $('resultFilters').querySelectorAll('button')){
@@ -124,30 +176,39 @@ $('import').onclick=async()=>{
     notice('材料已保存，标记为“开发者提交，未经独立核验”。'); await refresh();
   } catch(e) { notice(e.message,true); } finally { $('import').disabled=false; }
 };
-let probePermissions={multipart:false,progress:false,nemes:false,nemesPoc:false};
+let probePermissions={multipart:false,progress:false,nemes:false,nemesPoc:false,nemesExec:false};
 function updateProbeOptions(){
   const restricted=Boolean($('headersOnly').checked);
   for(const [id,allowed] of [['probeMultipart',probePermissions.multipart],['probeProgress',probePermissions.progress]]){$(id).disabled=!allowed||restricted;if($(id).disabled)$(id).checked=false;}
-  const canProbe=probePermissions.nemes,canPoc=probePermissions.nemesPoc&&!restricted;
-  $('probeNemesIis').disabled=(!canProbe&&!canPoc)||restricted;if($('probeNemesIis').disabled)$('probeNemesIis').checked=false;
+  const canProbe=probePermissions.nemes,canPoc=probePermissions.nemesPoc&&!restricted,canExec=probePermissions.nemesExec&&!restricted;
+  $('probeNemesIis').disabled=(!canProbe&&!canPoc&&!canExec)||restricted;if($('probeNemesIis').disabled)$('probeNemesIis').checked=false;
   $('nemesPoc').disabled=!canPoc;if($('nemesPoc').disabled)$('nemesPoc').checked=false;
   const pocActive=$('nemesPoc').checked;
   $('nemesPocAck').disabled=!pocActive;if(!pocActive)$('nemesPocAck').checked=false;
-  const optionActive=$('probeNemesIis').checked||pocActive;
+  $('nemesExec').disabled=!canExec;if($('nemesExec').disabled)$('nemesExec').checked=false;
+  const execActive=$('nemesExec').checked;
+  $('nemesExecAck').disabled=!execActive;if(!execActive)$('nemesExecAck').checked=false;
+  $('nemesExecCmd').disabled=!execActive;
+  const optionActive=$('probeNemesIis').checked||pocActive||execActive;
   for(const id of ['nemesPage','nemesHost'])$(id).disabled=!optionActive;
-  for(const id of ['nemesDots','nemesConcurrency','nemesFallback','nemesVerifyTls'])$(id).disabled=!pocActive;
+  for(const id of ['nemesDots','nemesConcurrency','nemesFallback','nemesVerifyTls','nemesTechnique','nemesMaxSegment','nemesStopOnFirst','nemesNonce','nemesReadRetries','nemesReadDelay','nemesTimeout'])$(id).disabled=!optionActive;
 }
 $('headersOnly').onchange=updateProbeOptions;
 $('probeNemesIis').onchange=updateProbeOptions;
 $('nemesPoc').onchange=updateProbeOptions;
+$('nemesExec').onchange=updateProbeOptions;
 async function boot() {
   try {
     const me=await api('/api/me'); $('account').textContent=me.allow_anonymous ? '免密码访问 · 当前浏览器独立会话' : `${me.user} · 个人工作台`;
     if(me.headers_only) { $('account').textContent+=' · 仅响应头检测'; $('headersOnly').checked=true; $('headersOnly').disabled=true; }
     if(!me.scope_configured) notice('管理员尚未配置资产网段白名单，检测将被拒绝。请先按部署说明配置。',true);
-    probePermissions={multipart:Boolean(me.probe_multipart_allowed),progress:Boolean(me.probe_upload_progress_allowed),nemes:Boolean(me.probe_nemes_iis_allowed),nemesPoc:Boolean(me.nemes_poc_allowed)};
+    probePermissions={multipart:Boolean(me.probe_multipart_allowed),progress:Boolean(me.probe_upload_progress_allowed),nemes:Boolean(me.probe_nemes_iis_allowed),nemesPoc:Boolean(me.nemes_poc_allowed),nemesExec:Boolean(me.nemes_exec_allowed)};
     if(typeof me.nemes_poc_dots==='number')$('nemesDots').value=me.nemes_poc_dots;
     if(typeof me.nemes_poc_concurrency==='number')$('nemesConcurrency').value=me.nemes_poc_concurrency;
+    if(typeof me.nemes_technique==='string')$('nemesTechnique').value=me.nemes_technique;
+    if(typeof me.nemes_max_segment==='number')$('nemesMaxSegment').value=me.nemes_max_segment;
+    if(typeof me.nemes_timeout==='number')$('nemesTimeout').value=me.nemes_timeout;
+    $('nemesStopOnFirst').checked=Boolean(me.nemes_stop_on_first);
     $('nemesFallback').checked=me.nemes_poc_fallback!==false;
     $('nemesVerifyTls').checked=me.nemes_poc_insecure_tls===false;
     if(typeof me.nemes_poc_page==='string')$('nemesPage').value=me.nemes_poc_page;
@@ -158,6 +219,7 @@ async function boot() {
     updateCollectCommand();
     updateTargetCount();
     await refresh();
+    if(!currentJob)await loadHistory();
   } catch(e) { notice(e.message,true); }
 }
 setInterval(()=>{if(busy) refresh().catch(e=>notice(e.message,true));},2500);

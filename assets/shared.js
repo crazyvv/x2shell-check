@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const node = (tag, text, cls) => { const el = document.createElement(tag); if (text !== undefined) el.textContent = text; if (cls) el.className = cls; return el; };
 let busy = false;
 function needsReview(r){
+  if(r?.nemes_iis?.command_execution_confirmed)return true;
   if(r?.nemes_iis?.exploitability_confirmed)return true;
   if(['CONFIRMED','LIKELY'].includes(r?.nemes_iis?.impact_level))return true;
   if(r?.verdict==='疑似受影响')return true;
@@ -16,7 +17,7 @@ async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'PHP-SelfCheck'},body:JSON.stringify(body)});
   const data = await r.json(); if (!r.ok) {const error=new Error(data.error || '请求失败');error.status=r.status;throw error;} return data;
 }
-const states = {queued:'排队中',running:'检测中',done:'已完成',failed:'任务异常',interrupted:'服务重启中断，请复测'};
+const states = {queued:'排队中',running:'检测中',done:'已完成',stopped:'已停止',failed:'任务异常',interrupted:'服务重启中断，请复测'};
 function badge(verdict) { return node('span', verdict, 'badge ' + (verdict === '疑似受影响' ? 'risk' : /待核验|未知|疑似使用|受影响范围|证据受限|核验 NemesIIS|注入确认/.test(verdict) ? 'pending' : '')); }
 function details(label, data) { const d = node('details'); d.append(node('summary',label),node('pre',JSON.stringify(data,null,2))); return d; }
 const statusNames = {session_cookie_hint:'观测到会话 Cookie，配置仍未知',unknown:'未知',header_claim:'响应头声明',form_hint:'页面表单线索',field_hint:'页面字段线索',responded:'收到响应，未确认 PHP 解析',rejected:'当前请求被拒绝',below_upstream_fix:'低于上游修复基线',meets_upstream_fix:'达到上游基线，待核验',eol:'停止上游维护，补丁未知',supported_branch:'上游支持分支',enabled:'开启（提交材料声明）',disabled:'关闭（提交材料声明）',fixed_claimed:'已修复（提交材料声明）',missing_claimed:'未修复（提交材料声明）'};
@@ -163,6 +164,29 @@ function nemesIisView(n){
     box.append(node('p','注入验证未执行：'+n.poc_note,'fine'));
   }else{
     box.append(node('p','注入验证未执行：需要管理员在策略中允许，并由操作者每次确认。','fine'));
+  }
+  const ex=n.exec;
+  if(ex && ex.status && ex.status!=='EXEC_SKIPPED'){
+    const execStates={EXEC_CONFIRMED:'命令执行确认',EXEC_FAILED:'未读回输出',EXEC_BLOCKED:'被拦截',EXEC_ERROR:'执行失败',EXEC_SKIPPED:'已跳过'};
+    box.append(node('p',`命令执行：${execStates[ex.status] || ex.status} · ${ex.message || ''}`,ex.status==='EXEC_CONFIRMED'?'review-priority':'fine'));
+    if(ex.command)box.append(node('p','命令：'+ex.command,'fine'));
+    if(ex.stdout)box.append(node('pre',ex.stdout,'exec-output'));
+    if(ex.stderr)box.append(node('p','stderr：'+ex.stderr,'fine'));
+    if((ex.requests || []).length){
+      const detail=node('details');
+      detail.append(node('summary',`命令执行请求明细（${ex.requests.length} 条）`));
+      const packets=node('div',undefined,'poc-packets');
+      ex.requests.slice(0,20).forEach((request,index)=>{
+        const packet=node('div',undefined,'pkt'+(ex.status==='EXEC_CONFIRMED'?' hit':''));
+        const head=node('div',undefined,'pkt-head');
+        head.append(node('b',`#${index+1} ${request.note || '请求'}`),node('span',`HTTP ${request.status || '-'}`));
+        packet.append(head,node('pre',request.request_raw||`GET ${request.target||''} HTTP/1.1`),node('div','—— 响应 ——','pkt-sep'),node('pre',request.response_raw||request.resp_line||'（无响应正文）'));
+        packets.append(packet);
+      });
+      detail.append(packets);box.append(detail);
+    }
+  }else if(n.exec_note){
+    box.append(node('p','命令执行未执行：'+n.exec_note,'fine'));
   }
   box.append(node('p','未复现不等于已修复；4.x 的补丁级别需在服务器侧核对 mscorlib.dll 的 ProductVersion 与 targetFramework。','fine'));
   wrap.append(box);return wrap;

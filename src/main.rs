@@ -63,13 +63,12 @@ enum Command {
     },
     /// 检测单个 URL，退出码 0=达到上游基线，1=疑似受影响，2=参数/配置错误，3=未知
     Check {
-        #[arg(value_parser = check_target)]
         target: String,
         #[arg(long, default_value = "config.json")]
         config: PathBuf,
         #[arg(long)]
         headers_only: bool,
-        /// 探测 NemesIIS：被动指纹 + 路径前置条件；注入验证另需 --nemes-poc
+        /// 探测 NemesIIS：被动指纹，只复用已有响应；注入验证另需 --nemes-poc
         #[arg(long)]
         probe_nemes_iis: bool,
         /// 允许 NemesIIS 注入验证；必须与 --nemes-poc-ack 同时给出才会真正发请求
@@ -81,7 +80,7 @@ enum Command {
         /// 注入路径中 ... 的穿越段数，默认 8
         #[arg(long)]
         nemes_poc_dots: Option<usize>,
-        /// 覆盖 WinSxS 目录名候选，可重复
+        /// 覆盖 WinSxS 目录名候选，可重复；也接受 Windows/WinSxS/<dir>/default.aspx 完整相对路径
         #[arg(long = "nemes-winsxs")]
         nemes_winsxs: Vec<String>,
         /// 服务器侧版本核对文件：每行 host<TAB>4.8.4813.0 或 host<TAB>release=528372
@@ -99,6 +98,36 @@ enum Command {
         /// 覆盖注入请求的 Host 头（参考实现 -hosthdr）
         #[arg(long)]
         nemes_poc_host: Option<String>,
+        /// 注入技术：universal / page-cookieless / page（参考实现 --technique）
+        #[arg(long)]
+        nemes_technique: Option<String>,
+        /// http.sys UrlSegmentMaxLength（参考实现 --max-segment）
+        #[arg(long)]
+        nemes_max_segment: Option<usize>,
+        /// 第一个候选落点失败后停止（参考实现 --stop-on-first）
+        #[arg(long)]
+        nemes_stop_on_first: bool,
+        /// 固定 canary，便于复现（参考实现 --nonce）
+        #[arg(long)]
+        nemes_nonce: Option<String>,
+        /// exec 读回输出重试次数（参考实现 --read-retries）
+        #[arg(long)]
+        read_retries: Option<usize>,
+        /// exec 读回输出重试间隔毫秒（参考实现 --read-delay-ms）
+        #[arg(long)]
+        read_delay: Option<u64>,
+        /// 原始注入请求超时秒数，1–120（参考实现 --timeout）
+        #[arg(long)]
+        nemes_timeout: Option<u64>,
+        /// 允许 NemesIIS 命令执行验证；必须与 --nemes-exec-ack 同时给出才会真正发请求
+        #[arg(long)]
+        nemes_exec: bool,
+        /// 本次运行的命令执行授权确认（每次都要显式提供）
+        #[arg(long)]
+        nemes_exec_ack: bool,
+        /// 要执行的命令，默认 whoami（参考实现 exec）
+        #[arg(long, default_value = "whoami")]
+        nemes_exec_cmd: String,
         /// 关闭协议回退；默认 https 失败时回退 http（参考实现 -fallback）
         #[arg(long, alias = "nemes-poc-no-fallback")]
         no_fallback: bool,
@@ -108,6 +137,18 @@ enum Command {
         /// 追加目标清单文件，每行一个 URL（参考实现 -in）
         #[arg(long)]
         input: Option<PathBuf>,
+        /// 裸 IP/CIDR 展开使用的端口，逗号分隔（参考实现 -ports）
+        #[arg(long)]
+        ports: Option<String>,
+        /// 扫描请求经代理发送，例如 http://127.0.0.1:7890 或 host:port
+        #[arg(long)]
+        proxy: Option<String>,
+        /// 使用 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY 环境变量
+        #[arg(long)]
+        proxy_env: bool,
+        /// 忽略配置与代理环境变量，直连目标（参考实现 -noproxy）
+        #[arg(long)]
+        noproxy: bool,
         /// 批量目标的并发数（参考实现 -c）
         #[arg(long, default_value_t = 1)]
         concurrency: usize,
@@ -129,6 +170,81 @@ enum Command {
     },
     /// 用本地靶场自测 NemesIIS 注入验证的四条判定分支（不产生外部流量）
     NemesSelfTest {
+        #[arg(long)]
+        json: bool,
+    },
+    /// 在授权目标上执行命令并读回 stdout/stderr，作为可利用性的直接证据
+    ///
+    /// 退出码：0=未确认，1=命令执行确认，2=参数/配置错误，3=验证失败或未知
+    NemesExec {
+        target: String,
+        /// 要执行的命令，默认 whoami
+        #[arg(long, default_value = "whoami")]
+        cmd: String,
+        #[arg(long, default_value = "config.json")]
+        config: PathBuf,
+        /// 本次运行的命令执行授权确认（每次都要显式提供）
+        #[arg(long)]
+        nemes_exec_ack: bool,
+        #[arg(long)]
+        nemes_poc_page: Option<String>,
+        /// 注入路径中 ... 的穿越段数，默认 8
+        #[arg(long)]
+        nemes_poc_dots: Option<usize>,
+        /// 覆盖 WinSxS 目录名候选，可重复；也接受 Windows/WinSxS/<dir>/default.aspx 完整相对路径
+        #[arg(long = "nemes-winsxs")]
+        nemes_winsxs: Vec<String>,
+        /// 注入技术：universal / page-cookieless / page
+        #[arg(long)]
+        nemes_technique: Option<String>,
+        /// http.sys UrlSegmentMaxLength
+        #[arg(long)]
+        nemes_max_segment: Option<usize>,
+        /// 固定 canary，便于复现
+        #[arg(long)]
+        nemes_nonce: Option<String>,
+        #[arg(long)]
+        read_retries: Option<usize>,
+        #[arg(long)]
+        read_delay: Option<u64>,
+        /// 原始注入请求超时秒数，1–120
+        #[arg(long)]
+        nemes_timeout: Option<u64>,
+        /// 第一个候选落点失败后停止
+        #[arg(long)]
+        nemes_stop_on_first: bool,
+        /// 执行时跳过 TLS 证书校验（默认跳过）
+        #[arg(long)]
+        nemes_poc_insecure_tls: bool,
+        /// 执行时强制校验 TLS 证书
+        #[arg(long)]
+        nemes_poc_verify_tls: bool,
+        /// 关闭协议回退；默认 https 失败时回退 http
+        #[arg(long)]
+        no_fallback: bool,
+        /// 覆盖请求的 Host 头
+        #[arg(long)]
+        nemes_poc_host: Option<String>,
+        /// 追加目标清单文件，每行一个 URL
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// 裸 IP/CIDR 展开使用的端口，逗号分隔
+        #[arg(long)]
+        ports: Option<String>,
+        /// 扫描请求经代理发送，例如 http://127.0.0.1:7890 或 host:port
+        #[arg(long)]
+        proxy: Option<String>,
+        /// 使用 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY 环境变量
+        #[arg(long)]
+        proxy_env: bool,
+        /// 忽略配置与代理环境变量，直连目标
+        #[arg(long)]
+        noproxy: bool,
+        #[arg(long, default_value_t = 1)]
+        concurrency: usize,
+        /// 覆盖 config.json 中的特征库文件（相对当前目录）
+        #[arg(long)]
+        fingerprints: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -217,10 +333,71 @@ fn fingerprint_override(cfg: &mut Config, file: Option<PathBuf>) -> Result<()> {
     }
     Ok(())
 }
-fn check_target(value: &str) -> std::result::Result<String, String> {
-    scanner::normalize(value)
-        .map(|u| u.to_string())
-        .map_err(|e| e.to_string())
+/// 代理优先级：命令行 `--proxy` > `--proxy-env` > 配置文件；`--noproxy` 最后生效。
+fn apply_proxy(
+    cfg: &mut Config,
+    proxy: Option<String>,
+    proxy_env: bool,
+    noproxy: bool,
+) -> Result<()> {
+    if let Some(proxy) = proxy {
+        config::validate_proxy(&proxy)?;
+        cfg.proxy = Some(proxy);
+    } else if proxy_env && cfg.proxy.is_none() {
+        cfg.proxy = [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ]
+        .iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.trim().is_empty()));
+        if let Some(proxy) = &cfg.proxy {
+            config::validate_proxy(proxy)?;
+        }
+    }
+    if noproxy {
+        cfg.proxy = None;
+    }
+    Ok(())
+}
+
+/// 展开目标清单：URL 原样、CIDR/范围/裸 IP 按端口展开，并统一规范化、去重。
+fn build_targets(target: &str, input: Option<PathBuf>, ports: &str) -> Result<Vec<String>> {
+    let mut lines = vec![target.to_owned()];
+    if let Some(file) = input {
+        let text = std::fs::read_to_string(&file)
+            .with_context(|| format!("读取目标清单失败: {}", file.display()))?;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            lines.push(line.to_owned());
+        }
+    }
+    let ports = scanner::parse_ports(ports);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in lines {
+        for candidate in
+            scanner::expand_target_line(&line, &ports).map_err(anyhow::Error::msg)?
+        {
+            let text = scanner::normalize(&candidate)?.to_string();
+            if seen.insert(text.clone()) {
+                out.push(text);
+            }
+        }
+    }
+    anyhow::ensure!(
+        out.len() <= scanner::MAX_EXPANDED_TARGETS,
+        "目标展开为 {} 个，超过上限 {}；请缩小网段或减少端口",
+        out.len(),
+        scanner::MAX_EXPANDED_TARGETS
+    );
+    Ok(out)
 }
 
 const COLLECT_WORKER: &str = "--internal-collect-worker";
@@ -504,6 +681,7 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 } else {
                     vec![80, 443, 8080, 8443]
                 },
+                proxy: None,
                 database: "data/selfcheck.sqlite3".into(),
                 users: if allow_anonymous {
                     BTreeMap::new()
@@ -590,9 +768,23 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
             nemes_poc_verify_tls,
             nemes_poc_page,
             nemes_poc_host,
+            nemes_technique,
+            nemes_max_segment,
+            nemes_stop_on_first,
+            nemes_nonce,
+            read_retries,
+            read_delay,
+            nemes_timeout,
+            nemes_exec,
+            nemes_exec_ack,
+            nemes_exec_cmd,
             no_fallback,
             nemes_poc_dump,
             input,
+            ports,
+            proxy,
+            proxy_env,
+            noproxy,
             concurrency,
             json: as_json,
             fingerprints,
@@ -608,6 +800,8 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 cfg.probe_nemes_iis |= probe_nemes_iis;
                 if nemes_poc
                     || nemes_poc_ack
+                    || nemes_exec
+                    || nemes_exec_ack
                     || !nemes_winsxs.is_empty()
                     || nemes_versions.is_some()
                 {
@@ -616,6 +810,25 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 cfg.nemes_poc.enabled |= nemes_poc;
                 if let Some(dots) = nemes_poc_dots {
                     cfg.nemes_poc.dots = dots;
+                }
+                if let Some(technique) = nemes_technique {
+                    cfg.nemes_poc.technique = technique;
+                }
+                if let Some(max_segment) = nemes_max_segment {
+                    cfg.nemes_poc.max_segment = max_segment;
+                }
+                cfg.nemes_poc.stop_on_first |= nemes_stop_on_first;
+                if let Some(nonce) = nemes_nonce {
+                    cfg.nemes_poc.nonce = Some(nonce);
+                }
+                if let Some(retries) = read_retries {
+                    cfg.nemes_poc.read_retries = retries;
+                }
+                if let Some(delay) = read_delay {
+                    cfg.nemes_poc.read_delay_ms = delay;
+                }
+                if let Some(secs) = nemes_timeout {
+                    cfg.nemes_poc.timeout_secs = secs;
                 }
                 if !nemes_winsxs.is_empty() {
                     cfg.nemes_poc.winsxs = nemes_winsxs;
@@ -638,9 +851,15 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                     cfg.nemes_poc.host_header = Some(host);
                 }
                 cfg.nemes_poc.concurrency = concurrency.clamp(1, 32);
+                cfg.nemes_poc.exec_enabled |= nemes_exec;
+                if nemes_exec || nemes_exec_ack {
+                    cfg.nemes_poc.exec_command = nemes_exec_cmd;
+                }
                 // 先校验管理员可编辑部分（`ack` 必须为 false），再写入本次授权确认。
                 cfg.nemes_poc.validate()?;
                 cfg.nemes_poc.ack = nemes_poc_ack;
+                cfg.nemes_poc.exec_ack = nemes_exec_ack;
+                apply_proxy(&mut cfg, proxy, proxy_env, noproxy)?;
                 Ok(cfg)
             })();
             let cfg = match loaded {
@@ -664,18 +883,13 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 );
                 return Ok(());
             }
-            let mut targets = vec![target];
-            if let Some(file) = input {
-                let text = std::fs::read_to_string(&file)
-                    .with_context(|| format!("读取目标清单失败: {}", file.display()))?;
-                for line in text.lines() {
-                    let line = line.trim();
-                    if line.is_empty() || line.starts_with('#') {
-                        continue;
-                    }
-                    targets.push(line.to_owned());
+            let targets = match build_targets(&target, input, ports.as_deref().unwrap_or("")) {
+                Ok(targets) => targets,
+                Err(error) => {
+                    eprintln!("目标错误: {error}");
+                    std::process::exit(2);
                 }
-            }
+            };
             if targets.len() > 1 && !as_json {
                 eprintln!(
                     "共 {} 个目标，并发 {}",
@@ -739,6 +953,142 @@ async fn run(command: Command, collect_worker: bool) -> Result<()> {
                 }
             }
             anyhow::ensure!(report["all_passed"] == true, "靶场自测未全部通过");
+        }
+        Command::NemesExec {
+            target,
+            cmd,
+            config: path,
+            nemes_exec_ack,
+            nemes_poc_page,
+            nemes_poc_dots,
+            nemes_winsxs,
+            nemes_technique,
+            nemes_max_segment,
+            nemes_nonce,
+            read_retries,
+            read_delay,
+            nemes_timeout,
+            nemes_stop_on_first,
+            nemes_poc_insecure_tls,
+            nemes_poc_verify_tls,
+            no_fallback,
+            nemes_poc_host,
+            input,
+            ports,
+            proxy,
+            proxy_env,
+            noproxy,
+            concurrency,
+            fingerprints,
+            json: as_json,
+        } => {
+            let loaded: Result<Config> = (|| {
+                let mut cfg = config::load(&path)?;
+                fingerprint_override(&mut cfg, fingerprints.clone())?;
+                cfg.validate(&path, "127.0.0.1".parse()?)?;
+                if let Some(file) = fingerprints {
+                    cfg.fingerprint_library = Some(fingerprints::Library::load(&file)?);
+                }
+                cfg.probe_nemes_iis = true;
+                cfg.nemes_poc.exec_enabled = true;
+                cfg.nemes_poc.exec_command = cmd;
+                if let Some(page) = nemes_poc_page {
+                    cfg.nemes_poc.page = Some(page);
+                }
+                if let Some(dots) = nemes_poc_dots {
+                    cfg.nemes_poc.dots = dots;
+                }
+                if !nemes_winsxs.is_empty() {
+                    cfg.nemes_poc.winsxs = nemes_winsxs;
+                }
+                if let Some(value) = nemes_technique {
+                    cfg.nemes_poc.technique = value;
+                }
+                if let Some(value) = nemes_max_segment {
+                    cfg.nemes_poc.max_segment = value;
+                }
+                if let Some(value) = nemes_nonce {
+                    cfg.nemes_poc.nonce = Some(value);
+                }
+                if let Some(value) = read_retries {
+                    cfg.nemes_poc.read_retries = value;
+                }
+                if let Some(value) = read_delay {
+                    cfg.nemes_poc.read_delay_ms = value;
+                }
+                if let Some(value) = nemes_timeout {
+                    cfg.nemes_poc.timeout_secs = value;
+                }
+                cfg.nemes_poc.stop_on_first |= nemes_stop_on_first;
+                cfg.nemes_poc.insecure_tls |= nemes_poc_insecure_tls;
+                if nemes_poc_verify_tls {
+                    cfg.nemes_poc.insecure_tls = false;
+                }
+                if no_fallback {
+                    cfg.nemes_poc.fallback = false;
+                }
+                if let Some(host) = nemes_poc_host {
+                    cfg.nemes_poc.host_header = Some(host);
+                }
+                cfg.nemes_poc.concurrency = concurrency.clamp(1, 32);
+                // 先校验可持久化部分，再写入本次授权确认。
+                cfg.nemes_poc.validate()?;
+                cfg.nemes_poc.exec_ack = nemes_exec_ack;
+                apply_proxy(&mut cfg, proxy, proxy_env, noproxy)?;
+                Ok(cfg)
+            })();
+            let cfg = match loaded {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("配置错误: {e}");
+                    std::process::exit(2);
+                }
+            };
+            let targets = match build_targets(&target, input, ports.as_deref().unwrap_or("")) {
+                Ok(targets) => targets,
+                Err(error) => {
+                    eprintln!("目标错误: {error}");
+                    std::process::exit(2);
+                }
+            };
+            let results = check_many(&targets, &cfg, as_json).await;
+            let mut worst = 0u8;
+            for (target, result) in results {
+                let status = result["nemes_iis"]["exec"]["status"].as_str().unwrap_or("");
+                worst = worst.max(match status {
+                    "EXEC_CONFIRMED" => 1,
+                    "" | "EXEC_SKIPPED" => 0,
+                    _ => 3,
+                });
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                    continue;
+                }
+                let exec = &result["nemes_iis"]["exec"];
+                println!(
+                    "{}: {}",
+                    exec["status"].as_str().unwrap_or("EXEC_SKIPPED"),
+                    target
+                );
+                if let Some(message) = exec["message"].as_str() {
+                    println!("{message}");
+                }
+                if let Some(command) = exec["command"].as_str().filter(|v| !v.is_empty()) {
+                    println!("命令: {command}");
+                }
+                if let Some(stdout) = exec["stdout"].as_str().filter(|v| !v.is_empty()) {
+                    println!("stdout:\n{}", stdout.trim_end());
+                }
+                if let Some(stderr) = exec["stderr"].as_str().filter(|v| !v.is_empty()) {
+                    println!("stderr:\n{}", stderr.trim_end());
+                }
+                if let Some(note) = result["nemes_iis"]["exec_note"].as_str() {
+                    println!("{note}");
+                }
+            }
+            if worst > 0 {
+                std::process::exit(worst.into());
+            }
         }
         Command::Collect(args) => {
             let fail_on_risk = args.fail_on_risk;

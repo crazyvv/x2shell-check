@@ -17,7 +17,9 @@ mod poc;
 mod raw;
 
 pub use lab::{self_check as lab_self_check, serve_lab};
-pub(crate) use poc::{PoCResult, PocOptions, run_poc};
+pub(crate) use poc::{
+    EXEC_CONFIRMED, ExecResult, PoCResult, PocOptions, Technique, run_exec, run_poc,
+};
 pub use poc::{template_dump, template_summary};
 pub(crate) use raw::Target;
 
@@ -86,6 +88,9 @@ pub(crate) struct Fingerprint {
     pub viewstate: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub compiled: bool,
+    /// URL 或正文出现 `.aspx`：弱证据，只用于把指纹降为“疑似”。
+    #[serde(skip_serializing_if = "is_false")]
+    pub aspx_hint: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<String>,
 }
@@ -531,6 +536,7 @@ pub(crate) fn build_fingerprint(obs: &Observation<'_>) -> Fingerprint {
         aspnet_clr: header("x-aspnet-version").filter(|v| v.len() <= 40),
         aspnet_mvc: header("x-aspnetmvc-version").filter(|v| v.len() <= 40),
         powered_by: header("x-powered-by"),
+        aspx_hint: lower_path.contains(".aspx") || lower.contains(".aspx"),
         ..Fingerprint::default()
     };
     for (name, value) in obs.headers {
@@ -635,9 +641,14 @@ pub(crate) fn classify(fp: &Fingerprint, reachable: bool) -> Verdict {
             .signals
             .iter()
             .any(|s| s.to_ascii_lowercase().contains("kestrel"));
+    let resource_hint = fp
+        .signals
+        .iter()
+        .any(|s| s.contains("WebResource.axd") || s.contains("ScriptResource.axd"));
     let strong = fp.aspnet_clr.is_some()
         || fp.aspnet_mvc.is_some()
         || (fp.powered_by.is_some() && lower_power.contains("asp.net") && !core)
+        || resource_hint
         || fp.cookies.iter().any(|c| {
             matches!(
                 c.as_str(),
@@ -651,7 +662,7 @@ pub(crate) fn classify(fp: &Fingerprint, reachable: bool) -> Verdict {
     if core {
         return Verdict::DotnetCore;
     }
-    if fp.iis.is_some() || fp.httpapi.is_some() || !fp.products.is_empty() {
+    if fp.iis.is_some() || fp.httpapi.is_some() || !fp.products.is_empty() || fp.aspx_hint {
         Verdict::AspnetSuspect
     } else {
         Verdict::NotAspnet
@@ -910,6 +921,23 @@ mod tests {
         let impact = assess_remote(Verdict::AspnetConfirmed, &fp);
         assert_eq!(impact.level, LEVEL_LIKELY);
         assert_eq!(impact.branch.as_deref(), Some("4.x（CLR 4.0.30319）"));
+    }
+
+    #[test]
+    fn weak_aspx_hint_and_webresource_markers_align_with_the_reference() {
+        let h = headers(&[]);
+        let target = url("https://example.com/login.aspx");
+        let fp = build_fingerprint(&observe(&h, b"<html>login</html>", Some(&target)));
+        assert!(fp.aspx_hint);
+        assert_eq!(classify(&fp, true), Verdict::AspnetSuspect);
+
+        let target = url("https://example.com/");
+        let fp = build_fingerprint(&observe(
+            &h,
+            br#"<script src="WebResource.axd?d=1"></script>"#,
+            Some(&target),
+        ));
+        assert_eq!(classify(&fp, true), Verdict::AspnetConfirmed);
     }
 
     #[test]

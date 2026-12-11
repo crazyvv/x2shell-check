@@ -22,6 +22,8 @@ pub(crate) struct Target {
     pub host: String,
     pub ip: IpAddr,
     pub port: u16,
+    /// URL 是否显式带端口；协议回退时据此决定是否改用另一种协议的默认端口。
+    pub explicit_port: Option<u16>,
     /// 跳过证书校验；与参考实现一致默认跳过。
     pub insecure: bool,
     /// `https` 失败时回退 `http`（反之亦然）。
@@ -31,8 +33,24 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    fn socket(&self) -> SocketAddr {
-        SocketAddr::new(self.ip, self.port)
+    /// 协议回退时保留显式的非默认端口；默认端口则改用另一种协议的默认端口。
+    fn socket_for(&self, https: bool) -> SocketAddr {
+        let port = if https == self.https {
+            self.port
+        } else {
+            let current_default = if self.https { 443 } else { 80 };
+            match self.explicit_port {
+                Some(port) if port != current_default => port,
+                _ => {
+                    if https {
+                        443
+                    } else {
+                        80
+                    }
+                }
+            }
+        };
+        SocketAddr::new(self.ip, port)
     }
     /// 默认 Host 头：非默认端口时带端口。
     fn default_host_header(&self) -> String {
@@ -151,7 +169,7 @@ pub(crate) async fn send_raw(
 
 /// 建立连接并按需完成 TLS。`https` 由参数决定，回退时会与目标 URL 不同。
 async fn connect(target: &Target, https: bool, out: &mut Response) -> Result<Stream> {
-    let socket = target.socket();
+    let socket = target.socket_for(https);
     let stream = tokio::time::timeout(target.timeout, TcpStream::connect(socket))
         .await
         .map_err(|_| {
@@ -380,6 +398,7 @@ mod tests {
             host: "example.com".into(),
             ip: "127.0.0.1".parse().unwrap(),
             port,
+            explicit_port: Some(port),
             insecure: false,
             fallback: false,
             timeout: Duration::from_secs(5),
@@ -474,6 +493,21 @@ mod tests {
         let mut strict = target(port);
         strict.https = true;
         assert!(send_raw(&strict, "/", &[], None).await.is_err());
+    }
+
+    #[test]
+    fn fallback_port_switches_defaults_but_keeps_custom_ports() {
+        let mut t = target(443);
+        t.https = true;
+        t.explicit_port = None;
+        assert_eq!(t.socket_for(false).port(), 80);
+        assert_eq!(t.socket_for(true).port(), 443);
+        t.port = 8443;
+        t.explicit_port = Some(8443);
+        assert_eq!(t.socket_for(false).port(), 8443);
+        t.port = 443;
+        t.explicit_port = Some(443);
+        assert_eq!(t.socket_for(false).port(), 80);
     }
 
     #[test]

@@ -22,6 +22,7 @@ fn cfg() -> Config {
         allowed_networks: vec!["10.0.0.0/8".into()],
         allowed_domains: vec![],
         allowed_ports: vec![80, 443],
+        proxy: None,
         database: ":memory:".into(),
         users: BTreeMap::from([("alice".into(), "unused".into())]),
     }

@@ -64,6 +64,149 @@ pub fn normalize(value: &str) -> Result<Url> {
     }
     Ok(u)
 }
+/// 裸 IP 未指定端口时先探测的常用端口（参考实现默认列表）。
+pub const DEFAULT_PORTS: [u16; 10] = [80, 443, 8080, 8443, 8000, 8888, 9090, 3000, 5000, 7001];
+/// 单次目标清单最多展开的 URL 数，避免误填大网段拖垮进程。
+pub const MAX_EXPANDED_TARGETS: usize = 65_536;
+
+/// 解析逗号分隔的端口；为空或全部非法时回退默认列表。
+pub fn parse_ports(value: &str) -> Vec<u16> {
+    let mut out = Vec::new();
+    for part in value.split(',') {
+        let Ok(port) = part.trim().parse::<u16>() else {
+            continue;
+        };
+        if port != 0 && !out.contains(&port) {
+            out.push(port);
+        }
+    }
+    if out.is_empty() {
+        DEFAULT_PORTS.to_vec()
+    } else {
+        out
+    }
+}
+
+fn ip_host(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+fn ip_port_url(ip: IpAddr, port: u16) -> String {
+    match port {
+        80 => format!("http://{}", ip_host(ip)),
+        443 => format!("https://{}", ip_host(ip)),
+        _ => format!("http://{}:{port}", ip_host(ip)),
+    }
+}
+
+fn push_ip_urls(out: &mut Vec<String>, ip: IpAddr, ports: &[u16]) -> bool {
+    out.extend(ports.iter().map(|port| ip_port_url(ip, *port)));
+    out.len() <= MAX_EXPANDED_TARGETS
+}
+
+fn expand_cidr(net: ipnet::IpNet, ports: &[u16]) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    match net {
+        ipnet::IpNet::V4(net) => {
+            let prefix = net.prefix_len();
+            if prefix < 16 {
+                return None;
+            }
+            let total = 1u64 << (32 - prefix);
+            let base = u32::from(net.network());
+            let (lo, hi) = if total >= 4 {
+                (1, total - 1)
+            } else {
+                (0, total)
+            };
+            for offset in lo..hi {
+                let ip = IpAddr::V4(std::net::Ipv4Addr::from(base + offset as u32));
+                if !push_ip_urls(&mut out, ip, ports) {
+                    return None;
+                }
+            }
+        }
+        ipnet::IpNet::V6(net) => {
+            let prefix = net.prefix_len();
+            if prefix < 112 {
+                return None;
+            }
+            let total = 1u128 << (128 - prefix);
+            let base = u128::from(net.network());
+            for offset in 0..total {
+                let ip = IpAddr::V6(std::net::Ipv6Addr::from(base + offset));
+                if !push_ip_urls(&mut out, ip, ports) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn expand_range(start: IpAddr, end: IpAddr, ports: &[u16]) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    match (start, end) {
+        (IpAddr::V4(start), IpAddr::V4(end)) => {
+            let (start, end) = (u32::from(start), u32::from(end));
+            if end < start || u64::from(end) - u64::from(start) + 1 > 65_536 {
+                return None;
+            }
+            for value in start..=end {
+                let ip = IpAddr::V4(std::net::Ipv4Addr::from(value));
+                if !push_ip_urls(&mut out, ip, ports) {
+                    return None;
+                }
+            }
+        }
+        (IpAddr::V6(start), IpAddr::V6(end)) => {
+            let (start, end) = (u128::from(start), u128::from(end));
+            if end < start || end - start + 1 > 65_536 {
+                return None;
+            }
+            for value in start..=end {
+                let ip = IpAddr::V6(std::net::Ipv6Addr::from(value));
+                if !push_ip_urls(&mut out, ip, ports) {
+                    return None;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// 把一行目标展开成 URL：URL 原样保留，CIDR/范围/裸 IP 按端口列表展开。
+pub fn expand_target_line(line: &str, ports: &[u16]) -> std::result::Result<Vec<String>, String> {
+    let line = line.trim();
+    if line.contains("://") {
+        return Ok(vec![line.to_owned()]);
+    }
+    if let Ok(net) = line.parse::<ipnet::IpNet>() {
+        return expand_cidr(net, ports).ok_or_else(|| {
+            format!("CIDR {line} 过大：IPv4 最多 /16、IPv6 最多 /112，且展开后不超过 {MAX_EXPANDED_TARGETS} 个 URL")
+        });
+    }
+    if let Some((start, end)) = line.split_once('-')
+        && let (Ok(start), Ok(end)) = (start.trim().parse::<IpAddr>(), end.trim().parse::<IpAddr>())
+    {
+        return expand_range(start, end, ports).ok_or_else(|| {
+            format!("地址范围 {line} 非法、过大或超过 {MAX_EXPANDED_TARGETS} 个 URL")
+        });
+    }
+    if let Ok(ip) = line.parse::<IpAddr>() {
+        let mut out = Vec::new();
+        if !push_ip_urls(&mut out, ip, ports) {
+            return Err(format!("端口列表过多：超过 {MAX_EXPANDED_TARGETS} 个 URL"));
+        }
+        return Ok(out);
+    }
+    Ok(vec![line.to_owned()])
+}
+
 /// 回环与链路本地地址：默认允许（`allow_local_targets`），用于本机站点与靶场自查。
 /// 换一种协议再试：`https` ↔ `http`，端口仅在其为原协议默认端口时改回默认。
 fn scheme_swapped(u: &Url) -> Option<Url> {
@@ -198,8 +341,8 @@ pub struct Reply {
     pub body: Vec<u8>,
     pub truncated: bool,
 }
-async fn request_pinned(u: &Url, ip: IpAddr) -> Result<Reply> {
-    request_method(u, ip, RequestKind::Get).await
+async fn request_pinned(cfg: &Config, u: &Url, ip: IpAddr) -> Result<Reply> {
+    request_method(cfg, u, ip, RequestKind::Get).await
 }
 #[derive(Clone, Copy)]
 enum RequestKind {
@@ -268,7 +411,7 @@ fn nemes_poc_applies(cfg: &Config, result: &Value) -> bool {
         && result["verdict"] != "无法完成检测"
         && matches!(
             result["nemes_iis"]["impact_level"].as_str(),
-            Some("CONFIRMED" | "LIKELY" | "UNKNOWN")
+            Some("CONFIRMED" | "LIKELY")
         )
         && matches!(
             result["nemes_iis"]["verdict_kind"].as_str(),
@@ -297,6 +440,15 @@ fn nemes_poc_skip_reason(cfg: &Config, result: &Value) -> &'static str {
         return "未执行：未观察到 IIS 或经典 ASP.NET 特征，不在影响面内";
     }
     "未执行：版本指纹显示该目标不受影响，无需注入验证"
+}
+
+/// 抓取阶段可能因协议回退改用另一个 URL；后续原始请求必须沿用它。
+fn effective_url(result: &Value) -> Result<Url> {
+    let raw = result["effective_url"]
+        .as_str()
+        .or_else(|| result["final_url"].as_str())
+        .ok_or_else(|| anyhow::anyhow!("缺少目标"))?;
+    normalize(raw)
 }
 
 /// 注入仍连扫描确认可达的地址；只有结果缺字段时才退回本次解析。
@@ -332,18 +484,170 @@ async fn nemes_poc_run(
         winsxs: cfg.nemes_poc.winsxs.clone(),
         host_header: cfg.nemes_poc.host_header.clone(),
         ack: cfg.nemes_poc.ack,
+        technique: crate::nemes_iis::Technique::parse(&cfg.nemes_poc.technique)
+            .unwrap_or(crate::nemes_iis::Technique::Universal),
+        max_segment: cfg.nemes_poc.max_segment,
+        stop_on_first: cfg.nemes_poc.stop_on_first,
+        nonce: cfg.nemes_poc.nonce.clone(),
+        read_retries: cfg.nemes_poc.read_retries,
+        read_delay_ms: cfg.nemes_poc.read_delay_ms,
     };
     let target = crate::nemes_iis::Target {
         https: u.scheme() == "https",
         host: u.host_str().unwrap_or_default().to_owned(),
         ip,
         port: u.port_or_known_default().unwrap_or(80),
+        explicit_port: u.port(),
         insecure: cfg.nemes_poc.insecure_tls,
         fallback: cfg.nemes_poc.fallback,
-        timeout: Duration::from_secs(15),
+        timeout: Duration::from_secs(cfg.nemes_poc.timeout_secs),
         user_agent: format!("x2shell-check/{}", env!("CARGO_PKG_VERSION")),
     };
     Ok(crate::nemes_iis::run_poc(&target, &page, eligible, &impact_level, &options).await)
+}
+
+/// 命令执行的准入条件：管理员允许 + 本次授权 + 完整响应 + 目标落在影响面内。
+///
+/// 不要求先跑注入验证：spawn/read 本身就能独立证明代码执行。
+fn nemes_exec_applies(cfg: &Config, result: &Value) -> bool {
+    cfg.probe_nemes_iis
+        && cfg.nemes_poc.exec_enabled
+        && cfg.nemes_poc.exec_ack
+        && !cfg.nemes_poc.exec_command.trim().is_empty()
+        && !cfg.headers_only
+        && result["verdict"] != "无法完成检测"
+        && matches!(
+            result["nemes_iis"]["impact_level"].as_str(),
+            Some("CONFIRMED" | "LIKELY")
+        )
+        && matches!(
+            result["nemes_iis"]["verdict_kind"].as_str(),
+            Some("ASPNET-CONFIRMED" | "ASPNET-SUSPECT")
+        )
+}
+
+fn nemes_exec_skip_reason(cfg: &Config, result: &Value) -> &'static str {
+    if cfg.headers_only {
+        return "未执行：仅响应头模式不发送命令执行请求";
+    }
+    if result["verdict"] == "无法完成检测" {
+        return "未执行：目标响应来自拦截层或传输失败，不能据此执行命令";
+    }
+    if !cfg.nemes_poc.exec_enabled {
+        return "未执行：管理员未允许 NemesIIS 命令执行";
+    }
+    if !cfg.nemes_poc.exec_ack {
+        return "未执行：缺少本次命令执行授权确认（--nemes-exec-ack）";
+    }
+    if !result["nemes_iis"]["verdict_kind"]
+        .as_str()
+        .is_some_and(|kind| matches!(kind, "ASPNET-CONFIRMED" | "ASPNET-SUSPECT"))
+    {
+        return "未执行：未观察到 IIS 或经典 ASP.NET 特征，不在影响面内";
+    }
+    "未执行：版本指纹显示该目标不受影响，无需执行命令"
+}
+
+/// 按结果页与目标构造原始 socket 请求并执行命令。
+async fn nemes_exec_run(
+    u: &Url,
+    ip: IpAddr,
+    cfg: &Config,
+    result: &Value,
+) -> Result<crate::nemes_iis::ExecResult> {
+    let page = cfg
+        .nemes_poc
+        .page
+        .clone()
+        .unwrap_or_else(|| crate::nemes_iis::pick_page(&[Some(u.as_str())]));
+    let eligible = result["nemes_iis"]["verdict_kind"]
+        .as_str()
+        .is_some_and(|kind| matches!(kind, "ASPNET-CONFIRMED" | "ASPNET-SUSPECT"));
+    let impact_level = result["nemes_iis"]["impact_level"]
+        .as_str()
+        .unwrap_or("UNKNOWN")
+        .to_owned();
+    let options = crate::nemes_iis::PocOptions {
+        page: Some(page.clone()),
+        dots: cfg.nemes_poc.dots,
+        winsxs: cfg.nemes_poc.winsxs.clone(),
+        host_header: cfg.nemes_poc.host_header.clone(),
+        ack: cfg.nemes_poc.exec_ack,
+        technique: crate::nemes_iis::Technique::parse(&cfg.nemes_poc.technique)
+            .unwrap_or(crate::nemes_iis::Technique::Universal),
+        max_segment: cfg.nemes_poc.max_segment,
+        stop_on_first: cfg.nemes_poc.stop_on_first,
+        nonce: cfg.nemes_poc.nonce.clone(),
+        read_retries: cfg.nemes_poc.read_retries,
+        read_delay_ms: cfg.nemes_poc.read_delay_ms,
+    };
+    let target = crate::nemes_iis::Target {
+        https: u.scheme() == "https",
+        host: u.host_str().unwrap_or_default().to_owned(),
+        ip,
+        port: u.port_or_known_default().unwrap_or(80),
+        explicit_port: u.port(),
+        insecure: cfg.nemes_poc.insecure_tls,
+        fallback: cfg.nemes_poc.fallback,
+        timeout: Duration::from_secs(cfg.nemes_poc.timeout_secs),
+        user_agent: format!("x2shell-check/{}", env!("CARGO_PKG_VERSION")),
+    };
+    Ok(crate::nemes_iis::run_exec(
+        &target,
+        &page,
+        eligible,
+        &impact_level,
+        &options,
+        &cfg.nemes_poc.exec_command,
+    )
+    .await)
+}
+
+/// 把命令执行结果写回结果树；读回输出是最高级别的可利用证据。
+fn merge_nemes_exec(result: &mut Value, exec: &crate::nemes_iis::ExecResult) {
+    let confirmed = exec.status == crate::nemes_iis::EXEC_CONFIRMED;
+    if let Some(nemes) = result["nemes_iis"].as_object_mut() {
+        nemes.insert("exec".into(), json!(exec));
+        if confirmed {
+            nemes.insert("impact_level".into(), json!("CONFIRMED"));
+            nemes.insert("impact_label".into(), json!("确实受影响"));
+            nemes.insert("impact_source".into(), json!("exec"));
+            nemes.insert("review_priority".into(), json!("high"));
+            nemes.insert("command_execution_confirmed".into(), json!(true));
+        }
+        if let Some(impact) = nemes.get_mut("impact").and_then(|v| v.as_object_mut()) {
+            let mut reasons = impact
+                .get("reasons")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if confirmed {
+                impact.insert("level".into(), json!("CONFIRMED"));
+                impact.insert("source".into(), json!("exec"));
+                reasons.push(json!(format!(
+                    "命令执行验证通过：`{}` 已在目标上执行并读回输出",
+                    exec.command
+                )));
+            } else {
+                reasons.push(json!(format!(
+                    "命令执行验证：{}（{}）",
+                    exec.label(),
+                    exec.message
+                )));
+            }
+            impact.insert("reasons".into(), json!(reasons));
+        }
+    }
+    if confirmed {
+        result["verdict"] = json!("确认 NemesIIS 命令执行");
+        let stdout = exec.stdout.lines().next().unwrap_or("").trim();
+        result["reason"] = json!(if stdout.is_empty() {
+            exec.message.clone()
+        } else {
+            format!("{}；stdout: {stdout}", exec.message)
+        });
+        result["exploitation_verified"] = json!(true);
+    }
 }
 
 /// 把注入结果写回结果树；只有"确认执行"才升级影响等级与总判定。
@@ -389,13 +693,18 @@ fn merge_nemes_poc(result: &mut Value, poc: &crate::nemes_iis::PoCResult) {
         result["exploitation_verified"] = json!(true);
     }
 }
-async fn request_method(u: &Url, ip: IpAddr, kind: RequestKind) -> Result<Reply> {
+async fn request_method(cfg: &Config, u: &Url, ip: IpAddr, kind: RequestKind) -> Result<Reply> {
     let host = u.host_str().unwrap();
-    let client = reqwest::Client::builder()
-        .no_proxy()
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(13))
+        .timeout(Duration::from_secs(13));
+    builder = match cfg.proxy.as_deref() {
+        // 显式代理：目标域名交给代理解析，本地不再固定 IP。
+        Some(proxy) => builder.proxy(reqwest::Proxy::all(crate::config::proxy_url(proxy))?),
+        None => builder.no_proxy(),
+    };
+    let client = builder
         .resolve(
             host,
             SocketAddr::new(ip, u.port_or_known_default().unwrap()),
@@ -490,7 +799,10 @@ pub fn check_exit_code(result: &Value) -> u8 {
         Some("版本达到修复基线（待核验）") => 0,
         // 注入验证确认、或 3.5 分支 build 低于公开修复参考，与 PHP 的“疑似受影响”同级。
         Some(
-            "疑似受影响" | "发现旧版 ASP.NET，需优先核验 NemesIIS" | "确认 NemesIIS 代码注入执行",
+            "疑似受影响"
+            | "发现旧版 ASP.NET，需优先核验 NemesIIS"
+            | "确认 NemesIIS 代码注入执行"
+            | "确认 NemesIIS 命令执行",
         ) => 1,
         _ => 3,
     }
@@ -723,7 +1035,7 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
         Err(error) => (None, Some(error)),
     };
     let trace = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-    let fallback: std::sync::Arc<std::sync::Mutex<Option<(String, String)>>> =
+    let fallback: std::sync::Arc<std::sync::Mutex<Option<(String, String, String)>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let mut result = if cfg.headers_only {
         let trace = trace.clone();
@@ -739,7 +1051,7 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
                         let mark = mark.clone();
                         async move {
                             let ips = resolve(&u, cfg).await?;
-                            match request_method(&u, ips[0], kind).await {
+                            match request_method(cfg, &u, ips[0], kind).await {
                                 Ok(reply) => Ok((reply, ips[0])),
                                 Err(first) => {
                                     // 与参考实现 `-fallback` 一致：换协议再试一次。
@@ -749,11 +1061,12 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
                                         return Err(first);
                                     };
                                     let ips = resolve(&alt, cfg).await?;
-                                    match request_method(&alt, ips[0], kind).await {
+                                    match request_method(cfg, &alt, ips[0], kind).await {
                                         Ok(reply) => {
                                             *mark.lock().unwrap() = Some((
                                                 u.scheme().to_owned(),
                                                 alt.scheme().to_owned(),
+                                                alt.to_string(),
                                             ));
                                             Ok((reply, ips[0]))
                                         }
@@ -781,7 +1094,7 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
                 let mark = mark.clone();
                 async move {
                     let ips = resolve(&u, cfg).await?;
-                    match request_pinned(&u, ips[0]).await {
+                    match request_pinned(cfg, &u, ips[0]).await {
                         Ok(reply) => Ok((reply, ips[0])),
                         Err(first) => {
                             // 与参考实现 `-fallback` 一致：换协议再试一次，仍失败返回原始错误。
@@ -790,10 +1103,13 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
                                 return Err(first);
                             };
                             let ips = resolve(&alt, cfg).await?;
-                            match request_pinned(&alt, ips[0]).await {
+                            match request_pinned(cfg, &alt, ips[0]).await {
                                 Ok(reply) => {
-                                    *mark.lock().unwrap() =
-                                        Some((u.scheme().to_owned(), alt.scheme().to_owned()));
+                                    *mark.lock().unwrap() = Some((
+                                        u.scheme().to_owned(),
+                                        alt.scheme().to_owned(),
+                                        alt.to_string(),
+                                    ));
                                     Ok((reply, ips[0]))
                                 }
                                 Err(_) => Err(first),
@@ -811,9 +1127,10 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
     if cfg.headers_only {
         result["requests"] = json!(*trace.lock().unwrap());
     }
-    if let Some((from, to)) = fallback.lock().unwrap().clone() {
+    if let Some((from, to, effective)) = fallback.lock().unwrap().clone() {
         result["scheme_fallback"] = json!(true);
         result["scheme_note"] = json!(format!("{from} 传输失败，已回退 {to}"));
+        result["effective_url"] = json!(effective);
     }
     result["scan_mode"] = json!(if cfg.headers_only {
         "headers_only"
@@ -843,7 +1160,7 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
             )?;
             let ips = resolve(&u, cfg).await?;
             Ok((
-                request_method(&u, ips[0], RequestKind::Multipart).await?,
+                request_method(cfg, &u, ips[0], RequestKind::Multipart).await?,
                 ips[0],
                 u,
             ))
@@ -912,11 +1229,7 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
         }
         if nemes_poc_applies(cfg, &result) {
             let probe: Result<crate::nemes_iis::PoCResult> = async {
-                let u = normalize(
-                    result["final_url"]
-                        .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("缺少目标"))?,
-                )?;
+                let u = effective_url(&result)?;
                 let ips = resolve(&u, cfg).await?;
                 // 复用扫描实际连通的地址：多 A 记录或轮询 DNS 下，重新解析可能
                 // 拿到另一个不可达的地址，导致基线连接超时。
@@ -937,6 +1250,26 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
         } else {
             result["nemes_iis"]["poc_note"] = json!(nemes_poc_skip_reason(cfg, &result));
         }
+        if nemes_exec_applies(cfg, &result) {
+            let probe: Result<crate::nemes_iis::ExecResult> = async {
+                let u = effective_url(&result)?;
+                let ips = resolve(&u, cfg).await?;
+                let ip = poc_connected_ip(&result, ips[0]);
+                nemes_exec_run(&u, ip, cfg, &result).await
+            }
+            .await;
+            match probe {
+                Ok(exec) => merge_nemes_exec(&mut result, &exec),
+                Err(error) => {
+                    result["nemes_iis"]["exec"] = json!({
+                        "status":"EXEC_ERROR",
+                        "message":error.to_string().chars().take(300).collect::<String>(),
+                    });
+                }
+            }
+        } else if cfg.nemes_poc.exec_ack || !cfg.nemes_poc.exec_command.trim().is_empty() {
+            result["nemes_iis"]["exec_note"] = json!(nemes_exec_skip_reason(cfg, &result));
+        }
     }
     if cfg.probe_upload_progress {
         let mut observation = crate::assessment::observation(
@@ -952,14 +1285,10 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
             && result["verdict"] != "无法完成检测"
         {
             let probe: Result<(Reply, IpAddr, Url)> = async {
-                let u = normalize(
-                    result["final_url"]
-                        .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("缺少目标"))?,
-                )?;
+                let u = effective_url(&result)?;
                 let ips = resolve(&u, cfg).await?;
                 Ok((
-                    request_method(&u, ips[0], RequestKind::Progress).await?,
+                    request_method(cfg, &u, ips[0], RequestKind::Progress).await?,
                     ips[0],
                     u,
                 ))
@@ -1091,6 +1420,79 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn direct_config() -> Config {
+        serde_json::from_value(serde_json::json!({
+            "public_origin": "http://localhost",
+            "database": "unused",
+        }))
+        .unwrap()
+    }
+    #[test]
+    fn target_expansion_matches_the_reference_rules() {
+        let ports = parse_ports("");
+        assert_eq!(ports, DEFAULT_PORTS.to_vec());
+        let urls = expand_target_line("192.0.2.1", &ports).unwrap();
+        assert_eq!(urls.len(), DEFAULT_PORTS.len());
+        assert!(urls.contains(&"http://192.0.2.1".to_owned()));
+        assert!(urls.contains(&"https://192.0.2.1".to_owned()));
+        assert!(urls.contains(&"http://192.0.2.1:8080".to_owned()));
+
+        // /30 共 4 个地址，跳过网络号与广播地址。
+        assert_eq!(
+            expand_target_line("192.0.2.0/30", &[80]).unwrap(),
+            vec!["http://192.0.2.1", "http://192.0.2.2"]
+        );
+        // /31 与 /32 按 RFC 3021 不跳过。
+        assert_eq!(
+            expand_target_line("192.0.2.4/31", &[80]).unwrap(),
+            vec!["http://192.0.2.4", "http://192.0.2.5"]
+        );
+        assert_eq!(
+            expand_target_line("192.0.2.9/32", &[443]).unwrap(),
+            vec!["https://192.0.2.9"]
+        );
+        // 范围包含两端，IPv6 同样支持。
+        assert_eq!(
+            expand_target_line("192.0.2.1-192.0.2.3", &[8080])
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            expand_target_line("2001:db8::/126", &[80]).unwrap(),
+            vec![
+                "http://[2001:db8::]",
+                "http://[2001:db8::1]",
+                "http://[2001:db8::2]",
+                "http://[2001:db8::3]",
+            ]
+        );
+        // 过大的网段拒绝，避免误填。
+        assert!(expand_target_line("192.0.2.0/8", &[80]).is_err());
+        assert!(expand_target_line("2001:db8::/64", &[80]).is_err());
+        // URL、域名与含连字符的主机名原样保留。
+        assert_eq!(
+            expand_target_line("https://example.com/a", &ports).unwrap(),
+            vec!["https://example.com/a"]
+        );
+        assert_eq!(
+            expand_target_line("my-host.example.com", &ports).unwrap(),
+            vec!["my-host.example.com"]
+        );
+    }
+
+    #[test]
+    fn target_expansion_is_bounded_by_the_url_budget() {
+        // /16 × 10 个默认端口超过单次展开上限。
+        assert!(expand_target_line("192.0.2.0/16", &DEFAULT_PORTS).is_err());
+        // 同样的网段只用一个端口可以展开。
+        assert_eq!(
+            expand_target_line("192.0.2.0/16", &[80]).unwrap().len(),
+            65_534
+        );
+    }
+
     #[test]
     fn inline_nemes_versions_take_precedence_over_file() {
         let mut cfg = Config {
@@ -1110,6 +1512,7 @@ mod tests {
             allowed_networks: vec![],
             allowed_domains: vec![],
             allowed_ports: vec![80, 443],
+            proxy: None,
             database: String::new(),
             users: Default::default(),
         };
@@ -1144,6 +1547,67 @@ mod tests {
             "https://a.example.com/x"
         );
         assert!(scheme_swapped(&Url::parse("ftp://a.example.com/x").unwrap()).is_none());
+    }
+
+    #[tokio::test]
+    async fn passive_scan_uses_one_response_for_all_specialties() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = b"<html><input type=\"hidden\" name=\"__VIEWSTATE\" value=\"x\"></html>";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nServer: Microsoft-IIS/10.0\r\nX-AspNet-Version: 4.0.30319\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            }
+        });
+        let cfg = Config {
+            collection_defaults: Default::default(),
+            public_origin: "http://localhost".into(),
+            admins: Default::default(),
+            allow_anonymous: false,
+            probe_multipart: false,
+            probe_upload_progress: false,
+            probe_nemes_iis: true,
+            nemes_poc: Default::default(),
+            headers_only: false,
+            fingerprint_file: None,
+            fingerprint_library: None,
+            allow_without_whitelist: true,
+            allow_local_targets: true,
+            allowed_networks: vec![],
+            allowed_domains: vec![],
+            allowed_ports: vec![port],
+            proxy: None,
+            database: String::new(),
+            users: Default::default(),
+        };
+        let result = scan(&format!("http://127.0.0.1:{port}/"), &cfg).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        server.abort();
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "PHP/Java/NGINX/Apache/IIS 判定必须复用同一次 GET 响应"
+        );
+        assert_eq!(result["nemes_iis"]["verdict_kind"], "ASPNET-CONFIRMED");
+        assert_eq!(
+            result["verdict"],
+            "发现 IIS 与经典 ASP.NET，需核验 NemesIIS"
+        );
     }
 
     #[test]
@@ -1354,13 +1818,15 @@ mod tests {
                 }
             });
             let u = Url::parse(&format!("http://headers.invalid:{port}/")).unwrap();
+            let cfg = direct_config();
             let (reply, _, trace) = tokio::time::timeout(
                 Duration::from_secs(2),
                 headers_using(|kind| {
                     let u = u.clone();
+                    let cfg = cfg.clone();
                     async move {
                         Ok((
-                            request_method(&u, "127.0.0.1".parse().unwrap(), kind).await?,
+                            request_method(&cfg, &u, "127.0.0.1".parse().unwrap(), kind).await?,
                             "127.0.0.1".parse().unwrap(),
                         ))
                     }
@@ -1448,6 +1914,7 @@ mod tests {
             allowed_networks: vec!["10.0.0.0/8".into()],
             allowed_domains: vec![],
             allowed_ports: vec![80],
+            proxy: None,
             database: String::new(),
             users: Default::default(),
         };
@@ -1531,6 +1998,7 @@ mod tests {
             allowed_networks: vec![],
             allowed_domains: vec![],
             allowed_ports: vec![],
+            proxy: None,
             database: String::new(),
             users: Default::default(),
         };
@@ -1568,10 +2036,30 @@ mod tests {
         );
     }
     #[test]
+    fn post_scan_requests_prefer_the_effective_fallback_url() {
+        let result = json!({
+            "final_url": "https://a.example.com/login.aspx",
+            "effective_url": "http://a.example.com/login.aspx",
+        });
+        assert_eq!(
+            effective_url(&result).unwrap().as_str(),
+            "http://a.example.com/login.aspx"
+        );
+        let legacy = json!({"final_url": "https://a.example.com/login.aspx"});
+        assert_eq!(
+            effective_url(&legacy).unwrap().as_str(),
+            "https://a.example.com/login.aspx"
+        );
+    }
+
+    #[test]
     fn poc_reuses_the_scanned_connected_ip() {
         let resolved: IpAddr = "192.0.2.10".parse().unwrap();
         let scanned: IpAddr = "192.0.2.99".parse().unwrap();
-        assert_eq!(poc_connected_ip(&json!({"connected_ip":"192.0.2.99"}), resolved), scanned);
+        assert_eq!(
+            poc_connected_ip(&json!({"connected_ip":"192.0.2.99"}), resolved),
+            scanned
+        );
         assert_eq!(poc_connected_ip(&json!({}), resolved), resolved);
         assert_eq!(
             poc_connected_ip(&json!({"connected_ip":"not-an-ip"}), resolved),
@@ -1613,6 +2101,7 @@ mod tests {
             allowed_networks: vec![],
             allowed_domains: vec![],
             allowed_ports: vec![port],
+            proxy: None,
             database: String::new(),
             users: Default::default(),
         };
@@ -1651,6 +2140,7 @@ mod tests {
         });
         assert!(
             request_pinned(
+                &direct_config(),
                 &Url::parse(&format!("https://test.invalid:{port}/")).unwrap(),
                 "127.0.0.1".parse().unwrap()
             )
@@ -1717,6 +2207,7 @@ mod tests {
             stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\n\r\n").await.unwrap();
         });
         let reply = request_method(
+            &direct_config(),
             &Url::parse(&format!("http://progress.invalid:{port}/check")).unwrap(),
             "127.0.0.1".parse().unwrap(),
             RequestKind::Progress,
@@ -1757,6 +2248,7 @@ mod tests {
             stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\n\r\n").await.unwrap();
         });
         let reply = request_method(
+            &direct_config(),
             &Url::parse(&format!("http://control.invalid:{port}/check")).unwrap(),
             "127.0.0.1".parse().unwrap(),
             RequestKind::Multipart,
@@ -1797,6 +2289,7 @@ mod tests {
         });
         // Injection is private to this unit test. Production always runs scope checks.
         let r = request_pinned(
+            &direct_config(),
             &Url::parse(&format!("http://test.invalid:{port}/")).unwrap(),
             "127.0.0.1".parse().unwrap(),
         )
