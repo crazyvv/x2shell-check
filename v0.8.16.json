@@ -1,0 +1,38 @@
+{
+  "state": "failed",
+  "tag": "v0.8.16",
+  "repository": "crazyvv/x2shell-check",
+  "build_result": "failure",
+  "publish_result": "success",
+  "source_commit": "5f914cc1e69b6f57a0278465e138fe4455c42001",
+  "workflow_run": "https://github.com/crazyvv/x2shell-check/actions/runs/48692628838",
+  "browser_check": {
+    "state": "passed",
+    "checks": [
+      "java4shell-passive-and-host-evidence",
+      "desktop-density-and-palette",
+      "desktop-knowledge-grid",
+      "module-links-and-script-download",
+      "evidence-fonts-colors",
+      "text-only-rendering",
+      "knowledge-page-attribution",
+      "runtime-report-comparison",
+      "rule-edit-validation-save",
+      "live-activation",
+      "conflict-preserves-draft",
+      "logout-cleanup",
+      "passive-surface-clues",
+      "settings-import-validation-save",
+      "settings-live-policy",
+      "settings-conflict-preserves-draft",
+      "progress-permissions-and-defaults"
+    ],
+    "evidence_style": {
+      "family": "ui-monospace, \"Cascadia Code\", Consolas, monospace",
+      "weight": "700",
+      "color": "rgb(159, 29, 20)",
+      "background": "rgb(255, 220, 216)"
+    }
+  },
+  "recorded_at": "2026-12-11T01:51:31.848181+00:00"
+}
