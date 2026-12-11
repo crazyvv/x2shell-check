@@ -27,7 +27,7 @@ fn cli_check_exit_codes_invalid_config_and_special_address_denial() {
     let denied = bin()
         .args([
             "check",
-            "http://127.0.0.1",
+            "http://127.0.0.1:1",
             "--headers-only",
             "--json",
             "--config",
@@ -125,7 +125,7 @@ fn fingerprint_export_validate_and_check_override_work_without_exposing_file_pat
     let result = bin()
         .args([
             "check",
-            "http://127.0.0.1",
+            "http://127.0.0.1:1",
             "--json",
             "--config",
             cfg.to_str().unwrap(),
