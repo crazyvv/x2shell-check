@@ -2,6 +2,15 @@
 const $ = id => document.getElementById(id);
 const node = (tag, text, cls) => { const el = document.createElement(tag); if (text !== undefined) el.textContent = text; if (cls) el.className = cls; return el; };
 let busy = false;
+function needsReview(r){
+  if(r?.nemes_iis?.exploitability_confirmed)return true;
+  if(['CONFIRMED','LIKELY'].includes(r?.nemes_iis?.impact_level))return true;
+  if(r?.verdict==='疑似受影响')return true;
+  if(/待核验|疑似|受影响范围|核验 NemesIIS/.test(r?.verdict||''))return true;
+  if(r?.apache2root?.version_status==='potential')return true;
+  if(r?.nginx2root?.cves?.some(c=>c.status==='potential'))return true;
+  return false;
+}
 function notice(text, error=false) { $('notice').textContent = text; $('notice').className = error ? 'error' : ''; }
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'PHP-SelfCheck'},body:JSON.stringify(body)});
@@ -127,11 +136,27 @@ function nemesIisView(n){
     for(const hint of (p.hints || []).slice(0,5))box.append(node('p','· '+hint,'fine'));
     if((p.requests || []).length){
       const detail=node('details');
-      detail.append(node('summary',`请求明细（${p.requests.length} 条）`));
-      for(const request of p.requests.slice(0,40)){
-        const line=`HTTP ${request.status || '-'} · ${request.note || ''} · ${(request.target || '').slice(0,160)}`;
-        detail.append(node('p',line,'fine'));
-      }
+      detail.append(node('summary',`请求明细与原始数据包（${p.requests.length} 条）`));
+      const packets=node('div',undefined,'poc-packets');
+      packets.append(node('div','原始请求与响应，按发送顺序','pkt-title'));
+      p.requests.slice(0,40).forEach((request,index)=>{
+        const note=String(request.note||'');
+        const response=String(request.response_raw||'');
+        const injection=note.includes('注入探测');
+        const hit=p.status==='INJECTION_CONFIRMED'&&injection&&response.includes('NEMESIIS-RCE:');
+        const suspect=p.status==='INJECTION_SUSPECT'&&injection&&request.status===500;
+        const packet=node('div',undefined,'pkt'+(hit?' hit':suspect?' suspect':''));
+        const head=node('div',undefined,'pkt-head');
+        head.append(node('b',`#${index+1} ${note||'请求'}`),node('span',`HTTP ${request.status||'-'}`),node('span',`请求行 ${request.line_len||0}B`));
+        if(hit)head.append(node('span','受影响 · 注入确认','tag tag-red sm'));
+        else if(suspect)head.append(node('span','疑似受影响','tag tag-orange sm'));
+        packet.append(head);
+        packet.append(node('pre',request.request_raw||`GET ${request.target||''} HTTP/1.1`));
+        packet.append(node('div','—— 响应 ——','pkt-sep'));
+        packet.append(node('pre',request.response_raw||((request.resp_line?request.resp_line+'\r\n':'')+'（无响应正文）')));
+        packets.append(packet);
+      });
+      detail.append(packets);
       box.append(detail);
     }
   }else if(n.poc_note){
@@ -295,17 +320,18 @@ function hostComparisonView(c) {
   wrap.append(node('p','该对比不确认漏洞利用，也不把提交声明升级为已验证修复。','fine'));
   return wrap;
 }
-function overviewResult(r) {
-  const result=node('article',undefined,'target-result');
-  const header=node('div',undefined,'target-heading');
+function resultSpecialties(r) {
+  const items=[], phpVerdict=r.verdict?.includes('Java4Shell')||r.verdict?.includes('NemesIIS')?'':r.verdict;
+  if(r.apache2root?.status==='apache_hint')items.push(['Apache','blue']);
+  if(r.nginx2root?.status==='nginx_hint')items.push(['NGINX','blue']);
+  if(r.nemes_iis?.cve && !['NOT-ASPNET'].includes(r.nemes_iis.verdict_kind))items.push(['IIS','blue']);
+  if(r.java4shell?.status==='java_product_hint')items.push(['Java','blue']);
+  if(phpVerdict && !phpVerdict.startsWith('未'))items.push(['PHP','blue']);
+  return items;
+}
+function resultDetail(r) {
+  const wrap=node('div',undefined,'result-detail');
   const blocked=r.verdict==='无法完成检测';
-  header.append(node('h3',r.target),node('p',[
-    blocked?'HTTP 检测受阻':'HTTP 观测',
-    r.http_status || '状态未知',r.connected_ip
-  ].filter(Boolean).join(' · '),'fine'));
-  if(blocked && r.reason)header.append(node('p',r.reason,'hint'));
-  result.append(header);
-
   const grid=node('div',undefined,'result-modules');
   const apache=r.apache2root;
   const nginx=r.nginx2root;
@@ -348,36 +374,90 @@ function overviewResult(r) {
     }
     if(blocked) grid.append(node('p','其余专项因检测受阻未展示。','fine'));
   }
-  result.append(grid);
+  wrap.append(grid);
 
   const supplemental=node('details',undefined,'result-supplement');
   supplemental.append(node('summary','技术指纹与完整检测记录'),fingerprintsView(r.fingerprints),details('查看完整检测依据',r));
-  result.append(supplemental);
+  wrap.append(supplemental);
   if(r.host_comparison || r.host_evidence?.length){
     const host=node('section',undefined,'result-host');
     host.append(node('h4','关联主机材料'));
     if(r.host_comparison)host.append(hostComparisonView(r.host_comparison));
     for(const h of r.host_evidence || [])host.append(hostEvidenceView(h.assessment));
-    result.append(host);
+    wrap.append(host);
   }
-  return result;
+  return wrap;
+}
+function resultRow(r,index) {
+  const review=needsReview(r), blocked=r.verdict==='无法完成检测', confirmed=Boolean(r.nemes_iis?.exploitability_confirmed);
+  const row=node('tr',undefined,'result-row'+(review?' review':'')+(blocked?' blocked':''));
+  const modes=[];
+  if(review)modes.push('review');
+  if(confirmed)modes.push('confirmed');
+  if(blocked)modes.push('blocked');
+  if(!review && !blocked)modes.push('quiet');
+  row.dataset.modes=modes.join(' ');
+  row.dataset.search=[r.target,r.verdict,r.reason,...(r.evidence||[]).map(e=>e?.detail||''),...resultSpecialties(r).map(x=>x[0])].join(' ').toLowerCase();
+  row.append(node('td',String(index),'idx'));
+  const target=node('td',undefined,'target');
+  target.append(node('b',r.target||'目标未知'),node('small',[r.connected_ip||'IP 未知','HTTP '+(r.http_status||'—')].join(' · ')));
+  row.append(target);
+  const verdict=node('td');verdict.append(badge(r.verdict));row.append(verdict);
+  const specialties=node('td',undefined,'specialties');
+  const items=resultSpecialties(r);
+  if(!items.length)specialties.append(node('span','未观测','tag tag-gray sm'));
+  else for(const [label,tone] of items)specialties.append(node('span',label,'tag tag-'+tone+' sm'));
+  row.append(specialties);
+  const ops=node('td',undefined,'ops');
+  const toggle=node('button','详情','btn-outline btn-xs');toggle.type='button';
+  ops.append(toggle);row.append(ops);
+
+  const detailRow=node('tr',undefined,'detail-row');detailRow.hidden=true;
+  const empty=node('td'),cell=node('td');cell.colSpan=4;cell.append(resultDetail(r));detailRow.append(empty,cell);
+  const setOpen=open=>{detailRow.hidden=!open;row.classList.toggle('open',open);toggle.textContent=open?'收起':'详情';};
+  toggle.onclick=event=>{if(event?.stopPropagation)event.stopPropagation();setOpen(detailRow.hidden);};
+  row.onclick=()=>setOpen(detailRow.hidden);
+  row._setOpen=setOpen;
+  return {row,detail:detailRow};
+}
+function renderOverview(job) {
+  const wrap=node('div',undefined,'result-table-wrap');
+  const table=node('table',undefined,'result-table'), thead=node('thead'), head=node('tr');
+  [['#','idx'],['目标','target'],['结论','verdict'],['专项','specialties'],['','ops']].forEach(([label,cls])=>head.append(node('th',label,cls)));
+  thead.append(head);table.append(thead);
+  const tbody=node('tbody');
+  if(!job.results.length){
+    const row=node('tr'),cell=node('td');cell.colSpan=5;
+    cell.append(node('p',job.state==='queued'||job.state==='running'?'检测进行中，结果会自动更新。':'本次没有返回结果。','result-empty'));
+    row.append(cell);tbody.append(row);
+  }else{
+    for(let i=0;i<job.results.length;i++){
+      const pair=resultRow(job.results[i],i+1);
+      tbody.append(pair.row,pair.detail);
+      if(job.results.length===1)pair.row._setOpen(true);
+    }
+  }
+  table.append(tbody);wrap.append(table);return wrap;
 }
 function renderJobs(jobs, endpoint='/api/jobs', showOwners=false, options={}) {
   $('jobs').replaceChildren();
   if (!jobs.length) { $('jobs').append(node('p','当前没有扫描结果。提交业务地址开始自查。','empty')); return; }
   for (const j of jobs) {
-    const block = node('div',undefined,'job'), head = node('div',undefined,'jobhead');
+    const block = node('div',undefined,options.overview?'job job-overview':'job'), head = node('div',undefined,'jobhead');
     if(showOwners) head.append(node('span',`来源：${j.owner}`));
     head.append(node('span',`${new Date(j.created*1000).toLocaleString()} · ${states[j.state] || j.state} · ${j.results.length} 个结果${j.total_results != null && j.total_results !== j.results.length ? `（本次共 ${j.total_results} 个）` : ''}`));
-    const links = node('div',undefined,'links');
-    for (const format of ['json','csv']) { const a = node('a',`导出 ${format.toUpperCase()}`); a.href = `${endpoint}/${j.id}?format=${format}${options.verdict ? '&verdict='+encodeURIComponent(options.verdict) : ''}`; a.download = `x2shell-check.${format}`; links.append(a); }
-    if(options.deleteJob) {
-      const remove=node('button','删除本次扫描','secondary');remove.disabled=['queued','running'].includes(j.state);
-      remove.onclick=()=>options.deleteJob(j);links.append(remove);
+    if(!options.overview){
+      const links = node('div',undefined,'links');
+      for (const format of ['json','csv']) { const a = node('a',`导出 ${format.toUpperCase()}`); a.href = `${endpoint}/${j.id}?format=${format}${options.verdict ? '&verdict='+encodeURIComponent(options.verdict) : ''}`; a.download = `x2shell-check.${format}`; links.append(a); }
+      if(options.deleteJob) {
+        const remove=node('button','删除本次扫描','secondary');remove.disabled=['queued','running'].includes(j.state);
+        remove.onclick=()=>options.deleteJob(j);links.append(remove);
+      }
+      head.append(links);
     }
-    head.append(links); block.append(head);
+    block.append(head);
     if (options.overview) {
-      for(const result of j.results)block.append(overviewResult(result));
+      block.append(renderOverview(j));
     } else if (j.results.length) {
       const table = node('table'), tr = node('tr'), thead = node('thead');
       ['目标 / 连接 IP','结论','证据与下一步'].forEach(t=>tr.append(node('th',t))); thead.append(tr); table.append(thead);

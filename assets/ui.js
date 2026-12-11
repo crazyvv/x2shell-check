@@ -1,36 +1,78 @@
-let currentJob=null,lastJob=null;
-try {currentJob=sessionStorage.getItem('php-selfcheck-current-job');}catch(_){}
-function needsReview(r){
-  if(r?.nemes_iis?.exploitability_confirmed)return true;
-  if(['CONFIRMED','LIKELY'].includes(r?.nemes_iis?.impact_level))return true;
-  if(r?.verdict==='疑似受影响')return true;
-  if(/待核验|疑似|受影响范围|核验 NemesIIS/.test(r?.verdict||''))return true;
-  if(r?.apache2root?.version_status==='potential')return true;
-  if(r?.nginx2root?.cves?.some(c=>c.status==='potential'))return true;
-  return false;
-}
+let currentJob=null,lastJob=null,scanTotal=0,resultFilterMode='all';
+try {currentJob=sessionStorage.getItem('php-selfcheck-current-job');scanTotal=Number(sessionStorage.getItem('php-selfcheck-current-targets'))||0;}catch(_){}
 function applyResultFilter(){
   const query=$('resultFilter').value.trim().toLowerCase();
-  for(const result of $('jobs').querySelectorAll('.target-result'))result.hidden=Boolean(query)&&!result.textContent.toLowerCase().includes(query);
+  const rows=$('jobs').querySelectorAll('.result-row');
+  for(const row of rows){
+    const modes=(row.dataset.modes||'').split(' ');
+    const show=(resultFilterMode==='all'||modes.includes(resultFilterMode))&&(!query||(row.dataset.search||'').includes(query));
+    row.hidden=!show;
+    const detail=row.nextElementSibling;
+    if(detail && detail.classList.contains('detail-row'))detail.hidden=!show||!row.classList.contains('open');
+  }
+}
+function syncFilterButtons(){
+  for(const button of $('resultFilters').querySelectorAll('button')){
+    const active=(button.dataset.filter||'all')===resultFilterMode;
+    button.classList.toggle('on',active);
+  }
+}
+function say(text,state=''){
+  $('scanStatusText').textContent=text;
+  $('scanStatus').className='status'+(state==='running'?' running':state==='error'?' error':'');
+}
+function setProgress(value){$('scanBar').style.width=Math.max(0,Math.min(100,value))+'%';}
+function updateTargetCount(){
+  const count=$('targets').value.split(/\r?\n/).filter(line=>line.trim()).length;
+  $('targetCount').textContent=`${count} 个目标`;
+}
+function hasVersionRisk(r){
+  return Boolean(r.version_warnings?.length || r.assessment?.patch?.status==='below_upstream_fix' ||
+    r.nemes_iis?.impact_level==='CONFIRMED' || r.apache2root?.version_status==='potential' ||
+    r.nginx2root?.cves?.some(c=>c.status==='potential'));
 }
 function updateResultTools(){
   const results=Array.isArray(lastJob?.results)?lastJob.results:[];
+  $('resultStats').hidden=!results.length;
   $('resultTools').hidden=!results.length;
-  if(!results.length){$('resultStats').replaceChildren();return;}
-  const confirmed=results.filter(r=>r.nemes_iis?.exploitability_confirmed).length,review=results.filter(needsReview).length;
-  $('resultStats').replaceChildren(node('span',`共 ${results.length} 个目标`),node('span',`需优先复核 ${review}`,'review'),node('span',`注入确认 ${confirmed}`,'confirmed'));
-  $('copyAffected').disabled=review===0;applyResultFilter();
+  if(!results.length){
+    for(const id of ['statTotal','statReview','statConfirmed','statBlocked','statVersion','statHost'])$(id).textContent='0';
+    $('copyAffected').disabled=true;
+    for(const id of ['exportJson','exportCsv'])$(id).hidden=true;
+    return;
+  }
+  const confirmed=results.filter(r=>r.nemes_iis?.exploitability_confirmed).length;
+  const review=results.filter(needsReview).length;
+  const blocked=results.filter(r=>r.verdict==='无法完成检测').length;
+  const version=results.filter(hasVersionRisk).length;
+  const host=results.filter(r=>r.host_evidence?.length || r.host_comparison).length;
+  $('statTotal').textContent=results.length;$('statReview').textContent=review;$('statConfirmed').textContent=confirmed;
+  $('statBlocked').textContent=blocked;$('statVersion').textContent=version;$('statHost').textContent=host;
+  $('copyAffected').disabled=review===0;
+  const base='/api/jobs/'+encodeURIComponent(lastJob.id);
+  for(const [id,format] of [['exportJson','json'],['exportCsv','csv']]){
+    const link=$(id);link.hidden=false;link.href=base+'?format='+format;link.download='x2shell-check.'+format;
+  }
+  applyResultFilter();
 }
 async function refresh() {
-  if(!currentJob){lastJob=null;renderJobs([]);$('resultTools').hidden=true;busy=false;return;}
+  if(!currentJob){lastJob=null;renderJobs([]);$('resultTools').hidden=true;busy=false;setProgress(0);say('就绪');return;}
   const requested=currentJob;
   try {
     const job=await api('/api/jobs/'+encodeURIComponent(requested));
     if(currentJob!==requested) return;
-    lastJob=job;renderJobs([job],'/api/jobs',false,{overview:true});updateResultTools();busy=['queued','running'].includes(job.state);
+    lastJob=job;renderJobs([job],'/api/jobs',false,{overview:true});updateResultTools();
+    const active=['queued','running'].includes(job.state);
+    busy=active;
+    if(active){
+      const total=Math.max(scanTotal,job.results.length);
+      setProgress(total?Math.min(96,Math.round(job.results.length/total*100)):6);
+      say(`检测中 · 已返回 ${job.results.length}${scanTotal?`/${scanTotal}`:''} 个目标`,'running');
+    }else if(job.state==='done'){setProgress(100);say(`已完成 · ${job.results.length} 个结果`,'ok');}
+    else{say(states[job.state]||job.state,'error');}
   }catch(e){
     if(currentJob!==requested) return;
-    if(e.status===404){currentJob=null;lastJob=null;busy=false;try{sessionStorage.removeItem('php-selfcheck-current-job');}catch(_){}renderJobs([]);$('resultTools').hidden=true;return;}
+    if(e.status===404){currentJob=null;lastJob=null;busy=false;try{sessionStorage.removeItem('php-selfcheck-current-job');}catch(_){}renderJobs([]);$('resultTools').hidden=true;setProgress(0);say('就绪');return;}
     throw e;
   }
 }
@@ -39,25 +81,37 @@ $('scan').onclick = async () => {
   try {
     const targets=$('targets').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     if (!targets.length || targets.length>50) throw new Error('请输入 1–50 个目标，每行一个');
-    const nemes=Boolean($('probeNemesIis').checked);
-    const body={targets,headers_only:Boolean($('headersOnly').checked),probe_multipart:Boolean($('probeMultipart').checked),probe_upload_progress:Boolean($('probeProgress').checked),probe_nemes_iis:nemes,nemes_poc:nemes,nemes_poc_ack:Boolean($('nemesPocAck').checked)};
+    const probe=Boolean($('probeNemesIis').checked),poc=Boolean($('nemesPoc').checked),ack=Boolean($('nemesPocAck').checked);
+    if(poc&&!ack)throw new Error('注入验证需要先勾选“我确认已获得授权”');
+    const nemes=probe||poc;
+    const body={targets,headers_only:Boolean($('headersOnly').checked),probe_multipart:Boolean($('probeMultipart').checked),probe_upload_progress:Boolean($('probeProgress').checked),probe_nemes_iis:nemes,nemes_poc:poc,nemes_poc_ack:poc&&ack};
     const versions=$('nemesVersions').value.trim();if(versions)body.nemes_versions=versions;
     if(nemes){
       body.nemes_page=$('nemesPage').value.trim();body.nemes_host=$('nemesHost').value.trim();
+    }
+    if(poc){
       const dots=Number.parseInt($('nemesDots').value,10),concurrency=Number.parseInt($('nemesConcurrency').value,10);
       if(Number.isFinite(dots))body.nemes_dots=dots;
       if(Number.isFinite(concurrency))body.nemes_concurrency=concurrency;
       body.nemes_verify_tls=Boolean($('nemesVerifyTls').checked);body.nemes_fallback=Boolean($('nemesFallback').checked);
     }
-    const submitted=await api('/api/scan',body);currentJob=submitted.id;lastJob=null;try{sessionStorage.setItem('php-selfcheck-current-job',currentJob);}catch(_){}$('resultFilter').value='';$('resultTools').hidden=true;renderJobs([]); notice('任务已提交，检测结果会自动更新。'); await refresh();
+    const submitted=await api('/api/scan',body);currentJob=submitted.id;lastJob=null;scanTotal=targets.length;
+    try{sessionStorage.setItem('php-selfcheck-current-job',currentJob);sessionStorage.setItem('php-selfcheck-current-targets',String(scanTotal));}catch(_){}
+    resultFilterMode='all';syncFilterButtons();$('resultFilter').value='';$('resultTools').hidden=true;renderJobs([]);
+    setProgress(4);say('任务已提交，等待结果…','running');notice('任务已提交，检测结果会自动更新。');await refresh();
   } catch(e) { notice(e.message,true); } finally { $('scan').disabled=false; }
 };
 $('refresh').onclick=()=>refresh().catch(e=>notice(e.message,true));
+$('targets').oninput=updateTargetCount;
 $('resultFilter').oninput=applyResultFilter;
+for(const button of $('resultFilters').querySelectorAll('button')){
+  button.onclick=()=>{resultFilterMode=button.dataset.filter||'all';syncFilterButtons();applyResultFilter();};
+}
 $('copyAffected').onclick=async()=>{
   const rows=(lastJob?.results||[]).filter(needsReview);
   if(!rows.length){notice('当前没有需要优先复核的目标。');return;}
-  try{await navigator.clipboard.writeText(rows.map(r=>[r.target,r.verdict,r.reason||''].join('\t')).join('\n'));notice(`已复制 ${rows.length} 个需优先复核目标。`);}
+  const text=rows.map(r=>[r.target,r.verdict,resultSpecialties(r).map(x=>x[0]).join('/'),r.reason||''].join('\t')).join('\n');
+  try{await navigator.clipboard.writeText(text);notice(`已复制 ${rows.length} 个需优先复核目标。`);}
   catch(_){notice('复制失败，请手动选择目标。',true);}
 };
 $('import').onclick=async()=>{
@@ -73,13 +127,19 @@ $('import').onclick=async()=>{
 let probePermissions={multipart:false,progress:false,nemes:false,nemesPoc:false};
 function updateProbeOptions(){
   const restricted=Boolean($('headersOnly').checked);
-  for(const [id,allowed] of [['probeMultipart',probePermissions.multipart],['probeProgress',probePermissions.progress],['probeNemesIis',probePermissions.nemes]]){$(id).disabled=!allowed||restricted;if($(id).disabled)$(id).checked=false;}
-  const pocActive=probePermissions.nemesPoc&&$('probeNemesIis').checked&&!restricted;
-  $('nemesPocAck').disabled=!pocActive;if($('nemesPocAck').disabled)$('nemesPocAck').checked=false;
-  for(const id of ['nemesPage','nemesHost','nemesDots','nemesConcurrency','nemesFallback','nemesVerifyTls'])$(id).disabled=!pocActive;
+  for(const [id,allowed] of [['probeMultipart',probePermissions.multipart],['probeProgress',probePermissions.progress]]){$(id).disabled=!allowed||restricted;if($(id).disabled)$(id).checked=false;}
+  const canProbe=probePermissions.nemes,canPoc=probePermissions.nemesPoc&&!restricted;
+  $('probeNemesIis').disabled=(!canProbe&&!canPoc)||restricted;if($('probeNemesIis').disabled)$('probeNemesIis').checked=false;
+  $('nemesPoc').disabled=!canPoc;if($('nemesPoc').disabled)$('nemesPoc').checked=false;
+  const pocActive=$('nemesPoc').checked;
+  $('nemesPocAck').disabled=!pocActive;if(!pocActive)$('nemesPocAck').checked=false;
+  const optionActive=$('probeNemesIis').checked||pocActive;
+  for(const id of ['nemesPage','nemesHost'])$(id).disabled=!optionActive;
+  for(const id of ['nemesDots','nemesConcurrency','nemesFallback','nemesVerifyTls'])$(id).disabled=!pocActive;
 }
 $('headersOnly').onchange=updateProbeOptions;
 $('probeNemesIis').onchange=updateProbeOptions;
+$('nemesPoc').onchange=updateProbeOptions;
 async function boot() {
   try {
     const me=await api('/api/me'); $('account').textContent=me.allow_anonymous ? '免密码访问 · 当前浏览器独立会话' : `${me.user} · 个人工作台`;
@@ -96,10 +156,11 @@ async function boot() {
     const defaults=me.collection_defaults || {};
     for(const [id,key] of [['collectPhpCommand','php_command'],['collectJavaCommand','java_command'],['collectJavaAttach','java_attach'],['collectNginx2Root','nginx2root'],['collectApache2Root','apache2root'],['collectPackageAudit','package_audit'],['collectMiddleware','middleware'],['collectModules','php_modules'],['collectPorts','ports'],['collectWeb','web_probe']])if(typeof defaults[key]==='boolean')$(id).checked=defaults[key];
     updateCollectCommand();
+    updateTargetCount();
     await refresh();
   } catch(e) { notice(e.message,true); }
 }
-setInterval(()=>{if(busy) refresh().catch(e=>notice(e.message,true));},4000);
+setInterval(()=>{if(busy) refresh().catch(e=>notice(e.message,true));},2500);
 boot();
 
 function updateCollectCommand(){

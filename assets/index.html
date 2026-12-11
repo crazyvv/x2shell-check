@@ -1,67 +1,120 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>扫描工作台 · X2Shell Check</title><link rel="stylesheet" href="/style.css"><script src="/shared.js" defer></script><script src="/ui.js" defer></script></head>
 <body>
-<header>
-  <a class="brand" href="/"><span class="mark" aria-hidden="true">X</span><span>X2Shell Check<small>服务暴露面自查</small></span></a>
+<header class="appbar">
+  <a class="brand" href="/"><span class="mark" aria-hidden="true">X</span><span class="brand-name">X2Shell Check<small>服务暴露面自查台</small></span></a>
   <nav class="topnav"><span id="account">正在连接…</span><a href="/knowledge">漏洞知识库</a><a href="/tools">Bash 主机巡检</a><a href="/admin">管理员入口</a></nav>
 </header>
-<main>
-<section class="intro">
-  <div class="intro-copy">
-    <p class="eyebrow">Web 暴露面 · 被动优先</p>
-    <h1>服务暴露面扫描</h1>
-    <p>从外到内核对入口：先看网页响应，再导入主机采集报告，必要时在授权范围内做注入验证。结论始终保留证据边界。</p>
-  </div>
-  <div class="intro-flow">
-    <div><span>01</span><b>网页指纹</b><p>只读响应头与页面，识别组件和版本线索。</p></div>
-    <div><span>02</span><b>主机证据</b><p>导入 Linux 采集报告，核对实际运行实例。</p></div>
-    <div><span>03</span><b>授权验证</b><p>NemesIIS 注入默认关闭，需管理员与本次授权。</p></div>
-  </div>
-</section>
-<div id="notice" role="status" aria-live="polite"></div>
-<section class="workspace">
-  <article class="card input">
-    <div class="card-head"><div><p class="step">01 · 扫描</p><h2>批量扫描业务入口</h2></div><span class="card-meta">最多 50 个目标</span></div>
-    <label for="targets">域名、IP 或完整 URL · 每行一个</label>
-    <textarea id="targets" rows="6" spellcheck="false" placeholder="https://业务域名.example.com/&#10;http://业务IP:8080/"></textarea>
-    <p class="hint">不带协议默认 HTTPS。IP 多站点请使用业务域名；有权限限制时可提交真实业务路径。请求不携带你的登录凭据。</p>
-    <label class="switch-row"><input id="headersOnly" type="checkbox"> <span>仅检查响应头<small>不读取页面、不跟随跳转</small></span></label>
-    <div class="option-stack">
+<main class="workbench">
+  <div id="notice" role="status" aria-live="polite"></div>
+
+  <section class="card scan-card">
+    <div class="scan-head">
+      <div>
+        <p class="eyebrow">WEB EXPOSURE · 五类专项</p>
+        <h1>服务暴露面扫描</h1>
+        <p class="card-sub">先看网页响应，再导入主机采集报告；被动优先，注入验证需管理员允许与本次授权。不执行命令、不触发内存耗尽、不发送利用载荷。</p>
+      </div>
+      <div class="scan-meta"><span class="tag tag-blue">CVE 知识库</span><span class="tag tag-gray">最多 50 个目标</span></div>
+    </div>
+    <label class="field-label" for="targets">目标清单 <span>每行一个域名、IP 或完整 URL；# 开头为注释</span></label>
+    <textarea id="targets" class="target-input" rows="7" spellcheck="false" placeholder="https://业务域名.example.com/&#10;http://业务IP:8080/&#10;# 提交后仅访问这些入口"></textarea>
+    <div class="scan-actions">
+      <button id="scan" class="primary btn-lg">开始扫描</button>
+      <span id="scanStatus" class="status"><i class="dot"></i><span id="scanStatusText">就绪</span></span>
+      <span class="scan-count" id="targetCount">0 个目标</span>
+    </div>
+    <div class="progress" aria-hidden="true"><div id="scanBar"></div></div>
+    <div class="option-row">
+      <label class="check-inline"><input id="headersOnly" type="checkbox"> 仅检查响应头<small>不读取页面、不跟随跳转</small></label>
       <details class="scan-options"><summary>PHP 专项可选检查</summary>
         <label class="switch-row"><input id="probeMultipart" type="checkbox" disabled> <span>小型 multipart 可达性检查<small>需要管理员允许，不上传文件</small></span></label>
         <label class="switch-row"><input id="probeProgress" type="checkbox" disabled> <span>上传进度基础观察<small>需管理员允许；提交普通 .txt 文件，可能产生业务写入</small></span></label>
       </details>
-      <details class="scan-options"><summary>NemesIIS（IIS / ASP.NET）可选检查</summary>
-        <p class="hint">指纹与受影响等级只读响应，不需要额外请求。</p>
-        <label class="switch-row"><input id="probeNemesIis" type="checkbox" disabled> <span>注入验证<small>需管理员允许；发送 3 条前置条件请求 + 逐目录注入探测，目标会记录请求</small></span></label>
+      <details class="scan-options nemes-option"><summary>NemesIIS（IIS / ASP.NET）</summary>
+        <p class="hint">被动指纹始终只读响应。前置探测发送 3 条请求；注入验证按 WinSxS 目录逐条尝试，需要管理员允许和本次授权。</p>
+        <label class="switch-row"><input id="probeNemesIis" type="checkbox" disabled> <span>路径前置条件探测<small>基线、cookieless token、三点遍历；不发送注入请求</small></span></label>
+        <label class="switch-row"><input id="nemesPoc" type="checkbox" disabled> <span>注入验证<small>发送 Shared Sub New 注入请求，目标会记录请求</small></span></label>
         <label class="switch-row"><input id="nemesPocAck" type="checkbox" disabled> <span>我确认已获得授权<small>仅对自有或书面许可的环境执行注入验证</small></span></label>
         <div class="nemes-options">
           <div><label for="nemesPage">探测页面</label><input id="nemesPage" maxlength="512" placeholder="/Default.aspx（可选）"></div>
           <div><label for="nemesHost">Host 头</label><input id="nemesHost" maxlength="255" placeholder="默认取目标（可选）"></div>
           <div><label for="nemesDots">注入深度</label><input id="nemesDots" type="number" min="1" max="32" step="1" value="8"></div>
-          <div><label for="nemesConcurrency">注入并发</label><input id="nemesConcurrency" type="number" min="1" max="32" step="1" value="2"></div>
+          <div><label for="nemesConcurrency">并发参数</label><input id="nemesConcurrency" type="number" min="1" max="32" step="1" value="2"></div>
         </div>
         <div class="nemes-checks">
           <label><input id="nemesFallback" type="checkbox" checked> 协议回退<small>https 失败时回退 http</small></label>
           <label><input id="nemesVerifyTls" type="checkbox"> 校验证书<small>默认跳过，与参考实现一致</small></label>
         </div>
       </details>
+      <details class="version-check"><summary>服务器侧版本核对<small>可选，把「疑似受影响」变成「确实受影响 / 不受影响」</small></summary>
+        <p class="hint">远程只能看到 CLR 版本（4.6.2–4.8.1 都显示 4.0.30319），补丁级别必须由服务器侧 mscorlib.dll 的 ProductVersion 或 Release 键提供。版本只用于解释扫描结果，不发送任何请求；提交后随本次扫描生效。</p>
+        <label for="nemesVersions">每行 <code>主机</code> + <code>版本 / Release</code>（Tab 或空格分隔）</label>
+        <textarea id="nemesVersions" rows="4" spellcheck="false" placeholder="10.1.2.3&#9;4.8.4813.0&#10;10.1.2.4&#9;528372&#10;10.1.2.5&#9;win11-26h2 4.8.10011.0"></textarea>
+        <p class="fine">模板：<a href="/nemes-versions.txt" download="nemes-versions.txt">nemes-versions.txt</a>（仅注释，不改变判定）</p>
+        <p class="fine">读取版本：<code>(Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll").VersionInfo.ProductVersion</code></p>
+        <p class="fine">批量输出 IP + 版本：<code>$v=(Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll").VersionInfo.ProductVersion; Get-NetIPAddress -AddressFamily IPv4,IPv6 | Where-Object {$_.IPAddress -notmatch '^(127\.|::1$|fe80:|169\.254\.)'} | ForEach-Object { "$($_.IPAddress)`t$v" }</code></p>
+      </details>
     </div>
-    <details class="version-check">
-      <summary>服务器侧版本核对<small>可选，把「疑似受影响」变成「确实受影响 / 不受影响」</small></summary>
-      <p class="hint">远程只能看到 CLR 版本（4.6.2–4.8.1 都显示 4.0.30319），补丁级别必须由服务器侧 mscorlib.dll 的 ProductVersion 或 Release 键提供。版本只用于解释扫描结果，不发送任何请求；提交后随本次扫描生效。</p>
-      <label for="nemesVersions">每行 <code>主机</code> + <code>版本 / Release</code>（Tab 或空格分隔）</label>
-      <textarea id="nemesVersions" rows="4" spellcheck="false" placeholder="10.1.2.3&#9;4.8.4813.0&#10;10.1.2.4&#9;528372&#10;10.1.2.5&#9;win11-26h2 4.8.10011.0"></textarea>
-      <p class="fine">模板：<a href="/nemes-versions.txt" download="nemes-versions.txt">nemes-versions.txt</a>（仅注释，不改变判定）</p>
-      <p class="fine">读取版本：<code>(Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll").VersionInfo.ProductVersion</code></p>
-      <p class="fine">批量输出 IP + 版本：<code>$v=(Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll").VersionInfo.ProductVersion; Get-NetIPAddress -AddressFamily IPv4,IPv6 | Where-Object {$_.IPAddress -notmatch '^(127\.|::1$|fe80:|169\.254\.)'} | ForEach-Object { "$($_.IPAddress)`t$v" }</code></p>
+  </section>
+
+  <section class="stats" id="resultStats" hidden>
+    <div class="stat gray"><div class="stat-k"><i></i>已扫描</div><div class="stat-v" id="statTotal">0</div></div>
+    <div class="stat orange"><div class="stat-k"><i></i>需优先复核</div><div class="stat-v" id="statReview">0</div></div>
+    <div class="stat red"><div class="stat-k"><i></i>注入确认</div><div class="stat-v" id="statConfirmed">0</div></div>
+    <div class="stat gray"><div class="stat-k"><i></i>检测受阻</div><div class="stat-v" id="statBlocked">0</div></div>
+    <div class="stat orange"><div class="stat-k"><i></i>版本风险线索</div><div class="stat-v" id="statVersion">0</div></div>
+    <div class="stat blue"><div class="stat-k"><i></i>已关联主机材料</div><div class="stat-v" id="statHost">0</div></div>
+  </section>
+
+  <section class="card results">
+    <div class="sectionhead"><div><p class="step">02 · 结果</p><h2>当前扫描结果</h2></div><button id="refresh" class="btn-outline">刷新当前结果</button></div>
+    <div id="resultTools" class="result-tools" hidden>
+      <div class="segmented" id="resultFilters" role="group" aria-label="结果筛选">
+        <button type="button" data-filter="all" class="on">全部</button>
+        <button type="button" data-filter="review">需优先复核</button>
+        <button type="button" data-filter="confirmed">注入确认</button>
+        <button type="button" data-filter="blocked">检测受阻</button>
+        <button type="button" data-filter="quiet">未发现线索</button>
+      </div>
+      <div class="result-actions">
+        <input id="resultFilter" type="search" placeholder="搜索目标 / 结论 / 证据" aria-label="筛选扫描结果">
+        <button id="copyAffected" class="btn-outline" type="button" disabled>复制受影响清单</button>
+        <a id="exportJson" class="btn-outline" hidden>JSON</a>
+        <a id="exportCsv" class="btn-outline" hidden>CSV</a>
+      </div>
+    </div>
+    <div id="jobs"><p class="empty">提交目标后在此显示本次结果。</p></div>
+  </section>
+
+  <section id="host-report" class="card host-card">
+    <div class="sectionhead"><div><p class="step">03 · 主机</p><h2>主机证据（可选）</h2></div><a class="text-link" href="/tools">Bash 巡检脚本 →</a></div>
+    <p class="hint">网页只能看到入口。要确认实际运行实例，请在目标 Linux 主机运行采集命令并导入报告；批量巡检可直接使用 Bash 脚本。Web 请求只面向已关联进程的本机监听端口。</p>
+    <details class="host-expand"><summary>生成采集命令</summary>
+      <div class="collector-options"><label><input id="collectPhpCommand" type="checkbox"> 调用本地 PHP 命令（版本 / CLI 配置）</label><label><input id="collectJavaCommand" type="checkbox"> Java4Shell 主机核验（Java / CPU / JVM 参数）</label><label><input id="collectJavaAttach" type="checkbox" disabled> 读取运行中 JVM 生效参数（诊断附加）</label><label><input id="collectNginx2Root" type="checkbox"> Nginx2Root 主机核验（NGINX / SCTP）</label><label><input id="collectApache2Root" type="checkbox"> Apache2Root 主机核验（httpd / mod_http2）</label><label><input id="collectPackageAudit" type="checkbox"> 运行实例、软件包与厂商补丁参考核验</label><label><input id="collectMiddleware" type="checkbox"> 识别 Apache / Nginx / Tengine 等中间件</label><label><input id="collectModules" type="checkbox" disabled> 检查 PHP 模块线索</label><label><input id="collectPorts" type="checkbox" disabled> 关联进程监听端口</label><label><input id="collectWeb" type="checkbox" disabled> 对本机监听端口发起 Web GET</label><div><label for="collectHost">可选虚拟主机 Host / TLS SNI</label><input id="collectHost" maxlength="253" placeholder="app.example.com" disabled></div></div>
+      <p class="command-line"><code id="collectCommand">x2shell-check collect &gt; host-report.json</code></p>
+      <p class="fine">命令在目标主机手工执行，不会从此页面远程执行。Web 开关需要中间件和端口开关，模块与端口开关需要中间件开关。容器与 TLS 证书限制见部署说明。</p>
     </details>
-    <button id="scan" class="primary">开始自查 <span>→</span></button>
-    <p class="fine">不执行命令、不触发内存耗尽、不发送漏洞利用载荷。</p>
-  </article>
-  <aside class="card guidance">
-    <div class="card-head"><div><p class="step">覆盖</p><h2>五类专项</h2></div></div>
-    <p class="hint">一次提交同时观察五类服务。专项线索按目标分组显示，主机证据须关联实际运行实例。</p>
+    <div class="import-block">
+      <h3>导入主机报告</h3>
+      <div class="importrow"><div><label for="reportTarget">关联业务 URL</label><input id="reportTarget" placeholder="https://业务域名.example.com/"></div><div><label for="reportFile">主机报告 JSON（可选，最大 200 KB）</label><input id="reportFile" type="file" accept=".json,application/json"></div><button id="import" class="btn-outline">提交核验材料</button></div>
+      <details class="scan-options"><summary>补充实例复核声明（含 PHP 专项）</summary><div class="review-grid">
+        <div><label for="reviewSapi">实际 Web SAPI（手工复核声明）</label><select id="reviewSapi"><option value="unknown">未知</option><option value="apache2handler">Apache mod_php</option><option value="fpm-fcgi">PHP-FPM</option><option value="cgi-fcgi">CGI/FastCGI</option><option value="frankenphp">FrankenPHP</option><option value="litespeed">LiteSpeed</option><option value="cli">仅 CLI</option></select></div>
+        <div><label for="reviewProgress">Web upload_progress 配置</label><select id="reviewProgress"><option value="unknown">未知</option><option value="enabled">已核对开启</option><option value="disabled">已核对关闭</option></select></div>
+        <div><label for="reviewPatch">补丁复核声明</label><select id="reviewPatch"><option value="unknown">补丁状态未知</option><option value="fixed_claimed">提交人声明已修复</option><option value="missing_claimed">提交人声明未修复</option></select></div>
+        <div><label for="reviewVendor">补丁厂商 / 来源</label><input id="reviewVendor" maxlength="500" placeholder="发行版、LTS 厂商或源码回补"></div>
+        <div><label for="reviewPackage">软件包完整修订号</label><input id="reviewPackage" maxlength="500"></div>
+        <div><label for="reviewAdvisory">厂商公告 URL</label><input id="reviewAdvisory" type="url" maxlength="2000" placeholder="https://..."></div>
+        <div><label for="reviewNotes">实例归属与复核依据</label><input id="reviewNotes" maxlength="2000" placeholder="实例标识、配置核对时间、补丁依据"></div>
+      </div></details>
+      <p class="hint">PHP 与 Java 命令采集默认关闭。Java 默认收集版本、CPU 和映像；读取生效参数需单独勾选诊断附加。NGINX 和 Apache 主机检查从本地映像与配置收集线索。软件包参考匹配不等于确认修复。实际 Web/FPM 材料可通过已有受认证管理入口采集，参见 tools/web-runtime-report.php。</p>
+      <p class="fine">开发者提交材料不自动改变漏洞结论；主机与业务 URL 的对应关系尚需核实。</p>
+    </div>
+  </section>
+
+  <section class="card coverage">
+    <div class="sectionhead"><div><p class="step">范围</p><h2>五类专项</h2></div></div>
+    <p class="hint">一次提交同时观察五类服务。专项线索按目标分组显示，主机证据须关联实际运行实例。代理、隐藏版本或访问限制会减少可见证据。</p>
     <nav class="module-grid" aria-label="扫描专项">
       <a href="/knowledge#apache2root"><span class="module-id">AP</span><span><b>Apache2Root</b><small>网页观察 Apache 与 HTTP 协议，主机核对 mod_http2 和站点配置。</small></span></a>
       <a href="/knowledge#nginx2root"><span class="module-id">NG</span><span><b>Nginx2Root</b><small>网页识别 NGINX 与连接协议，主机核对运行映像、配置及软件包。</small></span></a>
@@ -69,43 +122,7 @@
       <a href="/knowledge#php2shell"><span class="module-id">PH</span><span><b>PHP2Shell</b><small>网页识别 PHP 版本线索，主机核对 Web SAPI、会话配置与补丁。</small></span></a>
       <a href="/knowledge#nemes-iis"><span class="module-id">II</span><span><b>NemesIIS</b><small>网页识别 IIS 与经典 ASP.NET，核对 CLR、targetFramework 与 .NET 补丁。</small></span></a>
     </nav>
-    <p class="hint">代理、隐藏版本或访问限制会减少可见证据。未观测到线索时，仍可通过主机采集核实。</p>
-  </aside>
-</section>
-<section class="card results">
-  <div class="sectionhead"><div><p class="step">02 · 结果</p><h2>当前扫描结果</h2></div><button id="refresh" class="secondary">刷新当前结果</button></div>
-  <div id="resultTools" class="result-tools" hidden>
-    <div id="resultStats" class="result-stats"></div>
-    <div class="result-actions">
-      <input id="resultFilter" type="search" placeholder="搜索目标 / 结论 / 证据" aria-label="筛选扫描结果">
-      <button id="copyAffected" class="secondary" type="button">复制受影响清单</button>
-    </div>
-  </div>
-  <div id="jobs"><p class="empty">提交目标后在此显示本次结果。</p></div>
-</section>
-<section id="host-report" class="card host-card">
-  <div class="sectionhead"><div><p class="step">03 · 主机</p><h2>主机证据（可选）</h2></div><a class="text-link" href="/tools">Bash 巡检脚本 →</a></div>
-  <p class="hint">网页只能看到入口。要确认实际运行实例，请在目标 Linux 主机运行采集命令并导入报告；批量巡检可直接使用 Bash 脚本。Web 请求只面向已关联进程的本机监听端口。</p>
-  <details class="host-expand"><summary>生成采集命令</summary>
-    <div class="collector-options"><label><input id="collectPhpCommand" type="checkbox"> 调用本地 PHP 命令（版本 / CLI 配置）</label><label><input id="collectJavaCommand" type="checkbox"> Java4Shell 主机核验（Java / CPU / JVM 参数）</label><label><input id="collectJavaAttach" type="checkbox" disabled> 读取运行中 JVM 生效参数（诊断附加）</label><label><input id="collectNginx2Root" type="checkbox"> Nginx2Root 主机核验（NGINX / SCTP）</label><label><input id="collectApache2Root" type="checkbox"> Apache2Root 主机核验（httpd / mod_http2）</label><label><input id="collectPackageAudit" type="checkbox"> 运行实例、软件包与厂商补丁参考核验</label><label><input id="collectMiddleware" type="checkbox"> 识别 Apache / Nginx / Tengine 等中间件</label><label><input id="collectModules" type="checkbox" disabled> 检查 PHP 模块线索</label><label><input id="collectPorts" type="checkbox" disabled> 关联进程监听端口</label><label><input id="collectWeb" type="checkbox" disabled> 对本机监听端口发起 Web GET</label><div><label for="collectHost">可选虚拟主机 Host / TLS SNI</label><input id="collectHost" maxlength="253" placeholder="app.example.com" disabled></div></div>
-    <p class="command-line"><code id="collectCommand">x2shell-check collect &gt; host-report.json</code></p>
-    <p class="fine">命令在目标主机手工执行，不会从此页面远程执行。Web 开关需要中间件和端口开关，模块与端口开关需要中间件开关。容器与 TLS 证书限制见部署说明。</p>
-  </details>
-  <div class="import-block">
-    <h3>导入主机报告</h3>
-    <div class="importrow"><div><label for="reportTarget">关联业务 URL</label><input id="reportTarget" placeholder="https://业务域名.example.com/"></div><div><label for="reportFile">主机报告 JSON（可选，最大 200 KB）</label><input id="reportFile" type="file" accept=".json,application/json"></div><button id="import" class="secondary">提交核验材料</button></div>
-    <details class="scan-options"><summary>补充实例复核声明（含 PHP 专项）</summary><div class="review-grid">
-      <div><label for="reviewSapi">实际 Web SAPI（手工复核声明）</label><select id="reviewSapi"><option value="unknown">未知</option><option value="apache2handler">Apache mod_php</option><option value="fpm-fcgi">PHP-FPM</option><option value="cgi-fcgi">CGI/FastCGI</option><option value="frankenphp">FrankenPHP</option><option value="litespeed">LiteSpeed</option><option value="cli">仅 CLI</option></select></div>
-      <div><label for="reviewProgress">Web upload_progress 配置</label><select id="reviewProgress"><option value="unknown">未知</option><option value="enabled">已核对开启</option><option value="disabled">已核对关闭</option></select></div>
-      <div><label for="reviewPatch">补丁复核声明</label><select id="reviewPatch"><option value="unknown">补丁状态未知</option><option value="fixed_claimed">提交人声明已修复</option><option value="missing_claimed">提交人声明未修复</option></select></div>
-      <div><label for="reviewVendor">补丁厂商 / 来源</label><input id="reviewVendor" maxlength="500" placeholder="发行版、LTS 厂商或源码回补"></div>
-      <div><label for="reviewPackage">软件包完整修订号</label><input id="reviewPackage" maxlength="500"></div>
-      <div><label for="reviewAdvisory">厂商公告 URL</label><input id="reviewAdvisory" type="url" maxlength="2000" placeholder="https://..."></div>
-      <div><label for="reviewNotes">实例归属与复核依据</label><input id="reviewNotes" maxlength="2000" placeholder="实例标识、配置核对时间、补丁依据"></div>
-    </div></details>
-    <p class="hint">PHP 与 Java 命令采集默认关闭。Java 默认收集版本、CPU 和映像；读取生效参数需单独勾选诊断附加。NGINX 和 Apache 主机检查从本地映像与配置收集线索。软件包参考匹配不等于确认修复。实际 Web/FPM 材料可通过已有受认证管理入口采集，参见 tools/web-runtime-report.php。</p>
-    <p class="fine">开发者提交材料不自动改变漏洞结论；主机与业务 URL 的对应关系尚需核实。</p>
-  </div>
-</section>
-<footer>检测只覆盖扫描节点可达的业务入口及本次命中的实例。基线已核对官方通告；实际实例与回补补丁仍需核验。<a href="/knowledge">各专项公告与核验范围</a></footer>
+  </section>
+
+  <footer>检测只覆盖扫描节点可达的业务入口及本次命中的实例。基线已核对官方通告；实际实例与回补补丁仍需核验。<a href="/knowledge">各专项公告与核验范围</a></footer>
 </main></body></html>
