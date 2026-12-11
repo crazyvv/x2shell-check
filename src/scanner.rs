@@ -299,6 +299,14 @@ fn nemes_poc_skip_reason(cfg: &Config, result: &Value) -> &'static str {
     "未执行：版本指纹显示该目标不受影响，无需注入验证"
 }
 
+/// 注入仍连扫描确认可达的地址；只有结果缺字段时才退回本次解析。
+fn poc_connected_ip(result: &Value, resolved: IpAddr) -> IpAddr {
+    result["connected_ip"]
+        .as_str()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(resolved)
+}
+
 /// 按结果页与目标构造原始 socket 请求并执行注入验证。
 async fn nemes_poc_run(
     u: &Url,
@@ -910,7 +918,10 @@ pub async fn scan(target: &str, cfg: &Config) -> Value {
                         .ok_or_else(|| anyhow::anyhow!("缺少目标"))?,
                 )?;
                 let ips = resolve(&u, cfg).await?;
-                nemes_poc_run(&u, ips[0], cfg, &result).await
+                // 复用扫描实际连通的地址：多 A 记录或轮询 DNS 下，重新解析可能
+                // 拿到另一个不可达的地址，导致基线连接超时。
+                let ip = poc_connected_ip(&result, ips[0]);
+                nemes_poc_run(&u, ip, cfg, &result).await
             }
             .await;
             match probe {
@@ -1554,6 +1565,17 @@ mod tests {
         assert_eq!(
             nemes_poc_skip_reason(&unacked, &clr),
             "未执行：缺少本次授权确认（--nemes-poc-ack 或页面勾选）"
+        );
+    }
+    #[test]
+    fn poc_reuses_the_scanned_connected_ip() {
+        let resolved: IpAddr = "192.0.2.10".parse().unwrap();
+        let scanned: IpAddr = "192.0.2.99".parse().unwrap();
+        assert_eq!(poc_connected_ip(&json!({"connected_ip":"192.0.2.99"}), resolved), scanned);
+        assert_eq!(poc_connected_ip(&json!({}), resolved), resolved);
+        assert_eq!(
+            poc_connected_ip(&json!({"connected_ip":"not-an-ip"}), resolved),
+            resolved
         );
     }
     #[tokio::test]

@@ -151,10 +151,17 @@ pub(crate) async fn send_raw(
 
 /// 建立连接并按需完成 TLS。`https` 由参数决定，回退时会与目标 URL 不同。
 async fn connect(target: &Target, https: bool, out: &mut Response) -> Result<Stream> {
-    let stream = tokio::time::timeout(target.timeout, TcpStream::connect(target.socket()))
+    let socket = target.socket();
+    let stream = tokio::time::timeout(target.timeout, TcpStream::connect(socket))
         .await
-        .map_err(|_| anyhow::anyhow!("连接超时"))?
-        .with_context(|| format!("连接 {} 失败", target.socket()))?;
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "连接 {} 超时（{} 秒）：请确认该地址与端口可直连，且未被防火墙或 WAF 丢弃",
+                socket,
+                target.timeout.as_secs()
+            )
+        })?
+        .with_context(|| format!("连接 {socket} 失败"))?;
     if let Ok(addr) = stream.peer_addr() {
         out.remote_addr = addr.to_string();
     }
