@@ -1014,7 +1014,8 @@ pub async fn serve(config: Config, bind: SocketAddr) -> Result<()> {
     let state = State::new(config)?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     println!(
-        "PHP 自查服务已启动: {} (Ctrl+C 停止)",
+        "x2shell-check v{} 已启动: {} (Ctrl+C 停止)",
+        env!("CARGO_PKG_VERSION"),
         state.config.public_origin
     );
     axum::serve(
