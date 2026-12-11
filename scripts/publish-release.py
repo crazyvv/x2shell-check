@@ -54,13 +54,13 @@ def main(tag, directory):
 
 扫描工作台按 Apache、NGINX、Java/JVM 和 PHP 展示各自证据。知识库按组件和 CVE 索引，`/tools` 提供 Bash 下载、批量用法及退出码说明。Linux 的 Rust `collect` 生成可导入网页的主机报告。
 
-## 变更日志（自 v0.8.12）
+## 变更日志（自 v0.8.15）
 
-- **独立批量版**。固定自动发现、JSON 输出和默认门禁。从共享 Bash 源码剔除指定 PID、手工路径、JVM 诊断附加及其他专项参数代码。
-- **采集和交付**。Bash 和 Rust 都将报告交付纳入时限，区分写入失败和超时。Bash 在取消后由监督进程清理临时目录。
-- **Bash 兼容**。修复 Ubuntu 22.04 的 Bash 5.1 在启动巡检进程组时误判隔离失败的问题。
-- **资源预算**。限制重复 NGINX include、旧版 JDK 的 RPM 查询和元数据读取，目录遍历避开已识别的嵌套挂载。
-- **Java 厂商基线**。结合实际 JVM 库和运行构建核对已安装软件包，并发现 SDKMAN 与 Gradle 的常见 JDK。Bash 脚本版本为 1.2.6。
+- **NemesIIS（CVE-2026-142748）**。新增完整检测链：被动指纹、五档影响判定、服务器侧版本核对、路径前置条件与授权注入验证。Web 端把路径探测和注入拆为独立开关，注入需管理员允许并逐次勾选授权；结果可展开查看原始请求与响应报文。
+- **WinSxS 与版本模板**。默认候选集扩展为参考实现的 51 条并写入 `init` 配置与示例配置；新增 `nemes-versions.txt` 模板，管理员页和开发者页可直接下载。
+- **配置界面**。管理员设置按 PHP2Shell、Java4Shell、Nginx2Root、Apache2Root、NemesIIS 与通用采集分组，NemesIIS 参数和版本核对文件始终可见。
+- **Web 工作台**。重做页面结构：粘性顶栏、扫描状态与进度、六项统计、分段筛选、关键字搜索、复制清单与 CSV/JSON 导出；结果按行展开专项证据和原始数据包，窄屏表格保留结论与详情入口。
+- **文档**。CLI 扫描参数写入 README，合并重复的研究与部署文档。
 
 源码提供可选的体积优化构建，执行 `cargo build --profile release-small --locked -j 4` 即可。下方平台附件使用标准 Release 配置。
 """, encoding="utf-8")
