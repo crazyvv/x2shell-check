@@ -291,7 +291,7 @@ x2shell-check collect > host-report.json
 
 ### Windows 本机自查 NemesIIS（CVE-2026-142748）
 
-**Windows x64 纯图形独立版 / Standalone desktop app**
+**Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
 下载 [NemesIIS Local v2.0.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.0.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**，窗口自动开始回溯 30 天。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
 

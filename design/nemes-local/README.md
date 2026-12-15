@@ -1,0 +1,42 @@
+# NemesIIS Local · Windows 桌面版 / Desktop edition
+
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.0.0) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+
+以下截图使用发布版的 [GPUI 视图](../../release/nemes-local/ui.rs) 和虚构的 WEB-LAB-01 检查数据在测试环境中渲染。Windows 上的字体、窗口边框和缩放可能不同。
+
+These images show the release's GPUI view rendered with synthetic WEB-LAB-01 data in a test harness. Fonts, borders and scaling may differ on Windows.
+
+## 先读结论 / Read the result
+
+![未安装 IIS、已更新且已重启的通过示例 / Sample pass with IIS absent and reboot verified](overview.png)
+
+示例主机没有安装 IIS Web 服务器或 W3SVC，适用的 .NET 补丁和整机重启均已核实，也没有需复核线索。**通过 / Pass** 表示本机整改条件已满足。历史审计缺口仍保留在“缺口”页，供运维人员继续核实。
+
+The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
+
+| 标签 / Tab | 用途 / What to review |
+| --- | --- |
+| 本机 / Host | 分别核对 IIS 组件、W3SVC 和 W3C 日志。Check components, the web service and logging separately. |
+| 修复证据 / Updates | 核对 .NET 分支、KB、启动时间、加载状态和 DLL 版本。Check .NET branches, KBs, boot time, worker state and DLL versions. |
+| 线索 / Findings | 普通清单单列，预览最多 20 条留存线索。Inventory is separate. Preview up to 20 retained findings. |
+| 缺口 / Gaps | 查看采集不全的原因及补证方法。Review missing evidence and how to obtain it. |
+
+## 启动与复查 / Launch and rescan
+
+双击 EXE 并确认管理员权限，程序自动检查最近 30 天。窗口逐步显示当前阶段和耗时。写完全部三个报告文件后才显示结果。检查期间可以最小化，结束后可关闭。
+
+Double-click the EXE and approve the Windows elevation prompt. The first check covers 30 days. The window shows the active stage and elapsed time. It displays the result once all three files are written. Minimize during collection and close after it finishes.
+
+![四个检查阶段 / Four stages](progress.png)
+
+点击 **回溯 / Days** 在 7、14、30、90 天之间循环切换。点击 **重新检查 / Rescan** 才会应用新天数。每次检查在 EXE 旁生成独立报告目录。底部按钮可复制路径、打开目录或查看完整 HTML 报告。向下滚动查看详细记录，也可用 Tab、Shift+Tab、Enter、Page Up、Page Down、Home 和 End。
+
+Cycle through **Days** to select 7, 14, 30 or 90 days. **Rescan** applies the selection. Each run creates its own folder beside the EXE. Use the bottom bar to copy the path, open the folder or read the full HTML report. Scroll for details or use the keyboard.
+
+![采集缺口和核对建议 / Coverage gaps and next steps](gaps.png)
+
+## 运行环境 / Desktop requirements
+
+独立版使用 [Zed GPUI 0.3.0](https://github.com/zed-industries/gpui) 和 Direct3D 11。Rust 在后台线程读取本机数据，窗口与报告读取同一份判定。检查无需 PowerShell 或网络。图形设备初始化失败时将尝试使用 Windows 兼容窗口，固定回溯 30 天，提供摘要、复查和打开报告功能。请在有桌面的 Windows x64 系统上运行。
+
+The standalone edition uses GPUI 0.3.0 and Direct3D 11. A Rust worker reads local data. The window and reports share one assessment. The check requires neither PowerShell nor network access. If graphics initialization fails, the app attempts to open a standard Windows window with a 30-day summary, rescan and report controls. Run it in a Windows x64 desktop session.
