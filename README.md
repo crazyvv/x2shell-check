@@ -20,7 +20,7 @@ Web 服务启动后，在扫描页打开「Bash 主机巡检」（`/tools`）即
 
 从 [GitHub Releases](https://github.com/crazyvv/x2shell-check/releases) 下载与系统匹配的程序包：Windows x86_64 使用 ZIP，Linux x86_64 使用 musl 静态构建的 tar.gz。解压后阅读 `START-HERE.txt`，使用同一 Release 的 `SHA256SUMS` 校验文件。
 
-Windows 在 PowerShell 中执行 `./x2shell-check.exe`，Linux 执行 `./x2shell-check`。两者都支持 Web 服务和 URL 检查，`collect` 主机采集仅支持 Linux。Linux 的 HTTPS 请求需要系统 CA 证书；Windows 如提示缺少运行库，安装微软官方 Visual C++ 2015–2022 Redistributable x64。
+Windows 在 CMD 或 PowerShell 中执行 `.\x2shell-check.exe`，Linux 执行 `./x2shell-check`。两者都支持 Web 服务和 URL 检查，`collect` 主机采集仅支持 Linux。Linux 的 HTTPS 请求需要系统 CA 证书；Windows 如提示缺少运行库，安装微软官方 Visual C++ 2015–2022 Redistributable x64。
 
 ```powershell
 # Windows：初始化、保存随机管理员密码后启动
@@ -291,7 +291,31 @@ x2shell-check collect > host-report.json
 
 ### Windows 本机自查 NemesIIS（CVE-2026-142748）
 
-运维只需分发 [scripts/check-nemesiis.ps1](scripts/check-nemesiis.ps1)。用管理员权限打开 64 位 Windows PowerShell 5.1 或 Windows 上的 PowerShell 7，在仓库根目录运行以下命令。脚本独立运行，无需 Rust、站点地址或额外模块。仅写报告，不联网探测、不安装补丁、不修改 IIS、不重启、不自动上传。
+**Windows x64 原生 EXE / Native executable**
+
+在禁用 PowerShell 的服务器上，单独复制 `x2shell-check.exe`，用管理员身份打开 CMD 运行。`nemes-local` 仅编入 Windows 版本，直接使用本机 Windows API、注册表、事件日志和 WMI。无需分发脚本、配置文件或规则目录，无需运行 `init` 或 `serve`。本命令不启动子进程，不向站点发请求，不安装更新、不改 IIS、不重启或上传结果。
+
+Copy `x2shell-check.exe` to a protected local folder and open an elevated Command Prompt. The Windows-only `nemes-local` command works without PowerShell. It reads local Windows APIs, the registry, event logs and WMI. It requires no scripts, server setup or URL. It writes reports locally and leaves system settings unchanged.
+
+```bat
+.\x2shell-check.exe nemes-local --help
+.\x2shell-check.exe nemes-local
+.\x2shell-check.exe nemes-local --days 30 --output-directory D:\IR --web-root D:\Sites --log-path D:\IISLogs
+```
+
+默认回溯 30 天。每次运行在 **EXE 同级目录** 新建一个 `NemesIIS-主机名-UTC时间-随机值` 子目录，包含 `report.html`、`summary.csv` 和 `result.json`。可用 `--output-directory` 改变父目录。`--web-root` 和 `--log-path` 可重复指定，使用本机固定盘绝对路径。报告含内部信息，请使用限制访问的非站点目录。
+
+The default lookback is 30 days. Each run creates a separate `NemesIIS-*` folder next to the EXE with HTML, CSV and JSON reports. Use `--output-directory` for a restricted folder outside the web root. Repeat `--web-root` or `--log-path` for additional directories on fixed local drives.
+
+原生报告在 JSON 中标记 `Engine` 为 `Rust`，`EngineVersion` 记录程序版本。`ToolVersion` 对应专项规则版本。原生版额外核对 CBS 中精确匹配 KB 的已安装包。运行中的子进程按路径和父进程检查，命令行特征来自本机审计事件。WMI 被禁用或审计记录不足时，请逐项查看采集缺口。
+
+Native JSON reports include `Engine` (`Rust`), `EngineVersion` and the check version in `ToolVersion`. The EXE also checks installed CBS packages by exact KB. Live child processes are assessed by parent and path. Command-line evidence comes from local audit events. Review coverage gaps if WMI or audit data is unavailable.
+
+**独立脚本 / Standalone script**
+
+也可单独分发 [scripts/check-nemesiis.ps1](scripts/check-nemesiis.ps1)。用管理员权限打开 64 位 Windows PowerShell 5.1 或 Windows 上的 PowerShell 7，在仓库根目录运行。脚本独立运行，无需 Rust、站点地址或额外模块。
+
+To use the independent script, open elevated 64-bit Windows PowerShell 5.1 or PowerShell 7 on Windows and run the following commands from the repository root.
 
 ```powershell
 # Help / 只看参数、运行示例和退出码，不启动自查
@@ -323,7 +347,7 @@ v1.3.0 将中英文结论放在 `report.html` 首屏。先看综合等级、补�
 
 Start with the bilingual overview in `report.html`. Check the overall risk, patch status, reboot status and recommended actions. A host can be `PATCHED` and still need review for missing evidence, findings or application scope. Inventory records are excluded from the findings count.
 
-**IIS 组件、万维网发布服务（W3SVC）和 W3C 日志独立判断。** 脚本核对服务管理器、服务注册项、IIS 安装信息和站点配置，必要时查询 Windows 可选功能。服务停止仍属于已安装。没有站点、未启用 W3C、日志缺失或使用其他格式都不会单独导致 IIS 被判为未安装。只有残留配置、权限不足或服务证据矛盾时，报告会提示复核。JSON 中的 `IISInstalled` 和 `WebServiceInstalled` 使用 `true`、`false`、`null` 表示检出、未检出、未核实，`IISEvidence` 列出识别依据，`W3CLogging` 单列日志配置。
+**IIS 组件、万维网发布服务（W3SVC）和 W3C 日志独立判断。** 两种工具均核对服务管理器、服务注册项、IIS 安装信息和站点配置，必要时查询 Windows 可选功能。服务停止仍属于已安装。没有站点、未启用 W3C、日志缺失或使用其他格式都不会单独导致 IIS 被判为未安装。只有残留配置、权限不足或服务证据矛盾时，报告会提示复核。JSON 中的 `IISInstalled` 和 `WebServiceInstalled` 使用 `true`、`false`、`null` 表示检出、未检出、未核实，`IISEvidence` 列出识别依据，`W3CLogging` 单列日志配置。
 
 | 英文标识 | 中文含义 | 复核指引 |
 | --- | --- | --- |
@@ -361,12 +385,12 @@ Compare each KB with the last server boot in **Update and reboot evidence**. CBS
 | 4 | 较高 | 已检出适用更新和达标文件，整机重启或进程加载状态仍有异常 |
 | 2 | 待核实 | 存在线索、缺少证据或适用范围不明。先查采集缺口，再结合 EDR、WAF 和变更记录复核 |
 | 0 | 已修复 | 组件、更新、整机重启和采集证据符合规则，范围内未检出异常。仍需核对外部历史记录 |
-| 3 | 运行失败 | 核对 Windows 环境、PowerShell 位数、目录和权限，不能作为闭环依据 |
+| 3 | 运行失败 | 核对 Windows 环境、程序位数、目录和权限，不能作为闭环依据 |
 
 **判读边界**
 
-- .NET Framework 3.5 和 4.x 可以共存。脚本分别检查 CLR 2 和 CLR 4 的 System.Web.dll。任一分支低于适用基线就会报告，缺少已安装分支的证据时不会给出已修复结论。IIS 应用池的 v4.0 和目录名 v4.0.30319 不能确定实际 4.x 版本。优先读取注册表 Release。仅当没有 Release、Full 已安装且 Version 明确为 4.0 时，才识别为原版 4.0。当前基线未覆盖原版 4.0，需单独核实。
-- .NET Framework 3.5 and 4.x can coexist. The script checks System.Web.dll for CLR 2 and CLR 4 separately. A below-baseline version on either branch is reported. Missing evidence for an installed branch prevents a patched verdict. The IIS v4.0 setting and v4.0.30319 directory are shared across 4.x releases. The registry Release value takes precedence. Original 4.0 requires an installed Full profile with an explicit 4.0 version and no Release value. It has no matching patch baseline and needs review.
+- .NET Framework 3.5 和 4.x 可以共存。两种工具分别检查 CLR 2 和 CLR 4 的 System.Web.dll。任一分支低于适用基线就会报告，缺少已安装分支的证据时不会给出已修复结论。IIS 应用池的 v4.0 和目录名 v4.0.30319 不能确定实际 4.x 版本。优先读取注册表 Release。仅当没有 Release、Full 已安装且 Version 明确为 4.0 时，才识别为原版 4.0。当前基线未覆盖原版 4.0，需单独核实。
+- .NET Framework 3.5 and 4.x can coexist. Both tools check System.Web.dll for CLR 2 and CLR 4 separately. A below-baseline version on either branch is reported. Missing evidence for an installed branch prevents a patched verdict. The IIS v4.0 setting and v4.0.30319 directory are shared across 4.x releases. The registry Release value takes precedence. Original 4.0 requires an installed Full profile with an explicit 4.0 version and no Release value. It has no matching patch baseline and needs review.
 - 退出码 6 从 v1.2.0 起用于警告，请同步更新汇总规则。综合等级会优先保留关联入侵线索，即使采集时服务已卸载。单独的组件版本不能证明可从网络利用。
 - **普通清单不计入风险。** 近期文件变更、工具进程名、一般账户或计划任务变更、未读取到嵌入证书等单项信息在 HTML 中折叠展示。清单超出明细上限时，优先保留风险线索。JSON 的 `Counts.Inventory` 和 `InventoryOmitted` 分别记录总数和省略条数。
 - 进程判定结合父进程、执行路径和参数特征，命令行不写入报告。进程名和编号相同且时间相差不超过 2 秒的重复风险记录合并计数。日志区分路径和查询文本，单独的搜索词或引号换行不报警。脚本检查结合文件类型、实际调用特征和附近的输入或解码操作。规则可能漏掉间接调用，仍需结合终端审计复核。
@@ -374,6 +398,10 @@ Compare each KB with the last server boot in **Update and reboot evidence**. CBS
 - 对运行中的 `w3wp.exe`，将磁盘版本和本次开机、进程启动后同 PID、同路径的 Sysmon 7 加载版本分列。同一模块同时有新旧版本、缺失加载记录、进程权限不足或无法枚举时保留未知。没有运行的工作进程会单独注明。
 - 读取 IIS W3C、HTTPERR、Security、Sysmon、Defender 事件，以及近期文件、计划任务、全局模块和排除项。脚本内容特征和日志规则用于筛查，单项命中需复核。嵌入证书仅提取主体，未联网验证信任链。依照[微软应急指导](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/)，整机重启后复查。疑似入侵时评估 MachineKey 泄露与轮换，脚本不提取密钥。
 - 默认 `-Days 30`，每类日志 `-MaxLogMB 256`，每组事件 `-MaxEvents 20000`，文件扫描及每类日志目录各 `-MaxFiles 50000` 个目录项，保留 `-MaxFindings 300` 条明细。内容读取总计 128 MiB、单文件 8 MiB。软时限 `-TimeLimitSeconds 300`，系统查询可能延迟返回。只使用本机固定盘，跳过共享路径、重解析点及压缩日志。达到上限、缺失审计或出现日志空档会在报告中提示。
+
+Windows 上用 `cargo test --locked --bin x2shell-check nemes_local` 运行原生模块测试。集成测试在移走独立脚本后构建 EXE。运行时将 `PATH` 和 `PSModulePath` 指向空目录，再用安全事件 4688 检查 EXE 有无子进程。测试框架用 PowerShell 管理一次性虚拟机中的 IIS 并对比两份报告。
+
+Run `cargo test --locked --bin x2shell-check nemes_local` on Windows for native tests. The integration job moves the standalone script out of the source tree before building. It runs the EXE with empty search directories and checks Security event 4688 for child processes. PowerShell manages the disposable test environment and compares results.
 
 离线回归命令为 `.\tests\check-nemesiis.ps1`，使用模拟数据验证重启顺序、旧版本加载、正常进程与文件等情况。[Windows Server 2022 集成测试](.github/workflows/nemesiis-windows.yml) 在一次性 GitHub 托管虚拟机中卸载和安装 IIS 角色，验证未安装 Web 服务、关闭 W3C、空闲进程、普通文件及双语报告。测试还会开启进程创建审计，通过本机回环地址访问普通 ASP.NET 页面，用安全事件 4688 核实正常编译进程。**请勿在业务主机运行集成测试**。批量下发前仍应在代表性环境验证补丁实际安装和重启流程。
 

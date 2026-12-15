@@ -1,0 +1,724 @@
+//! Offline, bilingual reports for the Windows local check.
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+// Preserve the summary column order independently of JSON map ordering.
+const FIELDS: &[(&str, &str)] = &[
+    ("主机", "Host"),
+    ("采集UTC", "CollectedUTC"),
+    ("CVE", "CVE"),
+    ("等级", "Risk"),
+    ("补丁状态", "PatchState"),
+    ("操作系统", "OperatingSystem"),
+    ("IIS", "IISVersion"),
+    ("W3SVC", "W3SVC"),
+    ("ASPNET", "ASPNet"),
+    ("Net35", "Net35"),
+    ("Net4", "Net4"),
+    ("适用KB", "ApplicableKBs"),
+    ("检出KB", "DetectedKBs"),
+    ("未检出KB", "UndetectedKBs"),
+    ("DLL版本", "DiskVersion"),
+    ("整机启动UTC", "BootUTC"),
+    ("重启验证", "Restart"),
+    ("待重启标志", "PendingFlags"),
+    ("加载版本", "LoadedVersion"),
+    ("回溯天数", "LookbackDays"),
+    ("可疑请求", "Requests"),
+    ("入侵关联线索", "CorrelatedIndicators"),
+    ("异常进程", "Processes"),
+    ("可疑WebShell", "WebShell"),
+    ("可疑文件", "Files"),
+    ("持久化等线索", "PersistenceAndOther"),
+    ("日志覆盖", "LogCoverage"),
+    ("缺口种类", "GapTypes"),
+    ("建议", "Advice"),
+    ("退出码", "ExitCode"),
+    ("工具版本", "ToolVersion"),
+    ("补丁状态说明", "PatchDescription"),
+    ("重启验证说明", "RestartDescription"),
+    ("W3SVC说明", "ServiceDescription"),
+    ("Net35说明", "Net35Description"),
+    ("待重启标志说明", "PendingDescription"),
+    ("IIS组件", "IISComponents"),
+    ("Web服务安装", "WebServiceInstalled"),
+    ("IIS识别依据", "IISEvidence"),
+    ("W3C日志配置", "W3CLogging"),
+    ("普通清单条数", "Inventory"),
+    ("清单省略条数", "OmittedInventory"),
+];
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        _ => v.to_string(),
+    }
+}
+
+fn rows(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn csv_cell(v: &Value) -> String {
+    let mut s = text(v).replace(char::is_control, " ");
+    // Quoting alone does not prevent spreadsheet formula evaluation.
+    if s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+    {
+        s.insert(0, '\'');
+    }
+    s
+}
+
+fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
+    file.write_all(b"\xef\xbb\xbf")?;
+    let mut csv = csv::WriterBuilder::new()
+        .terminator(csv::Terminator::CRLF)
+        .quote_style(csv::QuoteStyle::Always)
+        .from_writer(file);
+    csv.write_record(
+        FIELDS
+            .iter()
+            .map(|(zh, _)| zh.to_string())
+            .chain(FIELDS.iter().map(|(_, en)| format!("EN_{en}"))),
+    )?;
+    csv.write_record(
+        FIELDS
+            .iter()
+            .map(|(zh, _)| csv_cell(&data["Summary"][*zh]))
+            .chain(
+                FIELDS
+                    .iter()
+                    .map(|(_, en)| csv_cell(&data["SummaryEn"][*en])),
+            ),
+    )?;
+    csv.flush()?;
+    Ok(())
+}
+
+fn escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn pair(zh: &str, en: &str) -> String {
+    if zh.trim().is_empty() {
+        return "—".into();
+    }
+    let mut out = escape(zh);
+    if !en.is_empty() && en != zh {
+        out.push_str("<span lang=\"en\">");
+        out.push_str(&escape(en));
+        out.push_str("</span>");
+    }
+    out
+}
+
+fn status(count: u64, gap: bool) -> String {
+    match (count, gap) {
+        (0, false) => "范围内未发现".into(),
+        (0, true) => "采集不全".into(),
+        _ => format!("需复核 ({count})"),
+    }
+}
+
+fn presence(value: &Value, yes: &'static str, no: &'static str) -> &'static str {
+    match value.as_bool() {
+        Some(true) => yes,
+        Some(false) => no,
+        None => "待核实",
+    }
+}
+
+fn version_state<'a>(
+    items: &[Value],
+    gap: bool,
+    old: &'a str,
+    empty: &'a str,
+    fixed: &'a str,
+) -> &'a str {
+    if items.iter().any(|v| v["State"] == "OLD") {
+        old
+    } else if gap || items.iter().any(|v| v["State"] != "FIXED") {
+        "未核实"
+    } else if items.is_empty() {
+        empty
+    } else {
+        fixed
+    }
+}
+
+fn add_summary(data: &mut Value) {
+    let gaps = rows(&data["GapGuide"]);
+    let gap = |areas: &[&str]| {
+        gaps.iter()
+            .any(|g| areas.contains(&g["Area"].as_str().unwrap_or_default()))
+    };
+    let limit = gap(&["Limit"]);
+    let logs = limit || gap(&["IIS", "IISLog", "HTTPERR"]);
+    let processes = limit || gap(&["Worker", "Security4688", "Sysmon1", "Sysmon7", "Security"]);
+    let files = limit || gap(&["Web", "IIS", "Temp", "ProgramData", "Public", "File"]);
+    let audit = logs || processes || gap(&["Defender", "Account"]);
+    let persistence = limit || gap(&["Tasks", "IIS", "Modules", "Account", "Defender"]);
+    let count = |key: &str| data["Counts"][key].as_u64().unwrap_or_default();
+    let kbs = |found| {
+        rows(&data["Updates"])
+            .iter()
+            .filter(|u| u["Found"].as_bool().unwrap_or(false) == found)
+            .map(|u| text(&u["KB"]))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let disk = version_state(
+        rows(&data["Disk"]),
+        gap(&["DLL"]),
+        "低于基线",
+        "未核实",
+        "达到基线",
+    );
+    let loaded = version_state(
+        rows(&data["Workers"]),
+        gap(&["Worker"]),
+        "发现旧版本",
+        "未见运行中的 w3wp",
+        "已见达标加载记录",
+    );
+    let decision = &data["Decision"];
+    let labels = &data["LabelsZh"];
+    let service = data["W3SVC"].as_str().unwrap_or("未知");
+    let restart = data["Restart"].as_str().unwrap_or("UNKNOWN");
+    let flags: Vec<_> = rows(&data["Pending"]).iter().map(text).collect();
+    let flag_labels: Vec<_> = flags
+        .iter()
+        .map(|key| labels["Pending"][key].as_str().unwrap_or(key))
+        .collect();
+    let evidence: Vec<_> = rows(&data["IISEvidence"]).iter().map(text).collect();
+    let mut summary = json!({});
+    summary["主机"] = json!(data["Host"]);
+    summary["采集UTC"] = json!(data["StartUtc"]);
+    summary["CVE"] = json!(data["CVE"]);
+    summary["等级"] = json!(decision["Risk"]);
+    summary["补丁状态"] = json!(decision["PatchState"]);
+    summary["操作系统"] = json!(data["OS"]);
+    summary["IIS"] = json!(data["IIS"]);
+    summary["W3SVC"] = json!(service);
+    summary["ASPNET"] = json!(data["AspNet"]);
+    summary["Net35"] = json!(data["Net35"]);
+    summary["Net4"] = json!(data["Net4"]);
+    summary["适用KB"] = json!(
+        rows(&data["Baseline"]["KBs"])
+            .iter()
+            .map(text)
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    summary["检出KB"] = json!(kbs(true));
+    summary["未检出KB"] = json!(kbs(false));
+    summary["DLL版本"] = json!(disk);
+    summary["整机启动UTC"] = json!(data["BootUtc"]);
+    summary["重启验证"] = json!(restart);
+    summary["待重启标志"] = json!(flags.join(","));
+    summary["加载版本"] = json!(loaded);
+    summary["回溯天数"] = json!(data["Days"]);
+    summary["可疑请求"] = json!(status(count("Request"), logs));
+    summary["入侵关联线索"] = json!(status(count("Incident"), audit || files));
+    summary["异常进程"] = json!(status(count("Process"), processes));
+    summary["可疑WebShell"] = json!(status(count("WebShell"), files));
+    summary["可疑文件"] = json!(status(count("File"), files));
+    summary["持久化等线索"] = json!(status(
+        count("Persistence") + count("Account") + count("Defender"),
+        persistence
+    ));
+    summary["日志覆盖"] = json!(if audit {
+        "有缺口"
+    } else {
+        "未见明显缺口"
+    });
+    summary["缺口种类"] = json!(gaps.len());
+    summary["建议"] = json!(decision["Advice"]);
+    summary["退出码"] = json!(decision["ExitCode"]);
+    summary["工具版本"] = json!(data["ToolVersion"]);
+    summary["补丁状态说明"] = json!(decision["PatchStateZh"]);
+    summary["重启验证说明"] = json!(labels["Restart"][restart].as_str().unwrap_or("未核实"));
+    summary["W3SVC说明"] = json!(labels["W3SVC"][service].as_str().unwrap_or(service));
+    summary["Net35说明"] = json!(presence(&data["Net35"], "检出安装记录", "未检出安装记录"));
+    summary["待重启标志说明"] = json!(flag_labels.join("、"));
+    summary["IIS组件"] = json!(presence(&data["IISInstalled"], "已检出", "未检出"));
+    summary["Web服务安装"] = json!(presence(&data["WebServiceInstalled"], "已安装", "未安装"));
+    summary["IIS识别依据"] = json!(evidence.join("、"));
+    summary["W3C日志配置"] = json!(data["W3CLogging"]);
+    summary["普通清单条数"] = json!(count("Inventory"));
+    summary["清单省略条数"] = json!(data["InventoryOmitted"]);
+    let mut english = json!({});
+    for &(zh, key) in FIELDS {
+        let v = &summary[zh];
+        english[key] = match (key, v.as_str()) {
+            ("Risk", _) => decision["RiskEn"].clone(),
+            ("Advice", _) => decision["AdviceEn"].clone(),
+            ("PatchDescription", _) => decision["PatchStateEn"].clone(),
+            ("Host" | "OperatingSystem", _) | (_, None) => v.clone(),
+            ("PendingDescription" | "IISEvidence", Some(s)) => {
+                json!(s.split('、').map(super::en).collect::<Vec<_>>().join(", "))
+            }
+            (_, Some(s)) => json!(super::en(s)),
+        };
+    }
+    data["Summary"] = summary;
+    data["SummaryEn"] = english;
+    for (table, field, translated) in [
+        ("Sites", "LogFormat", "LogFormatEn"),
+        ("Channels", "State", "StateEn"),
+    ] {
+        if let Some(records) = data[table].as_array_mut() {
+            for row in records {
+                if row[translated].as_str().is_none_or(str::is_empty) {
+                    row[translated] = json!(super::en(&text(&row[field])));
+                }
+            }
+        }
+    }
+}
+
+// Labels are drawn from the same dictionaries exported in result.json.
+fn labeled(data: &Value, group: &str, code: &str) -> String {
+    let Some(zh) = data["LabelsZh"][group][code].as_str() else {
+        return pair(code, &super::en(code));
+    };
+    let en = data["LabelsEn"][group][code].as_str().unwrap_or_default();
+    if group == "Boolean" {
+        return pair(zh, en);
+    }
+    pair(&format!("{code}（{zh}）"), if en == code { "" } else { en })
+}
+
+fn signer(raw: &str) -> String {
+    if raw == "无可读嵌入证书（含可能的目录签名）" {
+        pair(raw, &super::en(raw))
+    } else {
+        pair(raw, "")
+    }
+}
+
+fn details(data: &Value, value: &Value) -> String {
+    let Some(fields) = value.as_object() else {
+        return signer(&text(value));
+    };
+    let mut html = String::new();
+    for (k, v) in fields {
+        let label = labeled(data, "Details", k);
+        let raw = text(v);
+        let content = if raw.is_empty() {
+            pair("未记录", "Not recorded")
+        } else if matches!(k.as_str(), "Area" | "Source") {
+            labeled(data, "Area", &raw)
+        } else if k == "EmbeddedSigner" {
+            signer(&raw)
+        } else {
+            pair(&raw, "")
+        };
+        html.push_str(&format!(
+            "<div class='detail'><b>{label}</b><div>{content}</div></div>"
+        ));
+    }
+    html
+}
+
+fn cell(data: &Value, table: &str, row: &Value, key: &str) -> String {
+    let value = &row[key];
+    if key == "Details" {
+        return details(data, value);
+    }
+    let raw = text(value);
+    if value.is_boolean() {
+        return labeled(data, "Boolean", &raw);
+    }
+    match (table, key) {
+        (_, "EmbeddedSigner") => signer(&raw),
+        (_, "InstalledUtc") if row["Precision"] == "Day" => "—".into(),
+        (_, "Area" | "Type") | ("Channels", "Name") => labeled(data, "Area", &raw),
+        (_, "State") if table == "Disk" || table == "Workers" => labeled(data, "State", &raw),
+        (_, "Kind" | "Precision" | "BootRelation") => labeled(data, key, &raw),
+        (_, "NextStepZh") => pair(&raw, &text(&row["NextStepEn"])),
+        (_, "Reason" | "State" | "LogFormat" | "Rule" | "Evidence") => {
+            pair(&raw, &text(&row[format!("{key}En")]))
+        }
+        (_, "Module") if raw == "未核实" => pair(&raw, &super::en(&raw)),
+        // Site names, paths and certificate subjects are literal data, never template markup.
+        _ => pair(&raw, ""),
+    }
+}
+
+type Columns = &'static [(&'static str, &'static str, &'static str)];
+
+fn table<'a>(
+    data: &Value,
+    key: &str,
+    title: &str,
+    entries: impl IntoIterator<Item = &'a Value>,
+    columns: Columns,
+) -> String {
+    let mut html = format!("<h2>{}</h2>", escape(title));
+    let mut items = entries.into_iter().peekable();
+    if items.peek().is_none() {
+        let message = if key == "GapGuide" {
+            pair(
+                "本次检查未记录采集缺口。",
+                "No coverage gaps were recorded during this check.",
+            )
+        } else {
+            pair(
+                "无明细，请同时检查采集缺口。",
+                "No entries. Check coverage gaps before drawing conclusions.",
+            )
+        };
+        html.push_str(&format!("<p class='empty'>{message}</p>"));
+        return html;
+    }
+    html.push_str("<div class='table'><table><thead><tr>");
+    for &(_, zh, en) in columns {
+        html.push_str(&format!("<th scope='col'>{}</th>", pair(zh, en)));
+    }
+    html.push_str("</tr></thead><tbody>");
+    for row in items {
+        html.push_str("<tr>");
+        for &(field, _, _) in columns {
+            html.push_str("<td>");
+            html.push_str(&cell(data, key, row, field));
+            html.push_str("</td>");
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</tbody></table></div>");
+    html
+}
+
+fn summary_pair(data: &Value, key: &str) -> String {
+    let zh = FIELDS
+        .iter()
+        .find(|(_, en)| *en == key)
+        .map(|(zh, _)| *zh)
+        .unwrap_or_default();
+    pair(&text(&data["Summary"][zh]), &text(&data["SummaryEn"][key]))
+}
+
+fn summary_list(data: &Value, columns: Columns) -> String {
+    let mut html = String::new();
+    for &(key, zh, en) in columns {
+        let title = pair(zh, en);
+        let content = summary_pair(data, key);
+        html.push_str(&format!("<div><dt>{title}</dt><dd>{content}</dd></div>"));
+    }
+    html
+}
+
+const SIGNALS: Columns = &[
+    ("Requests", "可疑请求", "Suspicious requests"),
+    (
+        "CorrelatedIndicators",
+        "入侵关联线索",
+        "Correlated compromise indicators",
+    ),
+    ("Processes", "异常进程", "Unusual processes"),
+    ("WebShell", "可疑WebShell", "Suspected web shells"),
+    ("Files", "可疑文件", "Suspicious files"),
+    (
+        "PersistenceAndOther",
+        "持久化等线索",
+        "Persistence and other indicators",
+    ),
+    ("LogCoverage", "日志覆盖", "Log coverage"),
+    ("Inventory", "普通清单条数", "Inventory entries"),
+];
+
+const HOST_INFO: Columns = &[
+    ("Host", "主机", "Host"),
+    ("OperatingSystem", "操作系统", "Operating system"),
+    ("IISVersion", "IIS 版本", "IIS version"),
+    (
+        "WebServiceInstalled",
+        "Web 服务安装",
+        "Web service installation",
+    ),
+    ("IISEvidence", "IIS 识别依据", "IIS detection evidence"),
+    ("ASPNet", "ASP.NET 配置", "ASP.NET configuration"),
+    ("Net35Description", ".NET Framework 3.5", "Installation"),
+    ("Net4", ".NET Framework 4.x", "Version"),
+    ("BootUTC", "上次开机时间", "Last boot (UTC)"),
+    ("PendingFlags", "系统重启标志", "System reboot flags"),
+    ("PendingDescription", "标志说明", "Flag details"),
+    ("DiskVersion", "磁盘版本", "On-disk version"),
+    ("LoadedVersion", "加载版本", "Loaded version"),
+    ("ApplicableKBs", "适用更新", "Applicable KBs"),
+    ("DetectedKBs", "检出更新", "Detected KBs"),
+    ("UndetectedKBs", "未检出更新", "KBs not found"),
+    ("ToolVersion", "工具版本", "Tool version"),
+    (
+        "OmittedInventory",
+        "省略的清单条数",
+        "Omitted inventory entries",
+    ),
+];
+
+const FINDING: Columns = &[
+    ("Kind", "分类", "Category"),
+    ("Rule", "依据", "Reason"),
+    ("Utc", "时间", "Time (UTC)"),
+    ("Evidence", "证据位置", "Evidence"),
+    ("Details", "补充信息", "Details"),
+];
+
+const GAP_GUIDE: Columns = &[
+    ("Area", "检查项", "Check"),
+    ("Reason", "缺口原因", "Reason"),
+    ("Count", "次数", "Count"),
+    ("NextStepZh", "建议如何补证", "How to verify"),
+];
+
+const UPDATES: Columns = &[
+    ("KB", "更新编号", "KB"),
+    ("Found", "有记录", "Found"),
+    ("QFE", "本机补丁清单", "QFE inventory"),
+    ("QfeDate", "QFE 日期（本地）", "QFE date (local)"),
+    ("CBS", "组件维护包清单", "CBS inventory"),
+    ("CbsDate", "CBS 日期（本地）", "CBS date (local)"),
+    ("StartedUtc", "事件 43 开始", "Start (UTC)"),
+    ("InstalledUtc", "事件 19 成功", "Success (UTC)"),
+    ("Precision", "来源或精度", "Source or precision"),
+    ("BootRelation", "与本次启动的关系", "Reboot evidence"),
+];
+
+const DISK: Columns = &[
+    ("Path", "文件", "File"),
+    ("CLR", "运行时", "CLR"),
+    ("Bits", "位数", "Architecture"),
+    ("Version", "版本", "Version"),
+    ("Minimum", "修复基线", "Minimum fixed version"),
+    ("State", "核对结果", "Result"),
+];
+
+const WORKERS: Columns = &[
+    ("WorkerPID", "进程号", "PID"),
+    ("StartedUtc", "启动时间", "Start (UTC)"),
+    ("Module", "模块", "Module"),
+    ("PathVersion", "磁盘路径版本", "File version"),
+    ("LoadVersion", "加载时版本", "Loaded version"),
+    ("Sysmon7", "记录号", "Sysmon 7 record"),
+    ("State", "核对结果", "Result"),
+];
+
+const LOGS: Columns = &[
+    ("Type", "类型", "Source"),
+    ("Directory", "目录", "Folder"),
+    ("Files", "文件数", "Files"),
+    ("Lines", "窗口内行数", "Rows in scope"),
+    ("Malformed", "解析异常", "Malformed"),
+    ("DaysSeen", "有记录天数", "Days seen"),
+    ("FirstUtc", "最早记录", "First (UTC)"),
+    ("LastUtc", "最晚记录", "Last (UTC)"),
+];
+
+const CHANNELS: Columns = &[
+    ("Name", "检查项", "Channel"),
+    ("OldestUtc", "通道最早记录", "Oldest record (UTC)"),
+    ("Count", "检查事件", "Events checked"),
+    ("State", "读取情况", "Read status"),
+];
+
+const SITES: Columns = &[
+    ("Id", "编号", "ID"),
+    ("Name", "名称", "Name"),
+    ("Apps", "应用数", "Applications"),
+    ("LogFormat", "日志配置", "Logging"),
+];
+
+const MODULES: Columns = &[
+    ("Name", "名称", "Name"),
+    ("Path", "路径", "Path"),
+    (
+        "EmbeddedSigner",
+        "嵌入证书主体",
+        "Embedded certificate subject",
+    ),
+];
+
+fn html(data: &Value) -> String {
+    let summary = &data["SummaryEn"];
+    let exit = summary["ExitCode"].as_u64().unwrap_or(3);
+    let color = match exit {
+        0 => "#076b50",
+        1 => "#b82935",
+        4 => "#a5410a",
+        5 => "#a10930",
+        6 => "#906000",
+        _ => "#845600",
+    };
+    let count: u64 = data["Counts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(kind, _)| kind.as_str() != "Inventory")
+        .filter_map(|(_, count)| count.as_u64())
+        .sum();
+    let (mut findings, inventory): (Vec<_>, Vec<_>) = rows(&data["Findings"])
+        .iter()
+        .partition(|row| row["Kind"] != "Inventory");
+    findings.sort_by_key(|v| (v["Kind"] != "Incident", v["Utc"].as_str()));
+    let total = summary["Inventory"].as_u64().unwrap_or_default();
+    let inventory = if total == 0 {
+        String::new()
+    } else {
+        let shown = inventory.len();
+        let entries = table(
+            data,
+            "Findings",
+            "文件、进程与配置变更记录 / File, process and configuration records",
+            inventory,
+            FINDING,
+        );
+        format!(
+            "<details><summary>普通清单 / Inventory　{shown} / {total} · 不计入风险 / Excluded from risk rating</summary>{entries}</details>"
+        )
+    };
+    let time = summary["CollectedUTC"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(19)
+        .collect::<String>()
+        .replace('T', " ");
+    let section =
+        |key: &str, title: &str, columns| table(data, key, title, rows(&data[key]), columns);
+    format!(
+        include_str!("report.html"),
+        css = include_str!("report.css"),
+        color = color,
+        host = escape(&text(&summary["Host"])),
+        cve = escape(&text(&summary["CVE"])),
+        time = escape(&time),
+        days = escape(&text(&summary["LookbackDays"])),
+        risk = summary_pair(data, "Risk"),
+        exit = exit,
+        patch = summary_pair(data, "PatchDescription"),
+        patch_code = escape(&text(&summary["PatchState"])),
+        restart = summary_pair(data, "RestartDescription"),
+        restart_code = escape(&text(&summary["Restart"])),
+        service = labeled(data, "W3SVC", &text(&data["W3SVC"])),
+        iis = summary_pair(data, "IISComponents"),
+        logging = summary_pair(data, "W3CLogging"),
+        count = count,
+        gaps = rows(&data["GapGuide"]).len(),
+        advice = summary_pair(data, "Advice"),
+        signals = summary_list(data, SIGNALS),
+        findings = table(
+            data,
+            "Findings",
+            "需复核的线索 / Findings",
+            findings,
+            FINDING
+        ),
+        inventory = inventory,
+        host_info = summary_list(data, HOST_INFO),
+        gap_guide = section("GapGuide", "采集缺口 / Coverage gaps", GAP_GUIDE),
+        updates = section(
+            "Updates",
+            "更新与重启依据 / Update and reboot evidence",
+            UPDATES
+        ),
+        disk = section("Disk", "磁盘文件 / System.Web.dll on disk", DISK),
+        workers = section("Workers", "运行中的工作进程 / Active IIS workers", WORKERS),
+        logs = section("Logs", "日志回溯 / Request logs", LOGS),
+        channels = section("Channels", "审计通道 / Audit channels", CHANNELS),
+        sites = section("Sites", "站点 / Sites", SITES),
+        modules = section("Modules", "IIS 全局模块 / IIS global modules", MODULES),
+    )
+}
+
+/// The caller validates and creates a dedicated directory for this run.
+pub(super) fn write(data: &mut Value, folder: &Path) -> Result<()> {
+    add_summary(data);
+    let create = |name: &str| {
+        File::create_new(folder.join(name))
+            .with_context(|| format!("无法创建报告 / Cannot create {name}"))
+    };
+    let mut output = BufWriter::new(create("result.json")?);
+    serde_json::to_writer_pretty(&mut output, data)?;
+    output.write_all(b"\n")?;
+    output.flush()?;
+    write_csv(data, create("summary.csv")?)?;
+    create("report.html")?.write_all(html(data).as_bytes())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bilingual_outputs_agree_and_escape_untrusted_values() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let mut data = json!({
+            "Host": "\t=1+1", "OS": "服务器<test>", "IISInstalled": true,
+            "W3SVC": "Running", "WebServiceInstalled": true, "W3CLogging": "已关闭",
+            "Restart": "UNKNOWN", "Sites": [{"Name":"<script>", "LogFormat":"已关闭"}],
+            "Counts": {"Inventory": 10, "Process": 0},
+            "GapGuide": [{"Area": "IISLog", "Count": 1, "Reason": "缺口", "ReasonEn": "Gap"}],
+            "Decision": {
+                "Risk": "待核实", "RiskEn": "Needs review", "ExitCode": 2,
+                "PatchState": "UNKNOWN", "PatchStateZh": "补丁状态待核实",
+                "PatchStateEn": "Patch status unverified",
+                "Advice": "核实", "AdviceEn": "Review \"A\", B & C"
+            }
+        });
+        write(&mut data, folder.path())?;
+        let read = |name| std::fs::read_to_string(folder.path().join(name));
+        let report: Value = serde_json::from_str(&read("result.json")?)?;
+        for &(zh, en) in FIELDS {
+            assert!(report["Summary"].get(zh).is_some());
+            assert!(report["SummaryEn"].get(en).is_some());
+        }
+        assert_eq!(report["SummaryEn"]["OperatingSystem"], "服务器<test>");
+        assert_eq!(report["Summary"]["可疑请求"], "采集不全");
+        assert_eq!(report["Summary"]["异常进程"], "范围内未发现");
+
+        let html = read("report.html")?;
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;"));
+        let first = html.split("</section>").next().unwrap();
+        assert!(first.contains("id=\"result\""));
+        assert!(!first.contains("<h2"));
+        assert!(first.contains("待核实") && first.contains("Needs review"));
+        assert!(first.contains("Review &quot;A&quot;, B &amp; C"));
+        assert!(first.contains("Findings</small><strong class=\"metric\">0</strong>"));
+
+        let csv = read("summary.csv")?;
+        assert!(csv.starts_with('\u{feff}'));
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let row: std::collections::HashMap<String, String> =
+            reader.deserialize().next().unwrap()?;
+        assert_eq!(row.len(), 2 * FIELDS.len());
+        assert_eq!(row["主机"], "' =1+1");
+        assert_eq!(row["EN_Host"], row["主机"]);
+        assert_eq!(row["EN_Advice"], report["Decision"]["AdviceEn"]);
+        // Opening files exclusively prevents overwriting any previous collection.
+        assert!(write(&mut data, folder.path()).is_err());
+        Ok(())
+    }
+}

@@ -6,6 +6,10 @@ use x2shell_check::{
     config::{self, Config},
     evidence_lab, fingerprints, portal, scanner,
 };
+
+#[cfg(windows)]
+mod nemes_local;
+
 #[derive(Parser)]
 #[command(
     name = "x2shell-check",
@@ -18,6 +22,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Windows 本机 NemesIIS 自查与双语报告 / Offline local NemesIIS check and bilingual reports
+    #[cfg(windows)]
+    NemesLocal(nemes_local::Options),
     /// 导出或校验可配置的网站特征库
     Fingerprints {
         #[command(subcommand)]
@@ -618,10 +625,11 @@ fn main() -> Result<()> {
     }
     let collect_worker = args.next_if(|arg| arg == COLLECT_WORKER).is_some();
     let command = Cli::parse_from(std::iter::once(executable).chain(args)).command;
-    let mut runtime = if matches!(&command, Command::Collect(_)) {
-        tokio::runtime::Builder::new_current_thread()
-    } else {
-        tokio::runtime::Builder::new_multi_thread()
+    let mut runtime = match &command {
+        Command::Collect(_) => tokio::runtime::Builder::new_current_thread(),
+        #[cfg(windows)]
+        Command::NemesLocal(_) => tokio::runtime::Builder::new_current_thread(),
+        _ => tokio::runtime::Builder::new_multi_thread(),
     };
     runtime
         .enable_all()
@@ -631,6 +639,8 @@ fn main() -> Result<()> {
 
 async fn run(command: Command, collect_worker: bool) -> Result<()> {
     match command {
+        #[cfg(windows)]
+        Command::NemesLocal(options) => std::process::exit(nemes_local::run(options)),
         Command::Fingerprints { action } => match action {
             FingerprintCommand::Export { output } => {
                 use std::io::Write;

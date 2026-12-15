@@ -51,9 +51,19 @@ def package(target, tag, output):
             for filename in BASH_ASSETS:
                 shutil.copy2(ROOT / "scripts" / filename, directory / "scripts" / filename)
         prefix = ".\\x2shell-check.exe" if "windows" in target else "./x2shell-check"
+        local_check = ""
+        if platform.startswith("windows-"):
+            local_check = (
+                "NemesIIS 本机自查 / Local check (Windows x64)\n"
+                "管理员 CMD 运行，无需 PowerShell 或初始化。报告保存在 EXE 同级独立子目录。\n"
+                "Run in an elevated Command Prompt. No PowerShell or setup required.\n"
+                "Find each report in a new NemesIIS-* folder beside the EXE.\n"
+                f"{prefix} nemes-local\n{prefix} nemes-local --help\n\n"
+                "可选 Web 服务 / Optional web service\n"
+            )
         (directory / "START-HERE.txt").write_text(
             f"x2shell-check · 服务暴露面自查台 {tag} / {platform}\n\n"
-            f"在解压目录打开终端运行：\n{prefix} init --allow-anonymous --allow-without-whitelist\n"
+            f"{local_check}在解压目录打开终端运行：\n{prefix} init --allow-anonymous --allow-without-whitelist\n"
             f"{prefix} serve\n\n访问 http://127.0.0.1:8080/；管理员入口 /admin。\n"
             "保存 init 输出的管理员随机密码。init 不覆盖已有 config.json。\n"
             "上面的初始化命令允许免密码扫描、不设置白名单；填写非空白名单仍会限制目标。\n"

@@ -3,6 +3,17 @@ use std::process::Command;
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_x2shell-check"))
 }
+
+#[cfg(not(windows))]
+#[test]
+fn nemes_local_is_absent_outside_windows() {
+    let help = bin().arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("nemes-local"));
+    let result = bin().args(["nemes-local", "--help"]).output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+}
+
 #[test]
 fn cli_check_exit_codes_invalid_config_and_special_address_denial() {
     let invalid = bin()

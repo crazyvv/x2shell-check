@@ -22,7 +22,17 @@ Write-Host "Windows Server 2022 build $($os.BuildNumber), Windows PowerShell $($
 Import-Module ServerManager
 $scanner=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\scripts\check-nemesiis.ps1')).Path
 $scratch=Join-Path $env:RUNNER_TEMP ("nemesiis-" + [guid]::NewGuid().ToString('N'))
-[void][IO.Directory]::CreateDirectory($scratch)
+# Run a single copied EXE from a separate empty working directory, outside the checkout.
+# 仅复制 EXE 到带中文和空格的目录，从仓库外的另一空目录启动。
+$exeFolder=Join-Path $scratch '本机 自查'
+$exe=Join-Path $exeFolder 'x2shell-check.exe'
+$working=Join-Path $scratch 'working'
+$extraWeb=Join-Path $scratch '附加 站点'
+$secondWeb=Join-Path $scratch 'second-site'
+$extraLogs=Join-Path $scratch '附加 日志'
+foreach ($path in $exeFolder,$working,$extraWeb,$secondWeb,$extraLogs) { [void][IO.Directory]::CreateDirectory($path) }
+[IO.File]::Copy((Join-Path $PSScriptRoot '..\target\debug\x2shell-check.exe'),$exe)
+Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq 1) 'only the executable deployed'
 
 function Assert-English([string]$Value, [string]$Field) {
     Assert-Test (![string]::IsNullOrWhiteSpace($Value) -and $Value -notmatch '[\u3400-\u9fff]') "$Field translated into English"
@@ -80,26 +90,115 @@ function Test-BilingualReport($Report, [string]$Folder) {
     Write-Host 'PASS  Bilingual JSON, CSV and HTML overview / 双语报告与首页结果'
 }
 
-function Invoke-HostCheck([string]$Scenario) {
+function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     # Keep reports and console diagnostics private. Emit only fixed assertions and aggregate measurements.
     # 主机明细和标准输出仅留在虚拟机临时目录，日志只记录断言与统计结果。
-    $dest=Join-Path $scratch $Scenario
-    $argsText='-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}" -Days 1 -MaxEvents 2000 -MaxFiles 20000 -MaxFindings 2000 -MaxLogMB 8 -TimeLimitSeconds 150' -f $scanner,$dest
-    $run=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $argsText -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$dest.out" -RedirectStandardError "$dest.err"
-    Assert-Test ($run.ExitCode -in 0,1,2,4,5,6) "scanner exited with $($run.ExitCode) in $Scenario"
+    $log=Join-Path $scratch "$Scenario-$Entry"
+    $dest=Join-Path $scratch "报告 $Scenario-$Entry"
+    if ($Entry -eq 'EXE') {
+        $program=$exe
+        $argsText='nemes-local --days 1 --max-events 2000 --max-files 20000 --max-findings 2000 --max-log-mb 8 --time-limit-seconds 150'
+        if ($Scenario -eq 'absent') { $dest=$exeFolder }
+        else { $argsText+=' --output-directory "{0}"' -f $dest }
+        if ($Scenario -eq 'page-compiled') {
+            $argsText+=' --web-root "{0}" --web-root "{1}" --log-path "{2}"' -f $extraWeb,$secondWeb,$extraLogs
+        }
+    } else {
+        $program=Join-Path $PSHOME 'powershell.exe'
+        $argsText='-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}" -Days 1 -MaxEvents 2000 -MaxFiles 20000 -MaxFindings 2000 -MaxLogMB 8 -TimeLimitSeconds 150' -f $scanner,$dest
+        if ($Scenario -eq 'page-compiled') { $argsText+=' -WebRoot "{0}" -LogPath "{1}"' -f $extraWeb,$extraLogs }
+    }
+    Write-Host "Checking $Scenario via $Entry"
+    $auditNative=($Entry -eq 'EXE' -and $Scenario -eq 'page-compiled')
+    if ($auditNative) {
+        # Use the Security log's own sequence number. Event timestamps can
+        # round to a different boundary than the StartTime filter.
+        $before=(Get-WinEvent -LogName Security -MaxEvents 1).RecordId
+    }
+    $savedPath=$env:PATH
+    $savedModules=$env:PSModulePath
+    try {
+        if ($Entry -eq 'EXE') {
+            $env:PATH=$working
+            $env:PSModulePath=$working
+        }
+        $run=Start-Process -FilePath $program -ArgumentList $argsText -WorkingDirectory $working -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+    } finally {
+        $env:PATH=$savedPath
+        $env:PSModulePath=$savedModules
+    }
+    if ($auditNative) {
+        # Wait for the audit provider to flush and correlate by PID. The image
+        # can be recorded under a different volume prefix than the launch path.
+        $seen=$false
+        $imageSeen=$false
+        $pidSeen=$false
+        $filter="*[System[(EventID=4688) and (EventRecordID > $before)]]"
+        for ($attempt=0;$attempt -lt 12;$attempt++) {
+            Start-Sleep -Milliseconds 500
+            $records=@(Get-WinEvent -LogName Security -FilterXPath $filter -MaxEvents 2000 -ErrorAction SilentlyContinue)
+            Assert-Test ($records.Count -lt 2000) 'process audit window was not truncated'
+            foreach ($record in $records) {
+                $fields=@{}
+                foreach ($field in ([xml]$record.ToXml()).Event.EventData.Data) { $fields[$field.Name]=$field.InnerText }
+                $sameImage=[IO.Path]::GetFileName($fields.NewProcessName) -eq [IO.Path]::GetFileName($exe)
+                $samePid=[Convert]::ToInt64($fields.NewProcessId,16) -eq $run.Id
+                if ($sameImage) { $imageSeen=$true }
+                if ($samePid) { $pidSeen=$true }
+                if ($sameImage -and $samePid) { $seen=$true }
+                Assert-Test ([Convert]::ToInt64($fields.ProcessId,16) -ne $run.Id -and
+                    $fields.ParentProcessName -ne $exe) 'the native scanner must not start child processes'
+            }
+            if ($seen -and $attempt -ge 3) { break }
+        }
+        Assert-Test $seen "Security 4688 captured the native scanner (records=$($records.Count), image=$imageSeen, pid=$pidSeen)"
+        Write-Host 'PASS  Native EXE ran with empty search paths and no child processes / 原生 EXE 未启动子进程'
+    }
+    Assert-Test ($run.ExitCode -in 0,1,2,4,5,6) "$Entry exited with $($run.ExitCode) in $Scenario"
+    Assert-Test ([IO.Directory]::GetFileSystemEntries($working).Count -eq 0) 'no reports in the launch directory'
     $dirs=@(Get-ChildItem -LiteralPath $dest -Directory -Filter 'NemesIIS-*')
     Assert-Test ($dirs.Count -eq 1) 'exactly one result directory'
+    if ($dest -eq $exeFolder) {
+        Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq 2) 'only EXE and its report directory'
+        Write-Host 'PASS  Standalone EXE default report beside executable / 默认报告位于独立 EXE 同级子目录'
+    }
     $folder=$dirs[0].FullName
+    Assert-Test ([IO.Directory]::GetFileSystemEntries($folder).Count -eq 3) 'exactly three report files'
     foreach ($name in 'result.json','report.html','summary.csv') {
         Assert-Test ((Get-Item -LiteralPath (Join-Path $folder $name)).Length -gt 0) "$name generated"
     }
     try { $report=[IO.File]::ReadAllText((Join-Path $folder 'result.json')) | ConvertFrom-Json }
     catch { throw 'Unable to parse report JSON' }
     Assert-Test ($report.Build -eq 20348 -and $report.Elevated -eq $true) 'native OS collection succeeded'
+    if ($Entry -eq 'EXE') {
+        Assert-Test ($report.Engine -eq 'Rust') 'native Rust report'
+        Assert-Test ($report.BootUtc -and $report.ProductType -eq 3) 'full boot timestamp and server product type collected'
+        $boot=[datetimeoffset]::Parse($report.BootUtc).UtcDateTime
+        Assert-Test ([math]::Abs(($boot - $os.LastBootUpTime.ToUniversalTime()).TotalSeconds) -lt 2) 'last boot agrees with the independent server inventory'
+    }
+    Assert-Test ($report.Days -eq 1) 'one-day lookback applied'
+    if ($Scenario -eq 'page-compiled') {
+        Assert-Test ($report.WebRoots -contains $extraWeb -and $report.Logs.Directory -contains $extraLogs) 'extra web and log paths applied'
+        if ($Entry -eq 'EXE') {
+            Assert-Test ($report.WebRoots -contains $secondWeb) 'the second --web-root was also collected'
+            Write-Host 'PASS  Two extra web roots and a log path / 两个附加站点和日志目录均已采集'
+        }
+    }
     Assert-Test ($report.Decision.ExitCode -eq $run.ExitCode) 'report and process exit code agree'
     Test-BilingualReport $report $folder
     Write-Host "$Scenario  components=$($report.IISInstalled)  webService=$($report.WebServiceInstalled)  exit=$($run.ExitCode)  workerCount=$($report.Workers.Count)  processAlerts=$($report.Counts.Process)"
     return $report
+}
+
+function Invoke-HostChecks([string]$Scenario) {
+    $direct=Invoke-HostCheck $Scenario 'PS1'
+    $native=Invoke-HostCheck $Scenario 'EXE'
+    Assert-Test ($direct.ToolVersion -eq $native.ToolVersion -and
+        $direct.Decision.ExitCode -eq $native.Decision.ExitCode -and
+        $direct.Decision.Risk -eq $native.Decision.Risk -and
+        $direct.Decision.PatchState -eq $native.Decision.PatchState) 'PS1 and EXE versions, decisions and exit codes agree'
+    Write-Host "PASS  $Scenario PS1 and EXE agree / 两种入口结论与退出码一致"
+    return $direct,$native
 }
 
 # Preinstalled management components may survive removal. Use independent role and service checks.
@@ -111,20 +210,21 @@ if ((Get-WindowsFeature -Name Web-Server).Installed -or (Get-Service -Name 'W3SV
 }
 Assert-Test (!(Get-WindowsFeature -Name Web-Server).Installed) 'Web-Server role absent'
 Assert-Test (!(Get-CimInstance -ClassName Win32_Service -Filter "Name='W3SVC'")) 'W3SVC absent, no reboot pending for service removal'
-$without=Invoke-HostCheck 'absent'
 # Compare the independent server feature inventory with the detected runtime branches.
 # 通过服务器功能清单交叉核对运行时分支，不额外安装 .NET 或下载组件。
 $has35=(Get-WindowsFeature -Name NET-Framework-Core).Installed
-Assert-Test ($without.Net35 -eq $has35) '.NET 3.5 detection matches Server Manager'
-Assert-Test ($without.Net4 -in '4.8','4.8.1' -and $without.Disk.CLR -contains '4') 'Server 2022 CLR 4 inventory'
-if ($has35) {
-    Assert-Test ($without.Disk.CLR -contains '2') 'CLR 2 and CLR 4 inventoried together'
-}
-Write-Host "PASS  .NET Framework 3.5 installed=$has35  4.x release=$($without.Net4) / 运行时分支核对"
-Assert-Test ($without.WebServiceInstalled -eq $false) 'absent W3SVC must be recognized'
-Assert-Test ($without.Decision.ExitCode -notin 1,4) 'no high or elevated IIS risk from the component version alone'
-if ($without.Decision.PatchState -eq 'VULNERABLE_UNPATCHED') {
-    Assert-Test ($without.Decision.ExitCode -eq 6) 'old component without IIS must be a warning'
+foreach ($without in (Invoke-HostChecks 'absent')) {
+    Assert-Test ($without.Net35 -eq $has35) '.NET 3.5 detection matches Server Manager'
+    Assert-Test ($without.Net4 -in '4.8','4.8.1' -and $without.Disk.CLR -contains '4') 'Server 2022 CLR 4 inventory'
+    if ($has35) {
+        Assert-Test ($without.Disk.CLR -contains '2') 'CLR 2 and CLR 4 inventoried together'
+    }
+    Write-Host "PASS  .NET Framework 3.5 installed=$has35  4.x release=$($without.Net4) / 运行时分支核对"
+    Assert-Test ($without.WebServiceInstalled -eq $false) 'absent W3SVC must be recognized'
+    Assert-Test ($without.Decision.ExitCode -notin 1,4) 'no high or elevated IIS risk from the component version alone'
+    if ($without.Decision.PatchState -eq 'VULNERABLE_UNPATCHED') {
+        Assert-Test ($without.Decision.ExitCode -eq 6) 'old component without IIS must be a warning'
+    }
 }
 Write-Host 'PASS  Web-Server and W3SVC absent / 未安装 IIS Web 服务'
 
@@ -176,20 +276,21 @@ for ($attempt=0;$attempt -lt 30 -and !$worker;$attempt++) {
         Where-Object { $_.CommandLine -like "*$label*" } | Select-Object -First 1
 }
 Assert-Test ($null -ne $worker) 'idle IIS worker process started'
-$active=Invoke-HostCheck 'logging-disabled'
-Assert-Test ($active.IISInstalled -eq $true -and $active.WebServiceInstalled -eq $true -and $active.W3SVC -eq 'Running') 'IIS and W3SVC recognized without W3C'
-$found=@($active.Sites | Where-Object Name -eq $label)
-Assert-Test ($found.Count -eq 1 -and $found[0].LogFormat -match '已关闭|disabled') 'test site and disabled logging recognized'
-Assert-Test (@($active.GapGuide | Where-Object Area -eq 'IISLog').Count -gt 0) 'missing logs identified as a coverage gap'
-Write-Host 'PASS  Web-Server installed, W3SVC running, W3C disabled / 已安装 IIS 且已关闭 W3C 日志'
-Assert-Test ($active.Workers.WorkerPID -contains $worker.ProcessId) 'actual worker seen in the report'
-Assert-Test ($active.Counts.Process -eq 0 -and $active.Counts.Incident -eq 0) 'no process or incident alerts in the clean worker test'
-Write-Host 'PASS  idle IIS worker observed, zero process alerts / 真实空闲 IIS 进程未误报'
-Assert-Test ($active.WebRoots -contains $www) 'isolated web root discovered through IIS'
-foreach ($filename in $fixtures.Keys) {
-    $file=Join-Path $www $filename
-    $records=@($active.Findings | Where-Object Evidence -eq $file)
-    Assert-Test ($records.Count -eq 1 -and $records[0].Kind -eq 'Inventory') "ordinary file $filename detected as inventory only"
+foreach ($active in (Invoke-HostChecks 'logging-disabled')) {
+    Assert-Test ($active.IISInstalled -eq $true -and $active.WebServiceInstalled -eq $true -and $active.W3SVC -eq 'Running') 'IIS and W3SVC recognized without W3C'
+    $found=@($active.Sites | Where-Object Name -eq $label)
+    Assert-Test ($found.Count -eq 1 -and $found[0].LogFormat -match '已关闭|disabled') 'test site and disabled logging recognized'
+    Assert-Test (@($active.GapGuide | Where-Object Area -eq 'IISLog').Count -gt 0) 'missing logs identified as a coverage gap'
+    Write-Host 'PASS  Web-Server installed, W3SVC running, W3C disabled / 已安装 IIS 且已关闭 W3C 日志'
+    Assert-Test ($active.Workers.WorkerPID -contains $worker.ProcessId) 'actual worker seen in the report'
+    Assert-Test ($active.Counts.Process -eq 0 -and $active.Counts.Incident -eq 0) 'no process or incident alerts in the clean worker test'
+    Write-Host 'PASS  idle IIS worker observed, zero process alerts / 真实空闲 IIS 进程未误报'
+    Assert-Test ($active.WebRoots -contains $www) 'isolated web root discovered through IIS'
+    foreach ($filename in $fixtures.Keys) {
+        $file=Join-Path $www $filename
+        $records=@($active.Findings | Where-Object Evidence -eq $file)
+        Assert-Test ($records.Count -eq 1 -and $records[0].Kind -eq 'Inventory') "ordinary file $filename detected as inventory only"
+    }
 }
 Write-Host "PASS  benign site files=$($fixtures.Count), zero fixture alerts / 正常文件仅计入清单"
 
@@ -219,8 +320,9 @@ for ($attempt=0;$attempt -lt 10 -and !$compiler;$attempt++) {
     }
 }
 Assert-Test ($null -ne $compiler) 'real ASP.NET compiler started by the test worker'
-$compiled=Invoke-HostCheck 'page-compiled'
-Assert-Test ($compiled.Counts.Process -eq 0 -and $compiled.Counts.Incident -eq 0) 'ordinary compilation did not trigger alerts'
-$observations=@($compiled.Findings | Where-Object { $_.Kind -eq 'Inventory' -and $_.RuleEn -match 'vbc\.exe' })
-Assert-Test ($observations.Count -gt 0) 'compiler captured in inventory'
+foreach ($compiled in (Invoke-HostChecks 'page-compiled')) {
+    Assert-Test ($compiled.Counts.Process -eq 0 -and $compiled.Counts.Incident -eq 0) 'ordinary compilation did not trigger alerts'
+    $observations=@($compiled.Findings | Where-Object { $_.Kind -eq 'Inventory' -and $_.RuleEn -match 'vbc\.exe' })
+    Assert-Test ($observations.Count -gt 0) 'compiler captured in inventory'
+}
 Write-Host 'PASS  Real ASP.NET compilation, w3wp.exe to vbc.exe observed in Security 4688, inventory only / 真实页面编译仅计入清单'
