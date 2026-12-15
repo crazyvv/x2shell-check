@@ -2,34 +2,45 @@
 
 <#
 .SYNOPSIS
-  集团 NemesIIS 本机自查（CVE-2026-142748）。仅写本地报告，建议使用管理员权限和 64 位 Windows PowerShell。
+  NemesIIS local check / 集团 NemesIIS 本机自查（CVE-2026-142748）
 .DESCRIPTION
-  不联网、不探测站点、不执行被检查文件、不安装补丁、不回收进程或重启。
+  Before you start / 运行前
+  建议以管理员身份打开 64 位 Windows PowerShell 5.1 或 Windows 上的 PowerShell 7。
+  Offline, read-only check / 离线只读检查
+  只写本地报告。不联网、不探测站点、不执行被检查文件、不安装补丁、不回收进程或重启。
   默认检查近 30 天。额外目录只接受本机固定盘的绝对路径，跳过重解析点。
-  静态 HTML、单行汇总 CSV 和 JSON 明细含主机及路径信息，请按内部敏感资料保管。
-  退出码 0 已修复，1 高危，2 待核实，3 运行失败，4 较高，5 紧急。
+  Read the results / 查看结果
+  先打开 report.html 查看综合等级、采集缺口与处置建议。summary.csv 用于集团汇总，result.json 用于核对证据。
+  PATCHED 表示补丁证据符合基线，仍须查看综合等级。UNKNOWN 表示证据不足，不能据此认定已修复。
+  报告含主机及路径信息，请按内部敏感资料保管。
+  Exit codes / 退出码
+  0 Patched（已修复），1 High（高危），2 Review（待核实），3 Failed（运行失败），4 Elevated（较高），5 Critical（紧急）。
+.PARAMETER Help
+  Show help / 只显示使用说明，不启动自查或写入报告。
 .PARAMETER Days
-  回溯 1 至 365 天的日志和近期变更，默认 30 天。
+  Lookback days / 回溯 1 至 365 天的日志和近期变更，默认 30 天。
 .PARAMETER OutputDirectory
-  报告父目录。默认 %LOCALAPPDATA%\NemesIIS-Reports，建议使用仅授权人员可读的本地目录。
+  Report folder / 报告父目录。默认 %LOCALAPPDATA%\NemesIIS-Reports，建议使用仅授权人员可读的本地目录。
 .PARAMETER WebRoot
-  补充网站目录，可传多个本地绝对路径。
+  Extra site roots / 补充网站目录，可传多个本地绝对路径。
 .PARAMETER LogPath
-  补充 IIS W3C 日志目录，可传多个本地绝对路径。
+  Extra log folders / 补充 IIS W3C 日志目录，可传多个本地绝对路径。
 .PARAMETER MaxLogMB
-  IIS 与 HTTPERR 各自的日志字节上限，以 MiB 为单位，默认 256。
+  Log size limit / IIS 访问日志与 HTTPERR 错误日志各自的读取上限，默认 256 MiB。
 .PARAMETER MaxFiles
-  文件检查与两类日志目录分别允许遍历的目录项数，默认 50000。
+  Directory entry limit / 文件检查与两类日志目录分别允许遍历的目录项数，默认 50000。
 .PARAMETER MaxEvents
-  每组历史事件的读取上限，默认 20000。
+  Event limit / 每组历史事件的读取上限，默认 20000。
 .PARAMETER MaxFindings
-  保留的证据明细上限，默认 300，超出部分继续计数。
+  Finding limit / 保留的证据明细上限，默认 300，超出部分继续计数。
 .PARAMETER TimeLimitSeconds
-  采集软时限，默认 300 秒。已发出的系统查询可能延迟返回。
+  Time limit / 采集软时限，默认 300 秒。已发出的系统查询可能延迟返回。
 .EXAMPLE
   .\scripts\check-nemesiis.ps1
+  Default check / 从仓库根目录运行默认检查，回溯最近 30 天。
 .EXAMPLE
   .\check-nemesiis.ps1 -Days 14 -OutputDirectory D:\IR -WebRoot D:\Sites -LogPath D:\IISLogs
+  Custom paths / 在脚本所在目录运行，补充站点和日志路径，检查近 14 天并将报告保存至 D:\IR。
 .NOTES
   基线 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec （2026-12-15 快照，按产品对应的 FixedBuild）
   https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/
@@ -68,13 +79,60 @@ param(
     [ValidateRange(100,1000000)][int]$MaxFiles = 50000,
     [ValidateRange(100,500000)][int]$MaxEvents = 20000,
     [ValidateRange(10,5000)][int]$MaxFindings = 300,
-    [ValidateRange(30,3600)][int]$TimeLimitSeconds = 300
+    [ValidateRange(30,3600)][int]$TimeLimitSeconds = 300,
+    [switch]$Help
 )
+
+if ($Help) {
+    Get-Help -Name $PSCommandPath -Detailed
+    return
+}
+
+# Keep the original codes for automation. 中文释义仅用于展示，自动化仍可读取原始代码。
+$NemesLabelsZh = [ordered]@{
+    PatchState = @{
+        PATCHED='补丁与整机重启已核实'; VULNERABLE_UNPATCHED='组件版本低于修复基线'
+        PATCHED_PENDING_RESTART='已检出补丁，待整机重启或复核加载版本'; UNKNOWN='补丁状态待核实'
+    }
+    Restart = @{ VERIFIED='已确认补丁后整机重启'; PENDING='检测到待重启标志或更新后尚未重启'; UNKNOWN='无法确认重启顺序' }
+    Pending = @{ CBS='组件维护服务要求重启'; WU='Windows 更新要求重启' }
+    State = @{ FIXED='版本达到修复基线'; OLD='版本低于修复基线'; UNKNOWN='版本未核实' }
+    Precision = @{ Event19='更新成功事件 19'; Day='仅精确到本地日期'; Unknown='安装时间未知' }
+    W3SVC = @{
+        Running='运行中'; Stopped='已停止'; Paused='已暂停'; StartPending='正在启动'
+        StopPending='正在停止'; PausePending='正在暂停'; ContinuePending='正在恢复'
+    }
+    Boolean = @{ True='是'; False='否' }
+    Kind = @{
+        Request='可疑请求'; Process='异常子进程'; WebShell='可疑网站脚本'; File='可疑落地文件'
+        Persistence='持久化线索'; Account='账户或组变更'; Defender='防病毒告警或排除项'
+        Incident='关联入侵线索，需应急复核'; Inventory='清单记录，供核对'
+    }
+    Area = @{
+        Host='系统与权限'; Update='补丁与重启'; DLL='磁盘组件版本'; Worker='IIS 工作进程'
+        IIS='站点配置'; Modules='全局模块'; IISLog='IIS 访问日志'; HTTPERR='HTTP 错误日志'
+        Sysmon1='进程创建事件'; Sysmon7='模块加载事件'; Security4688='安全日志中的进程创建事件'
+        Account='账户、组和任务审计'; Security='安全日志'; Defender='防病毒记录及策略'; Tasks='计划任务'
+        Web='网站目录'; Temp='临时目录'; ProgramData='程序数据目录'; Public='公共用户目录'
+        File='文件检查'; Limit='采集上限'
+    }
+    Details = @{
+        Status='HTTP 状态码'; Source='日志来源'; Area='检查范围'; Size='字节数'; CreatedUtc='创建时间'
+        WrittenUtc='修改时间'; SHA256='文件哈希'; EmbeddedSigner='嵌入证书主体'
+        Paths='排除路径数'; Processes='排除进程数'; Extensions='排除扩展名数'
+    }
+}
+
+function Format-CheckLabel([string]$Group, [string]$Code) {
+    $zh = $NemesLabelsZh[$Group][$Code]
+    if ($zh) { return "$Code（$zh）" }
+    return $Code
+}
 
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '1.0.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
+        ToolVersion = '1.1.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
@@ -107,10 +165,11 @@ function Test-Expired {
 
 function Add-Finding($Kind, $Rule, $Evidence, $When = $null, $Details = $null) {
     $r.Counts[$Kind]++
-    $item = [pscustomobject]@{ Kind=$Kind; Rule=$Rule; Evidence=$Evidence; Utc=$When; Details=$Details }
+    $item = [pscustomobject]@{ Kind=$Kind; KindZh=$NemesLabelsZh.Kind[$Kind]; Rule=$Rule; Evidence=$Evidence; Utc=$When; Details=$Details }
     if ($r.Findings.Count -lt $MaxFindings) { $r.Findings.Add($item); return }
     Add-Gap 'Limit' '明细超出保留上限，汇总仍计数'
     # Preserve urgent evidence even if mundane file changes filled the report.
+    # 明细达到上限后，优先保留紧急线索。
     if ($Kind -eq 'Incident') { $r.Findings[0] = $item }
     elseif ($Kind -ne 'Inventory') {
         for ($i=0; $i -lt $r.Findings.Count; $i++) {
@@ -131,6 +190,7 @@ function Get-NetLine([int]$ReleaseKey) {
 
 function Get-Baseline([int]$Build, [int]$ProductType, [string]$Line, [bool]$Net35) {
     # MSRC 2026-Dec CVRF. Rows identify the servicing line by registry Release, not by a potentially stale file.
+    # 按注册表 Release 值确定 .NET 更新分支，避免旧文件干扰基线选择。
     if ($ProductType -notin 1,2,3) { return }
     if ($ProductType -ne 1 -and $Build -notin 14393,17763,20348,26100) { return }
     if ($ProductType -eq 1 -and $Build -eq 20348) { return }
@@ -192,6 +252,7 @@ function Get-RestartState($Updates, $BootUtc, $Pending) {
         $installed = [datetimeoffset]::Parse($u.InstalledUtc).UtcDateTime
         if ($u.Precision -eq 'Day') {
             # QFE often exposes the date only. Never infer ordering within that day.
+            # QFE 常常只记录安装日期，同一天内无法确认更新和重启的先后顺序。
             if ($boot.ToLocalTime().Date -eq $installed.ToLocalTime().Date) { $unclear=$true; continue }
         }
         if ($boot -le $installed) { return 'PENDING' }
@@ -229,10 +290,11 @@ function Get-Decision($Data) {
         $rank='已修复'; $code=0; $action='补丁与重启证据符合基线，本次范围内未发现入侵线索。保留报告并复核外部审计记录。'
     }
     if ($signals -and $code -in 1,4) { $action+=' 同时发现需复核的线索，先保全日志和主机证据。' }
-    [pscustomobject]@{ PatchState=$patch; Risk=$rank; ExitCode=$code; Advice=$action }
+    [pscustomobject]@{ PatchState=$patch; PatchStateZh=$NemesLabelsZh.PatchState[$patch]; Risk=$rank; ExitCode=$code; Advice=$action }
 }
 
 # Reject UNC, mapped drives, device paths, streams and links before opening any file.
+# 打开文件前排除网络共享、映射盘、设备路径、备用数据流和链接。
 function Resolve-LocalPath([string]$Path, [switch]$AllowMissing) {
     if ($Path -notmatch '^[a-zA-Z]:[\\/]' -or $Path.Substring(2) -match '[:*?"<>|\x00-\x1f]' -or
         $Path -match '(?:^|[\\/])(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|[\\/]|$)') { throw '非本机绝对路径' }
@@ -384,6 +446,7 @@ function Read-SafeXml($Path) {
 
 function Get-EmbeddedSigner($Path) {
     # No chain building, CRL retrieval or trust decision. Catalog-only files may have no embedded certificate.
+    # 仅提取嵌入证书，不构建信任链或联网查询吊销列表。目录签名文件可能没有嵌入证书。
     try {
         $cert = [Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($Path)
         try { return $cert.Subject } finally { $cert.Dispose() }
@@ -469,6 +532,7 @@ function Add-Trace($Guid, $Type, [datetime]$At) {
 
 function Find-Correlations {
     # A review threshold, not proof of exploitation. Only correlate within the same Sysmon process identity.
+    # 仅按同一 Sysmon 进程标识关联事件。达到阈值需复核，不能直接确认入侵。
     foreach ($guid in $traces.Keys) {
         $window = [Collections.Generic.Queue[object]]::new()
         $n = @{ Compiler=0; Image=0; Child=0 }
@@ -558,6 +622,7 @@ function Get-AuditChannel($Label, $Channel, [int[]]$Ids) {
 
 function Get-WorkerRow($ProcessId, [datetime]$Started, $ModulePath, $PathVersion, $Events) {
     # FileVersionInfo comes from the current path. Sysmon 7 captures the version at load time.
+    # FileVersionInfo 反映当前文件版本，Sysmon 事件 7 记录模块加载时的版本。
     $current = Get-VersionResult $PathVersion $r.Baseline
     $hits = @($Events | Where-Object { $_ -and $_.At -ge $Started -and $_.Path -eq $ModulePath })
     $versions = @($hits | ForEach-Object { Get-VersionResult $_.Version $r.Baseline })
@@ -623,6 +688,7 @@ function Get-OtherEvidence {
 }
 
 # Enumerate lazily, including hidden files. Do not descend through junctions or symlinks.
+# 逐项遍历并包含隐藏文件，跳过目录联接点和符号链接。
 function Get-TreeFiles([string]$Root, [string]$Area, [int]$Depth, $Budget) {
     $stack=[Collections.Generic.Stack[object]]::new()
     $stack.Push(@($Root,0))
@@ -647,6 +713,7 @@ function Get-TreeFiles([string]$Root, [string]$Area, [int]$Depth, $Budget) {
 
 function Get-RequestSignal([string]$Uri) {
     # Small, heuristic subset of public request indicators. No HTTP requests or payload reconstruction.
+    # 仅匹配部分公开请求特征，不发送 HTTP 请求或还原载荷。
     $s = $Uri
     for ($i=0; $i -lt 2 -and $s.Contains('%'); $i++) {
         $s = [Uri]::UnescapeDataString($s)
@@ -669,6 +736,7 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
         $bytes = $stream.Length
         if ($bytes -gt $Budget.Bytes) {
             # Seek near the tail of oversized files. Retain the W3C field header, discard a partial line.
+            # 大文件保留 W3C 字段头并读取尾部，跳过起始处不完整的行。
             Add-Gap $Row.Type '日志字节预算不足，仅检查文件尾部'
             $prefix = [byte[]]::new([int][math]::Min(8192L,[long]$Budget.Bytes))
             $got=$stream.Read($prefix,0,$prefix.Length)
@@ -694,6 +762,7 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
             if (!$n) { Add-Gap $Row.Type '日志读取中断'; break }
             $left-=$n
             # Retain bytes across chunks so UTF-8 sequences crossing buffer boundaries are decoded exactly once.
+            # 保留跨缓冲区的字节，待 UTF-8 字符完整后再解码。
             $part = $carry + [Text.Encoding]::GetEncoding(28591).GetString($buf,0,$n)
             $lines=$part.Split("`n")
             $last=$lines.Length-1
@@ -723,6 +792,7 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
                 if (!$idx) {
                     if ($Row.Type -eq 'HTTPERR') {
                         # Older HTTPERR formats omit cs-version between s-port and cs-method.
+                        # 旧版 HTTPERR 在 s-port 与 cs-method 之间可能没有 cs-version 列。
                         $sample=$line -split '\s+',11
                         $pos=if ($sample[6] -match '^HTTP/' -or ($sample[6] -eq '-' -and $sample[7] -match '^[a-z]+$')) { 8 } else { 7 }
                         $idx=@{date=0;time=1;'cs-uri'=$pos;'sc-status'=($pos+1)}
@@ -800,6 +870,7 @@ function Get-LogEvidence {
 
 function Get-ScriptSignal([string]$Text) {
     # Two independent indicators limit noise from ordinary page logic and maintenance scripts.
+    # 组合两类特征，减少正常页面逻辑和维护脚本引起的误报。
     $inputRef = $Text -match '(?:\bRequest\s*[\[.(]|\$_(?:POST|REQUEST|GET|COOKIE)\b|Request\.(?:Form|QueryString)|getParameter\s*\()'
     $execRef = $Text -match '(?:\b(?:eval|assert|system|shell_exec|passthru|exec|execute(?:global)?)\b|WScript\.Shell|Process(?:StartInfo|\.Start)|Assembly\s*\.\s*Load\b)'
     $decode = $Text -match '(?:FromBase64String|base64_decode|GZipStream|gzinflate|CreateDecryptor)\b'
@@ -882,6 +953,25 @@ function Get-StatusText($Count, $Incomplete) {
     return '范围内未发现'
 }
 
+function Get-GapGuide($Data) {
+    foreach ($key in $Data.Gaps.Keys) {
+        $area,$reason = $key -split ' \| ',2
+        $next = switch -Regex ($area) {
+            '^Host$' { '核对管理员权限、Windows 版本和 .NET 分支。旧系统请查微软支持范围。' }
+            '^Update$' { '对照更新管理记录、替代更新与上次开机时间。仅回收应用池无法证明已整机重启。' }
+            '^DLL$' { '核对 32 位和 64 位 Framework 及全局程序集缓存（GAC）中的 System.Web.dll。' }
+            '^(Worker|Sysmon7)$' { '核对工作进程启动后的 Sysmon 事件 7 或终端模块加载记录。磁盘版本无法证明加载时的版本。' }
+            '^(IIS|Modules)$' { '核对站点、应用、模块清单和共享配置。对照已批准的部署记录。' }
+            '^(IISLog|HTTPERR)$' { '检查日志目录、留存天数与归档。可用 -LogPath 补充本机 W3C 日志目录，并对照防火墙记录。' }
+            '^(Security|Security4688|Sysmon1|Account)$' { '核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。' }
+            '^(Tasks|Defender)$' { '对照集中防护策略、任务清单和变更记录，核实最近的调整。' }
+            '^Limit$' { '按缺口原因调整 -TimeLimitSeconds 或 -MaxFindings，在业务低峰复查。' }
+            default { '检查本地目录、权限和读取上限。可用 -WebRoot 补充站点目录，单独复核跳过的文件。' }
+        }
+        [pscustomobject]@{ Area=$area; AreaZh=$NemesLabelsZh.Area[$area]; Reason=$reason; Count=$Data.Gaps[$key]; NextStepZh=$next }
+    }
+}
+
 function New-Summary($Data) {
     $gapAreas=@($Data.Gaps.Keys | ForEach-Object { ($_ -split ' \| ',2)[0] })
     $limit=$gapAreas -contains 'Limit'
@@ -909,6 +999,11 @@ function New-Summary($Data) {
         可疑文件=(Get-StatusText $c.File $fileGap); 持久化等线索=(Get-StatusText ($c.Persistence+$c.Account+$c.Defender) $persGap)
         日志覆盖=if ($auditGap) { '有缺口' } else { '未见明显缺口' }
         缺口种类=$Data.Gaps.Count; 建议=$Data.Decision.Advice; 退出码=$Data.Decision.ExitCode; 工具版本=$Data.ToolVersion
+        补丁状态说明=$Data.Decision.PatchStateZh
+        重启验证说明=if ($NemesLabelsZh.Restart[$Data.Restart]) { $NemesLabelsZh.Restart[$Data.Restart] } else { '未核实' }
+        W3SVC说明=if ($NemesLabelsZh.W3SVC[$Data.W3SVC]) { $NemesLabelsZh.W3SVC[$Data.W3SVC] } else { $Data.W3SVC }
+        Net35说明=if ($Data.Net35) { '检出安装记录' } else { '未检出安装记录' }
+        待重启标志说明=(($Data.Pending | ForEach-Object { $NemesLabelsZh.Pending[$_] }) -join '、')
     }
 }
 
@@ -926,7 +1021,20 @@ function ConvertTo-SafeText($Value) {
     [Net.WebUtility]::HtmlEncode([string]$Value)
 }
 
-function Add-Table($Builder, $Title, $Rows, $Columns) {
+function Format-CheckDetails($Value) {
+    if ($null -eq $Value -or $Value -is [string]) { return $Value }
+    $names = if ($Value -is [Collections.IDictionary]) { $Value.Keys } else { $Value.PSObject.Properties.Name }
+    $lines = foreach ($field in $names) {
+        $label = Format-CheckLabel Details $field
+        $valueText = $Value.$field
+        if ($field -in 'Area','Source') { $valueText = Format-CheckLabel Area $valueText }
+        if ([string]::IsNullOrEmpty([string]$valueText)) { $valueText='未记录' }
+        "$label  $valueText"
+    }
+    return ($lines -join "`n")
+}
+
+function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
     [void]$Builder.Append("<h2>$(ConvertTo-SafeText $Title)</h2>")
     if (!$Rows.Count) { [void]$Builder.Append('<p>无明细，请同时检查采集缺口。</p>'); return }
     [void]$Builder.Append('<div class="table"><table><thead><tr>')
@@ -936,7 +1044,9 @@ function Add-Table($Builder, $Title, $Rows, $Columns) {
         [void]$Builder.Append('<tr>')
         foreach ($col in $Columns.Keys) {
             $val=$row.$col
-            if ($null -ne $val -and $val -isnot [ValueType] -and $val -isnot [string]) { $val=$val | ConvertTo-Json -Compress -Depth 4 }
+            if ($col -eq 'Details') { $val=Format-CheckDetails $val }
+            elseif ($Labels[$col]) { $val=Format-CheckLabel $Labels[$col] $val }
+            elseif ($val -is [bool]) { $val=Format-CheckLabel Boolean $val }
             [void]$Builder.Append("<td>$(ConvertTo-SafeText $val)</td>")
         }
         [void]$Builder.Append('</tr>')
@@ -957,36 +1067,48 @@ body{font:15px/1.6 "Microsoft YaHei",sans-serif;color:#142a40;background:#f3f6fa
 h1{font-size:25px}h2{font-size:18px;margin:24px 0 9px}header{background:$color;color:#fff;padding:12px 22px;border-radius:7px}
 .table{overflow:auto}table{background:white;width:100%;border-collapse:collapse;font-size:14px}
 td,th{padding:7px 12px;text-align:left;border-bottom:1px solid #d8e2ef;overflow-wrap:anywhere;min-width:54px}
+td{white-space:pre-line;vertical-align:top}header strong{overflow-wrap:anywhere}
 th{background:#e1eaf3;white-space:nowrap}tr:nth-child(even){background:#f8fbff}
 dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1px;background:#d8e2ef;border:1px solid #d8e2ef}
 dl div{background:white;padding:8px 14px;overflow-wrap:anywhere}dt{color:#4d6278;font-size:13px}dd{margin:1px 0;font-weight:bold}
 @media print{body{padding:0;background:white}.table{overflow:visible}td,th{font-size:10px;padding:3px;min-width:0}tr{break-inside:avoid}header{color:black;border:1px solid}}
-</style></head><body><header><div>内部资料 · CVE-2026-142748 · UTC</div><h1>$title</h1>
-<strong>$(ConvertTo-SafeText $Data.Decision.Risk) · $(ConvertTo-SafeText $Data.Decision.PatchState)</strong>
+</style></head><body><header><div>内部资料 · CVE-2026-142748 · UTC（协调世界时）</div><h1>$title</h1>
+<strong>综合等级 / Risk　$(ConvertTo-SafeText $Data.Decision.Risk)　·　补丁状态 / Patch status　$(ConvertTo-SafeText (Format-CheckLabel PatchState $Data.Decision.PatchState))</strong>
 <p>$(ConvertTo-SafeText $Data.Decision.Advice)</p></header>
+<h2>判读指引 / How to read this report</h2>
+<p>先看<strong>综合等级</strong>，再看<strong>补丁状态</strong>。即使显示 PATCHED（补丁已核实），出现可疑线索或审计缺口时仍需复核。按下方“采集缺口”的指引补证，再核对“线索与近期变更”。</p>
 <p>检查范围限于本机。请求命中、编译和单项异常均需人工复核，历史入侵不能靠补丁结果排除。报告不导出 MachineKey 值、命令行、原始请求或查询参数。</p><dl>
 "@)
+    $names = @{W3SVC='W3SVC（万维网发布服务）';Net35='.NET Framework 3.5';Net4='.NET Framework 4.x';ASPNET='ASP.NET 配置';CVE='CVE（漏洞编号）'}
     foreach ($p in $Data.Summary.PSObject.Properties) {
-        [void]$h.Append("<div><dt>$(ConvertTo-SafeText $p.Name)</dt><dd>$(ConvertTo-SafeText $p.Value)</dd></div>")
+        if ($p.Name -like '*说明') { continue }
+        $label=if ($names[$p.Name]) { $names[$p.Name] } else { $p.Name }
+        $value=$p.Value
+        $note=$Data.Summary.PSObject.Properties["$($p.Name)说明"].Value
+        if ($note -and [string]$value -ne $note) { $value="$value（$note）" }
+        [void]$h.Append("<div><dt>$(ConvertTo-SafeText $label)</dt><dd>$(ConvertTo-SafeText $value)</dd></div>")
     }
     [void]$h.Append('</dl>')
-    $gaps=@(foreach ($key in $Data.Gaps.Keys) { [pscustomobject]@{Key=$key;Count=$Data.Gaps[$key]} })
-    Add-Table $h '采集缺口' $gaps ([ordered]@{Key='检查项与原因';Count='次数'})
-    Add-Table $h '适用更新' $Data.Updates ([ordered]@{KB='更新';Found='有记录';QFE='QFE';InstalledUtc='安装记录 UTC';Precision='时间来源或精度'})
-    Add-Table $h '磁盘 System.Web.dll' $Data.Disk ([ordered]@{Path='文件';Bits='位数';Version='版本';Minimum='修复基线';State='核对结果'})
-    Add-Table $h '运行中 w3wp.exe' $Data.Workers ([ordered]@{WorkerPID='PID';StartedUtc='启动 UTC';Module='模块';PathVersion='磁盘路径版本';LoadVersion='加载时版本';Sysmon7='Sysmon 7 记录号';State='核对结果'})
+    if ($Data.Gaps.Count) {
+        Add-Table $h '采集缺口 / Coverage gaps' $Data.GapGuide ([ordered]@{Area='检查项';Reason='缺口原因';Count='次数';NextStepZh='建议如何补证'}) @{Area='Area'}
+    } else { [void]$h.Append('<h2>采集缺口 / Coverage gaps</h2><p>本次检查未记录采集缺口。</p>') }
+    Add-Table $h '适用更新 / Updates' $Data.Updates ([ordered]@{KB='KB（更新编号）';Found='有记录';QFE='QFE（本机补丁清单）';InstalledUtc='安装记录 UTC';Precision='时间来源或精度'}) @{Precision='Precision'}
+    Add-Table $h '磁盘 System.Web.dll' $Data.Disk ([ordered]@{Path='文件';Bits='位数';Version='版本';Minimum='修复基线';State='核对结果'}) @{State='State'}
+    Add-Table $h '运行中 w3wp.exe' $Data.Workers ([ordered]@{WorkerPID='PID（进程号）';StartedUtc='启动 UTC';Module='模块';PathVersion='磁盘路径版本';LoadVersion='加载时版本';Sysmon7='Sysmon 7 记录号';State='核对结果'}) @{State='State'}
     [void]$h.Append('<p>加载版本来源为进程启动后相同 PID 和模块路径的 Sysmon 7 事件。未记录该事件时无法从磁盘验证内存版本。Day 表示仅精确到本地日期。待重启标志也可能源于其他更新。</p>')
-    Add-Table $h '日志回溯' $Data.Logs ([ordered]@{Type='类型';Directory='目录';Files='文件';Lines='窗口内行数';Malformed='解析异常';DaysSeen='有记录天数';FirstUtc='最早 UTC';LastUtc='最晚 UTC'})
-    Add-Table $h '审计通道' $Data.Channels ([ordered]@{Name='检查项';OldestUtc='通道最早记录 UTC';Count='检查事件';State='读取情况'})
+    Add-Table $h '日志回溯 / Logs' $Data.Logs ([ordered]@{Type='类型';Directory='目录';Files='文件';Lines='窗口内行数';Malformed='解析异常';DaysSeen='有记录天数';FirstUtc='最早 UTC';LastUtc='最晚 UTC'}) @{Type='Area'}
+    Add-Table $h '审计通道 / Audit channels' $Data.Channels ([ordered]@{Name='检查项';OldestUtc='通道最早记录 UTC';Count='检查事件';State='读取情况'}) @{Name='Area'}
     Add-Table $h '站点' $Data.Sites ([ordered]@{Id='ID';Name='名称';Apps='应用数'})
     Add-Table $h 'IIS 全局模块' $Data.Modules ([ordered]@{Name='名称';Path='路径';EmbeddedSigner='嵌入证书主体'})
     $items=@($Data.Findings | Sort-Object @{Expression={if ($_.Kind -eq 'Incident') {0} elseif ($_.Kind -eq 'Inventory') {2} else {1}}}, Utc)
-    Add-Table $h '线索与近期变更' $items ([ordered]@{Kind='分类';Rule='依据';Utc='时间 UTC';Evidence='证据位置';Details='补充信息'})
-    [void]$h.Append('<p>Inventory 仅供核对。离线提取的嵌入证书主体不代表签名有效，目录签名未验证。结合变更单、EDR 和 WAF 复核。请限制报告访问权限。</p></body></html>')
+    Add-Table $h '线索与近期变更 / Findings' $items ([ordered]@{Kind='分类';Rule='依据';Utc='时间 UTC';Evidence='证据位置';Details='补充信息'}) @{Kind='Kind'}
+    [void]$h.Append('<p>Inventory（清单记录）仅供核对。离线提取的嵌入证书主体不代表签名有效，目录签名未验证。结合变更单、EDR（终端检测与响应）和 WAF（网站应用防火墙）复核。请限制报告访问权限。</p></body></html>')
     $h.ToString()
 }
 
 function Write-ReportFiles($Data, [string]$Directory) {
+    $Data.GapGuide=@(Get-GapGuide $Data)
+    $Data.LabelsZh=$NemesLabelsZh
     $name = 'NemesIIS-{0}-{1}-{2}' -f ($Data.Host -replace '[^a-zA-Z0-9_.-]','_'),[datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ'),[guid]::NewGuid().ToString('N').Substring(0,8)
     $folder=Resolve-LocalPath ([IO.Path]::Combine($Directory,$name)) -AllowMissing
     [void][IO.Directory]::CreateDirectory($folder)
@@ -1028,6 +1150,7 @@ function Invoke-NemesIISCheck {
     }
     $outputRoot=Resolve-LocalPath $outputRoot -AllowMissing
 
+    Write-Host "[1/3] Host and patches / 正在核对本机环境、补丁和整机重启记录"
     Invoke-Collection Host { Get-HostEvidence }
     Invoke-Collection Update { Get-UpdateEvidence }
     Invoke-Collection DLL { Get-DiskEvidence }
@@ -1049,6 +1172,7 @@ function Invoke-NemesIISCheck {
     $r.WebRoots=@($webDirs.Keys)
     $r.OtherRoots=@($otherDirs.Keys)
 
+    Write-Host "[2/3] Processes and events / 正在检查 IIS 工作进程和近 $Days 天的审计事件"
     $sysmon='Microsoft-Windows-Sysmon/Operational'
     Invoke-Collection Sysmon1 { Get-AuditChannel Sysmon1 $sysmon @(1) }
     Invoke-Collection Sysmon7 { Get-AuditChannel Sysmon7 $sysmon @(7) }
@@ -1058,30 +1182,38 @@ function Invoke-NemesIISCheck {
     Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
     Invoke-Collection Defender { Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117) }
     Invoke-Collection Tasks { Get-OtherEvidence }
+    Write-Host "[3/3] Logs and files / 正在检查请求日志、网站目录和近期文件变更"
     Invoke-Collection IISLog { Get-LogEvidence }
     Invoke-Collection File { Get-FileScan }
     $r.FinishedUtc=[datetime]::UtcNow.ToString('o')
     $r.Decision=Get-Decision $r
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
-    Write-Host ("{0}  {1}  {2}" -f $r.Host,$r.Decision.Risk,$r.Decision.PatchState)
-    Write-Host $r.Decision.Advice
-    Write-Host "报告目录  $folder"
+    Write-Host ("Host / 主机  {0}    Risk / 综合等级  {1}    Exit code / 退出码  {2}" -f $r.Host,$r.Decision.Risk,$r.Decision.ExitCode)
+    Write-Host "Patch status / 补丁状态  $(Format-CheckLabel PatchState $r.Decision.PatchState)"
+    Write-Host "Reboot / 整机重启  $(Format-CheckLabel Restart $r.Restart)"
+    Write-Host "Next steps / 处置建议  $($r.Decision.Advice)"
+    if ($r.GapGuide.Count) {
+        Write-Host "Coverage gaps / 采集缺口  共 $($r.GapGuide.Count) 类，请查看 report.html 中的补证指引。"
+    }
+    Write-Host "Report folder / 报告目录  $folder"
+    Write-Host 'report.html（查看报告）  summary.csv（集团汇总）  result.json（核查证据）'
     return $r.Decision.ExitCode
 }
 
 # Dot-sourcing exposes the pure checks to the offline regression suite without starting a scan.
+# 通过点源方式加载函数供离线测试调用，不启动自查。
 if ($MyInvocation.InvocationName -eq '.') { return }
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-    [Console]::Error.WriteLine('仅支持本机 Windows PowerShell 5.1 或 Windows 上的 PowerShell 7。')
+    [Console]::Error.WriteLine('Windows required / 请在待检查的 Windows 主机上使用 Windows PowerShell 5.1 或 PowerShell 7。使用 -Help 查看说明。')
     exit 3
 }
 if ([Environment]::Is64BitOperatingSystem -and ![Environment]::Is64BitProcess) {
-    [Console]::Error.WriteLine('请使用 64 位 PowerShell，避免注册表和系统目录重定向。')
+    [Console]::Error.WriteLine('64-bit PowerShell required / 请使用 64 位 PowerShell，避免注册表和系统目录重定向。')
     exit 3
 }
 try { exit (Invoke-NemesIISCheck) }
 catch {
-    [Console]::Error.WriteLine(("自查未完成，不能据此关闭风险。请核对输出目录和权限。行 {0}，{1}" -f $_.InvocationInfo.ScriptLineNumber,$_.Exception.Message))
+    [Console]::Error.WriteLine(("Check failed / 自查未完成，不能据此关闭风险。请确认输出目录为本机固定盘的绝对路径，并检查写入权限。行 {0}，{1}" -f $_.InvocationInfo.ScriptLineNumber,$_.Exception.Message))
     exit 3
 }

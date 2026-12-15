@@ -291,16 +291,36 @@ x2shell-check collect > host-report.json
 
 ### Windows 本机自查 NemesIIS（CVE-2026-142748）
 
-运维只需分发 [scripts/check-nemesiis.ps1](scripts/check-nemesiis.ps1)。用管理员权限打开 64 位 Windows PowerShell 5.1 或 Windows 上的 PowerShell 7，在仓库根目录运行第一条命令。脚本独立运行，无需 Rust、站点地址或额外模块。仅写报告，不联网探测、不安装补丁、不修改 IIS、不重启、不自动上传。
+运维只需分发 [scripts/check-nemesiis.ps1](scripts/check-nemesiis.ps1)。用管理员权限打开 64 位 Windows PowerShell 5.1 或 Windows 上的 PowerShell 7，在仓库根目录运行以下命令。脚本独立运行，无需 Rust、站点地址或额外模块。仅写报告，不联网探测、不安装补丁、不修改 IIS、不重启、不自动上传。
 
 ```powershell
+# Help / 只看参数、运行示例和退出码，不启动自查
+.\scripts\check-nemesiis.ps1 -Help
+
+# Default check / 按默认配置回溯最近 30 天
 .\scripts\check-nemesiis.ps1
 
-# 可选。指定受限的本地输出目录，补充自定义网站和 W3C 日志目录
+# Custom paths / 可选，指定受限的本地输出目录，补充自定义网站和 W3C 日志目录
 .\scripts\check-nemesiis.ps1 -Days 30 -OutputDirectory D:\IR -WebRoot D:\Sites -LogPath D:\IISLogs
 ```
 
 默认每次在 `%LOCALAPPDATA%\NemesIIS-Reports` 下新建带主机名和 UTC 时间的子目录。打开 `report.html` 看结论和采集缺口，回收 `summary.csv` 汇总每台主机，按需保留 `result.json` 核查证据。报告含主机名、路径、任务名称等内部信息，请限制目录权限，避免放在网站根目录。JSON 使用本专项结构，独立于 Web 台的 Linux 采集导入格式。
+
+**Read the results / 如何判读**
+
+先看 `Risk`（综合等级），再看 `PatchState`（补丁状态）。例如，`PATCHED` 与“待核实”可以同时出现，表示补丁证据达标，但还有采集缺口、可疑线索或待确认的应用范围。按 HTML 的“采集缺口”逐项补证。
+
+| 英文标识 | 中文含义 | 复核指引 |
+| --- | --- | --- |
+| `PATCHED` | 补丁与整机重启已核实 | 继续核对入侵线索和审计覆盖 |
+| `VULNERABLE_UNPATCHED` | 组件版本低于修复基线 | 查看具体文件路径、版本和适用 KB（更新编号） |
+| `PATCHED_PENDING_RESTART` | 已检出补丁，重启或加载版本待复核 | 对照整机启动时间和工作进程的加载记录 |
+| `UNKNOWN` | 证据不足，状态未核实 | 查看缺口原因，按提示补齐证据 |
+| `VERIFIED` / `PENDING` | 已核实整机重启 / 有待重启迹象 | 仅针对重启顺序。其他更新也可能触发待重启标志 |
+| `FIXED` / `OLD` | 该版本达到基线 / 低于基线 | 分别核对磁盘文件和实际加载的版本 |
+| `Inventory` / `Incident` | 清单记录 / 关联入侵线索 | 前者供核对，后者需应急复核 |
+
+CSV 保留现有列与原始代码，在末尾增加中文说明列。JSON 保留原字段，`Decision.PatchStateZh` 提供中文补丁结论，`LabelsZh` 提供代码释义，`GapGuide` 列出采集缺口和下一步。自动汇总仍可读取 `Decision.PatchState` 和 `Decision.ExitCode`。
 
 | 退出码 | 结果 | 处置 |
 | --- | --- | --- |

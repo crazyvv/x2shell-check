@@ -1,10 +1,12 @@
 ﻿#requires -Version 5.1
 # Offline fixtures only. No IIS, real event logs, elevated rights or third-party test modules required.
+# 仅用离线模拟数据，不需要 IIS、真实日志、管理员权限或第三方测试模块。
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot '../scripts/check-nemesiis.ps1')
+$checkPath=Join-Path $PSScriptRoot '../scripts/check-nemesiis.ps1'
+. $checkPath
 $script:checks=0
 function Assert-Result($Actual,$Expected,[string]$Label) {
-    if ($Actual -ne $Expected) { throw "$Label -- expected [$Expected], got [$Actual]" }
+    if ($Actual -ne $Expected) { throw "$Label -- expected / 预期 [$Expected], got / 实际 [$Actual]" }
     $script:checks++
 }
 function Test-RejectedPath([string]$Path) {
@@ -17,6 +19,18 @@ Test-RejectedPath '\\?\C:\path'
 Test-RejectedPath 'C:\path:stream'
 Test-RejectedPath 'D:\folder\con.txt'
 Test-RejectedPath 'relative\file'
+
+$usage=& $checkPath -Help | Out-String -Width 180
+Assert-Result ($usage -match 'Lookback days / 回溯') $true 'help includes parallel parameter notes'
+Assert-Result ($usage -match 'Exit codes / 退出码') $true 'help includes exit codes'
+Assert-Result ($usage -match '使用说明，不启动自查') $true 'help does not require a Windows scan'
+foreach ($key in 'PATCHED','UNKNOWN','PATCHED_PENDING_RESTART','VULNERABLE_UNPATCHED') {
+    Assert-Result ((Format-CheckLabel PatchState $key) -match "^$key（[\u4E00-\u9FFF]") $true "original code and Chinese note for $key"
+}
+Assert-Result (Format-CheckLabel State 'UNRECOGNIZED') 'UNRECOGNIZED' 'unknown code stays intact'
+Assert-Result (Format-CheckLabel Boolean $false) 'False（否）' 'false is not an empty cell'
+Assert-Result (Format-CheckLabel State OLD) 'OLD（版本低于修复基线）' 'old DLL translation'
+Assert-Result (Format-CheckLabel Restart UNKNOWN) 'UNKNOWN（无法确认重启顺序）' 'context specific unknown'
 
 foreach ($case in @(
     @(14393,3,'4.6.2','KB5134786','2.0.50727.8990','4.7.4152.0'),
@@ -167,6 +181,10 @@ try {
 
         $r.Host='=formula'; $r.OS='@formula'
         $r.Logs.Add($row)
+        $r.W3SVC='Running'
+        $r.Restart='PENDING'
+        $r.Pending=@('CBS','WU')
+        Add-Gap Sysmon7 '缺少事件 7'
         Add-Finding Persistence 'markup' '<script>invalid</script>'
         $r.Decision=Get-Decision $r
         $r.Summary=New-Summary $r
@@ -174,13 +192,30 @@ try {
         $data=[IO.File]::ReadAllText((Join-Path $out 'result.json'))
         Assert-Result ($data -match 'redactme') $false 'no raw query'
         Assert-Result ($data | ConvertFrom-Json).Counts.Request 4 'JSON round trip'
+        $json=$data | ConvertFrom-Json
+        Assert-Result $json.Decision.PatchState 'UNKNOWN' 'raw state preserved'
+        Assert-Result $json.Decision.PatchStateZh '补丁状态待核实' 'JSON patch description'
+        Assert-Result $json.Findings[0].Kind 'Request' 'raw kind preserved'
+        Assert-Result $json.Findings[0].KindZh '可疑请求' 'JSON finding description'
+        Assert-Result $json.LabelsZh.Restart.PENDING '检测到待重启标志或更新后尚未重启' 'JSON glossary'
+        Assert-Result ($json.Gaps.'Sysmon7 | 缺少事件 7') 1 'original gap key preserved'
+        Assert-Result (($json.GapGuide | Where-Object Area -eq Sysmon7).NextStepZh -match '模块加载记录') $true 'specific follow-up guidance'
         $html=[IO.File]::ReadAllText((Join-Path $out 'report.html'))
         Assert-Result ($html -match '<script') $false 'inert HTML'
         Assert-Result ($html -match '&lt;script&gt;') $true 'HTML encoding'
+        foreach ($term in 'UNKNOWN（补丁状态待核实）','Running（运行中）','Sysmon7（模块加载事件）','Request（可疑请求）','Status（HTTP 状态码）','建议如何补证') {
+            Assert-Result $html.Contains($term) $true "HTML includes $term"
+        }
         $csv=@(Import-Csv (Join-Path $out 'summary.csv'))
         Assert-Result $csv.Count 1 'one fleet row'
         Assert-Result $csv[0].主机 "'=formula" 'CSV formula escaping'
         Assert-Result $csv[0].等级 '待核实' 'Chinese CSV UTF-8'
+        Assert-Result $csv[0].补丁状态 'UNKNOWN' 'original CSV status preserved'
+        Assert-Result $csv[0].补丁状态说明 '补丁状态待核实' 'CSV Chinese patch note'
+        Assert-Result $csv[0].重启验证 'PENDING' 'CSV reboot code preserved'
+        Assert-Result $csv[0].W3SVC说明 '运行中' 'CSV service description'
+        Assert-Result $csv[0].待重启标志 'CBS,WU' 'preserve multiple flags'
+        Assert-Result $csv[0].待重启标志说明 '组件维护服务要求重启、Windows 更新要求重启' 'CSV flag descriptions'
         Assert-Result ([BitConverter]::ToString([IO.File]::ReadAllBytes((Join-Path $out 'summary.csv')),0,3)) 'EF-BB-BF' 'CSV BOM'
         $MaxFindings=10
         for ($i=0;$i -lt 20;$i++) { Add-Finding Inventory 'test' $i }
@@ -253,10 +288,16 @@ try {
         Assert-Result $obj.Logs.Count 2 'both logs'
         Assert-Result $obj.Channels.Count 5 'five audit checks'
         Assert-Result $obj.Decision.PatchState PATCHED 'patch coverage'
+        Assert-Result $obj.Decision.PatchStateZh '补丁与整机重启已核实' 'patch meaning'
+        Assert-Result $obj.GapGuide.Count 0 'empty coverage gaps'
+        $pageText=[IO.File]::ReadAllText((Join-Path $report.FullName 'report.html'))
+        foreach ($term in 'FIXED（版本达到修复基线）','Event19（更新成功事件 19）','VERIFIED（已确认补丁后整机重启）','本次检查未记录采集缺口') {
+            Assert-Result $pageText.Contains($term) $true "complete HTML includes $term"
+        }
         function Get-DiskEvidence { throw 'unreadable' }
         Assert-Result (Invoke-NemesIISCheck) 2 'failed collector cannot produce green'
     }
 } finally {
     [IO.Directory]::Delete($dir,$true)
 }
-Write-Output "NemesIIS offline tests passed ($script:checks assertions)."
+Write-Output "NemesIIS offline tests passed / 离线测试通过（$script:checks 项断言）。"
