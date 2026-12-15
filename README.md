@@ -289,6 +289,37 @@ x2shell-check collect > host-report.json
 
 默认读取可见进程名称、可执行文件路径和 PHP 包信息，**不执行 PHP 命令**，不自动上传。通过 Web 界面关联业务 URL 并导入报告。采集与命令查询有数量、时间和输出上限；权限不足时保留未知。报告按网页上传限制控制体积，过大时优先省略原始命令输出等条目，在 `report_limits` 记录省略数量，页面提示结果不完整。
 
+### Windows 本机自查 NemesIIS（CVE-2026-142748）
+
+运维只需分发 [scripts/check-nemesiis.ps1](scripts/check-nemesiis.ps1)。用管理员权限打开 64 位 Windows PowerShell 5.1 或 Windows 上的 PowerShell 7，在仓库根目录运行第一条命令。脚本独立运行，无需 Rust、站点地址或额外模块。仅写报告，不联网探测、不安装补丁、不修改 IIS、不重启、不自动上传。
+
+```powershell
+.\scripts\check-nemesiis.ps1
+
+# 可选。指定受限的本地输出目录，补充自定义网站和 W3C 日志目录
+.\scripts\check-nemesiis.ps1 -Days 30 -OutputDirectory D:\IR -WebRoot D:\Sites -LogPath D:\IISLogs
+```
+
+默认每次在 `%LOCALAPPDATA%\NemesIIS-Reports` 下新建带主机名和 UTC 时间的子目录。打开 `report.html` 看结论和采集缺口，回收 `summary.csv` 汇总每台主机，按需保留 `result.json` 核查证据。报告含主机名、路径、任务名称等内部信息，请限制目录权限，避免放在网站根目录。JSON 使用本专项结构，独立于 Web 台的 Linux 采集导入格式。
+
+| 退出码 | 结果 | 处置 |
+| --- | --- | --- |
+| 5 | 紧急 | 同一 Sysmon 进程标识下 60 秒内出现至少 3 次 VB 编译、指定动态程序集加载和可疑子进程。保全证据并启动应急复核，仍需确认是否入侵 |
+| 1 | 高危 | 检出低于修复基线的组件。核对适用更新和实际应用范围 |
+| 4 | 较高 | 已检出适用更新和达标文件，整机重启或进程加载状态仍有异常 |
+| 2 | 待核实 | 存在线索、缺少证据或适用范围不明。先查采集缺口，再结合 EDR、WAF 和变更记录复核 |
+| 0 | 已修复 | 组件、更新、整机重启和采集证据符合规则，范围内未检出异常。仍需核对外部历史记录 |
+| 3 | 运行失败 | 核对 Windows 环境、PowerShell 位数、目录和权限，不能作为闭环依据 |
+
+**判读边界**
+
+- 按 [MSRC 2026 年 12 月 CVRF](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) 的 12 月 15 日快照匹配具体产品、KB 和文件版本。支持 Server 2016、2019、2022、2025 等列明组合。Server 2008、2008 R2 等缺基线的组合保留未知。后续替代更新需复核，相应 KB 未检出不能单独证明漏补。
+- 通过 QFE 及更新成功事件 19 核对安装时间。仅有安装日期且同日启动时无法确认先后。对运行中的 `w3wp.exe`，将模块路径版本与进程启动后的同 PID、同路径 Sysmon 7 加载版本分列。缺失加载记录、进程权限不足或无法枚举时保留未知。没有运行的工作进程会单独注明。
+- 读取 IIS W3C、HTTPERR、Security、Sysmon、Defender 事件，以及近期文件、计划任务、全局模块和排除项。脚本内容特征和日志规则用于筛查，单项命中需复核。嵌入证书仅提取主体，未联网验证信任链。依照[微软应急指导](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/)，整机重启后复查。疑似入侵时评估 MachineKey 泄露与轮换，脚本不提取密钥。
+- 默认 `-Days 30`，每类日志 `-MaxLogMB 256`，每组事件 `-MaxEvents 20000`，文件扫描及每类日志目录各 `-MaxFiles 50000` 个目录项，保留 `-MaxFindings 300` 条明细。内容读取总计 128 MiB、单文件 8 MiB。软时限 `-TimeLimitSeconds 300`，系统查询可能延迟返回。只使用本机固定盘，跳过共享路径、重解析点及压缩日志。达到上限、缺失审计或出现日志空档会在报告中提示。
+
+批量下发前，在代表性的 Windows/IIS 测试机核对未更新、安装后未重启、完成重启三种状态，以及关闭 Sysmon 或缺日志时的结果。离线回归命令为 `.\tests\check-nemesiis.ps1`，使用模拟数据，不访问真实事件日志。
+
 ### 可选 PHP 命令采集
 
 ```bash
