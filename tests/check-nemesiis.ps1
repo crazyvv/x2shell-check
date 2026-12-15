@@ -24,7 +24,7 @@ $usage=& $checkPath -Help | Out-String -Width 180
 Assert-Result ($usage -match 'Lookback days / 回溯') $true 'help includes parallel parameter notes'
 Assert-Result ($usage -match 'Exit codes / 退出码') $true 'help includes exit codes'
 Assert-Result ($usage -match '使用说明，不启动自查') $true 'help does not require a Windows scan'
-foreach ($key in 'PATCHED','UNKNOWN','PATCHED_PENDING_RESTART','VULNERABLE_UNPATCHED') {
+foreach ($key in 'PATCHED','UNKNOWN','PATCHED_PENDING_RESTART','PATCHED_STALE_WORKER','VULNERABLE_UNPATCHED') {
     Assert-Result ((Format-CheckLabel PatchState $key) -match "^$key（[\u4E00-\u9FFF]") $true "original code and Chinese note for $key"
 }
 Assert-Result (Format-CheckLabel State 'UNRECOGNIZED') 'UNRECOGNIZED' 'unknown code stays intact'
@@ -66,17 +66,41 @@ Assert-Result (Get-VersionResult 'unknown' $base).State UNKNOWN 'unreadable vers
 $r=New-Check
 $r.Baseline=$base; $r.Elevated=$true; $r.AspNet='有相关配置'
 $r.IISInstalled=$true; $r.WebServiceInstalled=$true; $r.W3SVC='Running'
-$r.Updates=@([pscustomobject]@{KB='KB5137289';Found=$true;InstalledUtc='2026-12-10T01:00:00Z';Precision='Day'})
-$r.BootUtc='2026-12-10T01:01:00Z'
+$installDay=[datetime]::new(2026,12,10,0,0,0,[DateTimeKind]::Local)
+$r.Updates=@([pscustomobject]@{KB='KB5137289';Found=$true;InstalledUtc=$installDay.ToUniversalTime().ToString('o');Precision='Day'
+    QfeDate='2026-12-10';StartedUtc=$null;BootRelation=$null})
+$r.BootUtc=$installDay.AddHours(12).ToUniversalTime().ToString('o')
 Assert-Result (Get-RestartState $r.Updates $r.BootUtc @()) UNKNOWN 'same day, unknown time'
+Assert-Result (Get-RestartState $r.Updates $installDay.AddMinutes(-5).ToUniversalTime().ToString('o') @()) PENDING 'boot just before local QFE day'
+Assert-Result (Get-RestartState $r.Updates $installDay.AddDays(1).ToUniversalTime().ToString('o') @()) VERIFIED 'boot at midnight following local QFE day'
 $r.Updates[0].Precision='Event19'
-Assert-Result (Get-RestartState $r.Updates $r.BootUtc @()) VERIFIED 'reboot after update'
-Assert-Result (Get-RestartState $r.Updates '2026-12-09T01:00:00Z' @()) PENDING 'boot before update'
-Assert-Result (Get-RestartState $r.Updates $r.BootUtc @('CBS')) PENDING 'pending flag'
-Assert-Result (Get-RestartState @() $r.BootUtc @()) UNKNOWN 'no update evidence'
+$r.Updates[0].InstalledUtc=$r.BootUtc
+Assert-Result (Get-RestartState $r.Updates $r.BootUtc @()) UNKNOWN 'success at boot time does not establish ordering'
+$r.Updates[0].InstalledUtc=$installDay.AddHours(13).ToUniversalTime().ToString('o')
+Assert-Result (Get-RestartState $r.Updates $r.BootUtc @('CBS')) UNKNOWN 'post-boot success alone can reflect startup servicing'
+$r.Updates[0].StartedUtc=$r.BootUtc
+Assert-Result (Get-RestartState $r.Updates $r.BootUtc @()) UNKNOWN 'start exactly at boot time is ambiguous'
+$r.Updates[0].StartedUtc=$installDay.AddMinutes(730).ToUniversalTime().ToString('o')
+Assert-Result (Get-RestartState $r.Updates $r.BootUtc @()) PENDING 'installation started and succeeded after boot'
+$r.Updates[0].StartedUtc=$null
+$r.Updates[0].InstalledUtc=$installDay.AddHours(11).ToUniversalTime().ToString('o')
+$r.Pending=@('CBS','WU')
+Assert-Result (Get-RestartState @() $r.BootUtc $r.Pending) UNKNOWN 'unrelated restart flags without update evidence'
+Assert-Result (Get-RestartState $r.Updates $null $r.Pending) UNKNOWN 'missing boot time'
+$r.Restart=Get-RestartState $r.Updates $r.BootUtc $r.Pending
+Assert-Result $r.Restart VERIFIED 'reboot after success despite generic restart flags'
 $r.Disk.Add((Get-VersionResult '4.8.4813.0' $base))
-$r.Restart='VERIFIED'
 Assert-Result (Get-Decision $r).ExitCode 0 'fully checked'
+$r.Counts.Inventory=7
+Assert-Result (Get-Decision $r).ExitCode 0 'inventory plus CBS/WU cannot trigger a restart or investigation'
+Assert-Result ((Get-Decision $r).Advice -match '保全|安排整机重启') $false 'no evidence preservation prompt for inventory'
+$r.Counts.Request=1
+$decision=Get-Decision $r
+Assert-Result $decision.PatchState PATCHED 'an independent request does not reopen a verified patch'
+Assert-Result $decision.ExitCode 2 'a request still needs review'
+Assert-Result ($decision.Advice -match '重启已核实.*保全') $true 'separate reboot and investigation advice'
+Assert-Result ($decision.Advice -match '安排整机重启') $false 'no second reboot recommended'
+$r.Counts.Request=0; $r.Counts.Inventory=0
 $r.Elevated=$false
 Assert-Result (Get-Decision $r).ExitCode 2 'no admin'
 $r.Elevated=$true
@@ -86,6 +110,12 @@ Assert-Result (Get-Decision $r).PatchState PATCHED 'separate patch and investiga
 $r.Gaps.Clear()
 $r.Restart='PENDING'
 Assert-Result (Get-Decision $r).ExitCode 4 'pending reboot'
+Assert-Result (Get-Decision $r).PatchState PATCHED_PENDING_RESTART 'confirmed post-boot update produces specific patch status'
+$r.Counts.Inventory=11; $r.Counts.File=2
+$decision=Get-Decision $r
+Assert-Result ($decision.Advice -match '另有 2 条') $true 'only findings included in the follow-up count'
+Assert-Result ((Get-CheckEnglish $decision.Advice) -match 'after the last boot.*findings \(2\)') $true 'paired advice fully translated'
+$r.Counts.Inventory=0; $r.Counts.File=0
 $r.Updates[0].Found=$false
 Assert-Result (Get-Decision $r).PatchState UNKNOWN 'pending flag cannot prove update installation'
 $r.Updates[0].Found=$true
@@ -93,13 +123,21 @@ $r.Restart='VERIFIED'
 $r.Baseline=Get-Baseline 14393 3 '4.8' $true
 Assert-Result (Get-Decision $r).PatchState UNKNOWN 'KB for another product is insufficient'
 $r.Baseline=$base
-$start=[datetime]::UtcNow.AddMinutes(-5)
+$start=$installDay.AddHours(14).ToUniversalTime()
 $ev=[pscustomobject]@{At=$start.AddSeconds(-1);Path='path';Version='4.8.4812.0';Record=111}
 $row=Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($ev)
 Assert-Result $row.State UNKNOWN 'old event before PID start is irrelevant'
 $ev.At=$start.AddSeconds(1)
+$fixedLoad=[pscustomobject]@{At=$start.AddSeconds(2);Path='path';Version='4.8.4813.0';Record=112}
+Assert-Result (Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($ev,$fixedLoad)).State UNKNOWN 'mixed versions for one module are inconclusive'
+$r.Workers.Add($row)
+Assert-Result (Get-Decision $r).PatchState UNKNOWN 'missing worker version does not imply pending reboot'
+Assert-Result ((Get-Decision $r).Advice -match '重启顺序已核实.*加载版本') $true 'specific worker review when reboot already verified'
+$r.Workers.Clear()
 $r.Workers.Add((Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($ev)))
+Assert-Result (Get-Decision $r).PatchState PATCHED_STALE_WORKER 'old worker after a verified reboot is a separate issue'
 Assert-Result (Get-Decision $r).ExitCode 4 'disk current, stale runtime'
+Assert-Result ((Get-Decision $r).Advice -match '重启') $false 'a stale worker alone does not recommend another reboot'
 $r.Workers.Clear()
 $r.Disk.Add((Get-VersionResult '4.8.4811.0' $base))
 Assert-Result (Get-Decision $r).ExitCode 1 'one outdated copy wins'
@@ -373,7 +411,7 @@ try {
         $r.W3SVC='Running'
         $r.Restart='PENDING'
         $r.Pending=@('CBS','WU')
-        Add-Gap Sysmon7 '缺少事件 7'
+        Add-Gap Sysmon7 '事件通道未启用、为空或不可读'
         Add-Finding Persistence 'markup' '<script>invalid</script>'
         $r.Decision=Get-Decision $r
         $r.Summary=New-Summary $r
@@ -386,18 +424,36 @@ try {
         Assert-Result $json.Decision.PatchStateZh '补丁状态待核实' 'JSON patch description'
         Assert-Result $json.Findings[0].Kind 'Request' 'raw kind preserved'
         Assert-Result $json.Findings[0].KindZh '可疑请求' 'JSON finding description'
-        Assert-Result $json.LabelsZh.Restart.PENDING '检测到待重启标志或更新后尚未重启' 'JSON glossary'
-        Assert-Result ($json.Gaps.'Sysmon7 | 缺少事件 7') 1 'original gap key preserved'
+        Assert-Result $json.LabelsZh.Restart.PENDING '适用更新安装后尚未整机重启' 'JSON glossary'
+        Assert-Result ($json.Gaps.'Sysmon7 | 事件通道未启用、为空或不可读') 1 'original gap key preserved'
+        Assert-Result $json.SummaryEn.Risk 'Needs review' 'English risk rating'
+        Assert-Result $json.SummaryEn.PatchDescription 'Patch status unverified' 'English patch note'
+        Assert-Result $json.Decision.AdviceEn $json.SummaryEn.Advice 'English advice consistent with JSON summary'
+        Assert-Result $json.Findings[0].KindEn 'Suspicious request' 'English finding category'
+        Assert-Result ($json.Findings[0].RuleEn -match '[A-Za-z]' -and $json.Findings[0].RuleEn -notmatch '[\u3400-\u9FFF]') $true 'English finding reason'
+        Assert-Result (($json.GapGuide | Where-Object Area -eq Sysmon7).ReasonEn -match 'disabled') $true 'English coverage reason'
+        Assert-Result (($json.GapGuide | Where-Object Area -eq Sysmon7).NextStepEn -match 'module load records') $true 'English follow-up'
+        Assert-Result (($json.LabelsEn | ConvertTo-Json -Depth 4) -match '[\u3400-\u9FFF]') $false 'English glossary coverage'
+        Assert-Result (($json.SummaryEn | ConvertTo-Json) -match '[\u3400-\u9FFF]') $false 'English summary coverage'
         Assert-Result (($json.GapGuide | Where-Object Area -eq Sysmon7).NextStepZh -match '模块加载记录') $true 'specific follow-up guidance'
         $html=[IO.File]::ReadAllText((Join-Path $out 'report.html'))
         Assert-Result ($html -match '<script') $false 'inert HTML'
         Assert-Result ($html -match '&lt;script&gt;') $true 'HTML encoding'
-        foreach ($term in 'UNKNOWN（补丁状态待核实）','Running（运行中）','Sysmon7（模块加载事件）','Request（可疑请求）','Status（HTTP 状态码）','建议如何补证') {
+        $first=$html.Substring(0,$html.IndexOf('</section>'))
+        foreach ($term in '综合等级 / Overall risk','Needs review','补丁状态待核实','Patch status unverified','<code>UNKNOWN</code>','Running（运行中）','Server reboot','Coverage gaps','Next steps',$json.Decision.AdviceEn) {
+            Assert-Result $first.Contains($term) $true "result first, includes $term"
+        }
+        foreach ($term in 'Sysmon7（模块加载事件）','Request（可疑请求）','Status（HTTP 状态码）','建议如何补证','How to verify','Interpretation guide','Suspicious request','module load records') {
             Assert-Result $html.Contains($term) $true "HTML includes $term"
         }
         $csv=@(Import-Csv (Join-Path $out 'summary.csv'))
         Assert-Result $csv.Count 1 'one fleet row'
         Assert-Result $csv[0].主机 "'=formula" 'CSV formula escaping'
+        Assert-Result $csv[0].EN_Host "'=formula" 'English column formula escaping'
+        Assert-Result $csv[0].EN_OperatingSystem "'@formula" 'English OS formula escaping'
+        Assert-Result $csv[0].EN_PatchState 'UNKNOWN' 'English CSV patch code'
+        Assert-Result $csv[0].EN_Advice $json.Decision.AdviceEn 'English CSV recommendation'
+        Assert-Result ($csv[0].EN_PendingDescription -match 'Component-Based Servicing.*Windows Update') $true 'English system flag labels'
         Assert-Result $csv[0].等级 '待核实' 'Chinese CSV UTF-8'
         Assert-Result $csv[0].补丁状态 'UNKNOWN' 'original CSV status preserved'
         Assert-Result $csv[0].补丁状态说明 '补丁状态待核实' 'CSV Chinese patch note'
@@ -485,7 +541,7 @@ try {
         Assert-Result $obj.GapGuide.Count 0 'empty coverage gaps'
         $pageText=[IO.File]::ReadAllText((Join-Path $report.FullName 'report.html'))
         Assert-Result ($pageText -match '<details><summary>普通清单') $true 'ordinary inventory is a separate collapsed section'
-        foreach ($term in 'FIXED（版本达到修复基线）','Event19（更新成功事件 19）','VERIFIED（已确认补丁后整机重启）','本次检查未记录采集缺口') {
+        foreach ($term in 'FIXED（版本达到修复基线）','Event19（更新成功事件 19）','<code>VERIFIED</code>','已确认补丁后整机重启','Server reboot after patching verified','Installed before the last boot','本次检查未记录采集缺口','No coverage gaps were recorded') {
             Assert-Result $pageText.Contains($term) $true "complete HTML includes $term"
         }
         function Get-DiskEvidence { throw 'unreadable' }
@@ -493,5 +549,66 @@ try {
     }
 } finally {
     [IO.Directory]::Delete($dir,$true)
+}
+
+# Feed WindowsUpdateClient records newest first, without touching host logs.
+# 按从新到旧的顺序模拟 WindowsUpdateClient 事件，不访问真实主机日志。
+& {
+    $fixtureBoot=[datetime]::new(2026,12,10,12,0,0,[DateTimeKind]::Local)
+    $fixtureGuid='{7309c75b-10e2-4636-8f02-ec2524fcbba3}'
+    function New-UpdateEvent($Id,$Minute,$Guid=$fixtureGuid,$Revision=2,$KB='KB5137289') {
+        $record=[pscustomobject]@{Id=$Id;TimeCreated=$fixtureBoot.AddMinutes($Minute);Guid=$Guid;Revision=$Revision;KB=$KB}
+        $record | Add-Member ScriptMethod ToXml {
+            '<Event><EventData><Data Name="updateTitle">.NET Framework ({0})</Data><Data Name="updateGuid">{1}</Data><Data Name="updateRevisionNumber">{2}</Data></EventData></Event>' -f $this.KB,$this.Guid,$this.Revision
+        }
+        $record
+    }
+    function Get-HotFix($ErrorAction) {
+        [pscustomobject]@{HotFixID='KB5137289';InstalledOn=$fixtureQfeDay}
+    }
+    function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
+        foreach ($record in $fixtureRecords) {
+            if ($record.Id -in $FilterHashtable.Id) { $record }
+        }
+    }
+    function Test-UpdateRecords($fixtureRecords,$Expected,$Relation,$fixtureQfeDay=$fixtureBoot.Date) {
+        $r=New-Check
+        $r.Baseline=Get-Baseline 17763 3 '4.8' $false
+        $r.BootUtc=$fixtureBoot.ToUniversalTime().ToString('o')
+        $r.Pending=@('CBS','WU')
+        Get-UpdateEvidence
+        Assert-Result $r.Restart $Expected "update sequence $Relation"
+        Assert-Result $r.Updates[0].BootRelation $Relation "KB evidence $Relation"
+        Assert-Result $r.Updates[0].QfeDate $fixtureQfeDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) 'QFE keeps local calendar day'
+        $r.Updates[0]
+    }
+    $successAfter=New-UpdateEvent 19 10
+    $startAfter=New-UpdateEvent 43 5
+    $null=Test-UpdateRecords @() UNKNOWN SAME_DAY
+    $null=Test-UpdateRecords @((New-UpdateEvent 19 -1)) VERIFIED BEFORE_BOOT
+    $null=Test-UpdateRecords @($successAfter) UNKNOWN UNPAIRED
+    $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 -1)) UNKNOWN ACROSS_BOOT
+    $null=Test-UpdateRecords @($successAfter,$startAfter) UNKNOWN CONFLICT $fixtureBoot.AddDays(-1).Date
+    $unrelated=@(
+        New-UpdateEvent 43 15
+        $successAfter
+        New-UpdateEvent 43 8 -KB 'KB5137290'
+        New-UpdateEvent 43 7 -Revision 1
+        New-UpdateEvent 43 6 -Guid '{d041adc2-4b2f-4c7a-90b2-b2082ef64c52}'
+    )
+    $unpaired=Test-UpdateRecords $unrelated UNKNOWN UNPAIRED
+    Assert-Result $unpaired.StartedUtc $null 'ignore later retries, other KBs, revisions and GUIDs'
+    $paired=Test-UpdateRecords ($unrelated+@($startAfter,(New-UpdateEvent 43 -1))) PENDING AFTER_BOOT
+    Assert-Result $paired.StartedUtc $startAfter.TimeCreated.ToUniversalTime().ToString('o') 'most recent matching start before success'
+    $boot=$fixtureBoot.ToUniversalTime().ToString('o')
+    $before=Test-UpdateRecords @((New-UpdateEvent 19 -15)) VERIFIED BEFORE_BOOT
+    $unknown=[pscustomobject]@{ KB='KB5137290'; Found=$true; Precision='Unknown'; InstalledUtc=$null }
+    Assert-Result (Get-RestartState @($before,$unknown) $boot @('WU')) UNKNOWN 'verify every KB before allowing closure'
+    Assert-Result (Get-RestartState @($unknown,$paired) $boot @()) PENDING 'known post-boot update takes precedence'
+    Assert-Result (Get-RestartState @($paired,$unknown) $boot @()) PENDING 'independent of KB order'
+    Assert-Result $unknown.BootRelation TIME_UNKNOWN 'every KB gets a reason even after a pending result'
+    $unknown.Precision='Event19'
+    $unknown.InstalledUtc=[datetime]::UtcNow.AddDays(1).ToString('o')
+    Assert-Result (Get-RestartState @($unknown) $boot @('CBS')) UNKNOWN 'a future timestamp cannot prove status'
 }
 Write-Output "NemesIIS offline tests passed / 离线测试通过（$script:checks 项断言）。"

@@ -319,7 +319,9 @@ scripts/
 
 **Read the results / 如何判读**
 
-先看 `Risk`（综合等级），再看 `PatchState`（补丁状态）。例如，`PATCHED` 与“待核实”可以同时出现，表示补丁证据达标，但还有采集缺口、可疑线索或待确认的应用范围。按 HTML 的“采集缺口”逐项补证。
+v1.3.0 将中英文结论放在 `report.html` 首屏。先看综合等级、补丁状态、整机重启和处置建议，再按线索数及采集缺口数查看明细。例如，`PATCHED` 与“待核实”可以同时出现，表示补丁证据达标，但还有采集缺口、可疑线索或待确认的应用范围。普通清单不计入线索数。
+
+Start with the bilingual overview in `report.html`. Check the overall risk, patch status, reboot status and recommended actions. A host can be `PATCHED` and still need review for missing evidence, findings or application scope. Inventory records are excluded from the findings count.
 
 **IIS 组件、万维网发布服务（W3SVC）和 W3C 日志独立判断。** 脚本核对服务管理器、服务注册项、IIS 安装信息和站点配置，必要时查询 Windows 可选功能。服务停止仍属于已安装。没有站点、未启用 W3C、日志缺失或使用其他格式都不会单独导致 IIS 被判为未安装。只有残留配置、权限不足或服务证据矛盾时，报告会提示复核。JSON 中的 `IISInstalled` 和 `WebServiceInstalled` 使用 `true`、`false`、`null` 表示检出、未检出、未核实，`IISEvidence` 列出识别依据，`W3CLogging` 单列日志配置。
 
@@ -327,13 +329,29 @@ scripts/
 | --- | --- | --- |
 | `PATCHED` | 补丁与整机重启已核实 | 继续核对入侵线索和审计覆盖 |
 | `VULNERABLE_UNPATCHED` | 组件版本低于修复基线 | 查看具体文件路径、版本和适用 KB（更新编号） |
-| `PATCHED_PENDING_RESTART` | 已检出补丁，重启或加载版本待复核 | 对照整机启动时间和工作进程的加载记录 |
+| `PATCHED_PENDING_RESTART` | 检出适用更新，磁盘达标，安装晚于本次启动 | 核对更新编号，安排整机重启后复查 |
+| `PATCHED_STALE_WORKER` | 检出适用更新，磁盘达标，工作进程有旧版本加载记录 | 按 PID、模块路径、加载版本与 Sysmon 7 记录号复核 |
 | `UNKNOWN` | 证据不足，状态未核实 | 查看缺口原因，按提示补齐证据 |
-| `VERIFIED` / `PENDING` | 已核实整机重启 / 有待重启迹象 | 仅针对重启顺序。其他更新也可能触发待重启标志 |
+| `VERIFIED` / `PENDING` | 所有适用更新安装后已重启 / 至少一项适用更新在启动后安装 | 仅针对适用更新与整机启动的顺序 |
 | `FIXED` / `OLD` | 该版本达到基线 / 低于基线 | 分别核对磁盘文件和实际加载的版本 |
 | `Inventory` / `Incident` | 清单记录 / 关联入侵线索 | 前者供核对，后者需应急复核 |
 
-CSV 保留现有列与原始代码，在末尾增加中文说明列。JSON 保留原字段，`Decision.PatchStateZh` 提供中文补丁结论，`LabelsZh` 提供代码释义，`GapGuide` 列出采集缺口和下一步。自动汇总仍可读取 `Decision.PatchState` 和 `Decision.ExitCode`。
+CSV 保留原有列及顺序，在末尾追加 `EN_*` 英文列。JSON 的 `Summary` 和 `SummaryEn` 分别给出中英文摘要，`LabelsZh` 和 `LabelsEn` 提供代码释义，`GapGuide` 和 `Findings` 含双语说明。自动汇总仍可读取 `Decision.PatchState` 和 `Decision.ExitCode`，请将新增的 `PATCHED_STALE_WORKER` 纳入退出码 4 的汇总规则。主机名、路径、证书主体和站点名保留原文。
+
+The CSV appends English columns prefixed with `EN_`. For JSON, use `SummaryEn`, `LabelsEn`, `GapGuide[].NextStepEn` and `Findings[].RuleEn`. Automation can still read `Decision.PatchState` and `Decision.ExitCode`. Both `PATCHED_PENDING_RESTART` and the new `PATCHED_STALE_WORKER` can produce exit code 4. Keep the original identifiers and paths when comparing reports.
+
+**重启核对 / Reboot verification**
+
+打开“更新与重启依据”，按 KB 对照上次启动时间、QFE 本地安装日期和 Windows 更新事件。CBS 和 WU 标志仅供系统维护参考，不能单独证明该补丁待重启。每项更新的判断原因保存在 `Updates[].BootRelation`。
+
+Compare each KB with the last server boot in **Update and reboot evidence**. CBS and WU flags apply to the whole system. They cannot identify which update needs a reboot. The report records the reason for each KB in `Updates[].BootRelation`.
+
+| 依据 / Evidence | 判读 / Interpretation |
+| --- | --- |
+| `BEFORE_BOOT` | 成功事件早于启动，或仅有的安装日期早于启动日。 / Success was logged before boot, or the only available installation date precedes the boot date. |
+| `AFTER_BOOT` | 事件 43 与 19 按 KB、更新标识和修订号配对，均晚于启动，或仅有的安装日期晚于启动日。 / Matching start and success events occurred after boot, or the only installation date is later than the boot date. |
+| `SAME_DAY`、`UNPAIRED`、`ACROSS_BOOT` | 只有同日日期、启动后补记成功且缺少匹配开始记录，或安装跨越启动。请核实更新历史。 / Check update history if only a same-day date is available, a post-boot success lacks a matching start, or installation spanned the reboot. |
+| `CONFLICT`、`TIME_UNKNOWN` | 记录矛盾或时间缺失，无法确定顺序。 / Conflicting or missing timestamps leave the order unverified. |
 
 | 退出码 | 结果 | 处置 |
 | --- | --- | --- |
@@ -351,11 +369,13 @@ CSV 保留现有列与原始代码，在末尾增加中文说明列。JSON 保�
 - **普通清单不计入风险。** 近期文件变更、工具进程名、一般账户或计划任务变更、未读取到嵌入证书等单项信息在 HTML 中折叠展示。清单超出明细上限时，优先保留风险线索。JSON 的 `Counts.Inventory` 和 `InventoryOmitted` 分别记录总数和省略条数。
 - 进程判定结合父进程、执行路径和参数特征，命令行不写入报告。进程名和编号相同且时间相差不超过 2 秒的重复风险记录合并计数。日志区分路径和查询文本，单独的搜索词或引号换行不报警。脚本检查结合文件类型、实际调用特征和附近的输入或解码操作。规则可能漏掉间接调用，仍需结合终端审计复核。
 - 按 [MSRC 2026 年 12 月 CVRF](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) 的 12 月 15 日快照匹配具体产品、KB 和文件版本。支持 Server 2016、2019、2022、2025 等列明组合。Server 2008、2008 R2 等缺基线的组合保留未知。后续替代更新需复核，相应 KB 未检出不能单独证明漏补。
-- 通过 QFE 及更新成功事件 19 核对安装时间。仅有安装日期且同日启动时无法确认先后。对运行中的 `w3wp.exe`，将模块路径版本与进程启动后的同 PID、同路径 Sysmon 7 加载版本分列。缺失加载记录、进程权限不足或无法枚举时保留未知。没有运行的工作进程会单独注明。
+- 对运行中的 `w3wp.exe`，将磁盘版本和本次开机、进程启动后同 PID、同路径的 Sysmon 7 加载版本分列。同一模块同时有新旧版本、缺失加载记录、进程权限不足或无法枚举时保留未知。没有运行的工作进程会单独注明。
 - 读取 IIS W3C、HTTPERR、Security、Sysmon、Defender 事件，以及近期文件、计划任务、全局模块和排除项。脚本内容特征和日志规则用于筛查，单项命中需复核。嵌入证书仅提取主体，未联网验证信任链。依照[微软应急指导](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/)，整机重启后复查。疑似入侵时评估 MachineKey 泄露与轮换，脚本不提取密钥。
 - 默认 `-Days 30`，每类日志 `-MaxLogMB 256`，每组事件 `-MaxEvents 20000`，文件扫描及每类日志目录各 `-MaxFiles 50000` 个目录项，保留 `-MaxFindings 300` 条明细。内容读取总计 128 MiB、单文件 8 MiB。软时限 `-TimeLimitSeconds 300`，系统查询可能延迟返回。只使用本机固定盘，跳过共享路径、重解析点及压缩日志。达到上限、缺失审计或出现日志空档会在报告中提示。
 
-批量下发前，在代表性的 Windows/IIS 测试机核对未更新、安装后未重启、完成重启三种状态，以及关闭 Sysmon 或缺日志时的结果。离线回归命令为 `.\tests\check-nemesiis.ps1`，使用模拟数据，不访问真实事件日志。
+离线回归命令为 `.\tests\check-nemesiis.ps1`，使用模拟数据验证重启顺序、旧版本加载、正常进程与文件等情况。[Windows Server 2022 集成测试](.github/workflows/nemesiis-windows.yml) 在一次性 GitHub 托管虚拟机中卸载和安装 IIS 角色，验证未安装 Web 服务、关闭 W3C、空闲进程、普通文件及双语报告。测试还会开启进程创建审计，通过本机回环地址访问普通 ASP.NET 页面，用安全事件 4688 核实正常编译进程。**请勿在业务主机运行集成测试**。批量下发前仍应在代表性环境验证补丁实际安装和重启流程。
+
+Use `.\tests\check-nemesiis.ps1` for offline tests with simulated update timelines. Only run the integration suite on a disposable GitHub-hosted Windows Server VM. It removes and installs the IIS role, enables process creation auditing and requests a local ASP.NET page over loopback to verify normal compilation against Security event 4688. Validate actual patch installation and reboot procedures in a representative environment before a broad rollout.
 
 ### 可选 PHP 命令采集
 

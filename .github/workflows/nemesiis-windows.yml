@@ -1,0 +1,37 @@
+name: NemesIIS Windows Server verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'ci/nemesiis-windows-*']
+    paths:
+      - 'scripts/check-nemesiis.ps1'
+      - 'tests/check-nemesiis.ps1'
+      - 'tests/windows-nemesiis.ps1'
+      - '.github/workflows/nemesiis-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Windows Server 2022 · local IIS checks
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/check-nemesiis.ps1
+            tests/check-nemesiis.ps1
+            tests/windows-nemesiis.ps1
+          sparse-checkout-cone-mode: false
+      - name: Run offline regression tests on Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\check-nemesiis.ps1
+      - name: Check IIS absence, disabled W3C logging and benign activity
+        shell: powershell
+        env:
+          NEMESIIS_RUNNER: ${{ runner.environment }}
+        run: .\tests\windows-nemesiis.ps1

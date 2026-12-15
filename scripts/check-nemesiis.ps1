@@ -2,52 +2,114 @@
 
 <#
 .SYNOPSIS
-  NemesIIS local check / 集团 NemesIIS 本机自查（CVE-2026-142748）
+  NemesIIS local security check / NemesIIS 本机安全自查（CVE-2026-142748）
 .DESCRIPTION
   Before you start / 运行前
-  建议以管理员身份打开 64 位 Windows PowerShell 5.1 或 Windows 上的 PowerShell 7。
+  Run as administrator in 64-bit Windows PowerShell 5.1 or PowerShell 7 on the Windows host under review.
+  建议在待检查的 Windows 主机上，以管理员身份打开 64 位 Windows PowerShell 5.1 或 PowerShell 7。
+
   Offline, read-only check / 离线只读检查
-  只写本地报告。不联网、不探测站点、不执行被检查文件、不安装补丁、不回收进程或重启。
-  默认检查近 30 天。额外目录只接受本机固定盘的绝对路径，跳过重解析点。
+  The script writes only local reports. It makes no network requests, probes no sites and never runs scanned files.
+  脚本只写入本地报告，不联网、不探测站点，也不执行被检查的文件。
+  It does not install updates, recycle application pools, restart services or reboot the server.
+  脚本不安装更新、不回收应用程序池、不重启服务或服务器。
+  The default review period is 30 days. Use absolute paths on local fixed drives. The script skips reparse points.
+  默认回溯 30 天。请使用本机固定磁盘上的绝对路径。脚本会跳过重解析点。
+
   Read the results / 查看结果
-  默认在脚本所在目录下为每次运行新建独立的 NemesIIS-主机名-时间-短编号 子目录。
-  先打开 report.html 查看综合等级、采集缺口与处置建议。summary.csv 用于集团汇总，result.json 用于核对证据。
-  IIS 组件、W3SVC（万维网发布服务）和 W3C 日志配置分别核对。日志缺失不代表未安装 IIS。
-  PATCHED 表示补丁证据符合基线，仍须查看综合等级。UNKNOWN 表示证据不足，不能据此认定已修复。
-  报告含主机及路径信息，请按内部敏感资料保管。
+  Each run creates a folder next to the script by default. The name includes the host, UTC time and a short ID.
+  每次运行默认在脚本所在目录下新建独立子目录，命名格式为 NemesIIS-主机名-UTC 时间-短编号。
+  Open report.html first for the overall risk, coverage gaps and recommended actions.
+  先打开 report.html 查看综合等级、采集缺口与处置建议。
+  Use summary.csv for fleet reporting and result.json for evidence review. Restrict access to host and path details.
+  使用 summary.csv 汇总各主机结果，使用 result.json 复核证据。报告含主机及路径信息，请限制访问。
+
+  Interpretation / 如何判读
+  The check distinguishes IIS components, the World Wide Web Publishing Service (W3SVC) and W3C logging.
+  脚本分别核对 IIS 组件、万维网发布服务（W3SVC）和 W3C 日志配置。
+  Missing logs alone cannot establish that IIS is absent. A stopped service is still installed.
+  仅凭缺失日志无法判定未安装 IIS。服务停止仍属于已安装。
+  PATCHED means the patch checks passed. Review the overall risk separately for signs of compromise and coverage gaps.
+  PATCHED 表示补丁检查通过。仍须查看综合等级，核对入侵线索和采集缺口。
+  UNKNOWN means there is insufficient evidence to confirm the patch status.
+  UNKNOWN 表示证据不足，无法确认补丁状态。
+  VULNERABLE_UNPATCHED means a component is below the fixed version. Check whether affected applications use it.
+  VULNERABLE_UNPATCHED 表示组件版本低于修复基线。请核对受影响的应用是否使用该组件。
+  PATCHED_PENDING_RESTART means the update was detected and a full server reboot is pending.
+  PATCHED_PENDING_RESTART 表示已检出更新，仍待整机重启。
+  PATCHED_STALE_WORKER means a worker loaded an older version. Review its module load records and start time.
+  PATCHED_STALE_WORKER 表示工作进程加载了旧版本，请复核模块加载记录和工作进程启动时间。
+  CBS (Component-Based Servicing) and WU (Windows Update) are system-wide reboot flags.
+  CBS（组件维护服务）和 WU（Windows 更新）是系统通用的待重启标志。
+  Neither flag alone proves that this specific update requires a reboot.
+  单凭这些标志无法确认本次补丁仍需重启。
+
   Exit codes / 退出码
-  0 Patched（已修复），1 High（高危），2 Review（待核实），3 Failed（运行失败），4 Elevated（较高），5 Critical（紧急），6 Warning（警告）。
+  0 Patched（已修复）   1 High（高危）   2 Review（待核实）   3 Failed（运行失败）
+  4 Elevated（较高）   5 Critical（紧急）   6 Warning（警告）
 .PARAMETER Help
-  Show help / 只显示使用说明，不启动自查或写入报告。
+  Show help / 查看帮助
+  Display usage information without starting a check or writing reports.
+  只显示使用说明，不启动自查或写入报告。
 .PARAMETER Days
-  Lookback days / 回溯 1 至 365 天的日志和近期变更，默认 30 天。
+  Lookback days / 回溯天数
+  Review logs and recent changes for 1 to 365 days. The default is 30 days.
+  回溯 1 至 365 天的日志和近期变更，默认 30 天。
 .PARAMETER OutputDirectory
-  Report folder / 指定报告父目录，默认使用脚本所在目录。每次自查都新建独立子目录。请避免将报告放在网站目录。
+  Report folder / 报告父目录
+  Each run creates a subfolder under this path. The default parent is the script directory.
+  每次自查都在此路径下新建独立子目录，默认父目录为脚本所在目录。
+  Choose a writable location outside any website directory.
+  请选择网站目录以外的可写位置。
 .PARAMETER WebRoot
-  Extra site roots / 补充网站目录，可传多个本地绝对路径。
+  Extra site roots / 补充网站目录
+  Supply one or more absolute local paths to include additional site directories in file checks.
+  可指定一个或多个本地绝对路径，将其他网站目录纳入文件检查。
 .PARAMETER LogPath
-  Extra log folders / 补充 IIS W3C 日志目录，可传多个本地绝对路径。
+  Extra log folders / 补充日志目录
+  Supply one or more absolute local paths to additional IIS W3C log directories.
+  可指定一个或多个本地绝对路径，补充 IIS W3C 日志目录。
 .PARAMETER MaxLogMB
-  Log size limit / IIS 访问日志与 HTTPERR 错误日志各自的读取上限，默认 256 MiB。
+  Log size limit / 日志读取上限
+  Apply a separate limit of 1 to 8192 MiB to IIS access logs and HTTPERR logs. The default is 256 MiB each.
+  IIS 访问日志与 HTTPERR 错误日志分别限制读取量，范围为 1 至 8192 MiB，每类默认 256 MiB。
 .PARAMETER MaxFiles
-  Directory entry limit / 文件检查与两类日志目录分别允许遍历的目录项数，默认 50000。
+  Directory entry limit / 目录项上限
+  Allow 100 to 1,000,000 entries for file checks and separately for each log type. The default is 50,000 per group.
+  文件检查与两类日志目录分别允许遍历 100 至 1,000,000 个目录项，每组默认 50,000 个。
 .PARAMETER MaxEvents
-  Event limit / 每组历史事件的读取上限，默认 20000。
+  Event limit / 事件读取上限
+  Set a limit of 100 to 500,000 historical events per group. The default limit is 20,000 per group.
+  每组历史事件的读取上限可设为 100 至 500,000 条，每组默认 20,000 条。
 .PARAMETER MaxFindings
-  Finding limit / 保留的证据明细上限，默认 300，超出部分继续计数。
+  Finding limit / 保留明细上限
+  Retain 10 to 5,000 detail records, with a default limit of 300. Totals include records omitted from the report.
+  证据明细保留上限可设为 10 至 5,000 条，默认 300 条。汇总仍包含省略的记录。
 .PARAMETER TimeLimitSeconds
-  Time limit / 采集软时限，默认 300 秒。已发出的系统查询可能延迟返回。
+  Time limit / 采集时限
+  Set a soft time limit of 30 to 3,600 seconds. The default is 300 seconds. Pending system queries may finish later.
+  采集软时限可设为 30 至 3,600 秒，默认 300 秒。已发出的系统查询可能延迟返回。
 .EXAMPLE
   .\scripts\check-nemesiis.ps1
-  Default check / 从仓库根目录运行默认检查，回溯最近 30 天。
+  From the repository root, run the default check for the last 30 days.
+  从仓库根目录运行默认检查，回溯最近 30 天。
 .EXAMPLE
   .\check-nemesiis.ps1 -Days 14 -OutputDirectory D:\IR -WebRoot D:\Sites -LogPath D:\IISLogs
-  Custom paths / 在脚本所在目录运行，补充站点和日志路径，检查近 14 天并将报告保存至 D:\IR。
+  From the script directory, review 14 days with extra site and log paths. Save the report folder under D:\IR.
+  在脚本所在目录运行，补充站点和日志路径，检查近 14 天并将报告子目录保存至 D:\IR。
 .NOTES
-  基线 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec （2026-12-15 快照，按产品对应的 FixedBuild）
+  The baseline uses the FixedBuild for each product in the Microsoft CVRF snapshot dated 15 December 2026.
+  基线采用微软 2026 年 12 月 15 日 CVRF 快照中各产品对应的 FixedBuild。
+  https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
+
+  Microsoft response guidance / 微软应急处置指引
   https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/
-  检查思路参考 https://github.com/mattm225/IIS_Security_Check 和 https://github.com/offseq/nemesiis-check
-  两个项目的 MIT 声明随本文件保留。脚本不下载或调用上游代码。
+
+  Projects consulted / 检查思路参考
+  https://github.com/mattm225/IIS_Security_Check
+  https://github.com/offseq/nemesiis-check
+  This file includes both MIT notices. The script neither downloads nor runs upstream code.
+  本文件保留两个项目的 MIT 许可声明。脚本不下载或调用上游代码。
 
   MIT License
   Copyright (c) 2026 Matt Moore
@@ -94,9 +156,16 @@ if ($Help) {
 $NemesLabelsZh = [ordered]@{
     PatchState = @{
         PATCHED='补丁与整机重启已核实'; VULNERABLE_UNPATCHED='组件版本低于修复基线'
-        PATCHED_PENDING_RESTART='已检出补丁，待整机重启或复核加载版本'; UNKNOWN='补丁状态待核实'
+        PATCHED_PENDING_RESTART='已检出补丁，待整机重启'; UNKNOWN='补丁状态待核实'
+        PATCHED_STALE_WORKER='磁盘已达标，工作进程加载了旧版本'
     }
-    Restart = @{ VERIFIED='已确认补丁后整机重启'; PENDING='检测到待重启标志或更新后尚未重启'; UNKNOWN='无法确认重启顺序' }
+    Restart = @{ VERIFIED='已确认补丁后整机重启'; PENDING='适用更新安装后尚未整机重启'; UNKNOWN='无法确认重启顺序' }
+    BootRelation = @{
+        BEFORE_BOOT='安装早于本次启动'; AFTER_BOOT='安装晚于本次启动'
+        SAME_DAY='仅有同日安装日期，先后顺序未知'; UNPAIRED='启动后记录成功，缺少匹配的安装开始时间'
+        ACROSS_BOOT='安装跨越本次启动，需核实完成时间'; CONFLICT='安装记录时间不一致'
+        TIME_UNKNOWN='启动或安装时间缺失或无效'
+    }
     Pending = @{ CBS='组件维护服务要求重启'; WU='Windows 更新要求重启' }
     State = @{ FIXED='版本达到修复基线'; OLD='版本低于修复基线'; UNKNOWN='版本未核实' }
     Precision = @{ Event19='更新成功事件 19'; Day='仅精确到本地日期'; Unknown='安装时间未知' }
@@ -125,6 +194,301 @@ $NemesLabelsZh = [ordered]@{
     }
 }
 
+# Translate only known messages. Never rewrite a site name, host, path or certificate subject.
+# 仅翻译工具生成的文案，站点名、主机名、路径和证书主体保留原文。
+$NemesEnglish = @{
+    '磁盘已达标，工作进程加载了旧版本' = 'Disk version fixed, older version loaded by a worker'
+    '安装早于本次启动' = 'Installed before the last boot'
+    '安装晚于本次启动' = 'Installed after the last boot'
+    '仅有同日安装日期，先后顺序未知' = 'Only the installation date is known. The server booted on the same day.'
+    '启动后记录成功，缺少匹配的安装开始时间' = 'Success logged after boot. No matching installation start was found.'
+    '安装跨越本次启动，需核实完成时间' = 'The installation spanned the last boot. Verify when it completed.'
+    '安装记录时间不一致' = 'Conflicting installation timestamps'
+    '启动或安装时间缺失或无效' = 'Missing or invalid boot or installation time'
+    '请按进程号核对加载记录、模块路径和版本，确认旧模块来源并复查工作进程。' = 'Check the load record, module path and version for each affected PID. Identify the source of the older module and recheck the worker.'
+    '无法确认更新和开机的先后顺序。请按更新编号核对安装记录和上次整机启动时间。' = 'The order of installation and reboot is unclear. Compare the installation records for each KB with the last server boot time.'
+    '补丁与整机重启已核实。请按下方采集缺口和应用范围补证。' = 'Updates and server reboot verified. Review application scope and fill the coverage gaps below.'
+    '补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。' = 'Updates and server reboot verified. Preserve logs and host evidence and review each finding below.'
+    '同一工作进程和模块路径有相互矛盾的加载版本' = 'Conflicting load versions for the same worker and module path'
+    '紧急' = 'Critical'
+    '高危' = 'High'
+    '较高' = 'Elevated'
+    '警告' = 'Warning'
+    '待核实' = 'Needs review'
+    '已修复' = 'Patched'
+    '运行失败' = 'Check failed'
+    '非本机绝对路径' = 'Expected an absolute local path.'
+    '非本机固定盘' = 'Expected a local fixed disk.'
+    '重解析点' = 'Reparse point'
+    '无效目录' = 'Invalid directory'
+    '超时' = 'Timed out'
+    '进程变更' = 'The process changed during collection.'
+    '未枚举到 System.Web 模块' = 'No System.Web modules were enumerated.'
+    '扫描期间文件大小变化' = 'The file size changed during the scan.'
+    '文件被截断' = 'The file was truncated.'
+    '存在关联入侵线索。立即保全证据并启动应急复核，评估隔离和 MachineKey 轮换。' = 'Correlated signs of compromise require immediate review. Preserve evidence and assess whether to isolate the host and rotate MachineKey values.'
+    '未安装 IIS 万维网发布服务（W3SVC），发现低于修复基线的 .NET 组件。仍需更新组件，并核对其他使用 ASP.NET 运行时编译的应用。' = 'The IIS web service (W3SVC) is absent, but a .NET component is below the fixed version. Update it and check other applications that use ASP.NET runtime compilation.'
+    '无法确认 IIS Web 服务安装状态。请核对服务、角色和访问权限，再评估组件风险。' = 'IIS web service installation could not be verified. Check Windows services, installed roles and access rights before assessing component risk.'
+    '未安装 IIS 万维网发布服务（W3SVC）。请单独核对 .NET 补丁及其他应用的适用性。' = 'The IIS web service (W3SVC) is absent. Check the .NET updates and whether other applications are affected.'
+    '发现低于修复基线的组件。核对适用 .NET 更新，完成整机重启后复查。' = 'A component is below the fixed version. Verify the applicable .NET updates, reboot the server and run the check again.'
+    '适用更新安装在本次启动之后。请按下方更新编号核对时间，安排整机重启后复查。' = 'An applicable update was installed after the last boot. Check the KB timestamps below, schedule a server reboot and run the check again.'
+    '核对适用范围、补丁证据和采集缺口，结合 HIDS、EDR、WAF 与变更记录复核线索。' = 'Check applicability, patch evidence and coverage gaps. Compare findings with HIDS, EDR, WAF and change records.'
+    '补丁与重启证据符合基线，本次范围内未发现入侵线索。保留报告并复核外部审计记录。' = 'Patch and reboot checks passed. No indicators of compromise surfaced within the scope of this check. Retain the report and review external audit records.'
+    '重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。' = 'Reboot order verified. Check the module load records for each worker PID to confirm the loaded version.'
+
+    '补丁与整机重启已核实' = 'Updates and full reboot verified'
+    '组件版本低于修复基线' = 'Component below the fixed version'
+    '已检出补丁，待整机重启' = 'Update detected. Server reboot required.'
+    '补丁状态待核实' = 'Patch status unverified'
+    '已确认补丁后整机重启' = 'Server reboot after patching verified'
+    '适用更新安装后尚未整机重启' = 'No server reboot since an applicable update'
+    '无法确认重启顺序' = 'Cannot verify whether the reboot followed patching'
+    '组件维护服务要求重启' = 'Component-Based Servicing requires a reboot'
+    'Windows 更新要求重启' = 'Windows Update requires a reboot'
+    '版本达到修复基线' = 'Meets the fixed version'
+    '版本低于修复基线' = 'Below the fixed version'
+    '版本未核实' = 'Version unverified'
+    '更新成功事件 19' = 'Successful update event 19'
+    '仅精确到本地日期' = 'Local date only'
+    '安装时间未知' = 'Installation time unknown'
+    '运行中' = 'Running'
+    '已停止' = 'Stopped'
+    '已暂停' = 'Paused'
+    '正在启动' = 'Starting'
+    '正在停止' = 'Stopping'
+    '正在暂停' = 'Pausing'
+    '正在恢复' = 'Resuming'
+    '是' = 'Yes'
+    '否' = 'No'
+    '可疑请求' = 'Suspicious request'
+    '异常子进程' = 'Unusual child process'
+    '可疑网站脚本' = 'Suspicious web script'
+    '可疑落地文件' = 'Suspicious file on disk'
+    '持久化线索' = 'Possible persistence'
+    '账户或组变更' = 'Account or group change'
+    '防病毒告警或排除项' = 'Antivirus alert or exclusion'
+    '关联入侵线索，需应急复核' = 'Correlated indicators requiring urgent review'
+    '清单记录，供核对' = 'Inventory only'
+    '系统与权限' = 'System and permissions'
+    '补丁与重启' = 'Updates and reboot'
+    '磁盘组件版本' = 'On-disk component versions'
+    'IIS 工作进程' = 'IIS worker processes'
+    'IIS 安装与站点配置' = 'IIS installation and site configuration'
+    '全局模块' = 'Global modules'
+    'IIS 访问日志' = 'IIS access logs'
+    'HTTP 错误日志' = 'HTTP error logs'
+    '进程创建事件' = 'Process creation events'
+    '模块加载事件' = 'Module load events'
+    '安全日志中的进程创建事件' = 'Process creation events in the Security log'
+    '账户、组和任务审计' = 'Account, group and scheduled task audits'
+    '安全日志' = 'Security log'
+    '防病毒记录及策略' = 'Antivirus records and policies'
+    '计划任务' = 'Scheduled tasks'
+    '网站目录' = 'Site directories'
+    '临时目录' = 'Temporary directory'
+    '程序数据目录' = 'Program data directory'
+    '公共用户目录' = 'Public user directory'
+    '文件检查' = 'File checks'
+    '采集上限' = 'Collection limits'
+    'HTTP 状态码' = 'HTTP status code'
+    '日志来源' = 'Log source'
+    '检查范围' = 'Scope'
+    '字节数' = 'Size in bytes'
+    '创建时间' = 'Created'
+    '修改时间' = 'Modified'
+    '文件哈希' = 'File hash'
+    '嵌入证书主体' = 'Embedded certificate subject'
+    '排除路径数' = 'Excluded paths'
+    '排除进程数' = 'Excluded processes'
+    '排除扩展名数' = 'Excluded extensions'
+
+    '未知' = 'Unknown'
+    '未记录' = 'Not recorded'
+    '未核实' = 'Unverified'
+    '未检出' = 'Not detected'
+    '已检出' = 'Detected'
+    '未安装' = 'Not installed'
+    '已安装' = 'Installed'
+    '不适用' = 'Not applicable'
+    '未完成' = 'Incomplete'
+    '截断' = 'Truncated'
+    '已读取' = 'Read'
+    '已关闭' = 'Disabled'
+    '未知或早于 4.6.2' = 'Unknown or earlier than 4.6.2'
+    '已注册，状态未知' = 'Registered, service state unknown'
+    'W3SVC 服务' = 'W3SVC service'
+    'W3SVC 注册表' = 'W3SVC registry key'
+    'InetStp 安装信息' = 'InetStp installation records'
+    'InetStp 组件' = 'InetStp components'
+    'w3wp.exe 进程' = 'w3wp.exe process'
+    '有相关配置' = 'Relevant ASP.NET configuration detected'
+    '已检出组件，版本未知' = 'Components detected, version unknown'
+    '未检出 IIS 配置' = 'No IIS configuration detected'
+    '检出 IIS 配置，安装状态待核实' = 'IIS configuration detected, installation unverified'
+    '未检出全局 ASP.NET 注册，需核对应用配置' = 'No global ASP.NET registration detected. Check application settings.'
+    '未配置站点' = 'No sites configured'
+    '已关闭或使用其他格式' = 'Disabled or using another format'
+    '检出 w3wp.exe，安装状态待核实' = 'w3wp.exe detected, installation unverified'
+    '未检出服务但存在工作进程' = 'Worker present, service not detected'
+    '采集不全' = 'Incomplete coverage'
+    '范围内未发现' = 'None found in scope'
+    '低于基线' = 'Below baseline'
+    '达到基线' = 'Meets baseline'
+    '发现旧版本' = 'Older version detected'
+    '未见运行中的 w3wp' = 'No running w3wp process observed'
+    '已见达标加载记录' = 'Loaded versions meet the baseline'
+    '有缺口' = 'Coverage gaps'
+    '未见明显缺口' = 'No obvious gaps'
+    '检出安装记录' = 'Installation record found'
+    '未检出安装记录' = 'No installation record found'
+    '无可读嵌入证书（含可能的目录签名）' = 'No readable embedded certificate. A catalog signature may exist.'
+
+    # Findings / 线索及普通清单
+    'IIS 全局模块从临时、公共或用户数据目录加载' = 'IIS loads a global module from a temporary, public or user data directory.'
+    '第三方模块或无可读嵌入证书，供核对模块清单' = 'Third-party module or no readable embedded certificate. Check the module inventory.'
+    '子进程映像位于临时、公共或用户数据目录' = 'The child executable is in a temporary, public or user data directory.'
+    'VB 编译器，可由正常页面编译触发' = 'Normal page compilation can start the Visual Basic compiler.'
+    '工具调用同时出现编码命令、临时目录程序或异常远程参数' = 'The tool used an encoded command, a program in a temporary directory or unusual remote arguments.'
+    '仅观察到工具启动，未取得其他异常证据' = 'Only the tool launch was observed, with no additional signs of unusual activity.'
+    '同一 IIS 工作进程 60 秒内出现多次 VB 编译、动态页面程序集加载及可疑子进程' = 'Within 60 seconds, one IIS worker ran several VB compilations, loaded a dynamic page assembly and spawned a suspicious child process.'
+    '安全日志被清除，事件 1102' = 'Security log cleared (event 1102).'
+    'Defender 排除范围涉及站点、工作进程、脚本类型或敏感目录' = 'Defender exclusions cover a site, worker process, script type or sensitive directory.'
+    '已配置 Defender 排除项，供核对策略' = 'Defender exclusions are configured. Check them against policy.'
+    '仅记录各类数量' = 'Counts by category only'
+    '计划任务从敏感目录执行或通过解释器调用可疑参数' = 'A scheduled task runs from a sensitive directory or passes suspicious arguments to an interpreter.'
+    '路径中存在多项运行时编译异常特征' = 'The request path has multiple unusual runtime compilation indicators.'
+    '异常路径组合特征' = 'Unusual combination of request path elements.'
+    '尾部片段' = 'File tail'
+    '脚本执行或程序集加载调用附近出现请求输入，需核对数据流' = 'Request input appears near a script execution or assembly load call. Review the data flow.'
+    '脚本执行或程序集加载调用附近出现解码操作' = 'Decoding appears near a script execution or assembly load call.'
+    '近期新增或修改的文件，核对发布记录' = 'Recently added or modified file. Compare it with deployment records.'
+    '近期文件使用文档或图片后缀加可执行后缀，需核对实际用途' = 'A recent file has a document or image extension followed by an executable extension. Verify its purpose.'
+
+    # Coverage gaps / 采集缺口
+    '达到时间上限，后续采集不完整' = 'The time limit was reached. Remaining checks are incomplete.'
+    '风险明细超出保留上限，汇总仍计数' = 'The finding detail limit was reached. Summary totals still include all findings.'
+    '当前未提权，使用管理员权限复查' = 'This session is not elevated. Run the check again as administrator.'
+    '系统版本或上次启动时间不可读' = 'Could not read the OS version or last boot time.'
+    '未匹配 MSRC 产品与 .NET 分支，旧版系统需单独核实支持状态' = 'No matching MSRC product and .NET branch. Verify support for legacy systems separately.'
+    '无法读取本机 QFE 补丁清单' = 'Could not read the local QFE update inventory.'
+    '无法完整读取 Windows 更新事件 19 和 43' = 'Could not read Windows Update events 19 and 43 in full.'
+    '无法证明整机启动晚于所有适用补丁' = 'Could not confirm a server reboot after all applicable updates.'
+    'GAC 目录过多' = 'The GAC directory count exceeded the limit.'
+    'GAC 路径不可读或存在重解析点' = 'The GAC path is unreadable or includes a reparse point.'
+    'DLL 文件版本与可核实的分支不一致' = 'The DLL version does not match a verifiable servicing branch.'
+    '检测到 CLR2 文件，.NET 3.5 安装状态待核实' = 'CLR 2 files found. Verify the .NET Framework 3.5 installation.'
+    'System.Web.dll 读取失败' = 'Could not read System.Web.dll.'
+    '目录不可访问、为盘根、非本地固定盘或含重解析点，已跳过' = 'Skipped a directory that was inaccessible, a drive root, off a local fixed disk or behind a reparse point.'
+    '服务管理器无法读取 W3SVC' = 'The Service Control Manager could not read W3SVC.'
+    'W3SVC 服务注册表不可读' = 'The W3SVC registry key is unreadable.'
+    'W3SVC 注册表与服务管理器结果不一致' = 'The W3SVC registry and Service Control Manager results disagree.'
+    '无法核实 W3SVC 是否安装' = 'Could not verify whether W3SVC is installed.'
+    '无法读取 IIS 版本注册表' = 'Could not read the IIS version from the registry.'
+    '无法读取 IIS 组件清单' = 'Could not read the IIS component inventory.'
+    '无法读取 Windows 的 IIS 可选功能状态' = 'Could not read the IIS optional feature status in Windows.'
+    'IIS 使用共享配置，未访问外部位置' = 'IIS uses shared configuration. The external location was not accessed.'
+    '未找到 applicationHost.config，无法核对站点' = 'Could not verify sites because applicationHost.config was not found.'
+    '站点配置格式无法识别' = 'The site configuration format was not recognized.'
+    '仅有 IIS 配置文件，需排除卸载后的残留配置' = 'Only IIS configuration files were found. Check whether they remain from a previous installation.'
+    '配置引用外部文件，未展开' = 'External configuration references were not followed.'
+    '集中日志模式，需核对额外日志路径' = 'Centralized logging is configured. Check additional log locations.'
+    '站点关闭日志或使用非 W3C 格式' = 'A site has logging disabled or uses a format other than W3C.'
+    '站点缺少有效 ID' = 'A site has no valid ID.'
+    '没有可核对的站点配置' = 'No site configuration was available for review.'
+    '全局模块文件不可读或不在本机' = 'A global module file is unreadable or stored off the host.'
+    '审计窗口内安全日志被清除' = 'The Security log was cleared during the review period.'
+    '通道保留时间不足' = 'Channel retention does not cover the review period.'
+    '事件通道未启用、为空或不可读' = 'The event channel is disabled, empty or unreadable.'
+    '超过事件读取上限' = 'The event read limit was reached.'
+    '历史事件读取或解析中断' = 'Historical event reading or parsing was interrupted.'
+    '无可用的父进程审计记录' = 'No usable parent process audit records were available.'
+    '未见模块加载事件' = 'No module load events were observed.'
+    '进程清单为空' = 'The process inventory was empty.'
+    '发现 w3wp.exe，需核对进程来源与服务状态' = 'w3wp.exe was found. Verify its origin and the service status.'
+    '无法补充核对工作进程的子进程参数' = 'Could not verify the arguments of a child process launched by an IIS worker.'
+    '无法读取模块路径版本' = 'Could not read the file version at the module path.'
+    '缺少可核实的 Sysmon 7 加载版本或路径版本' = 'The Sysmon event 7 load version or the file version at the module path could not be verified.'
+    '无法枚举 System.Web 模块，可能未加载、进程退出或权限/位数受限' = 'Could not enumerate System.Web modules. They may not be loaded, the process may have exited, or permissions or bitness may limit visibility.'
+    '需核对集中管理的排除策略' = 'Verify centrally managed exclusion policies.'
+    '无法读取 Defender 排除项' = 'Could not read Defender exclusions.'
+    '无法完整读取计划任务' = 'Could not read all scheduled tasks.'
+    '达到目录项数量上限' = 'The directory entry limit was reached.'
+    '跳过重解析点' = 'Skipped a reparse point.'
+    '目录超出扫描深度' = 'A directory exceeded the scan depth limit.'
+    '读取目录时出错，部分文件未覆盖' = 'A directory read error left some files unchecked.'
+    '日志字节预算不足，仅检查文件尾部' = 'The remaining log byte budget covered only the end of the file.'
+    '日志读取中断' = 'Log reading was interrupted.'
+    '存在过长、缺少字段或不可解析的日志行' = 'Some log lines were too long, missing fields or could not be parsed.'
+    '没有可读的站点日志目录' = 'No readable site log directory was found.'
+    '没有可读的 HTTPERR 目录' = 'No readable HTTPERR directory was found.'
+    '压缩日志未展开' = 'Compressed logs were not extracted.'
+    '已达到日志字节上限' = 'The log byte limit was reached.'
+    '读取日志失败' = 'Could not read a log file.'
+    '回溯窗口内没有可解析记录，无法验证覆盖' = 'No records could be parsed within the review period. Coverage is unverified.'
+    '窗口首日或末日缺少记录，核实留存范围' = 'Records are missing at the start or end of the review period. Verify retention.'
+    '窗口内存在整日无记录，需核对日志留存及流量' = 'At least one full day has no records. Check log retention and traffic.'
+    '单文件超过 8 MB 或内容预算不足，未读取内容或哈希' = 'The file exceeded 8 MB or the remaining read budget. Content and hash were not checked.'
+    '未定位网站目录' = 'No site directory was located.'
+    '文件无法读取或在采集期间发生变化' = 'A file was unreadable or changed during collection.'
+    '超时未采集' = 'Skipped because the time limit was reached.'
+    'HTTP 错误日志已关闭' = 'HTTP error logging is disabled.'
+    '无法读取自定义日志路径配置' = 'Could not read the custom log path setting.'
+
+    # Follow-up instructions / 补证指引
+    '核对管理员权限、Windows 版本和 .NET 分支。旧系统请查微软支持范围。' = 'Check administrator rights, the Windows version and the .NET branch. Verify Microsoft support for older systems.'
+    '对照更新管理记录、替代更新与上次开机时间。仅回收应用池无法证明已整机重启。' = 'Compare update records, superseding updates and the last boot time. Recycling the application pool does not establish that the server rebooted.'
+    '核对 32 位和 64 位 Framework 及全局程序集缓存（GAC）中的 System.Web.dll。' = 'Check System.Web.dll in the 32-bit and 64-bit Framework directories and the Global Assembly Cache (GAC).'
+    '核对工作进程启动后的 Sysmon 事件 7 或终端模块加载记录。磁盘版本无法证明加载时的版本。' = 'Review Sysmon event 7 or endpoint module load records since the worker started. The file on disk alone cannot establish the loaded version.'
+    '分别核对 Windows 的 IIS 角色、W3SVC 服务及站点配置。权限不足时请用管理员身份复查。' = 'Check the IIS role, W3SVC service and site configuration separately. If access is limited, rerun as administrator.'
+    '核对站点、应用、模块清单和共享配置。对照已批准的部署记录。' = 'Compare sites, applications, modules and shared configuration with approved deployment records.'
+    '检查日志目录、留存天数与归档。可用 -LogPath 补充本机 W3C 日志目录，并对照防火墙记录。' = 'Check log directories, retention and archives. Use -LogPath to include extra local W3C directories and compare with firewall logs.'
+    '核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。' = 'Check audit settings and retention. Review records for the same period in the central logging system.'
+    '对照集中防护策略、任务清单和变更记录，核实最近的调整。' = 'Verify recent changes against central protection policies, scheduled tasks and change records.'
+    '按缺口原因调整 -TimeLimitSeconds 或 -MaxFindings，在业务低峰复查。' = 'Adjust -TimeLimitSeconds or -MaxFindings to address the reported limit. Rerun during off-peak hours.'
+    '检查本地目录、权限和读取上限。可用 -WebRoot 补充站点目录，单独复核跳过的文件。' = 'Check local folders, permissions and read limits. Use -WebRoot to include extra site directories and review skipped files separately.'
+}
+
+function Get-CheckEnglish([string]$Text) {
+    if ($NemesEnglish.ContainsKey($Text)) { return $NemesEnglish[$Text] }
+    if ($Text -notmatch '[\u3400-\u9FFF]') { return $Text }
+    if ($Text -match '^(.+) 另有 (\d+) 条线索需复核，请先保全日志和主机证据。$') {
+        $base=$Matches[1]; $count=$Matches[2]
+        if ($NemesEnglish.ContainsKey($base)) { return "$($NemesEnglish[$base]) Preserve logs and host evidence first, then review the separate findings ($count)." }
+    }
+    if ($Text.Contains('、') -and $Text -match '^(W3SVC |InetStp |Windows 功能 |applicationHost\.config、|w3wp\.exe 进程、|组件维护服务要求重启、|Windows 更新要求重启、)') {
+        return (($Text.Split('、') | ForEach-Object { Get-CheckEnglish $_ }) -join ', ')
+    }
+    switch -Regex ($Text) {
+        '^需复核 \((\d+)\)$' { return "Review required ($($Matches[1]))" }
+        '^Windows 功能 (IIS-[\w-]+)$' { return "Windows feature $($Matches[1])" }
+        '^集中模式 ([\w-]+)$' { return "Centralized logging ($($Matches[1]))" }
+        '^(\d+) / (\d+) 个站点配置 W3C$' { return "W3C configured on $($Matches[1]) of $($Matches[2]) sites" }
+        '^未检出 (KB\d+)，核实替代更新或安装记录$' { return "$($Matches[1]) was not found. Check superseding updates and installation records." }
+        '^缺少 CLR(\d+) (\d+) 位 System\.Web\.dll 证据$' { return "Missing evidence for the $($Matches[2])-bit CLR $($Matches[1]) copy of System.Web.dll." }
+        '^采集中断，行 (\d+)，([\w.]+)$' { return "Collection stopped at line $($Matches[1]) ($($Matches[2]))." }
+        '^w3wp\.exe 启动 (.+)，((?:子进程映像|VB 编译器|工具调用|仅观察到).+)$' {
+            $name=$Matches[1]; $reason=$Matches[2]
+            if ($NemesEnglish.ContainsKey($reason)) { return "w3wp.exe launched $name. $($NemesEnglish[$reason])" }
+        }
+        '^高权限组新增成员，事件 (\d+)$' { return "A member was added to a privileged group (event $($Matches[1]))." }
+        '^账户、组或计划任务变更，事件 (\d+)，供核对变更记录$' { return "Account, group or scheduled task change (event $($Matches[1])). Compare with change records." }
+        '^相关 Defender 检测或处置，事件 (\d+)（核对是否已拦截）$' { return "Related Defender detection or action (event $($Matches[1])). Confirm whether the activity was blocked." }
+        '^行 (\d+)$' { return "Line $($Matches[1])" }
+        '^(.+\.\w+) \(行 (\d+)\)$' { return "$($Matches[1]) (line $($Matches[2]))" }
+        '^(.+\.\w+) \(尾部片段\)$' { return "$($Matches[1]) (file tail)" }
+        '^([a-zA-Z\d_.-]+)（(.+)）$' {
+            $code=$Matches[1]; $label=$Matches[2]
+            if ($NemesEnglish.ContainsKey($label)) {
+                $en=$NemesEnglish[$label]
+                if ($en -eq $code) { return $code }
+                return "$code ($en)"
+            }
+        }
+    }
+    return $Text
+}
+
+
 function Format-CheckLabel([string]$Group, [string]$Code) {
     $zh = $NemesLabelsZh[$Group][$Code]
     if ($zh) { return "$Code（$zh）" }
@@ -134,7 +498,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '1.2.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
+        ToolVersion = '1.3.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
@@ -142,7 +506,7 @@ function New-Check {
         IISInstalled = $null; WebServiceInstalled = $null; IISEvidence = @(); W3CLogging = '未知'
         Sites = [Collections.Generic.List[object]]::new()
         Modules = [Collections.Generic.List[object]]::new()
-        Baseline = $null; Updates = @(); Pending = @(); Restart = '未知'
+        Baseline = $null; Updates = @(); Pending = @(); Restart = 'UNKNOWN'
         Disk = [Collections.Generic.List[object]]::new()
         Workers = [Collections.Generic.List[object]]::new()
         Logs = [Collections.Generic.List[object]]::new()
@@ -246,24 +610,51 @@ function Get-VersionResult([string]$FileVersion, $Base) {
     [pscustomobject]@{ Version=$FileVersion; Minimum=$min; State=$state }
 }
 
-function Get-RestartState($Updates, $BootUtc, $Pending) {
-    if (@($Pending).Count -gt 0) { return 'PENDING' }
-    if (!$BootUtc -or !$Updates) { return 'UNKNOWN' }
-    $boot = [datetimeoffset]::Parse($BootUtc).UtcDateTime
-    $unclear = $false
-    foreach ($u in $Updates) {
-        if (!$u.InstalledUtc) { $unclear=$true; continue }
-        $installed = [datetimeoffset]::Parse($u.InstalledUtc).UtcDateTime
-        if ($u.Precision -eq 'Day') {
-            # QFE often exposes the date only. Never infer ordering within that day.
-            # QFE 常常只记录安装日期，同一天内无法确认更新和重启的先后顺序。
-            if ($boot.ToLocalTime().Date -eq $installed.ToLocalTime().Date) { $unclear=$true; continue }
+# Event 19 can be logged as an installation finishes during boot. Only a matched
+# start after boot proves the whole installation happened in this session.
+# 更新成功事件可能在启动时补记，需配对开始事件才能确认安装发生在启动之后。
+function Get-KbBootRelation($Update, $BootUtc) {
+    if (!$BootUtc -or !$Update.InstalledUtc -or $Update.Found -eq $false) { return 'TIME_UNKNOWN' }
+    try {
+        $boot=[datetimeoffset]::Parse($BootUtc).UtcDateTime
+        $installed=[datetimeoffset]::Parse($Update.InstalledUtc).UtcDateTime
+        $now=[datetime]::UtcNow
+        if ($boot -gt $now -or $installed -gt $now) { return 'TIME_UNKNOWN' }
+        $bootDay=$boot.ToLocalTime().Date
+        $installDay=$installed.ToLocalTime().Date
+        if ($Update.Precision -eq 'Day') {
+            if ($bootDay -eq $installDay) { return 'SAME_DAY' }
+            if ($bootDay -lt $installDay) { return 'AFTER_BOOT' }
+            return 'BEFORE_BOOT'
         }
-        if ($boot -le $installed) { return 'PENDING' }
-    }
-    if ($unclear) { return 'UNKNOWN' }
-    return 'VERIFIED'
+        if ($Update.Precision -ne 'Event19' -or $boot -eq $installed) { return 'TIME_UNKNOWN' }
+        if ($Update.QfeDate) {
+            $day=[datetime]::ParseExact($Update.QfeDate,'yyyy-MM-dd',[cultureinfo]::InvariantCulture)
+            if ($day -gt $installDay -or ($day -lt $bootDay -and $installed -gt $boot)) { return 'CONFLICT' }
+        }
+        if ($installed -lt $boot) { return 'BEFORE_BOOT' }
+        if (!$Update.StartedUtc) { return 'UNPAIRED' }
+        $started=[datetimeoffset]::Parse($Update.StartedUtc).UtcDateTime
+        if ($started -gt $installed -or $started -eq $boot) { return 'TIME_UNKNOWN' }
+        if ($started -lt $boot) { return 'ACROSS_BOOT' }
+        return 'AFTER_BOOT'
+    } catch { return 'TIME_UNKNOWN' }
 }
+
+function Get-RestartState($Updates, $BootUtc, $Pending) {
+    # Keep the third argument for callers. CBS/WU are host-wide, with no KB attribution.
+    # 保留第三个参数供原有调用方使用。系统通用标志不参与本次补丁的判定。
+    if (!$Updates) { return 'UNKNOWN' }
+    $state='VERIFIED'
+    foreach ($u in $Updates) {
+        $relation=Get-KbBootRelation $u $BootUtc
+        $u | Add-Member -Force -NotePropertyName BootRelation -NotePropertyValue $relation
+        if ($relation -eq 'AFTER_BOOT') { $state='PENDING' }
+        elseif ($relation -ne 'BEFORE_BOOT' -and $state -ne 'PENDING') { $state='UNKNOWN' }
+    }
+    return $state
+}
+
 
 function Get-Decision($Data) {
     $old = @($Data.Disk | Where-Object State -eq 'OLD').Count
@@ -275,7 +666,8 @@ function Get-Decision($Data) {
         !@($Data.Baseline.KBs | Where-Object { $_ -notin $Data.Updates.KB }).Count -and
         !@($Data.Updates | Where-Object { !$_.Found }).Count
     $patch = if ($old -or ($stale -and ($diskUnknown -or !$allUpdates))) { 'VULNERABLE_UNPATCHED' }
-        elseif ($allUpdates -and !$diskUnknown -and ($stale -or $Data.Restart -eq 'PENDING')) { 'PATCHED_PENDING_RESTART' }
+        elseif ($allUpdates -and !$diskUnknown -and $Data.Restart -eq 'PENDING') { 'PATCHED_PENDING_RESTART' }
+        elseif ($stale) { 'PATCHED_STALE_WORKER' }
         elseif (!$Data.Baseline -or !$Data.Elevated -or $patchGaps -or $diskUnknown -or $unknownWorker -or
                 $Data.Restart -ne 'VERIFIED' -or !$allUpdates) { 'UNKNOWN' }
         else { 'PATCHED' }
@@ -293,14 +685,24 @@ function Get-Decision($Data) {
     } elseif ($patch -eq 'VULNERABLE_UNPATCHED') {
         $rank='高危'; $code=1; $action='发现低于修复基线的组件。核对适用 .NET 更新，完成整机重启后复查。'
     } elseif ($patch -eq 'PATCHED_PENDING_RESTART') {
-        $rank='较高'; $code=4; $action='检测到待重启标志、更新后未重启或进程旧版本。核对更新并安排整机重启后复查。'
-    } elseif ($patch -ne 'PATCHED' -or $signals -or $Data.Gaps.Count -or $Data.AspNet -ne '有相关配置') {
+        $rank='较高'; $code=4; $action='适用更新安装在本次启动之后。请按下方更新编号核对时间，安排整机重启后复查。'
+    } elseif ($patch -eq 'PATCHED_STALE_WORKER') {
+        $rank='较高'; $code=4; $action='请按进程号核对加载记录、模块路径和版本，确认旧模块来源并复查工作进程。'
+    } elseif ($allUpdates -and !$diskUnknown -and $Data.Restart -eq 'UNKNOWN') {
+        $rank='待核实'; $code=2; $action='无法确认更新和开机的先后顺序。请按更新编号核对安装记录和上次整机启动时间。'
+    } elseif ($allUpdates -and !$diskUnknown -and $Data.Restart -eq 'VERIFIED' -and $unknownWorker) {
+        $rank='待核实'; $code=2; $action='重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。'
+    } elseif ($patch -eq 'PATCHED' -and ($signals -or $Data.Gaps.Count -or $Data.AspNet -ne '有相关配置')) {
+        $rank='待核实'; $code=2
+        $action=if ($signals) { '补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。' }
+            else { '补丁与整机重启已核实。请按下方采集缺口和应用范围补证。' }
+    } elseif ($patch -ne 'PATCHED') {
         $rank='待核实'; $code=2; $action='核对适用范围、补丁证据和采集缺口，结合 HIDS、EDR、WAF 与变更记录复核线索。'
     } else {
         $rank='已修复'; $code=0; $action='补丁与重启证据符合基线，本次范围内未发现入侵线索。保留报告并复核外部审计记录。'
     }
-    if ($signals -and ($code -in 1,4,6 -or ($code -eq 2 -and $Data.WebServiceInstalled -ne $true))) {
-        $action+=' 同时发现需复核的线索，先保全日志和主机证据。'
+    if ($signals -and $code -ne 5 -and ($patch -ne 'PATCHED' -or $Data.WebServiceInstalled -ne $true)) {
+        $action+=" 另有 $signals 条线索需复核，请先保全日志和主机证据。"
     }
     [pscustomobject]@{ PatchState=$patch; PatchStateZh=$NemesLabelsZh.PatchState[$patch]; Risk=$rank; ExitCode=$code; Advice=$action }
 }
@@ -361,34 +763,55 @@ function Get-UpdateEvidence {
     $qfe = @()
     try { $qfe = @(Get-HotFix -ErrorAction Stop) }
     catch { Add-Gap Update '无法读取本机 QFE 补丁清单' }
-    $times = @{}
+
+    $success=@{}
+    $starts=@{}
     try {
-        $filter = @{ LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'; Id=19
+        $filter = @{ LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'; Id=19,43
             StartTime=[datetime]::new(2026,12,8,0,0,0,[DateTimeKind]::Utc) }
-        Get-WinEvent -FilterHashtable $filter -MaxEvents 2000 -ErrorAction Stop | ForEach-Object {
-            foreach ($match in [regex]::Matches($_.ToXml(), '(?i)\bKB\d{7,8}\b')) {
-                if (!$times.ContainsKey($match.Value)) { $times[$match.Value]=$_.TimeCreated.ToUniversalTime() }
+        foreach ($event in (Get-WinEvent -FilterHashtable $filter -MaxEvents 2000 -ErrorAction Stop)) {
+            $xml=[xml]$event.ToXml()
+            $fields=@{}
+            foreach ($field in $xml.Event.EventData.Data) { $fields[$field.GetAttribute('Name')]=$field.InnerText }
+            $title=if ($fields.updateTitle) { $fields.updateTitle } else { $fields.Title }
+            $at=$event.TimeCreated.ToUniversalTime()
+            foreach ($match in [regex]::Matches([string]$title, '(?i)\bKB\d{7,8}\b')) {
+                $kb=$match.Value
+                if ($kb -notin $r.Baseline.KBs) { continue }
+                # Never match a different revision, another KB or a later retry.
+                # 只按同一 KB、更新标识和修订号配对，排除晚于成功事件的重试。
+                $key=if ($fields.updateGuid -and $fields.updateRevisionNumber) {
+                    "$kb|$($fields.updateGuid)|$($fields.updateRevisionNumber)"
+                }
+                if ($event.Id -eq 43 -and $key) {
+                    if (!$starts[$key]) { $starts[$key]=[Collections.Generic.List[datetime]]::new() }
+                    $starts[$key].Add($at)
+                } elseif ($event.Id -eq 19 -and (!$success[$kb] -or $at -gt $success[$kb].At)) {
+                    $success[$kb]=@{At=$at;Key=$key}
+                }
             }
         }
-    } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { Add-Gap Update '更新成功事件 19 不可读' } }
+    } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { Add-Gap Update '无法完整读取 Windows 更新事件 19 和 43' } }
+
     $r.Updates = @(foreach ($kb in $r.Baseline.KBs) {
         $hit = $qfe | Where-Object HotFixID -eq $kb | Select-Object -First 1
         $date = $null
         try { if ($hit.InstalledOn) { $date = ([datetime]$hit.InstalledOn).Date } } catch { $date=$null }
-        $when = $times[$kb]
-        $precision = 'Event19'
-        if ($date -and (!$when -or $date -gt $when.ToLocalTime().Date)) {
-            $when = $date.ToUniversalTime()
-            $precision = 'Day'
-        }
-        if (!$when) { $precision='Unknown' }
+        $when=$success[$kb].At
+        $key=$success[$kb].Key
+        $start=if ($key) { $starts[$key] | Where-Object { $_ -le $when } | Sort-Object -Descending | Select-Object -First 1 }
+        $precision=if ($when) { 'Event19' } elseif ($date) { 'Day' } else { 'Unknown' }
         if (!$hit -and !$when) { Add-Gap Update "未检出 $kb，核实替代更新或安装记录" }
         [pscustomobject]@{ KB=$kb; Found=[bool]($hit -or $when); QFE=[bool]$hit
-            InstalledUtc=if ($when) { $when.ToString('o') }; Precision=$precision }
+            QfeDate=if ($date) { $date.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) };
+            StartedUtc=if ($start) { $start.ToString('o') };
+            InstalledUtc=if ($when) { $when.ToString('o') } elseif ($date) { $date.ToUniversalTime().ToString('o') };
+            Precision=$precision }
     })
     $r.Restart = Get-RestartState $r.Updates $r.BootUtc $r.Pending
     if ($r.Restart -eq 'UNKNOWN') { Add-Gap Update '无法证明整机启动晚于所有适用补丁' }
 }
+
 
 function Get-DllVersion([string]$Path) {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-LocalPath $Path))
@@ -741,14 +1164,21 @@ function Get-WorkerRow($ProcessId, [datetime]$Started, $ModulePath, $PathVersion
     # FileVersionInfo comes from the current path. Sysmon 7 captures the version at load time.
     # FileVersionInfo 反映当前文件版本，Sysmon 事件 7 记录模块加载时的版本。
     $current = Get-VersionResult $PathVersion $r.Baseline
-    $hits = @($Events | Where-Object { $_ -and $_.At -ge $Started -and $_.Path -eq $ModulePath })
+    $since=$Started
+    if ($r.BootUtc) {
+        $boot=[datetimeoffset]::Parse($r.BootUtc).UtcDateTime
+        if ($boot -gt $since) { $since=$boot }
+    }
+    $hits = @($Events | Where-Object { $_ -and $_.At -ge $since -and $_.At -le [datetime]::UtcNow -and $_.Path -eq $ModulePath })
     $versions = @($hits | ForEach-Object { Get-VersionResult $_.Version $r.Baseline })
-    $state = if (@($versions | Where-Object State -eq 'OLD').Count) { 'OLD' }
+    $conflict=($versions.State -contains 'OLD' -and $versions.State -contains 'FIXED')
+    $state = if ($conflict) { 'UNKNOWN' }
+        elseif ($versions.State -contains 'OLD') { 'OLD' }
         elseif (!$versions.Count -or @($versions | Where-Object State -ne 'FIXED').Count -or $current.State -ne 'FIXED') { 'UNKNOWN' }
         else { 'FIXED' }
     [pscustomobject]@{ WorkerPID=$ProcessId; StartedUtc=$Started.ToString('o'); Module=$ModulePath
         PathVersion=$PathVersion; LoadVersion=($versions.Version -join ','); State=$state
-        Sysmon7=($hits.Record -join ',') }
+        Sysmon7=($hits.Record -join ','); ConflictingVersions=$conflict }
 }
 
 function Get-LiveProcesses {
@@ -788,7 +1218,8 @@ function Get-LiveProcesses {
                 try { $diskVersion=Get-DllVersion $path } catch { Add-Gap Worker '无法读取模块路径版本' }
                 $entry = Get-WorkerRow $procId $start $path $diskVersion $loads[[string]$procId]
                 $r.Workers.Add($entry)
-                if ($entry.State -eq 'UNKNOWN') { Add-Gap Worker '缺少可核实的 Sysmon 7 加载版本或路径版本' }
+                if ($entry.ConflictingVersions) { Add-Gap Worker '同一工作进程和模块路径有相互矛盾的加载版本' }
+                elseif ($entry.State -eq 'UNKNOWN') { Add-Gap Worker '缺少可核实的 Sysmon 7 加载版本或路径版本' }
             }
         } catch {
             Add-Gap Worker '无法枚举 System.Web 模块，可能未加载、进程退出或权限/位数受限'
@@ -1169,12 +1600,69 @@ function New-Summary($Data) {
     }
 }
 
-function ConvertTo-SafeCsv($Row) {
+# Stable English names form a parallel summary without changing existing CSV columns.
+# 保留原 CSV 列和顺序，英文摘要使用固定字段名。
+$SummaryNames = [ordered]@{
+    主机='Host';采集UTC='CollectedUTC';CVE='CVE';等级='Risk';补丁状态='PatchState'
+    操作系统='OperatingSystem';IIS='IISVersion';W3SVC='W3SVC';ASPNET='ASPNet';Net35='Net35';Net4='Net4'
+    适用KB='ApplicableKBs';检出KB='DetectedKBs';未检出KB='UndetectedKBs';DLL版本='DiskVersion'
+    整机启动UTC='BootUTC';重启验证='Restart';待重启标志='PendingFlags';加载版本='LoadedVersion'
+    回溯天数='LookbackDays';可疑请求='Requests';入侵关联线索='CorrelatedIndicators'
+    异常进程='Processes';可疑WebShell='WebShell';可疑文件='Files';持久化等线索='PersistenceAndOther'
+    日志覆盖='LogCoverage';缺口种类='GapTypes';建议='Advice';退出码='ExitCode';工具版本='ToolVersion'
+    补丁状态说明='PatchDescription';重启验证说明='RestartDescription';W3SVC说明='ServiceDescription'
+    Net35说明='Net35Description';待重启标志说明='PendingDescription';IIS组件='IISComponents'
+    Web服务安装='WebServiceInstalled';IIS识别依据='IISEvidence';W3C日志配置='W3CLogging'
+    普通清单条数='Inventory';清单省略条数='OmittedInventory'
+}
+
+function Add-ReportLanguages($Data) {
+    $Data.GapGuide=@(Get-GapGuide $Data)
+    $Data.LabelsZh=$NemesLabelsZh
+    $Data.LabelsEn=[ordered]@{}
+    foreach ($group in $NemesLabelsZh.Keys) {
+        $labels=[ordered]@{}
+        foreach ($key in $NemesLabelsZh[$group].Keys) {
+            $labels[$key]=Get-CheckEnglish $NemesLabelsZh[$group][$key]
+        }
+        $Data.LabelsEn[$group]=$labels
+    }
+    $en=[ordered]@{}
+    foreach ($field in $Data.Summary.PSObject.Properties) {
+        $val=$field.Value
+        if ($val -is [string] -and $field.Name -notin '主机','操作系统') { $val=Get-CheckEnglish $val }
+        $en[$SummaryNames[$field.Name]]=$val
+    }
+    $Data.SummaryEn=[pscustomobject]$en
+    $Data.Decision | Add-Member -Force -NotePropertyMembers @{
+        RiskEn=$en.Risk; PatchStateEn=$en.PatchDescription; AdviceEn=$en.Advice
+    }
+    foreach ($gap in $Data.GapGuide) {
+        $gap | Add-Member -Force -NotePropertyMembers @{
+            AreaEn=$Data.LabelsEn.Area[$gap.Area]; ReasonEn=(Get-CheckEnglish $gap.Reason)
+            NextStepEn=(Get-CheckEnglish $gap.NextStepZh)
+        }
+    }
+    foreach ($item in $Data.Findings) {
+        $item | Add-Member -Force -NotePropertyMembers @{
+            KindEn=$Data.LabelsEn.Kind[$item.Kind]; RuleEn=(Get-CheckEnglish $item.Rule)
+            EvidenceEn=(Get-CheckEnglish $item.Evidence)
+        }
+    }
+    foreach ($site in $Data.Sites) { $site | Add-Member -Force -NotePropertyName LogFormatEn -NotePropertyValue (Get-CheckEnglish $site.LogFormat) }
+    foreach ($channel in $Data.Channels) { $channel | Add-Member -Force -NotePropertyName StateEn -NotePropertyValue (Get-CheckEnglish $channel.State) }
+}
+
+function ConvertTo-SafeCsv($Row,$English) {
     $safe=[ordered]@{}
-    foreach ($prop in $Row.PSObject.Properties) {
-        $value=([string]$prop.Value) -replace '[\x00-\x1F]',' '
-        if ($value -match '^\s*[=+@-]') { $value="'$value" }
-        $safe[$prop.Name]=$value
+    foreach ($record in $Row,$English) {
+        if (!$record) { continue }
+        $prefix=if ($record -eq $English) { 'EN_' } else { '' }
+        foreach ($prop in $record.PSObject.Properties) {
+            $value=([string]$prop.Value) -replace '[\x00-\x1F]',' '
+            if ($value -match '^\s*[=+@-]') { $value="'$value" }
+            $safe[$prefix+$prop.Name]=$value
+        }
     }
     ([pscustomobject]$safe | ConvertTo-Csv -NoTypeInformation) -join "`r`n"
 }
@@ -1183,33 +1671,63 @@ function ConvertTo-SafeText($Value) {
     [Net.WebUtility]::HtmlEncode([string]$Value)
 }
 
+# Encode both languages independently. Evidence and host-provided values always remain text.
+# 分别转义两种语言，采集内容只作纯文本显示。
+function Format-Pair($Zh, $En) {
+    if ([string]::IsNullOrWhiteSpace([string]$Zh)) { return '—' }
+    $safe=ConvertTo-SafeText $Zh
+    if (!$En -or [string]$Zh -eq [string]$En) { return $safe }
+    "$safe<span lang='en'>$(ConvertTo-SafeText $En)</span>"
+}
+
+function Format-ReportValue($Value, [string]$Group='') {
+    if ($null -eq $Value) { return '—' }
+    if ($Value -is [bool]) { $Group='Boolean' }
+    if ($Group -and $NemesLabelsZh[$Group][[string]$Value]) {
+        $zh=$NemesLabelsZh[$Group][[string]$Value]
+        $description=Get-CheckEnglish $zh
+        $label=Format-CheckLabel $Group $Value
+        if ($description -eq [string]$Value) { return ConvertTo-SafeText $label }
+        return Format-Pair $label $description
+    }
+    Format-Pair $Value (Get-CheckEnglish $Value)
+}
+
 function Format-CheckDetails($Value) {
-    if ($null -eq $Value -or $Value -is [string]) { return $Value }
+    if ($null -eq $Value -or $Value -is [string]) { return Format-ReportValue $Value }
     $names = if ($Value -is [Collections.IDictionary]) { $Value.Keys } else { $Value.PSObject.Properties.Name }
     $lines = foreach ($field in $names) {
-        $label = Format-CheckLabel Details $field
-        $valueText = $Value.$field
-        if ($field -in 'Area','Source') { $valueText = Format-CheckLabel Area $valueText }
-        if ([string]::IsNullOrEmpty([string]$valueText)) { $valueText='未记录' }
-        "$label  $valueText"
+        $label=Format-ReportValue $field Details
+        $valueText=$Value.$field
+        $content=if ($field -in 'Area','Source') { Format-ReportValue $valueText Area }
+            elseif ([string]::IsNullOrEmpty([string]$valueText)) { '未记录 / Not recorded' }
+            else { Format-ReportValue $valueText }
+        "<div class='detail'><b>$label</b><div>$content</div></div>"
     }
-    return ($lines -join "`n")
+    $lines -join ''
 }
 
 function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
     [void]$Builder.Append("<h2>$(ConvertTo-SafeText $Title)</h2>")
-    if (!$Rows.Count) { [void]$Builder.Append('<p>无明细，请同时检查采集缺口。</p>'); return }
+    if (!$Rows.Count) {
+        [void]$Builder.Append('<p class="empty">无明细，请同时检查采集缺口。<span lang="en">No entries. Check coverage gaps before drawing conclusions.</span></p>')
+        return
+    }
     [void]$Builder.Append('<div class="table"><table><thead><tr>')
-    foreach ($col in $Columns.Keys) { [void]$Builder.Append("<th>$(ConvertTo-SafeText $Columns[$col])</th>") }
+    foreach ($col in $Columns.Keys) {
+        $zh,$en=$Columns[$col] -split '\|',2
+        [void]$Builder.Append("<th scope='col'>$(Format-Pair $zh $en)</th>")
+    }
     [void]$Builder.Append('</tr></thead><tbody>')
     foreach ($row in $Rows) {
         [void]$Builder.Append('<tr>')
         foreach ($col in $Columns.Keys) {
             $val=$row.$col
-            if ($col -eq 'Details') { $val=Format-CheckDetails $val }
-            elseif ($Labels[$col]) { $val=Format-CheckLabel $Labels[$col] $val }
-            elseif ($val -is [bool]) { $val=Format-CheckLabel Boolean $val }
-            [void]$Builder.Append("<td>$(ConvertTo-SafeText $val)</td>")
+            $cell=if ($col -eq 'Details') { Format-CheckDetails $val }
+                elseif ($col -in 'Path','Directory' -or ($col -eq 'Module' -and $val -ne '未核实') -or ($col -eq 'Name' -and !$Labels[$col])) { ConvertTo-SafeText $val }
+                elseif ($col -eq 'InstalledUtc' -and $row.Precision -eq 'Day') { '—' }
+                else { Format-ReportValue $val $Labels[$col] }
+            [void]$Builder.Append("<td>$cell</td>")
         }
         [void]$Builder.Append('</tr>')
     }
@@ -1217,68 +1735,139 @@ function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
 }
 
 function New-ReportHtml($Data) {
-    $h = [Text.StringBuilder]::new()
-    $title=ConvertTo-SafeText "$($Data.Host) · NemesIIS 本机自查"
-    $color=@{0='#12664f';1='#ab2532';2='#80600a';4='#ad4a08';5='#971636';6='#906000'}[[int]$Data.Decision.ExitCode]
+    $h=[Text.StringBuilder]::new()
+    $s=$Data.Summary
+    $en=$Data.SummaryEn
+    $hostName=ConvertTo-SafeText $Data.Host
+    $color=@{0='#076b50';1='#b82935';2='#845600';4='#a5410a';5='#a10930';6='#906000'}[[int]$Data.Decision.ExitCode]
+    $total=0
+    foreach ($kind in $Data.Counts.Keys) { if ($kind -ne 'Inventory') { $total+=$Data.Counts[$kind] } }
+    $service=Format-ReportValue $s.W3SVC W3SVC
+    $when=ConvertTo-SafeText ($Data.StartUtc.Substring(0,19).Replace('T',' '))
     [void]$h.Append(@"
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>$title</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>$hostName · NemesIIS 本机自查 / Local security check</title>
 <style>
-body{font:15px/1.6 "Microsoft YaHei",sans-serif;color:#142a40;background:#f3f6fa;margin:auto;padding:2vw;max-width:1280px}
-h1{font-size:25px}h2{font-size:18px;margin:24px 0 9px}header{background:$color;color:#fff;padding:12px 22px;border-radius:7px}
-.table{overflow:auto}table{background:white;width:100%;border-collapse:collapse;font-size:14px}
-td,th{padding:7px 12px;text-align:left;border-bottom:1px solid #d8e2ef;overflow-wrap:anywhere;min-width:54px}
-td{white-space:pre-line;vertical-align:top}header strong{overflow-wrap:anywhere}
-th{background:#e1eaf3;white-space:nowrap}tr:nth-child(even){background:#f8fbff}
-dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1px;background:#d8e2ef;border:1px solid #d8e2ef}
-dl div{background:white;padding:8px 14px;overflow-wrap:anywhere}dt{color:#4d6278;font-size:13px}dd{margin:1px 0;font-weight:bold}
-@media print{body{padding:0;background:white}.table{overflow:visible}td,th{font-size:10px;padding:3px;min-width:0}tr{break-inside:avoid}header{color:black;border:1px solid}}
-</style></head><body><header><div>内部资料 · CVE-2026-142748 · UTC（协调世界时）</div><h1>$title</h1>
-<strong>综合等级 / Risk　$(ConvertTo-SafeText $Data.Decision.Risk)　·　补丁状态 / Patch status　$(ConvertTo-SafeText (Format-CheckLabel PatchState $Data.Decision.PatchState))</strong>
-<p>$(ConvertTo-SafeText $Data.Decision.Advice)</p></header>
-<h2>判读指引 / How to read this report</h2>
-<p>先看<strong>综合等级</strong>，再看<strong>补丁状态</strong>。补丁状态反映组件版本，不单独证明站点可被利用。W3SVC 是 IIS 万维网发布服务，W3C 是日志格式。关闭日志不会改变 IIS 安装状态。</p>
-<p>即使显示 PATCHED（补丁已核实），出现可疑线索或审计缺口时仍需复核。按下方“采集缺口”的指引补证，再核对“需复核的线索”。</p>
-<p>检查范围限于本机。请求命中、编译和单项异常均需人工复核，历史入侵不能靠补丁结果排除。报告不导出 MachineKey 值、命令行、原始请求或查询参数。</p><dl>
+*{box-sizing:border-box}body{--risk:$color;--line:#d5dfe6;background:#f2f5f7;color:#142e40;font:14px/1.45 "Segoe UI","Microsoft YaHei",sans-serif;margin:0 auto;padding:18px 24px 32px;max-width:1340px;overflow-wrap:anywhere}
+header,nav,.bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 16px}
+header{margin-bottom:14px}h1,h2,p,dl,dd{margin:0}h1{font-size:19px;font-weight:650}h1 b{color:#006a6b}
+header small,.muted{font-size:13px;color:#4b6575}span[lang=en]{display:block;font-size:.94em;color:#445f70;line-height:1.36;margin-top:2px}
+.overview,.table,dl,.note,.empty,details{background:white;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.overview{border-top:4px solid var(--risk);box-shadow:0 3px 9px #19324808}.bar{padding:10px 18px;background:#f9fbfc;border-bottom:1px solid var(--line)}
+.bar strong{font-size:17px}.bar time{font-variant-numeric:tabular-nums}
+.results,.checks,dl{display:grid;gap:1px;background:var(--line)}.results{grid-template-columns:1fr 1.75fr 1.35fr}
+.checks{grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line)}.results>div,.checks>div,dl>div{min-width:0;background:white;padding:13px 18px}
+.results small,.checks small,dt{font-size:13px;color:#465d6b}.results strong,.checks strong{display:block;margin-top:5px;font-size:16px;line-height:1.35}
+.results .grade strong{color:var(--risk);font-size:25px}.grade span[lang=en]{display:inline;color:inherit;margin-left:10px;font-weight:600}
+code{font-family:Consolas,monospace;font-size:12px;color:#426071}.metric{font-size:23px!important;line-height:1.2!important;font-variant-numeric:tabular-nums}
+.action{padding:13px 18px;background:#edf7f6;border-top:1px solid #c6dedc}.action b{color:#005c59;display:block;margin-bottom:4px}
+nav{justify-content:flex-start;padding:12px 0 0;gap:6px 22px}a{color:#006566;text-underline-offset:3px;font-weight:600}
+h2{font-size:17px;margin:24px 0 9px}.table{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}
+td,th{padding:9px 12px;text-align:left;vertical-align:top;min-width:80px}td{border-top:1px solid #dee6eb}
+th{background:#e5edf2;font-size:13px}th span[lang=en]{font-weight:500}tr:nth-child(even){background:#f8fafb}
+td:has(.detail){min-width:230px}.detail+.detail{border-top:1px dashed #d4dfe3;margin-top:6px;padding-top:6px}
+dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 14px}dd{margin-top:4px;font-weight:600}
+@media(min-width:960px){#signals dl{grid-template-columns:repeat(4,1fr)}#host dl{grid-template-columns:repeat(3,1fr)}}
+.note,.empty,details{padding:12px 16px}.note p+p{margin-top:10px}.note{margin-top:12px}details{margin-top:16px}summary{cursor:pointer;font-weight:600}
+@media(max-width:850px){body{padding:12px}.checks{grid-template-columns:repeat(3,1fr)}.results>div,.checks>div{padding:10px}.results .grade strong{font-size:21px}}
+@media(max-width:600px){body{padding:8px;font-size:13px}header{margin-bottom:8px}h1{font-size:16px}header small,.bar,.checks small,.results small{font-size:12px}
+.bar,.action{padding:8px 10px}.results{grid-template-columns:1fr 1fr}.grade{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:5px}
+.results strong,.checks strong{font-size:14px;margin-top:2px}.checks{grid-template-columns:repeat(2,1fr)}.checks>div:last-child{grid-column:1/-1}
+.results>div,.checks>div{padding:7px 9px}.grade code{display:none}.metric{font-size:18px!important}nav{gap:6px 14px}}
+@media print{body{padding:0;background:white;font-size:10pt}.table{overflow:visible}td,th{font-size:8pt;padding:3px;min-width:0}tr,.overview{break-inside:avoid}nav{display:none}h2{break-after:avoid}}
+</style></head><body>
+<header><h1><b>NemesIIS</b>　安全自查 / Local security check</h1><small>内部资料 / Internal use　·　CVE-2026-142748</small></header>
+<section class="overview" id="result" aria-label="检查结果 / Results">
+<div class="bar"><strong>$hostName</strong><time>$when UTC　·　$($Data.Days) 天 / days</time></div>
+<div class="results">
+<div class="grade"><small>综合等级 / Overall risk</small><strong>$(Format-Pair $s.等级 $en.Risk)</strong><code>退出码 / Exit $($Data.Decision.ExitCode)</code></div>
+<div><small>补丁状态 / Patch status</small><strong>$(Format-Pair $s.补丁状态说明 $en.PatchDescription)</strong><code>$(ConvertTo-SafeText $s.补丁状态)</code></div>
+<div><small>整机重启 / Server reboot</small><strong>$(Format-Pair $s.重启验证说明 $en.RestartDescription)</strong><code>$(ConvertTo-SafeText $s.重启验证)</code></div>
+</div>
+<div class="checks">
+<div><small>IIS Web 服务 / Web service (W3SVC)</small><strong>$service</strong></div>
+<div><small>IIS 组件 / IIS components</small><strong>$(Format-Pair $s.IIS组件 $en.IISComponents)</strong></div>
+<div><small>W3C 日志 / W3C logging</small><strong>$(Format-Pair $s.W3C日志配置 $en.W3CLogging)</strong></div>
+<div><small>需复核线索 / Findings</small><strong class="metric">$total</strong></div>
+<div><small>采集缺口 / Coverage gaps</small><strong class="metric">$($Data.Gaps.Count)</strong></div>
+</div>
+<div class="action"><b>处置建议 / Next steps</b>$(Format-Pair $s.建议 $en.Advice)</div>
+</section>
+<nav><a href="#signals">线索 / Findings</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#guide">说明 / Guide</a></nav>
 "@)
-    $names = @{W3SVC='W3SVC（万维网发布服务）';Net35='.NET Framework 3.5';Net4='.NET Framework 4.x';ASPNET='ASP.NET 配置';CVE='CVE（漏洞编号）'}
-    foreach ($p in $Data.Summary.PSObject.Properties) {
-        if ($p.Name -like '*说明') { continue }
-        $label=if ($names[$p.Name]) { $names[$p.Name] } else { $p.Name }
-        $value=$p.Value
-        $note=$Data.Summary.PSObject.Properties["$($p.Name)说明"].Value
-        if ($note -and [string]$value -ne $note) { $value="$value（$note）" }
-        [void]$h.Append("<div><dt>$(ConvertTo-SafeText $label)</dt><dd>$(ConvertTo-SafeText $value)</dd></div>")
+
+    [void]$h.Append('<section id="signals"><h2>检查结果 / Check results</h2><dl>')
+    $checks=[ordered]@{
+        '可疑请求'='Suspicious requests';'入侵关联线索'='Correlated compromise indicators'
+        '异常进程'='Unusual processes';'可疑WebShell'='Suspected web shells'
+        '可疑文件'='Suspicious files';'持久化等线索'='Persistence and other indicators'
+        '日志覆盖'='Log coverage';'普通清单条数'='Inventory entries'
+    }
+    foreach ($field in $checks.Keys) {
+        $label=Format-Pair $field $checks[$field]
+        $value=Format-ReportValue $s.$field
+        [void]$h.Append("<div><dt>$label</dt><dd>$value</dd></div>")
     }
     [void]$h.Append('</dl>')
-    if ($Data.Gaps.Count) {
-        Add-Table $h '采集缺口 / Coverage gaps' $Data.GapGuide ([ordered]@{Area='检查项';Reason='缺口原因';Count='次数';NextStepZh='建议如何补证'}) @{Area='Area'}
-    } else { [void]$h.Append('<h2>采集缺口 / Coverage gaps</h2><p>本次检查未记录采集缺口。</p>') }
-    Add-Table $h '适用更新 / Updates' $Data.Updates ([ordered]@{KB='KB（更新编号）';Found='有记录';QFE='QFE（本机补丁清单）';InstalledUtc='安装记录 UTC';Precision='时间来源或精度'}) @{Precision='Precision'}
-    Add-Table $h '磁盘 System.Web.dll' $Data.Disk ([ordered]@{Path='文件';Bits='位数';Version='版本';Minimum='修复基线';State='核对结果'}) @{State='State'}
-    Add-Table $h '运行中 w3wp.exe' $Data.Workers ([ordered]@{WorkerPID='PID（进程号）';StartedUtc='启动 UTC';Module='模块';PathVersion='磁盘路径版本';LoadVersion='加载时版本';Sysmon7='Sysmon 7 记录号';State='核对结果'}) @{State='State'}
-    [void]$h.Append('<p>加载版本来源为进程启动后相同 PID 和模块路径的 Sysmon 7 事件。未记录该事件时无法从磁盘验证内存版本。Day 表示仅精确到本地日期。待重启标志也可能源于其他更新。</p>')
-    Add-Table $h '日志回溯 / Logs' $Data.Logs ([ordered]@{Type='类型';Directory='目录';Files='文件';Lines='窗口内行数';Malformed='解析异常';DaysSeen='有记录天数';FirstUtc='最早 UTC';LastUtc='最晚 UTC'}) @{Type='Area'}
-    Add-Table $h '审计通道 / Audit channels' $Data.Channels ([ordered]@{Name='检查项';OldestUtc='通道最早记录 UTC';Count='检查事件';State='读取情况'}) @{Name='Area'}
-    Add-Table $h '站点' $Data.Sites ([ordered]@{Id='ID';Name='名称';Apps='应用数';LogFormat='日志配置'})
-    Add-Table $h 'IIS 全局模块' $Data.Modules ([ordered]@{Name='名称';Path='路径';EmbeddedSigner='嵌入证书主体'})
     $items=@($Data.Findings | Where-Object Kind -ne Inventory | Sort-Object @{Expression={$_.Kind -ne 'Incident'}}, Utc)
     $inventory=@($Data.Findings | Where-Object Kind -eq Inventory)
-    $cols=[ordered]@{Kind='分类';Rule='依据';Utc='时间 UTC';Evidence='证据位置';Details='补充信息'}
+    $cols=[ordered]@{Kind='分类|Category';Rule='依据|Reason';Utc='时间|Time (UTC)';Evidence='证据位置|Evidence';Details='补充信息|Details'}
     Add-Table $h '需复核的线索 / Findings' $items $cols @{Kind='Kind'}
     if ($Data.Counts.Inventory) {
-        [void]$h.Append("<details><summary>普通清单 / Inventory（不计入风险，共 $($Data.Counts.Inventory) 条，展示 $($inventory.Count) 条）</summary>")
-        Add-Table $h '文件、进程与配置变更记录' $inventory $cols @{Kind='Kind'}
+        [void]$h.Append("<details><summary>普通清单 / Inventory　$($inventory.Count) / $($Data.Counts.Inventory) · 不计入风险 / Excluded from risk rating</summary>")
+        Add-Table $h '文件、进程与配置变更记录 / File, process and configuration records' $inventory $cols @{Kind='Kind'}
         [void]$h.Append('</details>')
     }
-    [void]$h.Append('<p>Inventory（清单记录）仅供核对。离线提取的嵌入证书主体不代表签名有效，目录签名未验证。结合变更单、EDR（终端检测与响应）和 WAF（网站应用防火墙）复核。请限制报告访问权限。</p></body></html>')
+    [void]$h.Append('</section><section id="gaps">')
+    if ($Data.Gaps.Count) {
+        Add-Table $h '采集缺口 / Coverage gaps' $Data.GapGuide ([ordered]@{Area='检查项|Check';Reason='缺口原因|Reason';Count='次数|Count';NextStepZh='建议如何补证|How to verify'}) @{Area='Area'}
+    } else { [void]$h.Append('<h2>采集缺口 / Coverage gaps</h2><p class="empty">本次检查未记录采集缺口。<span lang="en">No coverage gaps were recorded during this check.</span></p>') }
+    [void]$h.Append('</section><section id="host"><h2>主机与服务 / Host and services</h2><dl>')
+    $fields=[ordered]@{
+        主机='主机|Host'; 操作系统='操作系统|Operating system'; IIS='IIS 版本|IIS version'; Web服务安装='Web 服务安装|Web service installation'
+        IIS识别依据='IIS 识别依据|IIS detection evidence'; ASPNET='ASP.NET 配置|ASP.NET configuration'
+        Net35说明='.NET Framework 3.5|Installation'; Net4='.NET Framework 4.x|Version'
+        整机启动UTC='上次开机时间|Last boot (UTC)'; 待重启标志='系统重启标志|System reboot flags'; 待重启标志说明='标志说明|Flag details'
+        DLL版本='磁盘版本|On-disk version'; 加载版本='加载版本|Loaded version'; 适用KB='适用更新|Applicable KBs'
+        检出KB='检出更新|Detected KBs'; 未检出KB='未检出更新|KBs not found'; 工具版本='工具版本|Tool version'; 清单省略条数='省略的清单条数|Omitted inventory entries'
+    }
+    foreach ($field in $fields.Keys) {
+        $zh,$english=$fields[$field] -split '\|',2
+        $label=Format-Pair $zh $english
+        $value=Format-Pair $s.$field $en.($SummaryNames[$field])
+        [void]$h.Append("<div><dt>$label</dt><dd>$value</dd></div>")
+    }
+    [void]$h.Append('</dl></section><section id="patch">')
+    Add-Table $h '更新与重启依据 / Update and reboot evidence' $Data.Updates ([ordered]@{
+        KB='更新编号|KB';Found='有记录|Found';QFE='本机补丁清单|QFE inventory';QfeDate='安装日期（本地）|QFE date (local)'
+        StartedUtc='事件 43 开始|Start (UTC)';InstalledUtc='事件 19 成功|Success (UTC)'
+        Precision='来源或精度|Source or precision';BootRelation='与本次启动的关系|Reboot evidence'
+    }) @{Precision='Precision';BootRelation='BootRelation'}
+    [void]$h.Append('<div class="note"><p>系统标志 CBS 和 WU 也可能由其他更新触发，仅供参考。仅有本地安装日期时，同日重启的先后顺序无法确认。<span lang="en">CBS and WU are system-wide flags and may relate to other updates. A local installation date alone cannot establish the order of events on the same day.</span></p><p>更新成功事件可能在启动时补记。若事件 19 晚于开机，需核对同一更新的安装开始事件 43。<span lang="en">Windows may log installation success during startup. If event 19 follows boot, check the matching installation start event 43.</span></p></div>')
+    Add-Table $h '磁盘文件 / System.Web.dll on disk' $Data.Disk ([ordered]@{Path='文件|File';Bits='位数|Architecture';Version='版本|Version';Minimum='修复基线|Minimum fixed version';State='核对结果|Result'}) @{State='State'}
+    Add-Table $h '运行中的工作进程 / Active IIS workers' $Data.Workers ([ordered]@{WorkerPID='进程号|PID';StartedUtc='启动时间|Start (UTC)';Module='模块|Module';PathVersion='磁盘路径版本|File version';LoadVersion='加载时版本|Loaded version';Sysmon7='记录号|Sysmon 7 record';State='核对结果|Result'}) @{State='State'}
+    [void]$h.Append('<p class="note">以进程启动后同一 PID 和模块路径的 Sysmon 事件 7 核对加载版本。缺少加载记录时，仅凭磁盘版本无法确认运行中的版本。<span lang="en">The loaded version comes from Sysmon event 7 for the same PID and module path after process startup. Without these records, the disk version alone cannot confirm the running version.</span></p></section><section id="logs">')
+    Add-Table $h '日志回溯 / Request logs' $Data.Logs ([ordered]@{Type='类型|Source';Directory='目录|Folder';Files='文件数|Files';Lines='窗口内行数|Rows in scope';Malformed='解析异常|Malformed';DaysSeen='有记录天数|Days seen';FirstUtc='最早记录|First (UTC)';LastUtc='最晚记录|Last (UTC)'}) @{Type='Area'}
+    Add-Table $h '审计通道 / Audit channels' $Data.Channels ([ordered]@{Name='检查项|Channel';OldestUtc='通道最早记录|Oldest record (UTC)';Count='检查事件|Events checked';State='读取情况|Read status'}) @{Name='Area'}
+    [void]$h.Append('</section><section id="sites">')
+    Add-Table $h '站点 / Sites' $Data.Sites ([ordered]@{Id='编号|ID';Name='名称|Name';Apps='应用数|Applications';LogFormat='日志配置|Logging'})
+    Add-Table $h 'IIS 全局模块 / IIS global modules' $Data.Modules ([ordered]@{Name='名称|Name';Path='路径|Path';EmbeddedSigner='嵌入证书主体|Embedded certificate subject'})
+    [void]$h.Append(@'
+</section><section id="guide"><h2>判读说明 / Interpretation guide</h2>
+<div class="note">
+<p>综合等级考虑组件、采集缺口和入侵线索。PATCHED 表示补丁证据达标，不能排除历史入侵。请求命中或单项异常需要结合变更记录、终端和防火墙日志复核。<span lang="en">The overall rating considers component versions, coverage gaps and indicators of compromise. PATCHED confirms patch evidence only. Review request matches and individual findings against change records, endpoint telemetry and firewall logs.</span></p>
+<p>W3SVC 是 IIS 万维网发布服务。W3C 是日志格式，关闭日志不影响 IIS 安装状态。未安装 W3SVC 时，仍需核对使用 ASP.NET 运行时编译的其他应用。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Disabling logging does not uninstall IIS. Even without W3SVC, check other applications that use ASP.NET runtime compilation.</span></p>
+<p>普通清单只供核对。嵌入证书主体不能证明签名有效，本工具不验证目录签名。除标明的本地安装日期外，时间均为 UTC。破折号表示未记录或不适用。<span lang="en">Inventory entries are informational. The embedded certificate subject does not establish signature validity. Catalog signatures are not verified. Times are in UTC except where a local installation date is indicated. A dash indicates missing or inapplicable data.</span></p>
+<p>仅供内部使用。报告包含主机名和路径，请限制访问。报告不导出 MachineKey 值、命令行、原始请求或查询参数。<span lang="en">Internal use only. Restrict access to hostnames and paths. The report omits MachineKey values, command lines, raw requests and query parameters.</span></p>
+</div></section></body></html>
+'@)
     $h.ToString()
 }
 
+
 function Write-ReportFiles($Data, [string]$Directory) {
-    $Data.GapGuide=@(Get-GapGuide $Data)
-    $Data.LabelsZh=$NemesLabelsZh
+    Add-ReportLanguages $Data
     $name = 'NemesIIS-{0}-{1}-{2}' -f ($Data.Host -replace '[^a-zA-Z0-9_.-]','_'),[datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ'),[guid]::NewGuid().ToString('N').Substring(0,8)
     # Keep each run together under the script directory or the selected parent.
     # 每次自查独立建目录，方便按次打包和清理。默认父目录与调用者的工作目录无关。
@@ -1288,7 +1877,7 @@ function Write-ReportFiles($Data, [string]$Directory) {
     $folder=Resolve-LocalPath $folder
     $reports=[ordered]@{
         'result.json'=($Data | ConvertTo-Json -Depth 10)
-        'summary.csv'=(ConvertTo-SafeCsv $Data.Summary)
+        'summary.csv'=(ConvertTo-SafeCsv $Data.Summary $Data.SummaryEn)
         'report.html'=(New-ReportHtml $Data)
     }
     foreach ($file in $reports.Keys) {
@@ -1319,7 +1908,7 @@ function Invoke-NemesIISCheck {
     $loads=@{}; $traces=@{}; $processHits=@{}
     $outputRoot=if ($OutputDirectory) { Resolve-LocalPath $OutputDirectory -AllowMissing } else { Resolve-LocalPath $PSScriptRoot }
 
-    Write-Host "[1/3] Host and patches / 正在核对本机环境、补丁和整机重启记录"
+    Write-Host "[1/3] Checking the host, updates and reboot history / 正在核对本机环境、补丁和整机重启记录"
     Invoke-Collection Host { Get-HostEvidence }
     Invoke-Collection Update { Get-UpdateEvidence }
     Invoke-Collection DLL { Get-DiskEvidence }
@@ -1341,7 +1930,7 @@ function Invoke-NemesIISCheck {
     $r.WebRoots=@($webDirs.Keys)
     $r.OtherRoots=@($otherDirs.Keys)
 
-    Write-Host "[2/3] Processes and events / 正在检查 IIS 工作进程和近 $Days 天的审计事件"
+    Write-Host "[2/3] Checking IIS workers and audit events over the last $Days day(s) / 正在检查 IIS 工作进程和近 $Days 天的审计事件"
     $sysmon='Microsoft-Windows-Sysmon/Operational'
     Invoke-Collection Sysmon1 { Get-AuditChannel Sysmon1 $sysmon @(1) }
     Invoke-Collection Sysmon7 { Get-AuditChannel Sysmon7 $sysmon @(7) }
@@ -1351,23 +1940,26 @@ function Invoke-NemesIISCheck {
     Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
     Invoke-Collection Defender { Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117) }
     Invoke-Collection Tasks { Get-OtherEvidence }
-    Write-Host "[3/3] Logs and files / 正在检查请求日志、网站目录和近期文件变更"
+    Write-Host "[3/3] Checking request logs, site folders and recent file changes / 正在检查请求日志、网站目录和近期文件变更"
     Invoke-Collection IISLog { Get-LogEvidence }
     Invoke-Collection File { Get-FileScan }
     $r.FinishedUtc=[datetime]::UtcNow.ToString('o')
     $r.Decision=Get-Decision $r
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
-    Write-Host ("Host / 主机  {0}    Risk / 综合等级  {1}    Exit code / 退出码  {2}" -f $r.Host,$r.Decision.Risk,$r.Decision.ExitCode)
-    Write-Host "IIS  $($r.IIS)    W3SVC / 万维网发布服务  $(Format-CheckLabel W3SVC $r.W3SVC)    W3C / 日志配置  $($r.W3CLogging)"
-    Write-Host "Patch status / 补丁状态  $(Format-CheckLabel PatchState $r.Decision.PatchState)"
-    Write-Host "Reboot / 整机重启  $(Format-CheckLabel Restart $r.Restart)"
-    Write-Host "Next steps / 处置建议  $($r.Decision.Advice)"
+    Write-Host ("Host / 主机  {0}    Risk / 综合等级  {1} / {2}    Exit code / 退出码  {3}" -f $r.Host,$r.Decision.RiskEn,$r.Decision.Risk,$r.Decision.ExitCode)
+    $iisText=if ($r.IIS -eq $r.SummaryEn.IISVersion) { $r.IIS } else { "$($r.IIS) / $($r.SummaryEn.IISVersion)" }
+    $serviceText=if ($r.W3SVC -eq $r.SummaryEn.ServiceDescription) { Format-CheckLabel W3SVC $r.W3SVC } else { "$($r.W3SVC) / $($r.SummaryEn.ServiceDescription)" }
+    Write-Host "IIS  $iisText    W3SVC  $serviceText    W3C  $($r.W3CLogging) / $($r.SummaryEn.W3CLogging)"
+    Write-Host "Patch status / 补丁状态  $(Format-CheckLabel PatchState $r.Decision.PatchState) / $($r.Decision.PatchStateEn)"
+    Write-Host "Reboot / 整机重启  $(Format-CheckLabel Restart $r.Restart) / $($r.SummaryEn.RestartDescription)"
+    Write-Host "Next steps  $($r.Decision.AdviceEn)"
+    Write-Host "处置建议  $($r.Decision.Advice)"
     if ($r.GapGuide.Count) {
-        Write-Host "Coverage gaps / 采集缺口  共 $($r.GapGuide.Count) 类，请查看 HTML 报告中的补证指引。"
+        Write-Host "Coverage gaps / 采集缺口  $($r.GapGuide.Count)  See the HTML report for follow-up steps. / 请查看 HTML 报告中的补证指引。"
     }
     Write-Host "Report folder / 报告目录  $folder"
-    Write-Host 'report.html（查看报告）  summary.csv（集团汇总）  result.json（核查证据）'
+    Write-Host 'report.html (Report / 查看报告)  summary.csv (Fleet summary / 集团汇总)  result.json (Evidence / 核查证据)'
     return $r.Decision.ExitCode
 }
 
@@ -1375,15 +1967,15 @@ function Invoke-NemesIISCheck {
 # 通过点源方式加载函数供离线测试调用，不启动自查。
 if ($MyInvocation.InvocationName -eq '.') { return }
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-    [Console]::Error.WriteLine('Windows required / 请在待检查的 Windows 主机上使用 Windows PowerShell 5.1 或 PowerShell 7。使用 -Help 查看说明。')
+    [Console]::Error.WriteLine('Run this check on Windows in Windows PowerShell 5.1 or PowerShell 7. Use -Help for instructions. / 请在待检查的 Windows 主机上使用 Windows PowerShell 5.1 或 PowerShell 7。使用 -Help 查看说明。')
     exit 3
 }
 if ([Environment]::Is64BitOperatingSystem -and ![Environment]::Is64BitProcess) {
-    [Console]::Error.WriteLine('64-bit PowerShell required / 请使用 64 位 PowerShell，避免注册表和系统目录重定向。')
+    [Console]::Error.WriteLine('Use 64-bit PowerShell to avoid registry and system folder redirection. / 请使用 64 位 PowerShell，避免注册表和系统目录重定向。')
     exit 3
 }
 try { exit (Invoke-NemesIISCheck) }
 catch {
-    [Console]::Error.WriteLine(("Check failed / 自查未完成，不能据此关闭风险。请检查脚本目录的写入权限，或用 -OutputDirectory 指定可写的本机固定盘绝对路径。行 {0}，{1}" -f $_.InvocationInfo.ScriptLineNumber,$_.Exception.Message))
+    [Console]::Error.WriteLine(("Check failed. Verify write access or set -OutputDirectory to a writable local folder. The risk remains unresolved. / 自查未完成，不能据此关闭风险。请检查脚本目录的写入权限，或用 -OutputDirectory 指定可写的本机固定盘绝对路径。行 {0}，{1}" -f $_.InvocationInfo.ScriptLineNumber,$_.Exception.Message))
     exit 3
 }
