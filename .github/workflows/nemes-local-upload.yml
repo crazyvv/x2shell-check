@@ -1,0 +1,68 @@
+name: Verify and attach a Windows local check to a draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful standalone package run on main
+        type: string
+        required: true
+      tag:
+        description: Existing nemes-local-vX.Y.Z draft tag
+        type: string
+        required: true
+      sha256:
+        description: Expected ZIP SHA-256 from the verified package run
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+      TAG: ${{ inputs.tag }}
+      DIGEST: ${{ inputs.sha256 }}
+    steps:
+      - name: Require a successful main build and an existing local-only draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^nemes-local-v[0-9]+\.[0-9]+\.[0-9]+$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" | jq -e '
+            .path == ".github/workflows/nemes-local-package.yml" and .head_branch == "main" and
+            .event == "push" and .conclusion == "success"'
+          gh release view "$TAG" --json tagName,isDraft,body | jq -e --arg t "$TAG" --arg d "$DIGEST" '
+            .tagName == $t and .isDraft and (.body | contains($d))'
+      - name: Verify package, attach missing files and compare downloaded bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$TAG-windows-x86_64.zip"
+          gh run download "$RUN_ID" --name nemes-local-windows-x86_64 --dir dist
+          cd dist
+          printf '%s  %s\n' "$DIGEST" "$archive" > ../expected
+          tr -d '\r' < SHA256SUMS | cmp - ../expected
+          sha256sum --check ../expected
+          unzip -Z1 "$archive" | LC_ALL=C sort | diff -u <(printf '%s\n' NOTICES.txt START-HERE.txt x2shell-check.exe) -
+          for file in "$archive" SHA256SUMS; do
+            gh release view "$TAG" --json isDraft,assets > ../draft.json
+            jq -e '.isDraft' ../draft.json
+            if ! jq -e --arg name "$file" 'any(.assets[]; .name == $name)' ../draft.json; then
+              gh release upload "$TAG" "$file"
+            fi
+            id=$(gh release view "$TAG" --json assets | jq -er --arg name "$file" '.assets[] | select(.name == $name) | .apiUrl | split("/")[-1]')
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" > ../downloaded
+            cmp "$file" ../downloaded
+            sha256sum "$file"
+          done
+          echo 'Draft assets verified. The release remains unpublished.'
