@@ -10,17 +10,19 @@
   只写本地报告。不联网、不探测站点、不执行被检查文件、不安装补丁、不回收进程或重启。
   默认检查近 30 天。额外目录只接受本机固定盘的绝对路径，跳过重解析点。
   Read the results / 查看结果
+  默认在脚本所在目录下为每次运行新建独立的 NemesIIS-主机名-时间-短编号 子目录。
   先打开 report.html 查看综合等级、采集缺口与处置建议。summary.csv 用于集团汇总，result.json 用于核对证据。
+  IIS 组件、W3SVC（万维网发布服务）和 W3C 日志配置分别核对。日志缺失不代表未安装 IIS。
   PATCHED 表示补丁证据符合基线，仍须查看综合等级。UNKNOWN 表示证据不足，不能据此认定已修复。
   报告含主机及路径信息，请按内部敏感资料保管。
   Exit codes / 退出码
-  0 Patched（已修复），1 High（高危），2 Review（待核实），3 Failed（运行失败），4 Elevated（较高），5 Critical（紧急）。
+  0 Patched（已修复），1 High（高危），2 Review（待核实），3 Failed（运行失败），4 Elevated（较高），5 Critical（紧急），6 Warning（警告）。
 .PARAMETER Help
   Show help / 只显示使用说明，不启动自查或写入报告。
 .PARAMETER Days
   Lookback days / 回溯 1 至 365 天的日志和近期变更，默认 30 天。
 .PARAMETER OutputDirectory
-  Report folder / 报告父目录。默认 %LOCALAPPDATA%\NemesIIS-Reports，建议使用仅授权人员可读的本地目录。
+  Report folder / 指定报告父目录，默认使用脚本所在目录。每次自查都新建独立子目录。请避免将报告放在网站目录。
 .PARAMETER WebRoot
   Extra site roots / 补充网站目录，可传多个本地绝对路径。
 .PARAMETER LogPath
@@ -110,7 +112,7 @@ $NemesLabelsZh = [ordered]@{
     }
     Area = @{
         Host='系统与权限'; Update='补丁与重启'; DLL='磁盘组件版本'; Worker='IIS 工作进程'
-        IIS='站点配置'; Modules='全局模块'; IISLog='IIS 访问日志'; HTTPERR='HTTP 错误日志'
+        IIS='IIS 安装与站点配置'; Modules='全局模块'; IISLog='IIS 访问日志'; HTTPERR='HTTP 错误日志'
         Sysmon1='进程创建事件'; Sysmon7='模块加载事件'; Security4688='安全日志中的进程创建事件'
         Account='账户、组和任务审计'; Security='安全日志'; Defender='防病毒记录及策略'; Tasks='计划任务'
         Web='网站目录'; Temp='临时目录'; ProgramData='程序数据目录'; Public='公共用户目录'
@@ -132,11 +134,12 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '1.1.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
+        ToolVersion = '1.2.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
         IIS = '未知'; W3SVC = '未知'; AspNet = '未知'; Net35 = $false; Net4 = ''; Release = 0
+        IISInstalled = $null; WebServiceInstalled = $null; IISEvidence = @(); W3CLogging = '未知'
         Sites = [Collections.Generic.List[object]]::new()
         Modules = [Collections.Generic.List[object]]::new()
         Baseline = $null; Updates = @(); Pending = @(); Restart = '未知'
@@ -146,7 +149,7 @@ function New-Check {
         Channels = [Collections.Generic.List[object]]::new()
         Counts = [ordered]@{ Request=0; Process=0; WebShell=0; File=0; Persistence=0; Account=0; Defender=0; Incident=0; Inventory=0 }
         Findings = [Collections.Generic.List[object]]::new()
-        Gaps = [ordered]@{}; ScannedFiles = 0; DefenderExclusions = $null
+        Gaps = [ordered]@{}; ScannedFiles = 0; DefenderExclusions = $null; InventoryOmitted = 0
         Limits = [ordered]@{ LogMBPerType=$MaxLogMB; DirectoryEntries=$MaxFiles; EventsPerChannel=$MaxEvents
             Findings=$MaxFindings; Seconds=$TimeLimitSeconds; FileReadMB=128 }
     }
@@ -167,15 +170,16 @@ function Add-Finding($Kind, $Rule, $Evidence, $When = $null, $Details = $null) {
     $r.Counts[$Kind]++
     $item = [pscustomobject]@{ Kind=$Kind; KindZh=$NemesLabelsZh.Kind[$Kind]; Rule=$Rule; Evidence=$Evidence; Utc=$When; Details=$Details }
     if ($r.Findings.Count -lt $MaxFindings) { $r.Findings.Add($item); return }
-    Add-Gap 'Limit' '明细超出保留上限，汇总仍计数'
-    # Preserve urgent evidence even if mundane file changes filled the report.
-    # 明细达到上限后，优先保留紧急线索。
-    if ($Kind -eq 'Incident') { $r.Findings[0] = $item }
-    elseif ($Kind -ne 'Inventory') {
-        for ($i=0; $i -lt $r.Findings.Count; $i++) {
-            if ($r.Findings[$i].Kind -eq 'Inventory') { $r.Findings[$i]=$item; break }
+    # A full inventory is a display limit, not lost scan coverage.
+    # 普通清单仅限制展示数量，不能挤掉风险证据或改变风险等级。
+    if ($Kind -eq 'Inventory') { $r.InventoryOmitted++; return }
+    for ($i=0; $i -lt $r.Findings.Count; $i++) {
+        if ($r.Findings[$i].Kind -eq 'Inventory') {
+            $r.Findings[$i]=$item; $r.InventoryOmitted++; return
         }
     }
+    Add-Gap 'Limit' '风险明细超出保留上限，汇总仍计数'
+    if ($Kind -eq 'Incident') { $r.Findings[0] = $item }
 }
 
 function Get-NetLine([int]$ReleaseKey) {
@@ -280,6 +284,12 @@ function Get-Decision($Data) {
     foreach ($k in $Data.Counts.Keys) { if ($k -ne 'Inventory') { $signals += $Data.Counts[$k] } }
     if ($Data.Counts.Incident) {
         $rank='紧急'; $code=5; $action='存在关联入侵线索。立即保全证据并启动应急复核，评估隔离和 MachineKey 轮换。'
+    } elseif ($Data.WebServiceInstalled -eq $false -and $patch -eq 'VULNERABLE_UNPATCHED') {
+        $rank='警告'; $code=6; $action='未安装 IIS 万维网发布服务（W3SVC），发现低于修复基线的 .NET 组件。仍需更新组件，并核对其他使用 ASP.NET 运行时编译的应用。'
+    } elseif ($Data.WebServiceInstalled -ne $true) {
+        $rank='待核实'; $code=2
+        $action=if ($null -eq $Data.WebServiceInstalled) { '无法确认 IIS Web 服务安装状态。请核对服务、角色和访问权限，再评估组件风险。' }
+            else { '未安装 IIS 万维网发布服务（W3SVC）。请单独核对 .NET 补丁及其他应用的适用性。' }
     } elseif ($patch -eq 'VULNERABLE_UNPATCHED') {
         $rank='高危'; $code=1; $action='发现低于修复基线的组件。核对适用 .NET 更新，完成整机重启后复查。'
     } elseif ($patch -eq 'PATCHED_PENDING_RESTART') {
@@ -289,7 +299,9 @@ function Get-Decision($Data) {
     } else {
         $rank='已修复'; $code=0; $action='补丁与重启证据符合基线，本次范围内未发现入侵线索。保留报告并复核外部审计记录。'
     }
-    if ($signals -and $code -in 1,4) { $action+=' 同时发现需复核的线索，先保全日志和主机证据。' }
+    if ($signals -and ($code -in 1,4,6 -or ($code -eq 2 -and $Data.WebServiceInstalled -ne $true))) {
+        $action+=' 同时发现需复核的线索，先保全日志和主机证据。'
+    }
     [pscustomobject]@{ PatchState=$patch; PatchStateZh=$NemesLabelsZh.PatchState[$patch]; Risk=$rank; ExitCode=$code; Advice=$action }
 }
 
@@ -461,18 +473,67 @@ function Add-Root($Map, [string]$Path, [string]$Area) {
     } catch { Add-Gap $Area '目录不可访问、为盘根、非本地固定盘或含重解析点，已跳过' }
 }
 
-function Get-IisEvidence {
-    $iis = Read-Registry 'HKLM:\SOFTWARE\Microsoft\InetStp'
-    $r.IIS = if ($iis) { "$($iis.MajorVersion).$($iis.MinorVersion)" } else { '未检出' }
-    if (!(Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\W3SVC')) {
-        $r.W3SVC='未检出'; $r.AspNet='未见 IIS 服务'
-        Add-Gap IIS '未检出 W3SVC，仍需核对其他使用 ASP.NET 运行时编译的应用'
-        return
+function Get-IisInstallation {
+    # Web service, IIS components and log settings are independent observations.
+    # 分开核实服务、组件和日志。服务停止、无站点或无 W3C 日志均不等于卸载 IIS。
+    $service=$null; $registered=$null; $serviceMissing=$false
+    try {
+        $service=Get-Service -Name W3SVC -ErrorAction Stop
+        $serviceMissing=($null -eq $service)
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { $serviceMissing=$true }
+        else { Add-Gap IIS '服务管理器无法读取 W3SVC' }
     }
-    try { $r.W3SVC = [string](Get-Service -Name W3SVC -ErrorAction Stop).Status }
-    catch { Add-Gap IIS 'W3SVC 状态不可读' }
-    $comp = Read-Registry 'HKLM:\SOFTWARE\Microsoft\InetStp\Components'
+    try { $registered=Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\W3SVC' -ErrorAction Stop }
+    catch { Add-Gap IIS 'W3SVC 服务注册表不可读' }
+    if ($service) {
+        $r.WebServiceInstalled=$true; $r.W3SVC=[string]$service.Status
+        $r.IISEvidence+='W3SVC 服务'
+    }
+    if ($registered) {
+        $r.IISEvidence+='W3SVC 注册表'
+        if (!$service -and !$serviceMissing) { $r.WebServiceInstalled=$true; $r.W3SVC='已注册，状态未知' }
+        if ($serviceMissing) { Add-Gap IIS 'W3SVC 注册表与服务管理器结果不一致' }
+    } elseif ($registered -eq $false -and $serviceMissing -and $r.Elevated) {
+        $r.WebServiceInstalled=$false; $r.W3SVC='未安装'
+    }
+    if ($null -eq $r.WebServiceInstalled) { Add-Gap IIS '无法核实 W3SVC 是否安装' }
+
+    $readOK=$true; $iis=$null; $comp=$null
+    try { $iis=Read-Registry 'HKLM:\SOFTWARE\Microsoft\InetStp' }
+    catch { $readOK=$false; Add-Gap IIS '无法读取 IIS 版本注册表' }
+    try { $comp=Read-Registry 'HKLM:\SOFTWARE\Microsoft\InetStp\Components' }
+    catch { $readOK=$false; Add-Gap IIS '无法读取 IIS 组件清单' }
+    if ($iis) {
+        $r.IISEvidence+='InetStp 安装信息'
+        if ($iis.MajorVersion -and $null -ne $iis.MinorVersion) { $r.IIS="$($iis.MajorVersion).$($iis.MinorVersion)" }
+        elseif ($iis.VersionString) { $r.IIS=[string]$iis.VersionString }
+    }
+    if ($comp -and ($comp.W3SVC -eq 1 -or $comp.ASPNET45 -eq 1 -or $comp.ASPNET -eq 1 -or $comp.WebServer -eq 1)) {
+        $r.IISEvidence+='InetStp 组件'
+    }
+    if ($comp.ASPNET45 -eq 1 -or $comp.ASPNET -eq 1) { $r.AspNet='有相关配置' }
+    if (!$service -or !$iis) {
+        try {
+            $features=Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='IIS-WebServerRole' OR Name='IIS-WebServer'" -OperationTimeoutSec 15 -ErrorAction Stop
+            foreach ($feature in $features) {
+                if ($feature.InstallState -eq 1) { $r.IISEvidence+="Windows 功能 $($feature.Name)" }
+            }
+        } catch { $readOK=$false; Add-Gap IIS '无法读取 Windows 的 IIS 可选功能状态' }
+    }
+    if ($r.IISEvidence.Count) {
+        $r.IISInstalled=$true
+        if ($r.IIS -eq '未知') { $r.IIS='已检出组件，版本未知' }
+    } elseif ($readOK -and $r.WebServiceInstalled -eq $false) {
+        $r.IISInstalled=$false; $r.IIS='未检出'
+    }
+}
+
+function Get-IisEvidence {
+    Get-IisInstallation
     $config = "$env:windir\System32\inetsrv\config"
+    $appHost = Resolve-LocalPath "$config\applicationHost.config" -AllowMissing
+    $hasConfig=Test-Path -LiteralPath $appHost -PathType Leaf -ErrorAction Stop
     $redir = Resolve-LocalPath "$config\redirection.config" -AllowMissing
     if (Test-Path -LiteralPath $redir) {
         $redirect = (Read-SafeXml $redir).SelectSingleNode('/configuration/configurationRedirection')
@@ -481,18 +542,30 @@ function Get-IisEvidence {
             return
         }
     }
-    $xml = Read-SafeXml "$config\applicationHost.config"
+    if (!$hasConfig) {
+        if ($r.IISInstalled -ne $false) { Add-Gap IIS '未找到 applicationHost.config，无法核对站点' }
+        else { $r.W3CLogging='不适用'; $r.AspNet='未检出 IIS 配置' }
+        return
+    }
+    $xml = Read-SafeXml $appHost
+    if (!$xml.SelectSingleNode('/configuration/system.applicationHost')) { Add-Gap IIS '站点配置格式无法识别'; return }
+    $r.IISEvidence+='applicationHost.config'
+    if ($r.IISInstalled -ne $true) {
+        $r.IIS='检出 IIS 配置，安装状态待核实'; $r.IISInstalled=$null
+        Add-Gap IIS '仅有 IIS 配置文件，需排除卸载后的残留配置'
+    }
     if ($xml.SelectSingleNode('//*[@configSource]')) { Add-Gap IIS '配置引用外部文件，未展开' }
-    $asp = ($comp.ASPNET45 -eq 1 -or $comp.ASPNET -eq 1)
+    $asp = $r.AspNet -eq '有相关配置'
     foreach ($handler in $xml.SelectNodes('//handlers/add')) {
         if ($handler.type -like 'System.Web.*' -or $handler.scriptProcessor -like '*aspnet_isapi.dll*') { $asp=$true }
     }
     $r.AspNet = if ($asp) { '有相关配置' } else { '未检出全局 ASP.NET 注册，需核对应用配置' }
     $sites = $xml.SelectSingleNode('/configuration/system.applicationHost/sites')
     $central = $xml.SelectSingleNode('/configuration/system.applicationHost/log')
-    if ($central.centralLogFileMode -and $central.centralLogFileMode -ne 'Site') { Add-Gap IIS '集中日志模式，需核对额外日志路径' }
-    foreach ($site in $sites.SelectNodes('site')) {
-        $r.Sites.Add([pscustomobject]@{Name=$site.GetAttribute('name'); Id=$site.id; Apps=$site.SelectNodes('application').Count})
+    $centralMode = $central.centralLogFileMode -and $central.centralLogFileMode -ne 'Site'
+    if ($centralMode) { Add-Gap IISLog '集中日志模式，需核对额外日志路径' }
+    $w3cCount=0
+    foreach ($site in $xml.SelectNodes('/configuration/system.applicationHost/sites/site')) {
         foreach ($vdir in $site.SelectNodes('application/virtualDirectory')) {
             Add-Root $webDirs $vdir.physicalPath 'Web'
         }
@@ -503,18 +576,28 @@ function Get-IisEvidence {
                 if ($node.HasAttribute($attr)) { $opts[$attr]=$node.GetAttribute($attr) }
             }
         }
-        if ($opts.enabled -in 'false','0' -or $opts.logFormat -ne 'W3C' -or $site.id -notmatch '^\d+$') {
-            Add-Gap IIS '站点关闭日志、格式非 W3C 或缺少站点 ID'
-        } else { Add-Root $logDirs "$($opts.directory)\W3SVC$($site.id)" 'IISLog' }
+        $mode=if ($centralMode) { $central.centralLogFileMode } elseif ($opts.enabled -in 'false','0') { '已关闭' } else { $opts.logFormat }
+        $r.Sites.Add([pscustomobject]@{Name=$site.GetAttribute('name'); Id=$site.id; Apps=$site.SelectNodes('application').Count; LogFormat=$mode})
+        if ($centralMode) { continue }
+        if ($mode -ne 'W3C') { Add-Gap IISLog '站点关闭日志或使用非 W3C 格式'; continue }
+        $w3cCount++
+        if ($site.id -notmatch '^\d+$') { Add-Gap IISLog '站点缺少有效 ID'; continue }
+        Add-Root $logDirs "$($opts.directory)\W3SVC$($site.id)" 'IISLog'
     }
-    if (!$r.Sites.Count) { Add-Gap IIS '未获取到站点列表' }
+    $r.W3CLogging=if ($centralMode) { "集中模式 $($central.centralLogFileMode)" }
+        elseif (!$r.Sites.Count) { '未配置站点' }
+        elseif (!$w3cCount) { '已关闭或使用其他格式' }
+        else { "$w3cCount / $($r.Sites.Count) 个站点配置 W3C" }
+    if (!$r.Sites.Count) { Add-Gap IIS '没有可核对的站点配置' }
     foreach ($m in $xml.SelectNodes('/configuration/system.webServer/globalModules/add')) {
         try {
             $modulePath=Resolve-LocalPath ([Environment]::ExpandEnvironmentVariables($m.image))
             $signer=Get-EmbeddedSigner $modulePath
             $r.Modules.Add([pscustomobject]@{ Name=$m.GetAttribute('name'); Path=$modulePath; EmbeddedSigner=$signer })
-            if ($signer -notmatch '(?i)\bO=Microsoft Corporation(?:,|$)') {
-                Add-Finding Persistence 'IIS 全局模块非微软嵌入证书或证书不可读，核对模块白名单' $modulePath $null $signer
+            if ($modulePath -match '[\\/](?:Temp|Users[\\/]Public|AppData)[\\/]') {
+                Add-Finding Persistence 'IIS 全局模块从临时、公共或用户数据目录加载' $modulePath $null $signer
+            } elseif ($signer -notmatch '(?i)\bO=Microsoft Corporation(?:,|$)') {
+                Add-Finding Inventory '第三方模块或无可读嵌入证书，供核对模块清单' $modulePath $null $signer
             }
         } catch { Add-Gap Modules '全局模块文件不可读或不在本机' }
     }
@@ -522,6 +605,44 @@ function Get-IisEvidence {
 
 function Test-ChildName([string]$Name) {
     return $Name -match '^(?:cmd|powershell(?:_ise)?|pwsh|cscript|wscript|mshta|rundll32|regsvr32|certutil|bitsadmin|whoami|net1?|nltest|schtasks|wmic|curl|msbuild|netstat|procdump(?:64)?)\.exe$'
+}
+
+function Add-ChildObservation([string]$Image, [string]$CommandLine, $ChildId, [datetime]$At, $Reference, $ParentGuid) {
+    # Do not export command lines. A tool name by itself is inventory, not proof of abuse.
+    # 命令行仅在内存中核对。单独的工具名只进入普通清单，保留同一工作进程的关联分析。
+    $name=$Image -replace '^.*[\\/]', ''
+    if (!$name) { return }
+    $tool=Test-ChildName $name
+    $unusualPath=$Image -match '[\\/](?:Temp|Users[\\/]Public|AppData)[\\/]'
+    $kind='Inventory'
+    if ($unusualPath) {
+        $kind='Process'; $reason='子进程映像位于临时、公共或用户数据目录'
+    } elseif ($name -eq 'vbc.exe') {
+        $reason='VB 编译器，可由正常页面编译触发'
+    } elseif (!$tool) { return }
+    elseif ($CommandLine -match '(?:^|\s)-(?:enc|encodedcommand)(?:\s|:)' -or
+            $CommandLine -match '[\\/](?:temp|users[\\/]public|appdata)[\\/][^"\r\n]{0,240}\.(?:exe|ps1|cmd|bat|vbs|hta|js)\b' -or
+            ($name -match '^(?:mshta|regsvr32|rundll32|certutil|bitsadmin)\.exe$' -and $CommandLine -match 'https?://')) {
+        $kind='Process'; $reason='工具调用同时出现编码命令、临时目录程序或异常远程参数'
+    } else { $reason='仅观察到工具启动，未取得其他异常证据' }
+
+    if ($ParentGuid) {
+        if ($name -eq 'vbc.exe') { Add-Trace $ParentGuid Compiler $At }
+        if ($kind -eq 'Process' -or $name -match '^(?:cmd|powershell|pwsh|cscript|wscript|mshta)\.exe$') {
+            Add-Trace $ParentGuid Child $At
+        }
+    }
+    # Sysmon and Security use decimal and hexadecimal PIDs respectively.
+    # 同一进程可能出现在多种审计源中，按名称、进程号和启动时间合并重复观察。
+    if ($null -ne $processHits -and $ChildId -match '^(?:0x[0-9a-f]+|\d+)$') {
+        $number=if ($ChildId -match '^0x') { [Convert]::ToInt64($ChildId,16) } else { [long]$ChildId }
+        $key="$number|$name"
+        $prev=$processHits[$key]
+        if ($prev -and [math]::Abs(($At-$prev.At).TotalSeconds) -le 2 -and
+            ($prev.Kind -eq 'Process' -or $kind -eq 'Inventory')) { return }
+        $processHits[$key]=@{At=$At;Kind=$kind}
+    }
+    Add-Finding $kind "w3wp.exe 启动 $name，$reason" $Reference $At.ToString('o')
 }
 
 function Add-Trace($Guid, $Type, [datetime]$At) {
@@ -559,14 +680,8 @@ function Read-AuditEvent([int]$Id, [datetime]$At, $Fields, $Record, $Channel) {
         if ($Id -eq 4688) { $parent=$Fields.ParentProcessName; $child=$Fields.NewProcessName }
         if (!$parent) { return }
         if ($parent -notmatch '(^|[\\/])w3wp\.exe$') { return }
-        $name = $child -replace '^.*[\\/]', ''
-        if (Test-ChildName $name) {
-            Add-Finding Process "w3wp.exe 启动 $name" $ref $stamp
-            if ($Id -eq 1) { Add-Trace $Fields.ParentProcessGuid Child $At }
-        } elseif ($name -eq 'vbc.exe') {
-            Add-Finding Inventory 'w3wp.exe 启动 VB 编译器，单次可为正常编译' $ref $stamp
-            if ($Id -eq 1) { Add-Trace $Fields.ParentProcessGuid Compiler $At }
-        }
+        if ($Id -eq 1) { Add-ChildObservation $child $Fields.CommandLine $Fields.ProcessId $At $ref $Fields.ParentProcessGuid }
+        else { Add-ChildObservation $child $Fields.CommandLine $Fields.NewProcessId $At $ref $null }
     } elseif ($Id -eq 7 -and $Fields.Image -match '[\\/]w3wp\.exe$') {
         $path = $Fields.ImageLoaded
         if ($path -match '[\\/]App_Web_default\.aspx\..+\.dll$') { Add-Trace $Fields.ProcessGuid Image $At }
@@ -576,11 +691,13 @@ function Read-AuditEvent([int]$Id, [datetime]$At, $Fields, $Record, $Channel) {
             if (!$loads.ContainsKey($procKey)) { $loads[$procKey]=[Collections.Generic.List[object]]::new() }
             $loads[$procKey].Add([pscustomobject]@{At=$At; Path=$path; Version=$ver; Record=$Record})
         }
-    } elseif ($Id -in 4720,4728,4732,4756) {
-        Add-Finding Account "新建账户或安全组新增成员，事件 $Id" $ref $stamp
-    } elseif ($Id -in 4698,4702,1102) {
-        Add-Finding Persistence "计划任务新增、变更或安全日志清除，事件 $Id" $ref $stamp
-        if ($Id -eq 1102) { Add-Gap Security '审计窗口内安全日志被清除' }
+    } elseif ($Id -in 4728,4732,4756 -and $Fields.TargetSid -match '^S-1-5-(?:32-544|21-[\d-]+-(?:512|518|519))$') {
+        Add-Finding Account "高权限组新增成员，事件 $Id" $ref $stamp
+    } elseif ($Id -in 4720,4728,4732,4756,4698,4702) {
+        Add-Finding Inventory "账户、组或计划任务变更，事件 $Id，供核对变更记录" $ref $stamp
+    } elseif ($Id -eq 1102) {
+        Add-Finding Persistence '安全日志被清除，事件 1102' $ref $stamp
+        Add-Gap Security '审计窗口内安全日志被清除'
     } elseif ($Id -in 1116,1117 -and $Fields['Threat Name'] -match 'IISNemes|WebShell|Backdoor:ASP') {
         Add-Finding Defender "相关 Defender 检测或处置，事件 $Id（核对是否已拦截）" $ref $stamp
     }
@@ -635,14 +752,30 @@ function Get-WorkerRow($ProcessId, [datetime]$Started, $ModulePath, $PathVersion
 }
 
 function Get-LiveProcesses {
-    $procs = @(Get-CimInstance -ClassName Win32_Process -Property Name,ProcessId,ParentProcessId,CreationDate -OperationTimeoutSec 15 -ErrorAction Stop)
+    $procs = @(Get-CimInstance -ClassName Win32_Process -Property Name,ProcessId,ParentProcessId,CreationDate,ExecutablePath -OperationTimeoutSec 15 -ErrorAction Stop)
     if (!$procs.Count) { Add-Gap Worker '进程清单为空'; return }
     foreach ($worker in ($procs | Where-Object Name -eq 'w3wp.exe')) {
+        if ($r.IISEvidence -notcontains 'w3wp.exe 进程') { $r.IISEvidence+='w3wp.exe 进程' }
+        if ($r.IISInstalled -ne $true) {
+            $r.IISInstalled=$null; $r.IIS='检出 w3wp.exe，安装状态待核实'
+            if ($r.W3CLogging -eq '不适用') { $r.W3CLogging='未知' }
+        }
+        if ($r.WebServiceInstalled -eq $false) {
+            $r.WebServiceInstalled=$null; $r.W3SVC='未检出服务但存在工作进程'
+            Add-Gap IIS '发现 w3wp.exe，需核对进程来源与服务状态'
+        }
         $procId = $worker.ProcessId
         foreach ($child in $procs) {
-            if ($child.ParentProcessId -eq $procId -and $child.CreationDate -ge $worker.CreationDate -and (Test-ChildName $child.Name)) {
-                Add-Finding Process "w3wp.exe 启动 $($child.Name)" "PID $procId -> $($child.ProcessId)" $child.CreationDate.ToUniversalTime().ToString('o')
+            if ($child.ParentProcessId -ne $procId -or !$child.CreationDate -or !$worker.CreationDate -or $child.CreationDate -lt $worker.CreationDate) { continue }
+            $image=if ($child.ExecutablePath) { $child.ExecutablePath } else { $child.Name }
+            $command=$null
+            if (Test-ChildName $child.Name) {
+                try {
+                    $detail=Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$child.ProcessId)" -Property CreationDate,CommandLine -OperationTimeoutSec 5 -ErrorAction Stop
+                    if ($detail.CreationDate -eq $child.CreationDate) { $command=$detail.CommandLine }
+                } catch { Add-Gap Worker '无法补充核对工作进程的子进程参数' }
             }
+            Add-ChildObservation $image $command $child.ProcessId $child.CreationDate.ToUniversalTime() "PID $procId -> $($child.ProcessId)" $null
         }
         try {
             $proc = Get-Process -Id $procId -ErrorAction Stop
@@ -672,14 +805,19 @@ function Get-OtherEvidence {
             Extensions=@($p.ExclusionExtension | Where-Object { $_ }).Count }
         if ($p.DisableLocalAdminMerge) { Add-Gap Defender '需核对集中管理的排除策略' }
         if ($p.ExclusionPath -or $p.ExclusionProcess -or $p.ExclusionExtension) {
-            Add-Finding Defender '存在 Defender 排除项，核对授权清单和变更时间' '仅记录各类数量' $null $r.DefenderExclusions
+            $sensitive=($p.ExclusionProcess -match '(?:^|[\\/])w3wp\.exe$') -or ($p.ExclusionExtension -match '^\*?\.?(?:aspx?|ashx|asmx)$') -or
+                ($p.ExclusionPath -match '^(?:[A-Z]:\\\*?|.*\\(?:inetpub\\wwwroot|Windows\\Temp|Users\\Public)\\?\*?)$')
+            if ($sensitive) { Add-Finding Defender 'Defender 排除范围涉及站点、工作进程、脚本类型或敏感目录' '仅记录各类数量' $null $r.DefenderExclusions }
+            else { Add-Finding Inventory '已配置 Defender 排除项，供核对策略' '仅记录各类数量' $null $r.DefenderExclusions }
         }
     } catch { Add-Gap Defender '无法读取 Defender 排除项' }
     try {
         Get-ScheduledTask -ErrorAction Stop | ForEach-Object {
             foreach ($a in $_.Actions) {
-                if ("$($a.Execute) $($a.Arguments)" -match '(?i)\\(?:temp|users\\public|inetpub\\wwwroot|appdata)\\|-(?:enc|encodedcommand)\s|https?://') {
-                    Add-Finding Persistence '计划任务调用需复核的路径、参数或 URL' "$($_.TaskPath)$($_.TaskName)"
+                $interpreter=$a.Execute -match '(?:^|[\\/])(?:powershell|pwsh|cmd|cscript|wscript|mshta)(?:\.exe)?"?$'
+                if ($a.Execute -match '\\(?:temp|users\\public|inetpub\\wwwroot)\\' -or
+                    ($interpreter -and $a.Arguments -match '\\(?:temp|users\\public|inetpub\\wwwroot)\\|-(?:enc|encodedcommand)\s|https?://')) {
+                    Add-Finding Persistence '计划任务从敏感目录执行或通过解释器调用可疑参数' "$($_.TaskPath)$($_.TaskName)"
                     break
                 }
             }
@@ -714,19 +852,24 @@ function Get-TreeFiles([string]$Root, [string]$Area, [int]$Depth, $Budget) {
 function Get-RequestSignal([string]$Uri) {
     # Small, heuristic subset of public request indicators. No HTTP requests or payload reconstruction.
     # 仅匹配部分公开请求特征，不发送 HTTP 请求或还原载荷。
-    $s = $Uri
-    for ($i=0; $i -lt 2 -and $s.Contains('%'); $i++) {
-        $s = [Uri]::UnescapeDataString($s)
+    # Split before decoding so user-entered search text cannot become a path indicator.
+    # 先分离请求路径与查询内容，搜索词中的引号、换行或技术术语不单独判为攻击。
+    $parts=$Uri -split '\?',2
+    for ($p=0; $p -lt $parts.Count; $p++) {
+        for ($i=0; $i -lt 2 -and $parts[$p].Contains('%'); $i++) {
+            $parts[$p]=[Uri]::UnescapeDataString($parts[$p])
+        }
     }
-    $s = $s.Replace('+',' ')
+    $path=$parts[0]
+    $s=($parts -join '?').Replace('+',' ')
     $vb = $s -match '(?:\bshared\s+sub\s+new\b|#end\s+externalsource\b)' -or
         ($s -match '\bshared\s+sub\b' -and $s -match '\bend\s+sub\b')
-    $dot = $s -match '(?:^|[/\\])\.{2,}\s*[/\\]'
-    $token = $s -match '/\([XS]\('
-    $punct = $s -match '[\u201c\u201d\uff02"]|%u(?:201c|201d|ff02)'
-    $newline = $s -match '[\r\n\u0085\u2028\u2029]|%u(?:2028|2029)'
-    if ($vb -or ($punct -and $newline)) { return '疑似运行时编译注入请求特征' }
-    if (($token -and $dot) -or ($s -match '[/\\]winsxs[/\\]' -and ($dot -or $punct))) { return '异常路径组合特征' }
+    $dot = $path -match '(?:^|[/\\])\.{2,}\s*[/\\]'
+    $token = $path -match '/\([XS]\('
+    $punct = $path -match '[\u201c\u201d\uff02"]|%u(?:201c|201d|ff02)'
+    $newline = $path -match '[\r\n\u0085\u2028\u2029]|%u(?:2028|2029)'
+    if (($vb -and ($dot -or $punct -or $newline)) -or ($punct -and $newline)) { return '路径中存在多项运行时编译异常特征' }
+    if (($token -and $dot) -or ($path -match '[/\\]winsxs[/\\]' -and ($dot -or $punct))) { return '异常路径组合特征' }
 }
 
 function Read-RequestLog($File, $Row, $Budget, $Dates) {
@@ -836,7 +979,9 @@ function Get-LogEvidence {
     $seen=@{}
     $fromText=$since.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
     $toText=$until.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
-    if ($logDirs.Values -notcontains 'IISLog') { Add-Gap IISLog '没有可读的站点日志目录' }
+    if ($logDirs.Values -notcontains 'IISLog' -and $r.IISInstalled -ne $false -and !($r.Gaps.Keys -like 'IISLog | *')) {
+        Add-Gap IISLog '没有可读的站点日志目录'
+    }
     if ($logDirs.Values -notcontains 'HTTPERR') { Add-Gap HTTPERR '没有可读的 HTTPERR 目录' }
     foreach ($dir in ($logDirs.Keys | Sort-Object Length -Descending)) {
         $type=$logDirs[$dir]
@@ -868,14 +1013,27 @@ function Get-LogEvidence {
     }
 }
 
-function Get-ScriptSignal([string]$Text) {
-    # Two independent indicators limit noise from ordinary page logic and maintenance scripts.
-    # 组合两类特征，减少正常页面逻辑和维护脚本引起的误报。
-    $inputRef = $Text -match '(?:\bRequest\s*[\[.(]|\$_(?:POST|REQUEST|GET|COOKIE)\b|Request\.(?:Form|QueryString)|getParameter\s*\()'
-    $execRef = $Text -match '(?:\b(?:eval|assert|system|shell_exec|passthru|exec|execute(?:global)?)\b|WScript\.Shell|Process(?:StartInfo|\.Start)|Assembly\s*\.\s*Load\b)'
-    $decode = $Text -match '(?:FromBase64String|base64_decode|GZipStream|gzinflate|CreateDecryptor)\b'
-    if ($inputRef -and $execRef) { return '脚本同时引用外部输入和动态执行功能' }
-    if ($execRef -and $decode) { return '脚本同时包含解码与动态执行特征' }
+function Get-ScriptSignal([string]$Text, [string]$Extension) {
+    # Require a call and a nearby input or decoding expression. Avoid namespace and data-binding matches.
+    # 按脚本语言匹配调用，并要求附近同时出现外部输入或解码操作，排除 System 命名空间及页面数据绑定。
+    $call = switch -Regex ($Extension) {
+        '^\.php\d*$' { '(?<![\w.])(?:eval|system|shell_exec|passthru|exec)\s*\(' }
+        '^\.jsp$' { '\b(?:Runtime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec|ProcessBuilder)\s*\(' }
+        '^\.(asp|asa|cer)$' { '(?<![\w.])(?:Execute(?:Global)?\s+|Eval\s*\()|\bWScript\.Shell\b' }
+        default { '\b(?:Process\s*\.\s*Start|ProcessStartInfo|Assembly\s*\.\s*Load(?:File|From)?)\s*\(' }
+    }
+    if ($Text -notmatch $call) { return }
+    $inputRef='(?:\bRequest\s*(?:[\[(]|\.\s*(?:Form|QueryString|Params|Cookies|Files|InputStream|Item)\b)|\$_(?:POST|REQUEST|GET|COOKIE)\s*\[|\bgetParameter\s*\()'
+    $decode='\b(?:FromBase64String|base64_decode|GZipStream|gzinflate|CreateDecryptor)\s*\('
+    $options=[Text.RegularExpressions.RegexOptions]::IgnoreCase
+    $timeout=[timespan]::FromMilliseconds(500)
+    $near='[\s\S]{0,384}?'
+    if ([regex]::IsMatch($Text,"(?:$call)$near$inputRef|$inputRef$near(?:$call)",$options,$timeout)) {
+        return '脚本执行或程序集加载调用附近出现请求输入，需核对数据流'
+    }
+    if ([regex]::IsMatch($Text,"(?:$call)$near$decode|$decode$near(?:$call)",$options,$timeout)) {
+        return '脚本执行或程序集加载调用附近出现解码操作'
+    }
 }
 
 function Get-FileEvidence($File, $Area, $Budget) {
@@ -887,9 +1045,8 @@ function Get-FileEvidence($File, $Area, $Budget) {
     $r.ScannedFiles++
     $path = Resolve-LocalPath $File.FullName
     $kind='Inventory'; $rule='近期新增或修改的文件，核对发布记录'
-    if (!$web -and ($page -or $File.Name -match '^App_Web_.+\.dll$' -or $File.Extension -in '.ps1','.vbs','.hta','.bat','.cmd','.dmp' -or
-        ($Area -in 'Public','Temp' -and $File.Extension -in '.exe','.dll','.scr','.com'))) {
-        $kind='File'; $rule='临时或公共数据目录近期出现需复核的文件'
+    if ($recent -and $File.Name -match '\.(?:jpg|jpeg|gif|png|pdf|docx?|xlsx?|txt)\.(?:exe|scr|com|hta|vbs|cmd|bat|ps1|aspx?|ashx|php\d*|jsp)$') {
+        $kind='File'; $rule='近期文件使用文档或图片后缀加可执行后缀，需核对实际用途'
     }
     $digest=$null; $signer=$null
     if ($page -or $kind -eq 'File') {
@@ -910,7 +1067,7 @@ function Get-FileEvidence($File, $Area, $Budget) {
             } finally { $stream.Dispose() }
             if ($page) {
                 $textReader=[IO.StreamReader]::new([IO.MemoryStream]::new($buf),[Text.Encoding]::UTF8,$true)
-                try { $signal=Get-ScriptSignal $textReader.ReadToEnd() } finally { $textReader.Dispose() }
+                try { $signal=Get-ScriptSignal $textReader.ReadToEnd() $File.Extension } finally { $textReader.Dispose() }
                 if ($signal) { $kind='WebShell'; $rule=$signal }
             }
             if ($kind -ne 'Inventory' -or $recent) {
@@ -928,7 +1085,7 @@ function Get-FileEvidence($File, $Area, $Budget) {
 }
 
 function Get-FileScan {
-    if (!$webDirs.Count) { Add-Gap Web '未定位网站目录' }
+    if (!$webDirs.Count -and $r.IISInstalled -ne $false) { Add-Gap Web '未定位网站目录' }
     $budget=@{Entries=$MaxFiles;Bytes=128MB}
     $seen=@{}
     foreach ($map in $webDirs,$otherDirs) {
@@ -961,7 +1118,8 @@ function Get-GapGuide($Data) {
             '^Update$' { '对照更新管理记录、替代更新与上次开机时间。仅回收应用池无法证明已整机重启。' }
             '^DLL$' { '核对 32 位和 64 位 Framework 及全局程序集缓存（GAC）中的 System.Web.dll。' }
             '^(Worker|Sysmon7)$' { '核对工作进程启动后的 Sysmon 事件 7 或终端模块加载记录。磁盘版本无法证明加载时的版本。' }
-            '^(IIS|Modules)$' { '核对站点、应用、模块清单和共享配置。对照已批准的部署记录。' }
+            '^IIS$' { '分别核对 Windows 的 IIS 角色、W3SVC 服务及站点配置。权限不足时请用管理员身份复查。' }
+            '^Modules$' { '核对站点、应用、模块清单和共享配置。对照已批准的部署记录。' }
             '^(IISLog|HTTPERR)$' { '检查日志目录、留存天数与归档。可用 -LogPath 补充本机 W3C 日志目录，并对照防火墙记录。' }
             '^(Security|Security4688|Sysmon1|Account)$' { '核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。' }
             '^(Tasks|Defender)$' { '对照集中防护策略、任务清单和变更记录，核实最近的调整。' }
@@ -1004,6 +1162,10 @@ function New-Summary($Data) {
         W3SVC说明=if ($NemesLabelsZh.W3SVC[$Data.W3SVC]) { $NemesLabelsZh.W3SVC[$Data.W3SVC] } else { $Data.W3SVC }
         Net35说明=if ($Data.Net35) { '检出安装记录' } else { '未检出安装记录' }
         待重启标志说明=(($Data.Pending | ForEach-Object { $NemesLabelsZh.Pending[$_] }) -join '、')
+        IIS组件=if ($null -eq $Data.IISInstalled) { '待核实' } elseif ($Data.IISInstalled) { '已检出' } else { '未检出' }
+        Web服务安装=if ($null -eq $Data.WebServiceInstalled) { '待核实' } elseif ($Data.WebServiceInstalled) { '已安装' } else { '未安装' }
+        IIS识别依据=($Data.IISEvidence -join '、'); W3C日志配置=$Data.W3CLogging
+        普通清单条数=$c.Inventory; 清单省略条数=$Data.InventoryOmitted
     }
 }
 
@@ -1057,7 +1219,7 @@ function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
 function New-ReportHtml($Data) {
     $h = [Text.StringBuilder]::new()
     $title=ConvertTo-SafeText "$($Data.Host) · NemesIIS 本机自查"
-    $color=@{0='#12664f';1='#ab2532';2='#80600a';4='#ad4a08';5='#971636'}[[int]$Data.Decision.ExitCode]
+    $color=@{0='#12664f';1='#ab2532';2='#80600a';4='#ad4a08';5='#971636';6='#906000'}[[int]$Data.Decision.ExitCode]
     [void]$h.Append(@"
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -1076,7 +1238,8 @@ dl div{background:white;padding:8px 14px;overflow-wrap:anywhere}dt{color:#4d6278
 <strong>综合等级 / Risk　$(ConvertTo-SafeText $Data.Decision.Risk)　·　补丁状态 / Patch status　$(ConvertTo-SafeText (Format-CheckLabel PatchState $Data.Decision.PatchState))</strong>
 <p>$(ConvertTo-SafeText $Data.Decision.Advice)</p></header>
 <h2>判读指引 / How to read this report</h2>
-<p>先看<strong>综合等级</strong>，再看<strong>补丁状态</strong>。即使显示 PATCHED（补丁已核实），出现可疑线索或审计缺口时仍需复核。按下方“采集缺口”的指引补证，再核对“线索与近期变更”。</p>
+<p>先看<strong>综合等级</strong>，再看<strong>补丁状态</strong>。补丁状态反映组件版本，不单独证明站点可被利用。W3SVC 是 IIS 万维网发布服务，W3C 是日志格式。关闭日志不会改变 IIS 安装状态。</p>
+<p>即使显示 PATCHED（补丁已核实），出现可疑线索或审计缺口时仍需复核。按下方“采集缺口”的指引补证，再核对“需复核的线索”。</p>
 <p>检查范围限于本机。请求命中、编译和单项异常均需人工复核，历史入侵不能靠补丁结果排除。报告不导出 MachineKey 值、命令行、原始请求或查询参数。</p><dl>
 "@)
     $names = @{W3SVC='W3SVC（万维网发布服务）';Net35='.NET Framework 3.5';Net4='.NET Framework 4.x';ASPNET='ASP.NET 配置';CVE='CVE（漏洞编号）'}
@@ -1098,10 +1261,17 @@ dl div{background:white;padding:8px 14px;overflow-wrap:anywhere}dt{color:#4d6278
     [void]$h.Append('<p>加载版本来源为进程启动后相同 PID 和模块路径的 Sysmon 7 事件。未记录该事件时无法从磁盘验证内存版本。Day 表示仅精确到本地日期。待重启标志也可能源于其他更新。</p>')
     Add-Table $h '日志回溯 / Logs' $Data.Logs ([ordered]@{Type='类型';Directory='目录';Files='文件';Lines='窗口内行数';Malformed='解析异常';DaysSeen='有记录天数';FirstUtc='最早 UTC';LastUtc='最晚 UTC'}) @{Type='Area'}
     Add-Table $h '审计通道 / Audit channels' $Data.Channels ([ordered]@{Name='检查项';OldestUtc='通道最早记录 UTC';Count='检查事件';State='读取情况'}) @{Name='Area'}
-    Add-Table $h '站点' $Data.Sites ([ordered]@{Id='ID';Name='名称';Apps='应用数'})
+    Add-Table $h '站点' $Data.Sites ([ordered]@{Id='ID';Name='名称';Apps='应用数';LogFormat='日志配置'})
     Add-Table $h 'IIS 全局模块' $Data.Modules ([ordered]@{Name='名称';Path='路径';EmbeddedSigner='嵌入证书主体'})
-    $items=@($Data.Findings | Sort-Object @{Expression={if ($_.Kind -eq 'Incident') {0} elseif ($_.Kind -eq 'Inventory') {2} else {1}}}, Utc)
-    Add-Table $h '线索与近期变更 / Findings' $items ([ordered]@{Kind='分类';Rule='依据';Utc='时间 UTC';Evidence='证据位置';Details='补充信息'}) @{Kind='Kind'}
+    $items=@($Data.Findings | Where-Object Kind -ne Inventory | Sort-Object @{Expression={$_.Kind -ne 'Incident'}}, Utc)
+    $inventory=@($Data.Findings | Where-Object Kind -eq Inventory)
+    $cols=[ordered]@{Kind='分类';Rule='依据';Utc='时间 UTC';Evidence='证据位置';Details='补充信息'}
+    Add-Table $h '需复核的线索 / Findings' $items $cols @{Kind='Kind'}
+    if ($Data.Counts.Inventory) {
+        [void]$h.Append("<details><summary>普通清单 / Inventory（不计入风险，共 $($Data.Counts.Inventory) 条，展示 $($inventory.Count) 条）</summary>")
+        Add-Table $h '文件、进程与配置变更记录' $inventory $cols @{Kind='Kind'}
+        [void]$h.Append('</details>')
+    }
     [void]$h.Append('<p>Inventory（清单记录）仅供核对。离线提取的嵌入证书主体不代表签名有效，目录签名未验证。结合变更单、EDR（终端检测与响应）和 WAF（网站应用防火墙）复核。请限制报告访问权限。</p></body></html>')
     $h.ToString()
 }
@@ -1110,6 +1280,9 @@ function Write-ReportFiles($Data, [string]$Directory) {
     $Data.GapGuide=@(Get-GapGuide $Data)
     $Data.LabelsZh=$NemesLabelsZh
     $name = 'NemesIIS-{0}-{1}-{2}' -f ($Data.Host -replace '[^a-zA-Z0-9_.-]','_'),[datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ'),[guid]::NewGuid().ToString('N').Substring(0,8)
+    # Keep each run together under the script directory or the selected parent.
+    # 每次自查独立建目录，方便按次打包和清理。默认父目录与调用者的工作目录无关。
+    if (!$Directory) { $Directory=$PSScriptRoot }
     $folder=Resolve-LocalPath ([IO.Path]::Combine($Directory,$name)) -AllowMissing
     [void][IO.Directory]::CreateDirectory($folder)
     $folder=Resolve-LocalPath $folder
@@ -1143,12 +1316,8 @@ function Invoke-NemesIISCheck {
     $since=[datetimeoffset]::Parse($r.SinceUtc).UtcDateTime
     $until=[datetimeoffset]::Parse($r.StartUtc).UtcDateTime
     $logDirs=@{}; $webDirs=@{}; $otherDirs=@{}
-    $loads=@{}; $traces=@{}
-    $outputRoot=$OutputDirectory
-    if (!$outputRoot) {
-        $outputRoot=[IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'),'NemesIIS-Reports')
-    }
-    $outputRoot=Resolve-LocalPath $outputRoot -AllowMissing
+    $loads=@{}; $traces=@{}; $processHits=@{}
+    $outputRoot=if ($OutputDirectory) { Resolve-LocalPath $OutputDirectory -AllowMissing } else { Resolve-LocalPath $PSScriptRoot }
 
     Write-Host "[1/3] Host and patches / 正在核对本机环境、补丁和整机重启记录"
     Invoke-Collection Host { Get-HostEvidence }
@@ -1157,8 +1326,8 @@ function Invoke-NemesIISCheck {
     Invoke-Collection IIS { Get-IisEvidence }
     foreach ($extra in $WebRoot) { Add-Root $webDirs $extra Web }
     foreach ($extra in $LogPath) { Add-Root $logDirs $extra IISLog }
-    if (!$webDirs.Count) { Add-Root $webDirs "$env:SystemDrive\inetpub\wwwroot" Web }
-    if (!$logDirs.Count) { Add-Root $logDirs "$env:SystemDrive\inetpub\logs\LogFiles" IISLog }
+    if (!$webDirs.Count -and $r.IISInstalled -ne $false) { Add-Root $webDirs "$env:SystemDrive\inetpub\wwwroot" Web }
+    if (!$logDirs.Count -and $r.W3CLogging -eq '未知') { Add-Root $logDirs "$env:SystemDrive\inetpub\logs\LogFiles" IISLog }
     $httpRoot="$env:windir\System32\LogFiles"
     try {
         $http=Read-Registry 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
@@ -1190,11 +1359,12 @@ function Invoke-NemesIISCheck {
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
     Write-Host ("Host / 主机  {0}    Risk / 综合等级  {1}    Exit code / 退出码  {2}" -f $r.Host,$r.Decision.Risk,$r.Decision.ExitCode)
+    Write-Host "IIS  $($r.IIS)    W3SVC / 万维网发布服务  $(Format-CheckLabel W3SVC $r.W3SVC)    W3C / 日志配置  $($r.W3CLogging)"
     Write-Host "Patch status / 补丁状态  $(Format-CheckLabel PatchState $r.Decision.PatchState)"
     Write-Host "Reboot / 整机重启  $(Format-CheckLabel Restart $r.Restart)"
     Write-Host "Next steps / 处置建议  $($r.Decision.Advice)"
     if ($r.GapGuide.Count) {
-        Write-Host "Coverage gaps / 采集缺口  共 $($r.GapGuide.Count) 类，请查看 report.html 中的补证指引。"
+        Write-Host "Coverage gaps / 采集缺口  共 $($r.GapGuide.Count) 类，请查看 HTML 报告中的补证指引。"
     }
     Write-Host "Report folder / 报告目录  $folder"
     Write-Host 'report.html（查看报告）  summary.csv（集团汇总）  result.json（核查证据）'
@@ -1214,6 +1384,6 @@ if ([Environment]::Is64BitOperatingSystem -and ![Environment]::Is64BitProcess) {
 }
 try { exit (Invoke-NemesIISCheck) }
 catch {
-    [Console]::Error.WriteLine(("Check failed / 自查未完成，不能据此关闭风险。请确认输出目录为本机固定盘的绝对路径，并检查写入权限。行 {0}，{1}" -f $_.InvocationInfo.ScriptLineNumber,$_.Exception.Message))
+    [Console]::Error.WriteLine(("Check failed / 自查未完成，不能据此关闭风险。请检查脚本目录的写入权限，或用 -OutputDirectory 指定可写的本机固定盘绝对路径。行 {0}，{1}" -f $_.InvocationInfo.ScriptLineNumber,$_.Exception.Message))
     exit 3
 }

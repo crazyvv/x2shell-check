@@ -65,6 +65,7 @@ Assert-Result (Get-VersionResult '4.8.4813' $base).State UNKNOWN 'incomplete ver
 Assert-Result (Get-VersionResult 'unknown' $base).State UNKNOWN 'unreadable version'
 $r=New-Check
 $r.Baseline=$base; $r.Elevated=$true; $r.AspNet='有相关配置'
+$r.IISInstalled=$true; $r.WebServiceInstalled=$true; $r.W3SVC='Running'
 $r.Updates=@([pscustomobject]@{KB='KB5137289';Found=$true;InstalledUtc='2026-12-10T01:00:00Z';Precision='Day'})
 $r.BootUtc='2026-12-10T01:01:00Z'
 Assert-Result (Get-RestartState $r.Updates $r.BootUtc @()) UNKNOWN 'same day, unknown time'
@@ -102,6 +103,17 @@ Assert-Result (Get-Decision $r).ExitCode 4 'disk current, stale runtime'
 $r.Workers.Clear()
 $r.Disk.Add((Get-VersionResult '4.8.4811.0' $base))
 Assert-Result (Get-Decision $r).ExitCode 1 'one outdated copy wins'
+$r.W3SVC='Stopped'
+Assert-Result (Get-Decision $r).ExitCode 1 'stopped service is still installed'
+$r.WebServiceInstalled=$false; $r.W3SVC='未安装'; $r.IISInstalled=$false
+Assert-Result (Get-Decision $r).Risk '警告' 'old component without IIS web service'
+Assert-Result (Get-Decision $r).ExitCode 6 'warning exit code'
+Assert-Result (Get-Decision $r).PatchState VULNERABLE_UNPATCHED 'component state remains visible'
+$r.IISInstalled=$true
+Assert-Result (Get-Decision $r).Risk '警告' 'management components alone are insufficient'
+$r.WebServiceInstalled=$null
+Assert-Result (Get-Decision $r).ExitCode 2 'unknown service evidence cannot prove absence or exposure'
+$r.WebServiceInstalled=$false
 $traces=@{}; $loads=@{}
 foreach ($n in 1,2,3) {
     Read-AuditEvent 1 $start.AddSeconds($n) @{ParentImage='C:\w3wp.exe';Image='C:\vbc.exe';ParentProcessGuid='worker'} $n Sysmon1
@@ -114,16 +126,191 @@ Assert-Result $r.Counts.Incident 0 'distinct workers and time windows'
 Add-Trace 'worker' Child $start.AddSeconds(6)
 Find-Correlations
 Assert-Result (Get-Decision $r).ExitCode 5 'incident overrides unpatched'
+Assert-Result (Get-Decision $r).Risk '紧急' 'current absence of IIS does not dismiss incident evidence'
 Assert-Result (Get-Decision $r).PatchState VULNERABLE_UNPATCHED 'keep patch severity'
 Read-AuditEvent 7 $start.AddSeconds(7) @{Image='C:\w3wp.exe';ImageLoaded='C:\System.Web.ni.dll';ProcessId='50';FileVersion='4.8.4813.0 built'} 7 Sysmon7
 Assert-Result (Get-WorkerRow 50 $start 'C:\System.Web.ni.dll' '4.8.4813.0' $loads['50']).State FIXED 'Sysmon version'
 Assert-Result (Get-RequestSignal '/images/site.png') $null 'benign path'
 Assert-Result (Get-RequestSignal '/(S(example))/page.aspx') $null 'plain session token'
+Assert-Result (Get-RequestSignal '/search?q=%22Sample%22%0Atext') $null 'quoted multiline search'
+Assert-Result (Get-RequestSignal '/docs?term=shared+sub+new') $null 'isolated terms in query'
+Assert-Result (Get-RequestSignal '/search?q=/winsxs/../example') $null 'query text is not the URL path'
 Assert-Result (Get-ScriptSignal 'normal page with Request.Form') $null 'one indicator only'
+Assert-Result (Get-ScriptSignal 'System.Web.UI.Page Request.QueryString' '.aspx') $null 'namespace is not process execution'
+Assert-Result (Get-ScriptSignal 'Request.Form Eval("Title") Server.Execute("other.aspx")' '.aspx') $null 'data binding and page dispatch'
+Assert-Result (Get-ScriptSignal 'System.Text.Encoding.UTF8 Convert.FromBase64String("text")' '.cshtml') $null 'ordinary decoding'
+Assert-Result (Get-ScriptSignal 'Request.Form and Process.Start documentation' '.aspx') $null 'method reference without call'
+Assert-Result (Get-ScriptSignal ('Request.Form'+(' '*500)+'Process.Start(') '.aspx') $null 'unrelated distant matches'
+
+& {
+    $r=New-Check; $processHits=@{}; $traces=@{}
+    $at=[datetime]::UtcNow
+    $event=@{ParentImage='C:\Windows\System32\inetsrv\w3wp.exe';Image='C:\Tools\msbuild.exe';ParentProcessGuid='a';ProcessId='50'}
+    Read-AuditEvent 1 $at $event 1 Sysmon1
+    Read-AuditEvent 4688 $at @{ParentProcessName=$event.ParentImage;NewProcessName=$event.Image;NewProcessId='0x32'} 2 Security4688
+    Assert-Result $r.Counts.Inventory 1 'duplicate observations do not inflate inventory'
+    Assert-Result $r.Counts.Process 0 'name alone is not a process alert'
+    $event.Image='C:\Windows\System32\cmd.exe'; $event.ProcessId='75'
+    $event.CommandLine='normal-task redaction-marker'
+    Read-AuditEvent 1 $at $event 3 Sysmon1
+    Assert-Result $r.Counts.Process 0 'child shell alone is not a confirmed alert'
+    $event.Image='C:\Windows\Temp\fixture.exe';$event.ProcessId='80'
+    Read-AuditEvent 1 $at $event 4 Sysmon1
+    Read-AuditEvent 4688 $at.AddSeconds(1) @{ParentProcessName=$event.ParentImage;NewProcessName=$event.Image;NewProcessId='0x50'} 5 Security4688
+    Assert-Result $r.Counts.Process 1 'suspicious path and w3wp parent count once'
+    Read-AuditEvent 1 $at.AddMinutes(2) $event 6 Sysmon1
+    Assert-Result $r.Counts.Process 2 'same PID at a later time is distinct'
+    Assert-Result (($r.Findings | ConvertTo-Json) -match 'redaction-marker') $false 'never export command lines'
+    Read-AuditEvent 4702 $at @{} 7 Account
+    Read-AuditEvent 4732 $at @{TargetSid='S-1-5-32-545'} 8 Account
+    Assert-Result $r.Counts.Persistence 0 'ordinary task change is inventory'
+    Assert-Result $r.Counts.Account 0 'normal group change is inventory'
+    Read-AuditEvent 4732 $at @{TargetSid='S-1-5-32-544'} 9 Account
+    Read-AuditEvent 1102 $at @{} 10 Account
+    Assert-Result $r.Counts.Account 1 'administrator group membership requires review'
+    Assert-Result $r.Counts.Persistence 1 'audit log clearing still requires review'
+}
+& {
+    $r=New-Check
+    function Get-MpPreference($ErrorAction) { @{ExclusionPath=@('D:\Vendor\cache')} }
+    function Get-ScheduledTask($ErrorAction) {
+        [pscustomobject]@{TaskName='Updater'; Actions=@(@{Execute='D:\Vendor\update.exe'; Arguments='https://example.invalid/version'})}
+    }
+    Get-OtherEvidence
+    Assert-Result $r.Counts.Defender 0 'ordinary vendor exclusion is not an alert'
+    Assert-Result $r.Counts.Inventory 1 'vendor exclusion remains visible'
+    Assert-Result $r.Counts.Persistence 0 'an updater URL alone is not suspicious'
+    function Get-MpPreference($ErrorAction) { @{ExclusionProcess=@('C:\Windows\System32\inetsrv\w3wp.exe')} }
+    function Get-ScheduledTask($ErrorAction) {
+        [pscustomobject]@{TaskName='Review'; Actions=@(@{Execute='C:\Windows\Temp\fixture.exe'})}
+    }
+    Get-OtherEvidence
+    Assert-Result $r.Counts.Defender 1 'worker exclusion still reviewed'
+    Assert-Result $r.Counts.Persistence 1 'task executing a temporary file still reviewed'
+}
+& {
+    $r=New-Check; $r.IISInstalled=$false; $r.WebServiceInstalled=$false
+    $processHits=@{}; $loads=@{}; $at=[datetime]::UtcNow
+    function Get-CimInstance($ClassName,$Property,$Filter,$OperationTimeoutSec,$ErrorAction) {
+        if ($Filter) { return [pscustomobject]@{CreationDate=$at;CommandLine='normal-task'} }
+        [pscustomobject]@{ Name='w3wp.exe';ProcessId=100;CreationDate=$at.AddMinutes(-5) }
+        [pscustomobject]@{ Name='msbuild.exe';ProcessId=101;ParentProcessId=100;CreationDate=$at }
+        [pscustomobject]@{ Name='example.exe';ExecutablePath='C:\Windows\Temp\example.exe';ProcessId=102;ParentProcessId=100;CreationDate=$at }
+        [pscustomobject]@{ Name='old.exe';ExecutablePath='C:\Windows\Temp\old.exe';ProcessId=103;ParentProcessId=100;CreationDate=$at.AddHours(-2) }
+    }
+    function Get-Process($Id,$ErrorAction) { throw 'process exited' }
+    Get-LiveProcesses
+    Assert-Result $r.Counts.Process 1 'live children are checked against parent start time'
+    Assert-Result $r.Counts.Inventory 1 'live tool name is not an alert'
+    Assert-Result $r.WebServiceInstalled $null 'live worker contradicts missing service'
+    Assert-Result $r.IISInstalled $null 'worker name alone cannot prove IIS installation'
+}
 
 $dir=[IO.Path]::Combine([IO.Path]::GetTempPath(),"nemesiis-$([guid]::NewGuid().ToString('N'))")
 [void][IO.Directory]::CreateDirectory($dir)
 try {
+    & {
+        # 模拟从其他工作目录运行分发到现场的单文件，报告必须和脚本放在同一父目录下。
+        $isolated=Join-Path $dir 'scripts'
+        [void][IO.Directory]::CreateDirectory($isolated)
+        $copy=Join-Path $isolated 'check-nemesiis.ps1'
+        [IO.File]::Copy($checkPath,$copy)
+        . $copy
+        function Resolve-LocalPath([string]$Path,[switch]$AllowMissing) {
+            if ([IO.Path]::GetDirectoryName($Path) -ne $isolated) { throw "unexpected output path $Path" }
+            return $Path
+        }
+        $r=New-Check; $r.WebServiceInstalled=$false; $r.IISInstalled=$false; $r.W3SVC='未安装'
+        $r.Disk.Add((Get-VersionResult '4.8.4810.0' $base))
+        $r.Decision=Get-Decision $r; $r.Summary=New-Summary $r
+        $first=Write-ReportFiles $r
+        $second=Write-ReportFiles $r
+        Assert-Result ($first -ne $second) $true 'each scan has a new subdirectory'
+        Assert-Result ([IO.Path]::GetDirectoryName($first)) $isolated 'default parent is the script directory'
+        Assert-Result ([IO.Path]::GetFileName($first) -like 'NemesIIS-*-*-*') $true 'timestamped report folder'
+        Assert-Result ([IO.Directory]::GetFiles($isolated).Count) 1 'no reports next to the script itself'
+        foreach ($folder in $first,$second) {
+            Assert-Result (((Get-ChildItem $folder -File).Name | Sort-Object) -join ',') 'report.html,result.json,summary.csv' 'three report files per folder'
+            Assert-Result (Import-Csv (Join-Path $folder 'summary.csv')).等级 '警告' 'warning in CSV'
+            Assert-Result ([IO.File]::ReadAllText((Join-Path $folder 'report.html')).Contains('警告')) $true 'warning in HTML'
+        }
+    }
+    & {
+        $r=New-Check; $r.Elevated=$true
+        $webDirs=@{}; $logDirs=@{}
+        $xmlPath=Join-Path $dir 'iis.config'
+        [IO.File]::WriteAllText($xmlPath,'<configuration><system.applicationHost><sites><site id="3" name="NoLogging"><logFile enabled="false"/></site></sites></system.applicationHost></configuration>')
+        function Read-Registry($Key) {}
+        function Test-Path($LiteralPath) {
+            if ($LiteralPath -like 'HKLM:*') { return $false }
+            return [IO.File]::Exists($LiteralPath)
+        }
+        function Resolve-LocalPath([string]$Path,[switch]$AllowMissing) {
+            if ($Path -like '*applicationHost.config' -or $Path -eq $xmlPath) { return $xmlPath }
+            return (Join-Path $dir 'no-redirection')
+        }
+        function Get-Service($Name,$ErrorAction) { [pscustomobject]@{Status='Stopped'} }
+        function Get-CimInstance($ClassName,$Filter,$OperationTimeoutSec,$ErrorAction) {}
+        Get-IisEvidence
+        Assert-Result $r.IISInstalled $true 'W3SVC detects IIS even without InetStp'
+        Assert-Result $r.WebServiceInstalled $true 'stopped service counts as installed'
+        Assert-Result $r.W3SVC 'Stopped' 'stopped service preserved'
+        Assert-Result $r.Sites[0].Name 'NoLogging' 'no W3C does not hide site'
+        Assert-Result $r.W3CLogging '已关闭或使用其他格式' 'disabled logging is independent'
+        Assert-Result ($r.Gaps.Keys -like 'IISLog | *').Count 1 'logging gap only'
+        $r=New-Check; $r.Elevated=$true
+        function Get-Service($Name,$ErrorAction) {}
+        function Read-Registry($Key) { if ($Key -like '*InetStp') { @{MajorVersion=10;MinorVersion=0} } }
+        Get-IisEvidence
+        Assert-Result $r.IIS '10.0' 'IIS version without W3SVC'
+        Assert-Result $r.WebServiceInstalled $false 'absent web service'
+        Assert-Result $r.Sites.Count 1 'still parse local config without service'
+        $r=New-Check; $r.Elevated=$true
+        function Read-Registry($Key) {}
+        function Get-CimInstance($ClassName,$Filter,$OperationTimeoutSec,$ErrorAction) { @{Name='IIS-WebServerRole';InstallState=1} }
+        Get-IisEvidence
+        Assert-Result $r.IISInstalled $true 'role evidence alone detects installed IIS components'
+        Assert-Result $r.WebServiceInstalled $false 'role does not indicate running service'
+        $r=New-Check; $r.Elevated=$true
+        function Get-CimInstance($ClassName,$Filter,$OperationTimeoutSec,$ErrorAction) {}
+        Get-IisEvidence
+        Assert-Result $r.IISInstalled $null 'configuration remnant alone is inconclusive'
+        $xmlPath=Join-Path $dir 'absent.config'
+        $r=New-Check; $r.Elevated=$true
+        Get-IisEvidence
+        Assert-Result $r.IISInstalled $false 'absent IIS'
+        Assert-Result $r.WebServiceInstalled $false 'absence checked with service and registry'
+        $r=New-Check
+        Get-IisEvidence
+        Assert-Result $r.WebServiceInstalled $null 'non-admin cannot confirm absence'
+        $r=New-Check; $r.Elevated=$true
+        function Get-Service($Name,$ErrorAction) { throw 'access denied' }
+        Get-IisEvidence
+        Assert-Result $r.WebServiceInstalled $null 'failed service lookup is not absence'
+        Assert-Result $r.IISInstalled $null 'access denied is not absence'
+    }
+    & {
+        function Resolve-LocalPath([string]$Path,[switch]$AllowMissing) { return $Path }
+        $r=New-Check; $since=[datetime]::UtcNow.AddHours(-1); $budget=@{Bytes=1MB}
+        $MaxFindings=10
+        foreach ($name in 'updater.exe','setup.dll','deploy.ps1','maintenance.cmd','backup.bat','dump.dmp','App_Web_normal.dll','report.aspx','library.js','old.zip','release.exe') {
+            $path=Join-Path $dir $name
+            [IO.File]::WriteAllText($path,'Test fixture. System.Web.UI.Page Request.QueryString')
+            Get-FileEvidence (Get-Item -LiteralPath $path) Temp $budget
+        }
+        Assert-Result $r.Counts.Inventory 11 'routine recent files are inventory only'
+        Assert-Result $r.InventoryOmitted 1 'truncated inventory is counted separately'
+        Assert-Result $r.Gaps.Count 0 'inventory display cap is not an audit gap'
+        Assert-Result $r.Counts.WebShell 0 'normal page is not a WebShell'
+        Assert-Result $r.Counts.File 0 'extension alone is not an alert'
+        $path=Join-Path $dir 'test.pdf.exe'
+        [IO.File]::WriteAllText($path,'inert text')
+        Get-FileEvidence (Get-Item -LiteralPath $path) Public $budget
+        Assert-Result $r.Counts.File 1 'misleading double suffix is still reviewed'
+        Assert-Result $r.InventoryOmitted 2 'risk evidence takes precedence over inventory'
+        Assert-Result @($r.Findings | Where-Object Kind -eq File).Count 1 'risk evidence retained'
+        Assert-Result $r.Gaps.Count 0 'overwriting ordinary inventory creates no gap'
+    }
     # Only the isolated fixture scope translates local Windows paths on a non-Windows test runner.
     & {
         function Resolve-LocalPath([string]$Path,[switch]$AllowMissing) { return $Path }
@@ -134,7 +321,7 @@ try {
         $log=@('#Fields: time date sc-status cs-uri-stem cs-uri-query',
             '11:00:00 2026-12-09 400 /ignored shared+sub+new',
             '12:00:00 2026-12-11 200 /health -',
-            '13:00:00 2026-12-14 400 /test private=redactme&note=shared%2520sub%2520new',
+            '13:00:00 2026-12-14 400 /test%22 private=redactme&note=shared%2520sub%2520new',
             '#Fields: date time cs-uri-stem sc-status',
             '2026-12-14 13:10:00 /normal 200',
             'malformed')
@@ -147,26 +334,28 @@ try {
         Assert-Result $r.Findings[0].Details.Status '400' 'correct status column'
         Assert-Result ($r.Gaps.Count -gt 0) $true 'malformed data blocks closure'
         $err=Join-Path $dir 'httperr.log'
-        [IO.File]::WriteAllText($err,'2026-12-12 01:02:03 192.0.2.1 1000 192.0.2.2 443 HTTP/1.1 GET /check?shared+sub+new 400 1 test -')
+        [IO.File]::WriteAllText($err,'2026-12-12 01:02:03 192.0.2.1 1000 192.0.2.2 443 HTTP/1.1 GET /check%22%0Atext 400 1 test -')
         $row.Type='HTTPERR'
         Read-RequestLog (Get-Item $err) $row @{Bytes=4MB} @{}
         Assert-Result $r.Counts.Request 2 'HTTPERR final unterminated line'
-        [IO.File]::WriteAllText($err,'2026-12-12 01:02:03 192.0.2.1 1000 192.0.2.2 443 GET /check?shared+sub+new 400 1 test -')
+        [IO.File]::WriteAllText($err,'2026-12-12 01:02:03 192.0.2.1 1000 192.0.2.2 443 GET /check%22%0Atext 400 1 test -')
         Read-RequestLog (Get-Item $err) $row @{Bytes=4MB} @{}
         Assert-Result $r.Counts.Request 3 'HTTPERR without cs-version'
         Assert-Result $r.Findings[2].Details.Status '400' 'HTTPERR legacy status'
         $row.Type='IISLog'
         $long=Join-Path $dir 'large.log'
-        $body="#Fields: date time cs-uri-stem sc-status`n"+("2026-12-13 12:00:00 /test 200`n"*9000)+"2026-12-14 12:34:56 /note?shared+sub+new 400`n"
+        $body="#Fields: date time cs-uri-stem sc-status`n"+("2026-12-13 12:00:00 /test 200`n"*9000)+"2026-12-14 12:34:56 /note%22%0Atext 400`n"
         [IO.File]::WriteAllText($long,$body)
         $budget=@{Bytes=32768L}
         Read-RequestLog (Get-Item $long) $row $budget @{}
         Assert-Result $budget.Bytes 0 'byte budget'
         Assert-Result $r.Counts.Request 4 'recent tail of oversized log'
         Assert-Result ($r.Gaps.Keys -like '*字节预算*').Count 1 'record truncation'
-        $page=Join-Path $dir 'test.aspx'
-        [IO.File]::WriteAllText($page,'Fixture labels only - Request.Form and Process.Start')
-        $webDirs=@{$dir='Web'}; $otherDirs=@{}
+        $siteDir=Join-Path $dir 'testsite'
+        [void][IO.Directory]::CreateDirectory($siteDir)
+        $page=Join-Path $siteDir 'test.aspx'
+        [IO.File]::WriteAllText($page,'Fixture labels only - Request.Form and Process.Start(')
+        $webDirs=@{$siteDir='Web'}; $otherDirs=@{}
         Get-FileScan
         Assert-Result $r.Counts.WebShell 1 'two script indicators'
         $suspicious = $r.Findings | Where-Object Kind -eq 'WebShell'
@@ -221,7 +410,7 @@ try {
         for ($i=0;$i -lt 20;$i++) { Add-Finding Inventory 'test' $i }
         Add-Finding Incident 'critical' 'keep this'
         Assert-Result $r.Findings.Count 10 'bounded evidence'
-        Assert-Result $r.Findings[0].Kind Incident 'preserve urgent finding'
+        Assert-Result @($r.Findings | Where-Object Kind -eq Incident).Count 1 'preserve urgent finding'
         Assert-Result $r.Counts.Inventory 20 'count omitted findings'
         $TimeLimitSeconds=0
         Invoke-Collection DLL { throw 'this collector should not run' }
@@ -278,12 +467,16 @@ try {
         function Get-CimInstance($ClassName,$Property,$OperationTimeoutSec,$ErrorAction) { [pscustomobject]@{Name='test.exe'} }
         function Get-MpPreference($ErrorAction) { @{} }
         function Get-ScheduledTask($ErrorAction) {}
+        [IO.File]::WriteAllText((Join-Path $fixture 'Temp\updater.dll'),'ordinary update')
         $status=Invoke-NemesIISCheck
         $report=Get-ChildItem -LiteralPath $dir -Directory -Filter 'NemesIIS-*-*' | Where-Object Name -notmatch '^NemesIIS-_formula' | Select-Object -First 1
         $obj=([IO.File]::ReadAllText((Join-Path $report.FullName 'result.json')) | ConvertFrom-Json)
         if ($status -ne 0) { $obj.Gaps | Format-List | Out-String | Write-Output }
         Assert-Result $status 0 'complete mock run'
         Assert-Result $obj.Sites[0].Name 'Demo' 'IIS mapping'
+        Assert-Result $obj.Summary.W3C日志配置 '1 / 1 个站点配置 W3C' 'summary separates log mode'
+        Assert-Result $obj.Summary.Web服务安装 '已安装' 'summary includes service presence'
+        Assert-Result $obj.Counts.Inventory 1 'ordinary inventory does not alter the overall rating'
         Assert-Result $obj.Updates[0].Precision Event19 'WU timestamp'
         Assert-Result $obj.Logs.Count 2 'both logs'
         Assert-Result $obj.Channels.Count 5 'five audit checks'
@@ -291,6 +484,7 @@ try {
         Assert-Result $obj.Decision.PatchStateZh '补丁与整机重启已核实' 'patch meaning'
         Assert-Result $obj.GapGuide.Count 0 'empty coverage gaps'
         $pageText=[IO.File]::ReadAllText((Join-Path $report.FullName 'report.html'))
+        Assert-Result ($pageText -match '<details><summary>普通清单') $true 'ordinary inventory is a separate collapsed section'
         foreach ($term in 'FIXED（版本达到修复基线）','Event19（更新成功事件 19）','VERIFIED（已确认补丁后整机重启）','本次检查未记录采集缺口') {
             Assert-Result $pageText.Contains($term) $true "complete HTML includes $term"
         }
