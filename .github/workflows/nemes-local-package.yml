@@ -19,13 +19,14 @@ permissions:
 
 jobs:
   package:
-    name: Test the exact standalone Windows x64 release binary
+    name: Test the standalone Windows x64 GUI release
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
       CARGO_TARGET_DIR: target
       CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
       TARGET: x86_64-pc-windows-msvc
       MANIFEST: release/nemes-local/Cargo.toml
@@ -33,28 +34,40 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Install the Rust toolchain for the GUI
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
+      - name: Cache standalone release build dependencies
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: target
+          key: nemes-gui-static-release-${{ env.TARGET }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('release/nemes-local/Cargo.toml', 'release/nemes-local/Cargo.lock') }}
       - name: Build only the offline checker and run its unit tests
         shell: cmd
         run: |
           move scripts\check-nemesiis.ps1 "%RUNNER_TEMP%\standalone.ps1" || exit /b 1
-          cargo test --locked --manifest-path "%MANIFEST%" --target "%TARGET%" || exit /b 1
+          cargo test --locked --release --manifest-path "%MANIFEST%" --target "%TARGET%" || exit /b 1
           cargo build --locked --release --manifest-path "%MANIFEST%" --target "%TARGET%" || exit /b 1
           move "%RUNNER_TEMP%\standalone.ps1" scripts\check-nemesiis.ps1 || exit /b 1
-      - name: Verify the EXE on Windows Server with and without IIS
+      - name: Read the standalone package version from Cargo.toml
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --manifest-path $env:MANIFEST --locked --offline --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read standalone package metadata' }
+          $version = ($metadata.packages | Where-Object name -eq 'nemes-local').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid standalone package version' }
+          "NEMESIIS_PACKAGE_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Verify GUI startup, automatic checks, report results and normal window close on Windows Server
         shell: powershell
         env:
           NEMESIIS_RUNNER: ${{ runner.environment }}
         run: |
           $exe = "target\$env:TARGET\release\x2shell-check.exe"
-          & $exe nemes-local --help
-          if ($LASTEXITCODE -ne 0) { throw 'Local CLI help failed' }
-          .\tests\windows-nemesiis.ps1 -ExecutablePath $exe
+          .\tests\windows-nemesiis.ps1 -ExecutablePath $exe -Standalone
       - name: Package the verified EXE and bilingual guides
         shell: pwsh
         run: |
           $exe = "target\$env:TARGET\release\x2shell-check.exe"
-          $version = (& $exe --version) -replace '^x2shell-check ', ''
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $version = $env:NEMESIIS_PACKAGE_VERSION
           $name = "nemes-local-v$version-windows-x86_64.zip"
           $files = @($exe, 'release/nemes-local/START-HERE.txt', 'release/nemes-local/NOTICES.txt')
           New-Item -ItemType Directory -Path dist | Out-Null

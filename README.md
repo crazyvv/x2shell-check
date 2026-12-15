@@ -291,25 +291,29 @@ x2shell-check collect > host-report.json
 
 ### Windows 本机自查 NemesIIS（CVE-2026-142748）
 
-**Windows x64 原生 EXE / Native executable**
+**Windows x64 纯图形独立版 / Standalone desktop app**
 
-需要单独下发本机自查功能时，可使用 [Windows x64 专项发布包 v1.3.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v1.3.2)。解压到独立目录，避免覆盖同名的完整版程序。
+下载 [NemesIIS Local v2.0.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.0.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**，窗口自动开始回溯 30 天。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
 
-Use the [Windows x64 local-only release v1.3.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v1.3.2) for offline deployment. Extract it to a separate folder to keep both editions of the executable.
+Download the Windows x64 ZIP from [NemesIIS Local v2.0.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.0.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation** to start a 30-day check. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
 
-在禁用 PowerShell 的服务器上，单独复制 `x2shell-check.exe`，用管理员身份打开 CMD 运行。`nemes-local` 仅编入 Windows 版本，直接使用本机 Windows API、注册表、事件日志和 WMI。无需分发脚本、配置文件或规则目录，无需运行 `init` 或 `serve`。本命令不启动子进程，不向站点发请求，不安装更新、不改 IIS、不重启或上传结果。
+首屏显示结论、处置建议、IIS Web 服务、补丁和整机重启。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。每次检查在 EXE 旁新建 `NemesIIS-主机名-UTC时间-随机值` 子目录，保留 `report.html`、`summary.csv` 和 `result.json`。检查不修改系统配置或上传结果。仅在点击打开报告或目录时调用系统关联程序。
 
-Copy `x2shell-check.exe` to a protected local folder and open an elevated Command Prompt. The Windows-only `nemes-local` command works without PowerShell. It reads local Windows APIs, the registry, event logs and WMI. It requires no scripts, server setup or URL. It writes reports locally and leaves system settings unchanged.
+The first screen shows the verdict, recommended action, IIS web service, patch and reboot status. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window. Each run saves three new files beside the EXE in a separate `NemesIIS-*` directory. The check leaves settings unchanged and does not upload data. Only explicit clicks open reports or folders with Windows.
+
+需要 Windows 桌面会话。主窗口使用 [GPUI 0.3.0](https://github.com/zed-industries/gpui)。图形初始化失败时尝试使用 Windows 原生兼容窗口，固定回溯 30 天。详细操作见[中英双语指南](release/nemes-local/START-HERE.txt)。
+
+A desktop session is required. If graphics initialization fails, the app tries a standard Windows window with a fixed 30-day lookback. See the [bilingual guide](release/nemes-local/START-HERE.txt).
+
+**完整版中的本机自查 / Local check in the full edition**
+
+仅完整版 Windows EXE 仍使用子命令。Only the full Windows edition uses the following subcommand.
 
 ```bat
 .\x2shell-check.exe nemes-local --help
 .\x2shell-check.exe nemes-local
 .\x2shell-check.exe nemes-local --days 30 --output-directory D:\IR --web-root D:\Sites --log-path D:\IISLogs
 ```
-
-默认回溯 30 天。每次运行在 **EXE 同级目录** 新建一个 `NemesIIS-主机名-UTC时间-随机值` 子目录，包含 `report.html`、`summary.csv` 和 `result.json`。可用 `--output-directory` 改变父目录。`--web-root` 和 `--log-path` 可重复指定，使用本机固定盘绝对路径。报告含内部信息，请使用限制访问的非站点目录。
-
-The default lookback is 30 days. Each run creates a separate `NemesIIS-*` folder next to the EXE with HTML, CSV and JSON reports. Use `--output-directory` for a restricted folder outside the web root. Repeat `--web-root` or `--log-path` for additional directories on fixed local drives.
 
 原生报告在 JSON 中标记 `Engine` 为 `Rust`，`EngineVersion` 记录程序版本。`ToolVersion` 对应专项规则版本。原生版额外核对 CBS 中精确匹配 KB 的已安装包。运行中的子进程按路径和父进程检查，命令行特征来自本机审计事件。WMI 被禁用或审计记录不足时，请逐项查看采集缺口。
 
@@ -907,13 +911,13 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ### Windows 本机自查独立发布包 / Standalone Windows local check
 
-独立版使用 `release/nemes-local/Cargo.toml` 和单独的依赖锁文件，只编译本机自查入口和共享的 `src/nemes_local` 模块。Windows x64 构建命令如下。
+独立版使用 `release/nemes-local/Cargo.toml` 和单独的依赖锁文件，编译 GPUI 窗口与共享的本机自查模块。使用 Rust 1.100.1、MSVC 与含 fxc.exe 的 Windows SDK。
 
-The standalone build uses an independent manifest and lock file. It compiles only the local entry point and the shared local checker. Build in a Windows x64 command prompt with Rust and MSVC installed.
+The standalone build uses an independent manifest and lock file. Build the GPUI window and local checker on Windows x64 with Rust 1.100.1, MSVC and the Windows SDK including fxc.exe.
 
 ```bat
 set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static"
-cargo build --release --locked --target x86_64-pc-windows-msvc --manifest-path release/nemes-local/Cargo.toml
+cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --manifest-path release/nemes-local/Cargo.toml
 ```
 
 [Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 在 Windows Server 2022 测试待发布的 EXE，通过后生成 ZIP 和 `SHA256SUMS`。发布标签使用 `nemes-local-vX.Y.Z`，独立于完整版的 `vX.Y.Z`。

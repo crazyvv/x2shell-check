@@ -748,12 +748,7 @@ mod tests {
 
     #[test]
     fn sparse_httperr_is_normal_but_unreadable_or_malformed_logs_are_gaps() {
-        use clap::Parser;
-        let cmd = crate::Cli::try_parse_from(["x2shell-check", "nemes-local"]).unwrap();
-        let crate::Command::NemesLocal(options) = cmd.command else {
-            unreachable!()
-        };
-        let mut scan = Scan::new(options, PathBuf::from(r"C:\Windows"));
+        let mut scan = Scan::new(Default::default(), PathBuf::from(r"C:\Windows"));
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let mut stats = LogStats::default();

@@ -71,3 +71,7 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.digest]
 opt-level = 3
+
+# The standalone Windows package builds the shared local collector with its own desktop feature.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("desktop"))'] }

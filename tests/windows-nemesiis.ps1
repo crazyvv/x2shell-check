@@ -2,7 +2,8 @@
 # Integration only. Role changes are confined to a fresh GitHub-hosted VM.
 # 仅在一次性 GitHub 托管虚拟机上安装或移除测试角色，禁止在业务主机执行。
 param(
-    [string]$ExecutablePath = (Join-Path $PSScriptRoot '..\target\debug\x2shell-check.exe')
+    [string]$ExecutablePath = (Join-Path $PSScriptRoot '..\target\debug\x2shell-check.exe'),
+    [switch]$Standalone
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -15,6 +16,11 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:NEMESIIS_RUNNER -ne 'github-hosted' 
 
 function Assert-Test([bool]$Condition, [string]$Description) {
     if (!$Condition) { throw "Integration check failed / 实机测试失败 – $Description" }
+}
+
+if ($Standalone) {
+    Assert-Test ($PSBoundParameters.ContainsKey('ExecutablePath') -and $env:MANIFEST -eq 'release/nemes-local/Cargo.toml') 'only launch the standalone GUI in the package job'
+    Assert-Test ($env:NEMESIIS_PACKAGE_VERSION -match '^\d+\.\d+\.\d+$') 'version read from standalone manifest'
 }
 
 $os=Get-CimInstance -ClassName Win32_OperatingSystem
@@ -33,9 +39,66 @@ $working=Join-Path $scratch 'working'
 $extraWeb=Join-Path $scratch '附加 站点'
 $secondWeb=Join-Path $scratch 'second-site'
 $extraLogs=Join-Path $scratch '附加 日志'
-foreach ($path in $exeFolder,$working,$extraWeb,$secondWeb,$extraLogs) { [void][IO.Directory]::CreateDirectory($path) }
+$directories=@($exeFolder,$working)
+if (!$Standalone) { $directories+=@($extraWeb,$secondWeb,$extraLogs) }
+foreach ($path in $directories) { [void][IO.Directory]::CreateDirectory($path) }
 [IO.File]::Copy((Resolve-Path -LiteralPath $ExecutablePath).Path,$exe)
 Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq 1) 'only the executable deployed'
+
+if ($Standalone) {
+    # PE32+ optional header begins after the signature and 20-byte COFF header.
+    # 直接读取 PE 文件头核实 x64 图形子系统，无需启动命令行工具。
+    $pe=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+    try {
+        Assert-Test ($pe.ReadUInt16() -eq 0x5a4d) 'DOS signature'
+        $pe.BaseStream.Position=0x3c
+        $offset=$pe.ReadUInt32()
+        $pe.BaseStream.Position=$offset
+        Assert-Test ($pe.ReadUInt32() -eq 0x4550 -and $pe.ReadUInt16() -eq 0x8664) 'x64 PE signature and machine'
+        $pe.BaseStream.Position=$offset+24
+        Assert-Test ($pe.ReadUInt16() -eq 0x20b) 'PE32+ executable'
+        $pe.BaseStream.Position=$offset+24+68
+        Assert-Test ($pe.ReadUInt16() -eq 2) 'IMAGE_SUBSYSTEM_WINDOWS_GUI'
+    } finally { $pe.Dispose() }
+    Write-Host 'PASS  Windows x64 GUI subsystem / 已确认 Windows x64 图形子系统'
+}
+
+function Wait-GuiResult([Diagnostics.Process]$App) {
+    # Keep the process handle open to retain ExitCode on Windows PowerShell 5.1.
+    # 等待本次启动的窗口显示结果，再发出正常关闭请求并核对退出码。
+    $null=$App.Handle
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $seenWindow=$false
+    try {
+        while ($timer.Elapsed.TotalSeconds -lt 420) {
+            $App.Refresh()
+            if ($App.HasExited) { throw "GUI exited before displaying a result (exit=$($App.ExitCode))" }
+            if ($App.MainWindowHandle -ne [IntPtr]::Zero) {
+                $seenWindow=$true
+                $title=$App.MainWindowTitle
+                if ($title -clike 'NemesIIS Local | Error*') { throw $title }
+                if ($title -cmatch '^NemesIIS Local \| Result ([012456])$') {
+                    $code=[int]$Matches[1]
+                    $renderer=if ($App.Modules.ModuleName -contains 'd3d11.dll') { 'D3D11 loaded' } else { 'native compatibility window' }
+                    Write-Host "GUI graphics modules – $renderer"
+                    Assert-Test ($App.CloseMainWindow()) 'GUI accepted a normal close request'
+                    Assert-Test ($App.WaitForExit(20000)) 'GUI exited after closing the main window'
+                    Assert-Test ($App.ExitCode -eq $code) 'GUI result agrees with process exit code'
+                    Write-Host "PASS  GUI automatic scan, result=$code, normal close / 图形窗口自动自查并正常关闭"
+                    return
+                }
+            }
+            Start-Sleep -Milliseconds 400
+        }
+        throw "Timed out waiting for the GUI result (window seen=$seenWindow)"
+    } finally {
+        # Only clean up the failed test's own process, never another desktop application.
+        if (!$App.HasExited) {
+            [void]$App.CloseMainWindow()
+            if (!$App.WaitForExit(5000)) { $App.Kill() }
+        }
+    }
+}
 
 function Assert-English([string]$Value, [string]$Field) {
     Assert-Test (![string]::IsNullOrWhiteSpace($Value) -and $Value -notmatch '[\u3400-\u9fff]') "$Field translated into English"
@@ -150,7 +213,11 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     # 主机明细和标准输出仅留在虚拟机临时目录，日志只记录断言与统计结果。
     $log=Join-Path $scratch "$Scenario-$Entry"
     $dest=Join-Path $scratch "报告 $Scenario-$Entry"
-    if ($Entry -eq 'EXE') {
+    $gui=($Standalone -and $Entry -eq 'EXE')
+    if ($gui) {
+        $program=$exe
+        $dest=$exeFolder
+    } elseif ($Entry -eq 'EXE') {
         $program=$exe
         $argsText='nemes-local --days 1 --max-events 2000 --max-files 20000 --max-findings 2000 --max-log-mb 8 --time-limit-seconds 150'
         if ($Scenario -eq 'absent') { $dest=$exeFolder }
@@ -160,9 +227,16 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
         }
     } else {
         $program=Join-Path $PSHOME 'powershell.exe'
-        $argsText='-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}" -Days 1 -MaxEvents 2000 -MaxFiles 20000 -MaxFindings 2000 -MaxLogMB 8 -TimeLimitSeconds 150' -f $scanner,$dest
-        if ($Scenario -eq 'page-compiled') { $argsText+=' -WebRoot "{0}" -LogPath "{1}"' -f $extraWeb,$extraLogs }
+        $argsText='-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}"' -f $scanner,$dest
+        # Use matching scanner defaults for the standalone GUI and PS1 reference.
+        # 独立版与 PS1 均按默认设置回溯 30 天，不传附加目录。
+        if (!$Standalone) {
+            $argsText+=' -Days 1 -MaxEvents 2000 -MaxFiles 20000 -MaxFindings 2000 -MaxLogMB 8 -TimeLimitSeconds 150'
+            if ($Scenario -eq 'page-compiled') { $argsText+=' -WebRoot "{0}" -LogPath "{1}"' -f $extraWeb,$extraLogs }
+        }
     }
+    $prior=@()
+    if ($dest -eq $exeFolder) { $prior=@([IO.Directory]::GetDirectories($dest,'NemesIIS-*')) }
     Write-Host "Checking $Scenario via $Entry"
     $auditNative=($Entry -eq 'EXE' -and $Scenario -eq 'page-compiled')
     if ($auditNative) {
@@ -177,7 +251,17 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
             $env:PATH=$working
             $env:PSModulePath=$working
         }
-        $run=Start-Process -FilePath $program -ArgumentList $argsText -WorkingDirectory $working -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+        $launch=@{
+            FilePath=$program; WorkingDirectory=$working; PassThru=$true
+            RedirectStandardOutput="$log.out"; RedirectStandardError="$log.err"
+        }
+        if (!$gui) {
+            $launch.ArgumentList=$argsText
+            $launch.Wait=$true
+            $launch.NoNewWindow=$true
+        }
+        $run=Start-Process @launch
+        if ($gui) { Wait-GuiResult $run }
     } finally {
         $env:PATH=$savedPath
         $env:PSModulePath=$savedModules
@@ -211,10 +295,10 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     Assert-Test ($run.ExitCode -in 0,1,2,4,5,6) "$Entry exited with $($run.ExitCode) in $Scenario"
     Assert-Test ([IO.Directory]::GetFileSystemEntries($working).Count -eq 0) 'no reports in the launch directory'
-    $dirs=@(Get-ChildItem -LiteralPath $dest -Directory -Filter 'NemesIIS-*')
-    Assert-Test ($dirs.Count -eq 1) 'exactly one result directory'
+    $dirs=@(Get-ChildItem -LiteralPath $dest -Directory -Filter 'NemesIIS-*' | Where-Object { $_.FullName -notin $prior })
+    Assert-Test ($dirs.Count -eq 1) 'exactly one new result directory'
     if ($dest -eq $exeFolder) {
-        Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq 2) 'only EXE and its report directory'
+        Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq (2 + $prior.Count)) 'only EXE and its report directories'
         Write-Host 'PASS  Standalone EXE default report beside executable / 默认报告位于独立 EXE 同级子目录'
     }
     $folder=$dirs[0].FullName
@@ -229,11 +313,18 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     if ($Entry -eq 'EXE') {
         Assert-Test ($report.Engine -eq 'Rust') 'native Rust report'
         Assert-Test ($report.BootUtc -and $report.ProductType -eq 3) 'full boot timestamp and server product type collected'
-        $boot=[datetimeoffset]::Parse($report.BootUtc).UtcDateTime
+        $boot=([datetimeoffset]$report.BootUtc).UtcDateTime
         Assert-Test ([math]::Abs(($boot - $os.LastBootUpTime.ToUniversalTime()).TotalSeconds) -lt 2) 'last boot agrees with the independent server inventory'
     }
-    Assert-Test ($report.Days -eq 1) 'one-day lookback applied'
-    if ($Scenario -eq 'page-compiled') {
+    if ($gui) {
+        Assert-Test ($report.EngineVersion -ceq $env:NEMESIIS_PACKAGE_VERSION) 'GUI report version matches standalone Cargo.toml'
+    }
+    if ($Standalone) {
+        Assert-Test ($report.Days -eq 30 -and $report.SummaryEn.LookbackDays -eq 30) 'GUI and PS1 default to 30 days'
+    } else {
+        Assert-Test ($report.Days -eq 1) 'one-day lookback applied'
+    }
+    if (!$Standalone -and $Scenario -eq 'page-compiled') {
         Assert-Test ($report.WebRoots -contains $extraWeb -and $report.Logs.Directory -contains $extraLogs) 'extra web and log paths applied'
         if ($Entry -eq 'EXE') {
             Assert-Test ($report.WebRoots -contains $secondWeb) 'the second --web-root was also collected'
@@ -249,8 +340,8 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
         $env:NEMESIIS_ABSENT_REPORT=$jsonPath
         try {
             $testArgs=@('test','--locked','--offline','--bin','x2shell-check')
-            if ($env:MANIFEST -eq 'release/nemes-local/Cargo.toml') {
-                $testArgs+=@('--manifest-path',$env:MANIFEST,'--target',$env:TARGET)
+            if ($Standalone) {
+                $testArgs+=@('--release','--manifest-path',$env:MANIFEST,'--target',$env:TARGET)
             }
             $testArgs+=@('nemes_local::tests::replay_patched_host_without_iis','--','--ignored','--exact')
             $result= & cargo @testArgs
@@ -265,6 +356,11 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
 function Invoke-HostChecks([string]$Scenario) {
     $direct=Invoke-HostCheck $Scenario 'PS1'
     $native=Invoke-HostCheck $Scenario 'EXE'
+    if ($Standalone) {
+        foreach ($key in 'LogMBPerType','DirectoryEntries','EventsPerChannel','Findings','Seconds') {
+            Assert-Test ($direct.Limits.$key -eq $native.Limits.$key) "GUI and PS1 use the same $key limit"
+        }
+    }
     Assert-Test ($direct.ToolVersion -eq $native.ToolVersion -and
         $direct.Decision.ExitCode -eq $native.Decision.ExitCode -and
         $direct.Decision.Risk -eq $native.Decision.Risk -and

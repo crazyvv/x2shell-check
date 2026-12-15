@@ -1,0 +1,650 @@
+//! The window presents the same assessment as the exported report. No risk rules live here.
+use crate::{
+    EXIT, Update,
+    nemes_local::{Assessment, Options},
+    open_report, stage_name, start_check,
+};
+use gpui::{
+    ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window,
+    div, prelude::*, px, rgb,
+};
+use serde_json::Value;
+use std::{
+    sync::{atomic::Ordering, mpsc::TryRecvError},
+    time::{Duration, Instant},
+};
+
+const NAVY: u32 = 0x142d43;
+const INK: u32 = 0x193047;
+const MUTED: u32 = 0x526b7f;
+const LINE: u32 = 0xdbe4ea;
+const PAPER: u32 = 0xffffff;
+const TEAL: u32 = 0x006f6d;
+const ICE: u32 = 0xe1f4f1;
+const RED: u32 = 0xa52c36;
+const OCHRE: u32 = 0x955500;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Host,
+    Updates,
+    Findings,
+    Gaps,
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    View(Tab),
+    Days,
+    Rescan,
+    Open(bool),
+    Copy,
+}
+
+enum Phase {
+    Running(u8),
+    Ready(Assessment),
+    Failed(String),
+}
+
+pub(super) struct Dashboard {
+    phase: Phase,
+    tab: Tab,
+    days: u32,
+    started: Instant,
+    seconds: u64,
+    notice: String,
+    focus: FocusHandle,
+}
+
+fn row() -> Div {
+    div().flex().items_center()
+}
+fn col() -> Div {
+    div().flex().flex_col()
+}
+fn panel() -> Div {
+    col()
+        .bg(rgb(PAPER))
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(LINE))
+        .flex_shrink_0()
+}
+fn label(value: impl Into<String>, size: f32, color: u32) -> Div {
+    div()
+        .text_size(px(size))
+        .line_height(px(size + 6.))
+        .text_color(rgb(color))
+        .child(value.into())
+}
+fn bold(value: impl Into<String>, size: f32, color: u32) -> Div {
+    label(value, size, color).font_weight(FontWeight::SEMIBOLD)
+}
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(s) if !s.is_empty() => s.to_owned(),
+        Value::Number(n) => n.to_string(),
+        _ => "—".into(),
+    }
+}
+fn pair(a: &Value, b: &Value) -> String {
+    if a == b || b.is_null() {
+        text(a)
+    } else {
+        format!("{} / {}", text(a), text(b))
+    }
+}
+fn summary(data: &Value, zh: &str, en: &str) -> String {
+    pair(&data["Summary"][zh], &data["SummaryEn"][en])
+}
+fn finding_count(data: &Value) -> u64 {
+    data["Counts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(kind, _)| *kind != "Inventory")
+        .filter_map(|(_, count)| count.as_u64())
+        .sum()
+}
+fn item(name: impl Into<String>, value: impl Into<String>) -> Div {
+    row()
+        .items_start()
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .px_4()
+        .py_2()
+        .gap_4()
+        .child(label(name, 13., MUTED).w(px(198.)).flex_shrink_0())
+        .child(label(value, 14., INK).flex_1().min_w_0().overflow_hidden())
+}
+fn metric(title: &str, value: String) -> Div {
+    col()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .px_4()
+        .py_3()
+        .child(label(title, 12., MUTED))
+        .child(bold(value, 14., INK))
+}
+fn color(code: i32) -> u32 {
+    match code {
+        0 => TEAL,
+        1 | 3 | 5 => RED,
+        _ => OCHRE,
+    }
+}
+
+impl Dashboard {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let entity = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            entity
+                .upgrade()
+                .is_none_or(|view| !matches!(view.read(cx).phase, Phase::Running(_)))
+        });
+        let mut this = Self {
+            phase: Phase::Running(0),
+            tab: Tab::Host,
+            days: Options::default().days,
+            started: Instant::now(),
+            seconds: 0,
+            notice: String::new(),
+            focus,
+        };
+        this.begin(window, cx);
+        this
+    }
+
+    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.started = Instant::now();
+        self.seconds = 0;
+        self.phase = Phase::Running(0);
+        self.tab = Tab::Host;
+        self.notice.clear();
+        EXIT.store(3, Ordering::Relaxed);
+        window.set_window_title("NemesIIS Local | Scanning");
+        let updates = start_check(self.days);
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let active = this.update_in(cx, |this, window, cx| {
+                    let elapsed = this.started.elapsed().as_secs();
+                    if elapsed != this.seconds {
+                        this.seconds = elapsed;
+                        cx.notify();
+                    }
+                    let update = match updates.try_recv() {
+                        Ok(event) => event,
+                        Err(TryRecvError::Empty) => return true,
+                        Err(TryRecvError::Disconnected) => Update::Finished(Err(anyhow::anyhow!(
+                            "检查线程意外退出 / Check worker stopped unexpectedly"
+                        ))),
+                    };
+                    match update {
+                        Update::Progress(stage) => this.phase = Phase::Running(stage),
+                        Update::Finished(Ok(check)) => {
+                            EXIT.store(check.code, Ordering::Relaxed);
+                            window.set_window_title(&format!(
+                                "NemesIIS Local | Result {}",
+                                check.code
+                            ));
+                            this.phase = Phase::Ready(check);
+                        }
+                        Update::Finished(Err(err)) => {
+                            window.set_window_title("NemesIIS Local | Error");
+                            this.phase = Phase::Failed(format!("{err:#}"));
+                        }
+                    }
+                    cx.notify();
+                    matches!(this.phase, Phase::Running(_))
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Running(_)) {
+            return;
+        }
+        self.notice.clear();
+        match action {
+            Action::View(tab) => self.tab = tab,
+            Action::Days => {
+                self.days = match self.days {
+                    7 => 14,
+                    14 => 30,
+                    30 => 90,
+                    _ => 7,
+                };
+                self.notice = format!(
+                    "下次检查回溯 {} 天 / Next scan covers {} days",
+                    self.days, self.days
+                );
+            }
+            Action::Rescan => self.begin(window, cx),
+            Action::Open(folder) => {
+                if let Phase::Ready(check) = &self.phase
+                    && let Err(err) = open_report(&check.folder, folder)
+                {
+                    self.notice = format!("{err:#}");
+                }
+            }
+            Action::Copy => {
+                if let Phase::Ready(check) = &self.phase {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        check.folder.display().to_string(),
+                    ));
+                    self.notice = "已复制报告目录 / Report path copied".into();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn button(
+        &self,
+        name: impl Into<String>,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let name = name.into();
+        let primary = matches!(action, Action::Open(false))
+            || (matches!(action, Action::Rescan) && matches!(self.phase, Phase::Failed(_)));
+        let selected = matches!(action, Action::View(tab) if self.tab == tab);
+        let (fg, bg, edge, hover) = if primary {
+            (PAPER, TEAL, TEAL, 0x005b59)
+        } else if selected {
+            (TEAL, ICE, 0xa9dcd6, 0xd6eeec)
+        } else {
+            (INK, PAPER, LINE, 0xeff5f8)
+        };
+        row()
+            .id(gpui::SharedString::from(name.clone()))
+            .focusable()
+            .tab_stop(true)
+            .role(Role::Button)
+            .aria_label(name.clone())
+            .justify_center()
+            .h(px(36.))
+            .px_3()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(edge))
+            .hover(move |style| style.bg(rgb(hover)))
+            .focus_visible(|style| style.border_color(rgb(0x2375ea)).border_2())
+            .on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.act(action, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(bold(name, 13., fg))
+    }
+
+    fn progress(&self, current: u8) -> Div {
+        let mut list = panel().p_6().gap_4().w_full().max_w(px(680.));
+        list = list.child(
+            row()
+                .justify_between()
+                .child(bold("正在检查本机 / Checking this device", 21., INK))
+                .child(bold(
+                    format!("{:02}:{:02}", self.seconds / 60, self.seconds % 60),
+                    17.,
+                    TEAL,
+                )),
+        );
+        for stage in 1..=4 {
+            let active = stage == current;
+            let done = stage < current;
+            list = list.child(
+                row()
+                    .px_4()
+                    .py_3()
+                    .gap_3()
+                    .rounded_md()
+                    .bg(rgb(if active { ICE } else { PAPER }))
+                    .child(
+                        row()
+                            .size(px(30.))
+                            .rounded_full()
+                            .justify_center()
+                            .bg(rgb(if active || done { TEAL } else { LINE }))
+                            .child(bold(
+                                if done {
+                                    "✓".into()
+                                } else {
+                                    stage.to_string()
+                                },
+                                14.,
+                                if active || done { PAPER } else { MUTED },
+                            )),
+                    )
+                    .child(label(
+                        stage_name(stage),
+                        15.,
+                        if active { TEAL } else { INK },
+                    )),
+            );
+        }
+        col().items_center().pt_4().child(list)
+    }
+
+    fn overview(&self, check: &Assessment) -> Div {
+        let data = &check.data;
+        let decision = &data["Decision"];
+        let tone = color(check.code);
+        panel()
+            .overflow_hidden()
+            .child(
+                row()
+                    .items_start()
+                    .px_5()
+                    .py_4()
+                    .gap_5()
+                    .child(
+                        col()
+                            .w(px(156.))
+                            .flex_shrink_0()
+                            .gap_1()
+                            .child(label("综合结论 / Result", 13., MUTED))
+                            .child(bold(text(&decision["Risk"]), 30., tone))
+                            .child(bold(text(&decision["RiskEn"]), 17., tone)),
+                    )
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(bold("处置建议 / Next steps", 13., MUTED))
+                            .child(label(text(&decision["Advice"]), 15., INK))
+                            .child(label(text(&decision["AdviceEn"]), 14., MUTED)),
+                    ),
+            )
+            .child(
+                row()
+                    .items_start()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(0xf8fafc))
+                    .child(metric(
+                        "IIS Web 服务 / Web service",
+                        summary(data, "Web服务安装", "WebServiceInstalled"),
+                    ))
+                    .child(metric(
+                        "补丁 / Patch",
+                        summary(data, "补丁状态说明", "PatchDescription"),
+                    ))
+                    .child(metric(
+                        "整机重启 / Reboot",
+                        summary(data, "重启验证说明", "RestartDescription"),
+                    )),
+            )
+    }
+
+    fn evidence(&self, data: &Value, cx: &mut Context<Self>) -> Div {
+        let mut tabs = row().flex_wrap().gap_2().p_3();
+        for (tab, title) in [
+            (Tab::Host, "本机 / Host".to_owned()),
+            (Tab::Updates, "修复证据 / Updates".to_owned()),
+            (
+                Tab::Findings,
+                format!("线索 / Findings   {}", finding_count(data)),
+            ),
+            (
+                Tab::Gaps,
+                format!("缺口 / Gaps   {}", text(&data["SummaryEn"]["GapTypes"])),
+            ),
+        ] {
+            tabs = tabs.child(self.button(title, Action::View(tab), cx));
+        }
+        let mut cards = panel().child(tabs);
+        let fields: &[(&str, &str, &str)] = match self.tab {
+            Tab::Host => &[
+                ("系统 / OS", "操作系统", "OperatingSystem"),
+                ("IIS 组件 / Components", "IIS组件", "IISComponents"),
+                ("W3SVC", "W3SVC说明", "ServiceDescription"),
+                ("W3C 日志 / W3C logging", "W3C日志配置", "W3CLogging"),
+                ("工作进程 / Workers", "加载版本", "LoadedVersion"),
+                ("日志覆盖 / Log coverage", "日志覆盖", "LogCoverage"),
+                ("采集时间 / UTC", "采集UTC", "CollectedUTC"),
+            ],
+            Tab::Updates => &[
+                (".NET 3.5", "Net35说明", "Net35Description"),
+                (".NET 4.x", "Net4", "Net4"),
+                ("已检出 / Detected KBs", "检出KB", "DetectedKBs"),
+                ("未检出 / Missing KBs", "未检出KB", "UndetectedKBs"),
+                ("整机启动 / Boot UTC", "整机启动UTC", "BootUTC"),
+                (
+                    "系统标志 / System flags",
+                    "待重启标志说明",
+                    "PendingDescription",
+                ),
+                ("工作进程 / Workers", "加载版本", "LoadedVersion"),
+            ],
+            Tab::Findings => &[
+                ("可疑请求 / Requests", "可疑请求", "Requests"),
+                ("异常进程 / Processes", "异常进程", "Processes"),
+                ("可疑文件 / Files", "可疑文件", "Files"),
+                ("WebShell", "可疑WebShell", "WebShell"),
+                (
+                    "持久化等 / Persistence",
+                    "持久化等线索",
+                    "PersistenceAndOther",
+                ),
+                (
+                    "关联线索 / Correlated",
+                    "入侵关联线索",
+                    "CorrelatedIndicators",
+                ),
+                ("普通清单 / Inventory", "普通清单条数", "Inventory"),
+            ],
+            Tab::Gaps => &[("日志覆盖 / Log coverage", "日志覆盖", "LogCoverage")],
+        };
+        for (title, zh, en) in fields {
+            cards = cards.child(item(*title, summary(data, zh, en)));
+        }
+        if self.tab == Tab::Updates {
+            for dll in data["Disk"].as_array().into_iter().flatten() {
+                let key = dll["State"].as_str().unwrap_or("UNKNOWN");
+                cards = cards.child(item(
+                    format!("CLR {}     System.Web.dll", text(&dll["CLR"])),
+                    format!(
+                        "{}    ·    {}\n{}",
+                        text(&dll["Version"]),
+                        pair(
+                            &data["LabelsZh"]["State"][key],
+                            &data["LabelsEn"]["State"][key]
+                        ),
+                        text(&dll["Path"])
+                    ),
+                ));
+            }
+        }
+        if self.tab == Tab::Gaps {
+            for gap in data["GapGuide"].as_array().into_iter().flatten() {
+                cards = cards.child(item(
+                    pair(&gap["AreaZh"], &gap["AreaEn"]),
+                    format!(
+                        "{}\n{}",
+                        pair(&gap["Reason"], &gap["ReasonEn"]),
+                        pair(&gap["NextStepZh"], &gap["NextStepEn"])
+                    ),
+                ));
+            }
+        }
+        if self.tab == Tab::Findings {
+            let findings = data["Findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry["Kind"] != "Inventory");
+            for entry in findings.take(20) {
+                cards = cards.child(item(
+                    pair(&entry["KindZh"], &entry["KindEn"]),
+                    format!(
+                        "{}\n{}",
+                        pair(&entry["Rule"], &entry["RuleEn"]),
+                        pair(&entry["Evidence"], &entry["EvidenceEn"])
+                    ),
+                ));
+            }
+            cards = cards.child(label("仅预览前 20 条留存线索，详见报告。 / Preview of up to 20 retained findings. See report for details.", 12., MUTED).p_3());
+        }
+        cards
+    }
+}
+
+impl Render for Dashboard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = row()
+            .w_full()
+            .bg(rgb(NAVY))
+            .px_5()
+            .py_3()
+            .gap_3()
+            .flex_shrink_0()
+            .child(
+                row()
+                    .justify_center()
+                    .size(px(34.))
+                    .rounded_md()
+                    .bg(rgb(0x32d3be))
+                    .child(bold("N", 23., NAVY)),
+            )
+            .child(bold("NemesIIS Local", 19., PAPER))
+            .child(label("CVE-2026-142748", 13., 0xb6cbd9))
+            .child(div().flex_1())
+            .child(label("本机离线自查 / Offline check", 13., 0xb8ede9))
+            .child(label(
+                format!("v{}", env!("CARGO_PKG_VERSION")),
+                12.,
+                0xb6cbd9,
+            ));
+        let mut footer = row()
+            .flex_wrap()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .flex_shrink_0()
+            .bg(rgb(PAPER))
+            .border_t_1()
+            .border_color(rgb(LINE));
+        let mut content = col().gap_3().p_4();
+        if !matches!(self.phase, Phase::Running(_)) {
+            footer = footer
+                .child(self.button(
+                    format!("回溯 / Days    {}    ↻", self.days),
+                    Action::Days,
+                    cx,
+                ))
+                .child(self.button("重新检查 / Rescan", Action::Rescan, cx))
+                .child(div().flex_1());
+        }
+        match &self.phase {
+            Phase::Running(stage) => {
+                content = content.child(self.progress(*stage));
+                footer = footer.child(label(
+                    format!(
+                        "回溯 {} 天，请等待检查完成。 / Checking {} days. Keep this window open.",
+                        self.days, self.days
+                    ),
+                    14.,
+                    MUTED,
+                ));
+            }
+            Phase::Failed(error) => {
+                content = content.child(panel().p_6().gap_3()
+                    .child(bold("自查失败 / Check failed", 24., RED))
+                    .child(label(error, 15., INK))
+                    .child(label("请检查管理员权限，并将程序解压到可写的本机固定盘目录后重试。\nCheck administrator access and retry from a writable folder on a fixed local drive.", 14., MUTED)));
+            }
+            Phase::Ready(check) => {
+                let data = &check.data;
+                content = content
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(bold(text(&data["Host"]), 16., INK))
+                            .child(label(
+                                format!(
+                                    "{} 天 / days     ·     {} s     ·     结果码 / Code   {}",
+                                    data["Days"], self.seconds, check.code
+                                ),
+                                13.,
+                                MUTED,
+                            )),
+                    )
+                    .child(self.overview(check))
+                    .child(self.evidence(data, cx))
+                    .child(label(
+                        format!("报告目录 / Report folder    {}", check.folder.display()),
+                        13.,
+                        MUTED,
+                    ));
+                footer = footer
+                    .child(self.button("复制路径 / Copy path", Action::Copy, cx))
+                    .child(self.button("报告目录 / Folder", Action::Open(true), cx))
+                    .child(self.button("打开报告 / Open report", Action::Open(false), cx));
+            }
+        }
+        col()
+            .id("dashboard")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx)
+                    } else {
+                        window.focus_next(cx)
+                    }
+                }
+            }))
+            .size_full()
+            .font_family("Segoe UI")
+            .bg(rgb(0xf1f5f8))
+            .child(header)
+            .child(
+                div()
+                    .id(("scroll", self.tab as usize))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .when(!self.notice.is_empty(), |view| {
+                view.child(label(&self.notice, 13., INK).bg(rgb(ICE)).px_4().py_2())
+            })
+            .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn inventory_is_separate_and_badges_use_the_report() {
+        let data = json!({"Counts":{"Inventory":25,"Process":1,"Request":2},
+            "Summary":{"Web服务安装":"未安装"}, "SummaryEn":{"WebServiceInstalled":"Absent"}});
+        assert_eq!(finding_count(&data), 3);
+        assert_eq!(
+            summary(&data, "Web服务安装", "WebServiceInstalled"),
+            "未安装 / Absent"
+        );
+        assert_ne!(color(2), color(0));
+        assert_ne!(color(6), color(1));
+    }
+}

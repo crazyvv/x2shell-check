@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748  |  Windows x64  |  nemes-local-v1.3.2
+CVE-2026-142748  |  Windows x64  |  nemes-local-v2.0.0
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -9,35 +9,36 @@ Extract the package on the server under review. Use a restricted, writable folde
 on a fixed local drive outside the web roots. The package contains x2shell-check.exe,
 START-HERE.txt and NOTICES.txt.
 
-以管理员身份打开命令提示符（CMD），进入解压目录。第一行查看帮助，第二行执行自查。
-Open Command Prompt (CMD) as administrator and change to the extracted folder.
-The first command shows help. The second runs the check.
+双击 x2shell-check.exe，确认 Windows 管理员权限提示。窗口自动检查最近 30 天。
+独立版仅提供图形界面。无需命令行、脚本、PowerShell、配置文件或网络连接。
+Double-click x2shell-check.exe and approve the Windows administrator prompt.
+The window starts a 30-day check automatically. This desktop-only edition runs
+offline without a command line, scripts, PowerShell or configuration files.
 
-    .\x2shell-check.exe nemes-local --help
-    .\x2shell-check.exe nemes-local
+检查期间可最小化窗口。请等写入报告完成后再关闭。程序不安装更新、不修改 IIS、
+不重启服务或服务器，也不上传结果。仅当你主动打开报告或目录时才交给 Windows 打开。
+You can minimize the window while the check runs. Wait until the reports are
+saved before closing. The check does not change IIS or updates, reboot the host,
+restart services or upload results. Windows opens files only at your request.
 
-原生 EXE 离线运行，无需 PowerShell、脚本或配置文件。只写本机报告，
-不安装更新、不修改 IIS、不重启服务或服务器，也不上传结果。
-The native EXE runs offline without PowerShell, scripts or configuration files.
-It writes local reports only. It leaves updates, IIS and services unchanged,
-does not reboot the server and does not upload results.
+主界面使用 GPUI。先看综合结论、建议、IIS Web 服务、补丁和重启状态。
+点击“本机”“修复证据”“线索”“缺口”分别核对证据。用鼠标滚轮向下查看更多内容。
+回溯按钮在 7、14、30、90 天之间循环切换。点击“重新检查”才会应用选项并另存报告。
+The GPUI window shows the result, next steps, IIS web service, patch and
+reboot status first. Select Host, Updates, Findings or Gaps to inspect evidence.
+Scroll for more. The Days button cycles through 7, 14, 30 and 90 days.
+Rescan applies the new window and creates a separate report folder.
 
-默认回溯 30 天。以下示例回溯 14 天，补充站点和 W3C 日志目录，报告保存到 D:\IR 下。
-请用实际路径替换示例中的路径。--web-root 和 --log-path 均可重复指定。
-The default lookback is 30 days. This example checks 14 days, adds site and W3C
-log folders and saves a report folder under D:\IR. Substitute your actual paths.
-Repeat --web-root and --log-path for additional folders.
-
-    .\x2shell-check.exe nemes-local --days 14 --output-directory D:\IR --web-root D:\Sites --log-path D:\IISLogs
-
-路径必须是本机固定盘上的绝对路径。含空格的路径请加双引号。共享路径和重解析点不在检查范围内。
-Use absolute paths on fixed local drives. Quote paths that contain spaces.
-Shared paths and reparse points are outside the check scope.
+需要带桌面的 Windows x64。图形加速初始化失败时将尝试打开 Windows 兼容窗口。
+此窗口固定回溯 30 天，提供摘要、重新检查和打开报告。详细证据请查看报告。
+Use a Windows x64 desktop session. If graphics initialization fails, the app
+tries a standard Windows window with a fixed 30-day check, summary, Rescan
+and report buttons. Use the report for full evidence.
 
 2. 查看和回收报告 / Review and collect reports
 -----------------------------------------------
-每次运行默认在 EXE 旁新建独立子目录，控制台会显示实际路径。示例目录如下。
-Each run creates a separate folder next to the EXE by default. The console shows
+每次运行默认在 EXE 旁新建独立子目录，窗口内可查看实际路径。示例目录如下。
+Each run creates a separate folder next to the EXE by default. The window shows
 its full path. A typical result folder contains these three files.
 
     NemesIIS-WEB01-20261215T100000Z-a1b2c3d4\
@@ -55,10 +56,10 @@ paths. Collect the entire run folder as one archive and restrict access.
 -----------------------------------------
 自查完成后，自动汇总请同时读取 result.json 的 Decision.ExitCode 和 Decision.PatchState。
 退出码 0 的两种结果均为 PATCHED，请读取 Decision.Risk 或 Decision.RiskEn 区分。
-报告缺失或不完整时，请先查看控制台的错误提示。
+报告缺失或不完整时，请先查看窗口中的错误提示。
 For completed checks, read Decision.ExitCode and Decision.PatchState together in
 result.json. Both outcomes for exit code 0 use PATCHED. Read Decision.RiskEn or
-Decision.Risk to distinguish them. Check the console if the report is missing or incomplete.
+Decision.Risk to distinguish them. Check the window if the report is missing or incomplete.
 
 0  通过    未安装 IIS Web 服务，满足下文第 4 节的本机整改通过条件。补丁状态为 PATCHED。
    Pass  IIS web service absent. The host meets the conditions in section 4. Patch status is PATCHED.
@@ -72,8 +73,8 @@ Decision.Risk to distinguish them. Check the console if the report is missing or
 2  待核实  适用范围不明、证据不足或有线索。按报告指引补证，并复核变更记录。
    Review  Check application scope, fill evidence gaps and compare findings with change records.
 
-3  运行失败  核对平台、参数、目录和权限后重试。请勿用不完整的报告确认修复。
-   Failed  Check platform, arguments, paths and permissions. Rerun before confirming remediation.
+3  运行失败  核对平台、目录和权限后重试。请勿用不完整的报告确认修复。
+   Failed  Check platform, paths and permissions. Rerun before confirming remediation.
 
 4  较高    更新和磁盘版本达标。按补丁状态核对整机重启或工作进程加载记录。
    Elevated  Updates and disk versions meet the baseline. Check reboot or worker load records.
