@@ -1,6 +1,9 @@
 ﻿#requires -Version 5.1
 # Integration only. Role changes are confined to a fresh GitHub-hosted VM.
 # 仅在一次性 GitHub 托管虚拟机上安装或移除测试角色，禁止在业务主机执行。
+param(
+    [string]$ExecutablePath = (Join-Path $PSScriptRoot '..\target\debug\x2shell-check.exe')
+)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:NEMESIIS_RUNNER -ne 'github-hosted' -or
@@ -31,7 +34,7 @@ $extraWeb=Join-Path $scratch '附加 站点'
 $secondWeb=Join-Path $scratch 'second-site'
 $extraLogs=Join-Path $scratch '附加 日志'
 foreach ($path in $exeFolder,$working,$extraWeb,$secondWeb,$extraLogs) { [void][IO.Directory]::CreateDirectory($path) }
-[IO.File]::Copy((Join-Path $PSScriptRoot '..\target\debug\x2shell-check.exe'),$exe)
+[IO.File]::Copy((Resolve-Path -LiteralPath $ExecutablePath).Path,$exe)
 Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq 1) 'only the executable deployed'
 
 function Assert-English([string]$Value, [string]$Field) {

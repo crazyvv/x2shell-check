@@ -293,6 +293,10 @@ x2shell-check collect > host-report.json
 
 **Windows x64 原生 EXE / Native executable**
 
+需要单独下发本机自查功能时，可使用 [Windows x64 专项发布包](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v1.3.1)。解压到独立目录，避免覆盖同名的完整版程序。
+
+Use the [Windows x64 local-only release](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v1.3.1) for offline deployment. Extract it to a separate folder to keep both editions of the executable.
+
 在禁用 PowerShell 的服务器上，单独复制 `x2shell-check.exe`，用管理员身份打开 CMD 运行。`nemes-local` 仅编入 Windows 版本，直接使用本机 Windows API、注册表、事件日志和 WMI。无需分发脚本、配置文件或规则目录，无需运行 `init` 或 `serve`。本命令不启动子进程，不向站点发请求，不安装更新、不改 IIS、不重启或上传结果。
 
 Copy `x2shell-check.exe` to a protected local folder and open an elevated Command Prompt. The Windows-only `nemes-local` command works without PowerShell. It reads local Windows APIs, the registry, event logs and WMI. It requires no scripts, server setup or URL. It writes reports locally and leaves system settings unchanged.
@@ -883,3 +887,18 @@ cargo clippy --locked --all-targets -- -D warnings
 `.github/workflows/release.yml` 在推送与 Cargo.toml 版本一致的 `vX.Y.Z` 标签时执行，也支持从 Actions 页面手工选择已有标签运行。Windows MSVC 与 Linux musl 在各自系统上执行测试、发布构建和本地启动检查，再打包两个平台的程序、示例配置、文档及许可证。
 
 两个平台都通过后才创建草稿 Release、上传附件、下载回验 SHA-256 并公开发布；已公开的附件不会被自动覆盖。`release-manifests` 分支保存发布回执（链接、源提交及校验值），便于核对发布状态。
+
+### Windows 本机自查独立发布包 / Standalone Windows local check
+
+独立版使用 `release/nemes-local/Cargo.toml` 和单独的依赖锁文件，只编译本机自查入口和共享的 `src/nemes_local` 模块。Windows x64 构建命令如下。
+
+The standalone build uses an independent manifest and lock file. It compiles only the local entry point and the shared local checker. Build in a Windows x64 command prompt with Rust and MSVC installed.
+
+```bat
+set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static"
+cargo build --release --locked --target x86_64-pc-windows-msvc --manifest-path release/nemes-local/Cargo.toml
+```
+
+[Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 在 Windows Server 2022 测试待发布的 EXE，通过后生成 ZIP 和 `SHA256SUMS`。发布标签使用 `nemes-local-vX.Y.Z`，独立于完整版的 `vX.Y.Z`。
+
+The Windows package workflow tests the release executable on Windows Server 2022 before producing the ZIP and `SHA256SUMS`. Standalone tags use `nemes-local-vX.Y.Z`.

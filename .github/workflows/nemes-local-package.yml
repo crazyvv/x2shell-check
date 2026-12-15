@@ -1,0 +1,71 @@
+name: NemesIIS standalone Windows package
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'ci/nemesiis-windows-*']
+    paths:
+      - 'release/nemes-local/**'
+      - 'src/nemes_local_main.rs'
+      - 'src/nemes_local.rs'
+      - 'src/nemes_local/**'
+      - 'tests/windows-nemesiis.ps1'
+      - 'scripts/check-nemesiis.ps1'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/nemes-local-package.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Test the exact standalone Windows x64 release binary
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: target
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+      TARGET: x86_64-pc-windows-msvc
+      MANIFEST: release/nemes-local/Cargo.toml
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build only the offline checker and run its unit tests
+        shell: cmd
+        run: |
+          move scripts\check-nemesiis.ps1 "%RUNNER_TEMP%\standalone.ps1" || exit /b 1
+          cargo test --locked --manifest-path "%MANIFEST%" --target "%TARGET%" || exit /b 1
+          cargo build --locked --release --manifest-path "%MANIFEST%" --target "%TARGET%" || exit /b 1
+          move "%RUNNER_TEMP%\standalone.ps1" scripts\check-nemesiis.ps1 || exit /b 1
+      - name: Verify the EXE on Windows Server with and without IIS
+        shell: powershell
+        env:
+          NEMESIIS_RUNNER: ${{ runner.environment }}
+        run: |
+          $exe = "target\$env:TARGET\release\x2shell-check.exe"
+          & $exe nemes-local --help
+          if ($LASTEXITCODE -ne 0) { throw 'Local CLI help failed' }
+          .\tests\windows-nemesiis.ps1 -ExecutablePath $exe
+      - name: Package the verified EXE and bilingual guides
+        shell: pwsh
+        run: |
+          $exe = "target\$env:TARGET\release\x2shell-check.exe"
+          $version = (& $exe --version) -replace '^x2shell-check ', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $name = "nemes-local-v$version-windows-x86_64.zip"
+          $files = @($exe, 'release/nemes-local/START-HERE.txt', 'release/nemes-local/NOTICES.txt')
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Compress-Archive -LiteralPath $files -DestinationPath "dist\$name"
+          $digest = (Get-FileHash -Algorithm SHA256 "dist\$name").Hash.ToLowerInvariant()
+          "$digest  $name" | Set-Content -Encoding ascii -Path dist\SHA256SUMS
+          Write-Host "ZIP SHA256 $digest"
+          Write-Host "EXE SHA256 $((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant())"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nemes-local-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
