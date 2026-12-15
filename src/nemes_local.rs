@@ -1,0 +1,585 @@
+//! Windows-native, offline NemesIIS inventory. No subprocesses, runtime scripts or remote inputs.
+mod decision;
+mod events;
+mod files;
+mod host;
+mod iis;
+mod locale;
+mod persistence;
+mod process;
+mod report;
+
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Utc};
+use clap::Args;
+use locale::{en, labels};
+use serde_json::{Value, json};
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    os::windows::{ffi::OsStringExt, fs::MetadataExt},
+    path::{Component, Path, PathBuf, Prefix},
+    time::Instant,
+};
+use windows_sys::Win32::{
+    Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW},
+    System::{
+        Environment::ExpandEnvironmentStringsW, SystemInformation::GetWindowsDirectoryW,
+        WindowsProgramming::DRIVE_FIXED,
+    },
+};
+use winreg::{
+    RegKey,
+    enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
+};
+
+#[derive(Args, Debug)]
+#[command(
+    after_help = "使用管理员权限运行。仅检查本机，无需 PowerShell、URL 或配置文件。\nRun as administrator. Local checks only. No PowerShell, URL or config required.\n退出码 / Exit codes  0 已修复/Patched, 1 高危/High, 2 待核实/Review, 3 失败/Failed, 4 较高/Elevated, 5 紧急/Critical, 6 警告/Warning"
+)]
+pub(super) struct Options {
+    /// 回溯天数 / Lookback in days (1–365)
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=365))]
+    days: u32,
+    /// 报告父目录，默认 EXE 所在目录 / Report parent, defaults to the EXE directory
+    #[arg(long, value_parser = local_path)]
+    output_directory: Option<PathBuf>,
+    /// 附加网站根目录，可重复 / Extra site directory (repeatable)
+    #[arg(long, value_parser = local_path)]
+    web_root: Vec<PathBuf>,
+    /// 附加 W3C 日志目录，可重复 / Extra W3C log directory (repeatable)
+    #[arg(long, value_parser = local_path)]
+    log_path: Vec<PathBuf>,
+    /// 每类日志读取上限 / Read limit per log type in MiB (1–8192)
+    #[arg(long, default_value_t = 256, value_parser = clap::value_parser!(u32).range(1..=8192))]
+    max_log_mb: u32,
+    /// 目录项上限 / Directory entry limit (100–1000000)
+    #[arg(long, default_value_t = 50000, value_parser = clap::value_parser!(u32).range(100..=1_000_000))]
+    max_files: u32,
+    /// 每组事件上限 / Event limit per group (100–500000)
+    #[arg(long, default_value_t = 20000, value_parser = clap::value_parser!(u32).range(100..=500_000))]
+    max_events: u32,
+    /// 证据明细上限 / Finding details to retain (10–5000)
+    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(10..=5000))]
+    max_findings: u32,
+    /// 采集软时限，秒 / Soft collection limit in seconds (30–3600)
+    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(30..=3600))]
+    time_limit_seconds: u32,
+}
+
+fn drive(path: &Path) -> Option<u8> {
+    match path.components().next()? {
+        Component::Prefix(p) if path.is_absolute() => match p.kind() {
+            Prefix::Disk(letter) => Some(letter),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn local_path(value: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(value);
+    // The scanner rechecks the drive type and each component before opening the path.
+    if drive(&path).is_none() || value[2..].contains([':', '*', '?', '"', '<', '>', '|']) {
+        return Err("请使用本地磁盘绝对路径 / Expected an absolute local drive path".into());
+    }
+    Ok(path)
+}
+
+fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
+    let letter = drive(path).context("需要本机绝对路径 / Expected a local drive path")?;
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: root is a NUL-terminated drive root, valid for the entire call.
+    ensure!(
+        unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_FIXED,
+        "需要本机固定盘 / Expected a fixed drive"
+    );
+    let mut current = PathBuf::new();
+    let mut missing = false;
+    for part in path.components() {
+        current.push(part);
+        match part {
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir => bail!("不接受父目录跳转 / Parent traversal is not allowed"),
+            Component::Normal(name) => {
+                let text = name.to_string_lossy();
+                let device = text
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_ascii_uppercase();
+                ensure!(
+                    !text.ends_with([' ', '.'])
+                        && !text.contains([':', '*', '?', '"', '<', '>', '|'])
+                        && !text.chars().any(char::is_control)
+                        && !matches!(
+                            device.as_str(),
+                            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                        )
+                        && !matches!(
+                            device.as_bytes(),
+                            [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9']
+                        ),
+                    "路径包含设备名或无效字符 / Invalid path or device name"
+                );
+            }
+        }
+        if !missing {
+            match fs::symlink_metadata(&current) {
+                Ok(info) => ensure!(
+                    info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                    "跳过重解析点 / Reparse point rejected"
+                ),
+                Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => missing = true,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(current)
+}
+
+fn windows_directory() -> Result<PathBuf> {
+    let mut buf = [0u16; 1024];
+    // SAFETY: buf can hold the stated number of UTF-16 code units.
+    let n = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    ensure!(
+        n > 0 && n < buf.len(),
+        "Windows 目录不可读 / Windows folder unavailable"
+    );
+    safe_path(Path::new(&OsString::from_wide(&buf[..n])), false)
+}
+
+fn expand_env(input: &str) -> Option<PathBuf> {
+    if input.is_empty() || input.contains('\0') {
+        return None;
+    }
+    if !input.contains('%') {
+        return Some(PathBuf::from(input));
+    }
+    let raw: Vec<_> = input.encode_utf16().chain([0]).collect();
+    let mut out = vec![0u16; 32768];
+    // SAFETY: raw is NUL-terminated, out is writable for its full length.
+    let n = unsafe { ExpandEnvironmentStringsW(raw.as_ptr(), out.as_mut_ptr(), out.len() as u32) }
+        as usize;
+    if n <= 1 || n > out.len() {
+        return None;
+    }
+    Some(OsString::from_wide(&out[..n - 1]).into())
+}
+
+fn registry(key: &str) -> io::Result<RegKey> {
+    RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(key, KEY_READ | KEY_WOW64_64KEY)
+}
+fn reg_string(key: &str, name: &str) -> Option<String> {
+    registry(key).ok()?.get_value(name).ok()
+}
+fn reg_dword(key: &str, name: &str) -> Option<u32> {
+    registry(key).ok()?.get_value(name).ok()
+}
+fn reg_exists(key: &str) -> io::Result<bool> {
+    match registry(key) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+struct Scan {
+    options: Options,
+    start: Instant,
+    since: DateTime<Utc>,
+    until: DateTime<Utc>,
+    windows: PathBuf,
+    web_roots: Vec<PathBuf>,
+    log_roots: Vec<PathBuf>,
+    other_roots: Vec<(PathBuf, String)>,
+    inventory_slots: Vec<usize>,
+    data: Value,
+}
+
+impl Scan {
+    fn new(options: Options, windows: PathBuf) -> Self {
+        let until = Utc::now();
+        let since = until - chrono::Duration::days(i64::from(options.days));
+        let mut data = json!({
+            "ToolVersion":"1.3.1","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-15",
+            "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
+            "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
+            "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
+            "IISInstalled":null,"WebServiceInstalled":null,"W3CLogging":"未知",
+            "Baseline":null,"Restart":"UNKNOWN","Gaps":{},"ScannedFiles":0,"InventoryOmitted":0,"DefenderExclusions":null,
+            "Counts":{"Request":0,"Process":0,"WebShell":0,"File":0,"Persistence":0,"Account":0,"Defender":0,"Incident":0,"Inventory":0},
+            "Limits":{"LogMBPerType":options.max_log_mb,"DirectoryEntries":options.max_files,"EventsPerChannel":options.max_events,"Findings":options.max_findings,"Seconds":options.time_limit_seconds,"FileReadMB":128}
+        });
+        for field in [
+            "IISEvidence",
+            "Sites",
+            "Modules",
+            "Updates",
+            "Pending",
+            "Disk",
+            "Workers",
+            "Logs",
+            "Channels",
+            "Findings",
+            "GapGuide",
+        ] {
+            data[field] = json!([])
+        }
+        data["LabelsZh"] = labels().clone();
+        let mut english = labels().clone();
+        for values in english.as_object_mut().unwrap().values_mut() {
+            for value in values.as_object_mut().unwrap().values_mut() {
+                *value = json!(en(value.as_str().unwrap()));
+            }
+        }
+        data["LabelsEn"] = english;
+        Self {
+            options,
+            start: Instant::now(),
+            since,
+            until,
+            windows,
+            web_roots: vec![],
+            log_roots: vec![],
+            other_roots: vec![],
+            inventory_slots: vec![],
+            data,
+        }
+    }
+    fn expired(&self) -> bool {
+        self.start.elapsed().as_secs() >= u64::from(self.options.time_limit_seconds)
+    }
+    fn push(&mut self, key: &str, row: Value) {
+        self.data[key]
+            .as_array_mut()
+            .expect("initialized evidence array")
+            .push(row);
+    }
+    fn gap(&mut self, area: &str, reason: &str) {
+        self.gap_en(area, reason, &en(reason));
+    }
+    fn gap_en(&mut self, area: &str, reason: &str, reason_en: &str) {
+        let key = format!("{area} | {reason}");
+        let n = self.data["Gaps"][&key].as_u64().unwrap_or_default() + 1;
+        self.data["Gaps"][&key] = json!(n);
+        if n > 1 {
+            if let Some(entry) = self.data["GapGuide"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|g| g["Area"] == area && g["Reason"] == reason)
+            {
+                entry["Count"] = json!(n)
+            }
+            return;
+        }
+        let next = locale::next_step(area);
+        self.push("GapGuide",json!({"Area":area,"AreaZh":labels()["Area"][area],"AreaEn":self.data["LabelsEn"]["Area"][area],
+            "Reason":reason,"ReasonEn":reason_en,"Count":1,"NextStepZh":next,"NextStepEn":en(next)}))
+    }
+
+    fn finding(
+        &mut self,
+        kind: &str,
+        rule: &str,
+        evidence: &str,
+        at: Option<DateTime<Utc>>,
+        details: Value,
+    ) {
+        self.finding_en(kind, rule, &en(rule), evidence, at, details);
+    }
+    fn finding_en(
+        &mut self,
+        kind: &str,
+        rule: &str,
+        rule_en: &str,
+        evidence: &str,
+        at: Option<DateTime<Utc>>,
+        details: Value,
+    ) {
+        let counter = &mut self.data["Counts"][kind];
+        *counter = json!(counter.as_u64().unwrap_or_default() + 1);
+        let max = self.options.max_findings as usize;
+        let used = self.data["Findings"].as_array().unwrap().len();
+        // Record replaceable positions once. Don't search every retained detail
+        // again for each additional log match once the report is full.
+        let index = if used < max {
+            if kind == "Inventory" {
+                self.inventory_slots.push(used);
+            }
+            None
+        } else if kind == "Inventory" || !self.inventory_slots.is_empty() {
+            self.data["InventoryOmitted"] =
+                json!(self.data["InventoryOmitted"].as_u64().unwrap_or(0) + 1);
+            if kind == "Inventory" {
+                return;
+            }
+            self.inventory_slots.pop()
+        } else {
+            self.gap("Limit", "风险明细超出保留上限，汇总仍计数");
+            if kind != "Incident" {
+                return;
+            }
+            Some(0)
+        };
+        let row = json!({"Kind":kind,"KindZh":labels()["Kind"][kind],"KindEn":self.data["LabelsEn"]["Kind"][kind],
+            "Rule":rule,"RuleEn":rule_en,"Evidence":evidence,"EvidenceEn":en(evidence),"Utc":at,"Details":details});
+        if let Some(i) = index {
+            self.data["Findings"][i] = row
+        } else {
+            self.push("Findings", row)
+        }
+    }
+
+    fn add_root(&mut self, area: &str, path: &Path) {
+        let Some(path) = safe_path(path, false)
+            .ok()
+            .filter(|p| p.parent().is_some() && p.is_dir())
+        else {
+            self.gap(
+                area,
+                "目录不可访问、为盘根、非本地固定盘或含重解析点，已跳过",
+            );
+            return;
+        };
+        let roots = match area {
+            "IISLog" => &mut self.log_roots,
+            "Web" => &mut self.web_roots,
+            _ => {
+                self.other_roots.push((path, area.into()));
+                return;
+            }
+        };
+        if !roots
+            .iter()
+            .any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+        {
+            roots.push(path)
+        }
+    }
+
+    fn prepare_roots(&mut self) {
+        for path in self.options.web_root.clone() {
+            self.add_root("Web", &path)
+        }
+        for path in self.options.log_path.clone() {
+            self.add_root("IISLog", &path)
+        }
+        if let Some(root) = self.windows.parent().map(Path::to_owned) {
+            if self.web_roots.is_empty() && self.data["IISInstalled"] != false {
+                self.add_root("Web", &root.join(r"inetpub\wwwroot"));
+            }
+            if self.log_roots.is_empty() && self.data["W3CLogging"] == "未知" {
+                self.add_root("IISLog", &root.join(r"inetpub\logs\LogFiles"));
+            }
+        }
+        self.add_root("Temp", &self.windows.join("Temp"));
+        for (area, key) in [("Public", "PUBLIC"), ("ProgramData", "ProgramData")] {
+            if let Some(dir) = env::var_os(key) {
+                self.add_root(area, Path::new(&dir))
+            } else {
+                self.gap(
+                    area,
+                    "目录不可访问、为盘根、非本地固定盘或含重解析点，已跳过",
+                )
+            }
+        }
+        self.data["WebRoots"] = json!(self.web_roots);
+        self.data["OtherRoots"] =
+            json!(self.other_roots.iter().map(|(p, _)| p).collect::<Vec<_>>());
+    }
+
+    fn collect(&mut self) {
+        println!("[1/3] 系统、事件与更新 / Host, events and updates");
+        let events = events::collect(self);
+        host::collect(self, &events);
+        println!("[2/3] IIS、工作进程和持久化 / IIS, workers and persistence");
+        iis::collect(self);
+        process::collect(self, &events);
+        drop(events);
+        if !self.expired() {
+            persistence::collect(self)
+        } else {
+            self.gap("Tasks", "超时未采集");
+            self.gap("Defender", "超时未采集")
+        }
+        println!("[3/3] 访问日志与文件 / Request logs and files");
+        self.prepare_roots();
+        files::collect(self);
+        self.data["FinishedUtc"] = json!(Utc::now());
+        self.data["Decision"] = decision::decide(&self.data);
+    }
+}
+
+fn report_folder(parent: &Path, host: &str) -> Result<PathBuf> {
+    let parent = safe_path(parent, true)?;
+    fs::create_dir_all(&parent)?;
+    let parent = safe_path(&parent, false)?;
+    let clean: String = host
+        .chars()
+        .take(64)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let folder = parent.join(format!(
+        "NemesIIS-{clean}-{}-{:08x}",
+        Utc::now().format("%Y%m%dT%H%M%SZ"),
+        rand::random::<u32>()
+    ));
+    fs::create_dir(&folder)?;
+    safe_path(&folder, false)
+}
+
+fn execute(options: Options) -> Result<i32> {
+    ensure!(
+        cfg!(target_pointer_width = "64"),
+        "请使用 64 位版本 / Use the 64-bit executable"
+    );
+    let exe = env::current_exe()?;
+    let parent = options
+        .output_directory
+        .as_deref()
+        .or_else(|| exe.parent())
+        .context("无法确定报告目录 / Cannot determine report folder")?;
+    let parent = safe_path(parent, true)?;
+    let mut scan = Scan::new(options, windows_directory()?);
+    scan.collect();
+    let data = &mut scan.data;
+    let folder = report_folder(&parent, data["Host"].as_str().unwrap_or("localhost"))?;
+    report::write(data, &folder)?;
+    let d = &data["Decision"];
+    let code = d["ExitCode"]
+        .as_i64()
+        .context("缺少退出码 / Missing exit code")? as i32;
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    println!(
+        "主机 / Host  {}    综合等级 / Risk  {} / {}    退出码 / Exit code  {code}",
+        text(&data["Host"]),
+        text(&d["Risk"]),
+        text(&d["RiskEn"])
+    );
+    println!(
+        "IIS  {}    W3SVC  {} / {}    W3C  {} / {}",
+        text(&data["IIS"]),
+        text(&data["Summary"]["W3SVC说明"]),
+        text(&data["SummaryEn"]["ServiceDescription"]),
+        text(&data["W3CLogging"]),
+        text(&data["SummaryEn"]["W3CLogging"])
+    );
+    println!(
+        "补丁状态 / Patch status  {}  {} / {}",
+        text(&d["PatchState"]),
+        text(&d["PatchStateZh"]),
+        text(&d["PatchStateEn"])
+    );
+    println!(
+        "整机重启 / Reboot  {}  {} / {}",
+        text(&data["Restart"]),
+        text(&data["Summary"]["重启验证说明"]),
+        text(&data["SummaryEn"]["RestartDescription"])
+    );
+    println!(
+        "处置建议  {}\nNext steps  {}",
+        text(&d["Advice"]),
+        text(&d["AdviceEn"])
+    );
+    println!("采集缺口 / Coverage gaps  {}", data["Summary"]["缺口种类"]);
+    println!(
+        "报告目录 / Report folder  {}\nreport.html   summary.csv   result.json",
+        folder.display()
+    );
+    Ok(code)
+}
+
+pub(super) fn run(options: Options) -> i32 {
+    match execute(options) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("本机自查失败 / Local check failed\n{error:#}");
+            3
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn rejects_remote_inputs_and_invalid_limits() {
+        for args in [
+            ["--web-root", r"\\server\share"],
+            ["--log-path", r"..\logs"],
+            ["--output-directory", r"\\?\C:\Temp"],
+            ["--days", "0"],
+            ["--days", "366"],
+            ["--max-log-mb", "8193"],
+            ["--max-files", "99"],
+            ["--max-events", "0"],
+            ["--max-findings", "5001"],
+            ["--time-limit-seconds", "29"],
+            ["--url", "https://example.invalid"],
+        ] {
+            assert!(
+                crate::Cli::try_parse_from(["x2shell-check", "nemes-local", args[0], args[1]])
+                    .is_err()
+            );
+        }
+    }
+    #[test]
+    fn native_check_preserves_extra_roots_and_prioritizes_findings() {
+        let cmd = crate::Cli::try_parse_from([
+            "x2shell-check",
+            "nemes-local",
+            "--web-root",
+            r"C:\站点 A",
+            "--web-root",
+            r"C:\站点 B",
+            "--max-findings",
+            "10",
+        ])
+        .unwrap();
+        let crate::Command::NemesLocal(options) = cmd.command else {
+            unreachable!()
+        };
+        assert_eq!(options.web_root.len(), 2);
+        let mut scan = Scan::new(options, windows_directory().unwrap());
+        for _ in 0..12 {
+            scan.finding("Inventory", "test", "fixture", None, Value::Null)
+        }
+        scan.finding("Request", "test", "fixture", None, Value::Null);
+        assert_eq!(scan.data["InventoryOmitted"], 3);
+        assert_eq!(scan.data["Findings"].as_array().unwrap().len(), 10);
+        assert_eq!(scan.data["Counts"]["Request"], 1);
+        assert_eq!(scan.data["Gaps"], json!({}));
+        for _ in 0..25 {
+            scan.finding("Request", "test", "fixture", None, Value::Null)
+        }
+        scan.finding("Incident", "test", "fixture", None, Value::Null);
+        assert_eq!(scan.data["InventoryOmitted"], 12);
+        assert_eq!(scan.data["Findings"].as_array().unwrap().len(), 10);
+        assert_eq!(scan.data["Counts"]["Request"], 26);
+        assert_eq!(scan.data["GapGuide"][0]["Count"], 17);
+        assert_eq!(scan.data["Findings"][0]["Kind"], "Incident");
+    }
+    #[test]
+    fn report_directories_are_unique_and_local() {
+        let parent = tempfile::tempdir().unwrap();
+        let first = report_folder(parent.path(), "Test").unwrap();
+        let second = report_folder(parent.path(), "Test").unwrap();
+        assert_ne!(first, second);
+        assert!(first.is_dir() && second.is_dir());
+        assert!(safe_path(Path::new(r"\\server\external"), true).is_err());
+        assert!(safe_path(Path::new(r"C:\folder\..\outside"), true).is_err());
+        assert!(safe_path(Path::new(r"C:\folder\readme:stream"), true).is_err());
+    }
+}

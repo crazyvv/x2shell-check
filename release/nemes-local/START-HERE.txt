@@ -1,0 +1,112 @@
+﻿NemesIIS 本机安全自查 / Local security check
+CVE-2026-142748  |  Windows x64  |  nemes-local-v1.3.1
+
+1. 运行自查 / Run the check
+---------------------------
+将发布包解压到待查服务器的本机固定盘，选择网站目录以外、仅授权人员可读写的文件夹。
+包内有 x2shell-check.exe、START-HERE.txt 和 NOTICES.txt。
+Extract the package on the server under review. Use a restricted, writable folder
+on a fixed local drive outside the web roots. The package contains x2shell-check.exe,
+START-HERE.txt and NOTICES.txt.
+
+以管理员身份打开命令提示符（CMD），进入解压目录。第一行查看帮助，第二行执行自查。
+Open Command Prompt (CMD) as administrator and change to the extracted folder.
+The first command shows help. The second runs the check.
+
+    .\x2shell-check.exe nemes-local --help
+    .\x2shell-check.exe nemes-local
+
+原生 EXE 离线运行，无需 PowerShell、脚本或配置文件。只写本机报告，
+不安装更新、不修改 IIS、不重启服务或服务器，也不上传结果。
+The native EXE runs offline without PowerShell, scripts or configuration files.
+It writes local reports only. It leaves updates, IIS and services unchanged,
+does not reboot the server and does not upload results.
+
+默认回溯 30 天。以下示例回溯 14 天，补充站点和 W3C 日志目录，报告保存到 D:\IR 下。
+请用实际路径替换示例中的路径。--web-root 和 --log-path 均可重复指定。
+The default lookback is 30 days. This example checks 14 days, adds site and W3C
+log folders and saves a report folder under D:\IR. Substitute your actual paths.
+Repeat --web-root and --log-path for additional folders.
+
+    .\x2shell-check.exe nemes-local --days 14 --output-directory D:\IR --web-root D:\Sites --log-path D:\IISLogs
+
+路径必须是本机固定盘上的绝对路径。含空格的路径请加双引号。共享路径和重解析点不在检查范围内。
+Use absolute paths on fixed local drives. Quote paths that contain spaces.
+Shared paths and reparse points are outside the check scope.
+
+2. 查看和回收报告 / Review and collect reports
+-----------------------------------------------
+每次运行默认在 EXE 旁新建独立子目录，控制台会显示实际路径。示例目录如下。
+Each run creates a separate folder next to the EXE by default. The console shows
+its full path. A typical result folder contains these three files.
+
+    NemesIIS-WEB01-20261215T100000Z-a1b2c3d4\
+        report.html    首屏结论与处置建议 / Overview and next steps
+        summary.csv    多台主机汇总，英文列以 EN_ 开头 / Fleet summary with EN_ columns
+        result.json    详细证据与采集缺口 / Evidence and coverage gaps
+
+先打开 report.html 查看综合等级、补丁状态、整机重启和建议，再核对线索与采集缺口。
+报告包含主机名和路径。回收时打包本次运行的整个子目录，并限制访问。
+Open report.html first. Read the risk rating, patch status, server reboot status
+and next steps. Review findings and coverage gaps. Reports contain hostnames and
+paths. Collect the entire run folder as one archive and restrict access.
+
+3. 退出码与处置 / Exit codes and actions
+-----------------------------------------
+自查完成后，自动汇总请同时读取 result.json 的 Decision.ExitCode 和 Decision.PatchState。
+报告缺失或不完整时，请先查看控制台的错误提示。
+For completed checks, read Decision.ExitCode and Decision.PatchState together in
+result.json. Check the console for errors if the report is missing or incomplete.
+
+0  已修复  补丁与重启证据达标，本次范围内未发现异常。保留报告。
+   Patched  Patch and reboot checks passed. No findings in scope. Keep the report.
+
+1  高危    已安装 IIS Web 服务，检出旧组件。核对适用更新并安排修复。
+   High  IIS web service installed and an older component detected. Verify and apply the applicable updates.
+
+2  待核实  适用范围不明、证据不足或有线索。按报告指引补证，并复核变更记录。
+   Review  Check application scope, fill evidence gaps and compare findings with change records.
+
+3  运行失败  核对平台、参数、目录和权限后重试。请勿用不完整的报告确认修复。
+   Failed  Check platform, arguments, paths and permissions. Rerun before confirming remediation.
+
+4  较高    更新和磁盘版本达标。按补丁状态核对整机重启或工作进程加载记录。
+   Elevated  Updates and disk versions meet the baseline. Check reboot or worker load records.
+
+5  紧急    发现关联入侵线索。立即保全证据并启动应急复核。
+   Critical  Correlated indicators of compromise. Preserve evidence and begin incident review immediately.
+
+6  警告    已确认未安装 W3SVC，但 .NET 组件低于基线。核对其他应用并安排更新。
+   Warning  W3SVC is absent and a .NET component is below baseline. Review other applications and plan updates.
+
+4. 判读局限 / Interpretation limits
+------------------------------------
+IIS 组件、万维网发布服务（W3SVC）和 W3C 日志分别检查。服务停止仍算已安装。
+关闭 W3C 日志会影响排查覆盖。普通清单不计入风险，单条线索需要人工复核。
+IIS components, the World Wide Web Publishing Service (W3SVC) and W3C logging
+are checked separately. A stopped service is still installed. Disabled W3C logging
+limits coverage. Inventory entries do not affect the rating. Review individual findings.
+
+PATCHED 表示补丁证据达标，仍需排查历史入侵。UNKNOWN 表示证据不足。
+VULNERABLE_UNPATCHED 表示组件低于修复基线，需核对实际应用范围。
+PATCHED confirms patch evidence only. Review prior activity for possible compromise.
+UNKNOWN means evidence is insufficient. VULNERABLE_UNPATCHED identifies an older
+component. Verify which applications use it.
+
+PATCHED_PENDING_RESTART 表示适用更新安装晚于本次启动。安排整机重启后复查。
+CBS 和 WU 是系统通用标志，单凭它们无法确认本次补丁仍需重启。
+PATCHED_PENDING_RESTART means an applicable update was installed after boot.
+Schedule a full reboot and recheck. CBS and WU are system-wide flags. Neither
+alone proves that this update requires a reboot.
+
+PATCHED_STALE_WORKER 表示磁盘版本达标，但工作进程加载了旧版本。
+按进程号、模块路径及 Sysmon 事件 7 复核。磁盘版本无法单独证明实际加载版本。
+PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker
+loaded an older version. Verify the PID, module path and Sysmon event 7.
+Disk versions alone cannot establish loaded versions.
+
+内置基线日期为 2026-12-15。后续替代更新、缺少基线的旧系统（如 Server 2008 R2）
+均需单独复核。权限不足、WMI 不可用、日志缺失或达到采集上限时，请查看采集缺口。
+The built-in baseline is dated 2026-12-15. Check superseding updates and systems
+without a matching baseline, such as Server 2008 R2, separately. Review coverage
+gaps for limited permissions, unavailable WMI, missing logs or collection limits.

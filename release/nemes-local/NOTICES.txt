@@ -1,0 +1,47 @@
+﻿NemesIIS 本机安全自查 / Local security check
+CVE-2026-142748  |  Windows x64  |  nemes-local-v1.3.1
+
+基线来源 / Baseline source
+--------------------------
+本版本的修复基线取自微软 MSRC 2026 年 12 月 CVRF 数据的 2026-12-15 快照。
+该数据内置于程序中。请另行核实后续替代更新。
+The built-in baseline uses the 2026-12-15 snapshot of Microsoft's December 2026
+MSRC CVRF data. Verify any later superseding updates separately.
+
+https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
+
+参考项目与许可 / References and licenses
+----------------------------------------
+本机自查参考了以下两个项目的检查思路。下列 MIT 许可和版权声明适用于这两个参考项目。
+本程序在运行时无需下载或执行这些项目的代码。
+The local check draws on the approaches of the two projects below. The MIT terms
+and copyright notices that follow apply to those projects. The executable does
+not download or run upstream code at runtime.
+
+IIS Security Check  /  Matt Moore
+https://github.com/mattm225/IIS_Security_Check
+
+NemesIIS Check  /  OffSeq
+https://github.com/offseq/nemesiis-check
+
+MIT License
+Copyright (c) 2026 Matt Moore
+Copyright (c) 2026 OffSeq
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
