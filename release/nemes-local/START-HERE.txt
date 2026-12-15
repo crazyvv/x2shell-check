@@ -22,11 +22,11 @@ saved before closing. The check does not change IIS or updates, reboot the host,
 restart services or upload results. Windows opens files only at your request.
 
 主界面使用 GPUI。先看综合结论、建议、IIS Web 服务、补丁和重启状态。
-点击“本机”“修复证据”“线索”“缺口”分别核对证据。用鼠标滚轮向下查看更多内容。
+点击“本机”“修复证据”“线索”“缺口”分别核对证据。用滚轮或 Page Up / Page Down 翻页，Home / End 跳到首尾。
 回溯按钮在 7、14、30、90 天之间循环切换。点击“重新检查”才会应用选项并另存报告。
 The GPUI window shows the result, next steps, IIS web service, patch and
 reboot status first. Select Host, Updates, Findings or Gaps to inspect evidence.
-Scroll for more. The Days button cycles through 7, 14, 30 and 90 days.
+Scroll or use Page Up, Page Down, Home and End. The Days button cycles through 7, 14, 30 and 90 days.
 Rescan applies the new window and creates a separate report folder.
 
 需要带桌面的 Windows x64。图形加速初始化失败时将尝试打开 Windows 兼容窗口。
@@ -34,6 +34,12 @@ Rescan applies the new window and creates a separate report folder.
 Use a Windows x64 desktop session. If graphics initialization fails, the app
 tries a standard Windows window with a fixed 30-day check, summary, Rescan
 and report buttons. Use the report for full evidence.
+
+GPUI 的 Windows 库包含一个使用 PowerShell 的应用重启函数。自查程序不调用该函数。
+重新检查在同一进程内执行。请在桌面会话中使用，勿部署为后台服务。
+The GPUI Windows library includes a PowerShell-based application restart helper.
+The checker never calls it. Rescan runs inside the existing process.
+Use a desktop session and do not deploy this app as a background service.
 
 2. 查看和回收报告 / Review and collect reports
 -----------------------------------------------

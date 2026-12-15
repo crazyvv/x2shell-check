@@ -5,8 +5,8 @@ use crate::{
     open_report, stage_name, start_check,
 };
 use gpui::{
-    ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window,
-    div, prelude::*, px, rgb,
+    ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, ScrollHandle,
+    Stateful, Window, div, prelude::*, px, rgb,
 };
 use serde_json::Value;
 use std::{
@@ -55,6 +55,7 @@ pub(super) struct Dashboard {
     seconds: u64,
     notice: String,
     focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 fn row() -> Div {
@@ -139,7 +140,6 @@ fn color(code: i32) -> u32 {
 impl Dashboard {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         let entity = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             entity
@@ -154,12 +154,15 @@ impl Dashboard {
             seconds: 0,
             notice: String::new(),
             focus,
+            scroll: ScrollHandle::new(),
         };
         this.begin(window, cx);
         this
     }
 
     fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.scroll.set_offset(Default::default());
         self.started = Instant::now();
         self.seconds = 0;
         self.phase = Phase::Running(0);
@@ -218,7 +221,10 @@ impl Dashboard {
         }
         self.notice.clear();
         match action {
-            Action::View(tab) => self.tab = tab,
+            Action::View(tab) => {
+                self.tab = tab;
+                window.focus(&self.focus, cx);
+            }
             Action::Days => {
                 self.days = match self.days {
                     7 => 14,
@@ -233,10 +239,18 @@ impl Dashboard {
             }
             Action::Rescan => self.begin(window, cx),
             Action::Open(folder) => {
-                if let Phase::Ready(check) = &self.phase
-                    && let Err(err) = open_report(&check.folder, folder)
-                {
-                    self.notice = format!("{err:#}");
+                if let Phase::Ready(check) = &self.phase {
+                    // Shell handlers may pump Windows messages. Release the view borrow first.
+                    let path = check.folder.clone();
+                    cx.spawn(async move |this, cx| {
+                        if let Err(err) = open_report(&path, folder) {
+                            let _ = this.update(cx, |view, cx| {
+                                view.notice = format!("{err:#}");
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
                 }
             }
             Action::Copy => {
@@ -269,14 +283,24 @@ impl Dashboard {
             (INK, PAPER, LINE, 0xeff5f8)
         };
         row()
-            .id(gpui::SharedString::from(name.clone()))
+            .id(match action {
+                Action::View(Tab::Host) => "host",
+                Action::View(Tab::Updates) => "updates",
+                Action::View(Tab::Findings) => "findings",
+                Action::View(Tab::Gaps) => "gaps",
+                Action::Days => "days",
+                Action::Rescan => "rescan",
+                Action::Open(false) => "report",
+                Action::Open(true) => "folder",
+                Action::Copy => "copy",
+            })
             .focusable()
             .tab_stop(true)
             .role(Role::Button)
             .aria_label(name.clone())
             .justify_center()
             .h(px(36.))
-            .px_3()
+            .px_2()
             .rounded_md()
             .cursor_pointer()
             .bg(rgb(bg))
@@ -603,14 +627,20 @@ impl Render for Dashboard {
         col()
             .id("dashboard")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "tab" {
-                    if event.keystroke.modifiers.shift {
-                        window.focus_prev(cx)
-                    } else {
-                        window.focus_next(cx)
-                    }
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let mut offset = this.scroll.offset();
+                let page = this.scroll.bounds().size.height * 0.88;
+                match event.keystroke.key.as_str() {
+                    "tab" if event.keystroke.modifiers.shift => return window.focus_prev(cx),
+                    "tab" => return window.focus_next(cx),
+                    "pageup" => offset.y += page,
+                    "pagedown" => offset.y -= page,
+                    "home" => offset.y = px(0.),
+                    "end" => offset.y = -this.scroll.max_offset().y,
+                    _ => return,
                 }
+                this.scroll.set_offset(offset);
+                cx.notify();
             }))
             .size_full()
             .font_family("Segoe UI")
@@ -618,7 +648,8 @@ impl Render for Dashboard {
             .child(header)
             .child(
                 div()
-                    .id(("scroll", self.tab as usize))
+                    .id("content")
+                    .track_scroll(&self.scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

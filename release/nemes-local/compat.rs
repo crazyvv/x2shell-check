@@ -278,13 +278,7 @@ pub(super) fn launch() -> Result<i32> {
                         }
                         Err(err) => {
                             set_text(body, &format!("自查失败 / Check failed\r\n\r\n{err:#}"));
-                            let detail: String = err
-                                .to_string()
-                                .chars()
-                                .filter(|c| !c.is_control())
-                                .take(120)
-                                .collect();
-                            format!("NemesIIS Local | Error {detail}")
+                            "NemesIIS Local | Error".to_owned()
                         }
                     };
                     // The first visible line is always the verdict, even after a rescan.

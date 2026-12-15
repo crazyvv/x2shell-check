@@ -61,6 +61,17 @@ if ($Standalone) {
         Assert-Test ($pe.ReadUInt16() -eq 2) 'IMAGE_SUBSYSTEM_WINDOWS_GUI'
     } finally { $pe.Dispose() }
     Write-Host 'PASS  Windows x64 GUI subsystem / 已确认 Windows x64 图形子系统'
+    # Read only the application window's class. A loaded DLL alone cannot identify the active renderer.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class NemesWindow {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hwnd, StringBuilder buffer, int capacity);
+}
+'@
+    Write-Host "Interactive desktop / 交互桌面 $([Environment]::UserInteractive)"
 }
 
 function Wait-GuiResult([Diagnostics.Process]$App) {
@@ -79,8 +90,10 @@ function Wait-GuiResult([Diagnostics.Process]$App) {
                 if ($title -clike 'NemesIIS Local | Error*') { throw $title }
                 if ($title -cmatch '^NemesIIS Local \| Result ([012456])$') {
                     $code=[int]$Matches[1]
-                    $renderer=if ($App.Modules.ModuleName -contains 'd3d11.dll') { 'D3D11 loaded' } else { 'native compatibility window' }
-                    Write-Host "GUI graphics modules – $renderer"
+                    $class=[Text.StringBuilder]::new(128)
+                    $length=[NemesWindow]::GetClassName($App.MainWindowHandle,$class,$class.Capacity)
+                    Assert-Test ($length -gt 0 -and $class.ToString() -cin 'Zed::Window','NemesIISLocalCompat') 'recognized GPUI or Win32 main window'
+                    Write-Host "GUI window / 窗口类型 $class"
                     Assert-Test ($App.CloseMainWindow()) 'GUI accepted a normal close request'
                     Assert-Test ($App.WaitForExit(20000)) 'GUI exited after closing the main window'
                     Assert-Test ($App.ExitCode -eq $code) 'GUI result agrees with process exit code'
