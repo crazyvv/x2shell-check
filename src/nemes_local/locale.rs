@@ -121,15 +121,13 @@ pub(super) fn next_step(area: &str) -> &'static str {
             "分别核对 Windows 的 IIS 角色、W3SVC 服务及站点配置。权限不足时请用管理员身份复查。"
         }
         "Modules" => "核对站点、应用、模块清单和共享配置。对照已批准的部署记录。",
-        "IISLog" | "HTTPERR" => {
-            "检查日志目录、留存天数与归档。可用 --log-path 补充本机 W3C 日志目录，并对照防火墙记录。"
-        }
+        "IISLog" | "HTTPERR" => "核对 W3C 日志目录、留存天数和归档，并对照防火墙记录复查缺失时段。",
         "Security" | "Security4688" | "Sysmon1" | "Account" => {
             "核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。"
         }
         "Tasks" | "Defender" => "对照集中防护策略、任务清单和变更记录，核实最近的调整。",
-        "Limit" => "按缺口原因调整 --time-limit-seconds 或 --max-findings，在业务低峰复查。",
-        _ => "检查本地目录、权限和读取上限。可用 --web-root 补充站点目录，单独复核跳过的文件。",
+        "Limit" => "在业务低峰缩短回溯天数后重新检查，用集中审计记录补齐未覆盖的时段。",
+        _ => "核对本机站点目录、访问权限和读取上限，单独复核跳过的文件。",
     }
 }
 
@@ -144,7 +142,10 @@ mod tests {
             }
         }
         for area in labels()["Area"].as_object().unwrap().keys() {
-            assert!(en(next_step(area)).is_ascii(), "{area}")
+            let help = next_step(area);
+            let english = en(help);
+            assert!(english.is_ascii(), "{area}");
+            assert!(!help.contains("--") && !english.contains("--"), "{area}");
         }
     }
 }

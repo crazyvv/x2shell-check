@@ -11,7 +11,6 @@ mod report;
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
-use clap::Args;
 use locale::{en, labels};
 use serde_json::{Value, json};
 use std::{
@@ -34,38 +33,64 @@ use winreg::{
     enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
 };
 
-#[derive(Args, Debug)]
-#[command(
-    after_help = "使用管理员权限运行。仅检查本机，无需 PowerShell、URL 或配置文件。\nRun as administrator. Local checks only. No PowerShell, URL or config required.\n退出码 / Exit codes  0 通过/Pass 或已修复/Patched, 1 高危/High, 2 待核实/Review, 3 失败/Failed, 4 较高/Elevated, 5 紧急/Critical, 6 警告/Warning"
+#[derive(Debug)]
+#[cfg_attr(not(feature = "desktop"), derive(clap::Args))]
+#[cfg_attr(
+    not(feature = "desktop"),
+    command(
+        after_help = "使用管理员权限运行。仅检查本机，无需 PowerShell、URL 或配置文件。\nRun as administrator. Local checks only. No PowerShell, URL or config required.\n退出码 / Exit codes  0 通过/Pass 或已修复/Patched, 1 高危/High, 2 待核实/Review, 3 失败/Failed, 4 较高/Elevated, 5 紧急/Critical, 6 警告/Warning"
+    )
 )]
 pub(super) struct Options {
     /// 回溯天数 / Lookback in days (1–365)
-    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=365))]
-    days: u32,
+    #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().days, value_parser = clap::value_parser!(u32).range(1..=365)))]
+    pub(super) days: u32,
     /// 报告父目录，默认 EXE 所在目录 / Report parent, defaults to the EXE directory
-    #[arg(long, value_parser = local_path)]
-    output_directory: Option<PathBuf>,
+    #[cfg_attr(not(feature = "desktop"), arg(long, value_parser = local_path))]
+    pub(super) output_directory: Option<PathBuf>,
     /// 附加网站根目录，可重复 / Extra site directory (repeatable)
-    #[arg(long, value_parser = local_path)]
-    web_root: Vec<PathBuf>,
+    #[cfg_attr(not(feature = "desktop"), arg(long, value_parser = local_path))]
+    pub(super) web_root: Vec<PathBuf>,
     /// 附加 W3C 日志目录，可重复 / Extra W3C log directory (repeatable)
-    #[arg(long, value_parser = local_path)]
-    log_path: Vec<PathBuf>,
+    #[cfg_attr(not(feature = "desktop"), arg(long, value_parser = local_path))]
+    pub(super) log_path: Vec<PathBuf>,
     /// 每类日志读取上限 / Read limit per log type in MiB (1–8192)
-    #[arg(long, default_value_t = 256, value_parser = clap::value_parser!(u32).range(1..=8192))]
-    max_log_mb: u32,
+    #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().max_log_mb, value_parser = clap::value_parser!(u32).range(1..=8192)))]
+    pub(super) max_log_mb: u32,
     /// 目录项上限 / Directory entry limit (100–1000000)
-    #[arg(long, default_value_t = 50000, value_parser = clap::value_parser!(u32).range(100..=1_000_000))]
-    max_files: u32,
+    #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().max_files, value_parser = clap::value_parser!(u32).range(100..=1_000_000)))]
+    pub(super) max_files: u32,
     /// 每组事件上限 / Event limit per group (100–500000)
-    #[arg(long, default_value_t = 20000, value_parser = clap::value_parser!(u32).range(100..=500_000))]
-    max_events: u32,
+    #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().max_events, value_parser = clap::value_parser!(u32).range(100..=500_000)))]
+    pub(super) max_events: u32,
     /// 证据明细上限 / Finding details to retain (10–5000)
-    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(10..=5000))]
-    max_findings: u32,
+    #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().max_findings, value_parser = clap::value_parser!(u32).range(10..=5000)))]
+    pub(super) max_findings: u32,
     /// 采集软时限，秒 / Soft collection limit in seconds (30–3600)
-    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(30..=3600))]
-    time_limit_seconds: u32,
+    #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().time_limit_seconds, value_parser = clap::value_parser!(u32).range(30..=3600)))]
+    pub(super) time_limit_seconds: u32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            days: 30,
+            output_directory: None,
+            web_root: Vec::new(),
+            log_path: Vec::new(),
+            max_log_mb: 256,
+            max_files: 50_000,
+            max_events: 20_000,
+            max_findings: 300,
+            time_limit_seconds: 300,
+        }
+    }
+}
+
+pub(super) struct Assessment {
+    pub data: Value,
+    pub folder: PathBuf,
+    pub code: i32,
 }
 
 fn drive(path: &Path) -> Option<u8> {
@@ -78,6 +103,7 @@ fn drive(path: &Path) -> Option<u8> {
     }
 }
 
+#[cfg(not(feature = "desktop"))]
 fn local_path(value: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(value);
     // The scanner rechecks the drive type and each component before opening the path.
@@ -87,7 +113,7 @@ fn local_path(value: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
+pub(super) fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
     let letter = drive(path).context("需要本机绝对路径 / Expected a local drive path")?;
     let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
     // SAFETY: root is a NUL-terminated drive root, valid for the entire call.
@@ -392,11 +418,11 @@ impl Scan {
             json!(self.other_roots.iter().map(|(p, _)| p).collect::<Vec<_>>());
     }
 
-    fn collect(&mut self) {
-        println!("[1/3] 系统、事件与更新 / Host, events and updates");
+    fn collect(&mut self, progress: &mut impl FnMut(u8)) {
+        progress(1);
         let events = events::collect(self);
         host::collect(self, &events);
-        println!("[2/3] IIS、工作进程和持久化 / IIS, workers and persistence");
+        progress(2);
         iis::collect(self);
         process::collect(self, &events);
         drop(events);
@@ -406,7 +432,7 @@ impl Scan {
             self.gap("Tasks", "超时未采集");
             self.gap("Defender", "超时未采集")
         }
-        println!("[3/3] 访问日志与文件 / Request logs and files");
+        progress(3);
         self.prepare_roots();
         files::collect(self);
         self.data["FinishedUtc"] = json!(Utc::now());
@@ -438,10 +464,22 @@ fn report_folder(parent: &Path, host: &str) -> Result<PathBuf> {
     safe_path(&folder, false)
 }
 
-fn execute(options: Options) -> Result<i32> {
+/// Collect local evidence and write reports. Progress callbacks run synchronously
+/// before host, IIS, file, and report processing respectively.
+pub(super) fn assess(options: Options, mut progress: impl FnMut(u8)) -> Result<Assessment> {
     ensure!(
         cfg!(target_pointer_width = "64"),
         "请使用 64 位版本 / Use the 64-bit executable"
+    );
+    // Desktop callers construct Options directly, without clap's range checks.
+    ensure!(
+        (1..=365).contains(&options.days)
+            && (1..=8192).contains(&options.max_log_mb)
+            && (100..=1_000_000).contains(&options.max_files)
+            && (100..=500_000).contains(&options.max_events)
+            && (10..=5000).contains(&options.max_findings)
+            && (30..=3600).contains(&options.time_limit_seconds),
+        "自查参数超出范围 / Check options are out of range"
     );
     let exe = env::current_exe()?;
     let parent = options
@@ -451,14 +489,26 @@ fn execute(options: Options) -> Result<i32> {
         .context("无法确定报告目录 / Cannot determine report folder")?;
     let parent = safe_path(parent, true)?;
     let mut scan = Scan::new(options, windows_directory()?);
-    scan.collect();
-    let data = &mut scan.data;
+    scan.collect(&mut progress);
+    progress(4);
+    let mut data = scan.data;
     let folder = report_folder(&parent, data["Host"].as_str().unwrap_or("localhost"))?;
-    report::write(data, &folder)?;
-    let d = &data["Decision"];
-    let code = d["ExitCode"]
+    report::write(&mut data, &folder)?;
+    let code = data["Decision"]["ExitCode"]
         .as_i64()
         .context("缺少退出码 / Missing exit code")? as i32;
+    Ok(Assessment { data, folder, code })
+}
+
+#[cfg(not(feature = "desktop"))]
+fn execute(options: Options) -> Result<i32> {
+    let Assessment { data, folder, code } = assess(options, |stage| match stage {
+        1 => println!("[1/3] 系统、事件与更新 / Host, events and updates"),
+        2 => println!("[2/3] IIS、工作进程和持久化 / IIS, workers and persistence"),
+        3 => println!("[3/3] 访问日志与文件 / Request logs and files"),
+        _ => {}
+    })?;
+    let d = &data["Decision"];
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     println!(
         "主机 / Host  {}    综合等级 / Risk  {} / {}    退出码 / Exit code  {code}",
@@ -499,6 +549,7 @@ fn execute(options: Options) -> Result<i32> {
     Ok(code)
 }
 
+#[cfg(not(feature = "desktop"))]
 pub(super) fn run(options: Options) -> i32 {
     match execute(options) {
         Ok(code) => code,
@@ -512,8 +563,10 @@ pub(super) fn run(options: Options) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "desktop"))]
     use clap::Parser;
 
+    #[cfg(not(feature = "desktop"))]
     #[test]
     fn rejects_remote_inputs_and_invalid_limits() {
         for args in [
@@ -535,8 +588,9 @@ mod tests {
             );
         }
     }
+    #[cfg(not(feature = "desktop"))]
     #[test]
-    fn native_check_preserves_extra_roots_and_prioritizes_findings() {
+    fn cli_preserves_extra_roots_and_limits() {
         let cmd = crate::Cli::try_parse_from([
             "x2shell-check",
             "nemes-local",
@@ -552,7 +606,36 @@ mod tests {
             unreachable!()
         };
         assert_eq!(options.web_root.len(), 2);
+        assert_eq!(options.max_findings, 10);
+    }
+
+    #[test]
+    fn invalid_options_fail_before_collecting() {
+        for options in [
+            Options {
+                days: 366,
+                ..Default::default()
+            },
+            Options {
+                max_findings: 0,
+                ..Default::default()
+            },
+        ] {
+            let mut stages = Vec::new();
+            assert!(assess(options, |stage| stages.push(stage)).is_err());
+            assert!(stages.is_empty());
+        }
+    }
+
+    #[test]
+    fn native_check_preserves_extra_roots_and_prioritizes_findings() {
+        let options = Options {
+            web_root: vec![r"C:\站点 A".into(), r"C:\站点 B".into()],
+            max_findings: 10,
+            ..Default::default()
+        };
         let mut scan = Scan::new(options, windows_directory().unwrap());
+        assert_eq!(scan.options.web_root.len(), 2);
         for _ in 0..12 {
             scan.finding("Inventory", "test", "fixture", None, Value::Null)
         }

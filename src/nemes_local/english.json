@@ -241,9 +241,9 @@
   "核对工作进程启动后的 Sysmon 事件 7 或终端模块加载记录。磁盘版本无法证明加载时的版本。": "Review Sysmon event 7 or endpoint module load records since the worker started. The file on disk alone cannot establish the loaded version.",
   "分别核对 Windows 的 IIS 角色、W3SVC 服务及站点配置。权限不足时请用管理员身份复查。": "Check the IIS role, W3SVC service and site configuration separately. If access is limited, rerun as administrator.",
   "核对站点、应用、模块清单和共享配置。对照已批准的部署记录。": "Compare sites, applications, modules and shared configuration with approved deployment records.",
-  "检查日志目录、留存天数与归档。可用 --log-path 补充本机 W3C 日志目录，并对照防火墙记录。": "Check log directories, retention and archives. Use --log-path to include extra local W3C directories and compare with firewall logs.",
+  "核对 W3C 日志目录、留存天数和归档，并对照防火墙记录复查缺失时段。": "Check W3C log folders, retention and archives. Compare missing periods with firewall records.",
   "核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。": "Check audit settings and retention. Review records for the same period in the central logging system.",
   "对照集中防护策略、任务清单和变更记录，核实最近的调整。": "Verify recent changes against central protection policies, scheduled tasks and change records.",
-  "按缺口原因调整 --time-limit-seconds 或 --max-findings，在业务低峰复查。": "Adjust --time-limit-seconds or --max-findings to address the reported limit. Rerun during off-peak hours.",
-  "检查本地目录、权限和读取上限。可用 --web-root 补充站点目录，单独复核跳过的文件。": "Check local folders, permissions and read limits. Use --web-root to include extra site directories and review skipped files separately."
+  "在业务低峰缩短回溯天数后重新检查，用集中审计记录补齐未覆盖的时段。": "Rescan off-peak with a shorter lookback and check central audit records for the remaining period.",
+  "核对本机站点目录、访问权限和读取上限，单独复核跳过的文件。": "Check local site folders, permissions and read limits. Review skipped files separately."
 }
