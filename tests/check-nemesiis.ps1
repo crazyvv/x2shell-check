@@ -144,6 +144,44 @@ $r.Restart=Get-RestartState $r.Updates $r.BootUtc $r.Pending
 Assert-Result $r.Restart VERIFIED 'reboot after success despite generic restart flags'
 $r.Disk.Add((Get-VersionResult '4.8.4813.0' $base))
 Assert-Result (Get-Decision $r).ExitCode 0 'fully checked'
+& {
+    $r=New-Check
+    $r.Elevated=$true; $r.IISInstalled=$false; $r.WebServiceInstalled=$false; $r.WebRoleInstalled=$false
+    $r.W3SVC='未安装'; $r.AspNet='未检出 IIS 配置'
+    $r.Baseline=$base; $r.Updates=@([pscustomobject]@{KB='KB5137289';Found=$true})
+    $r.Restart='VERIFIED'; $r.Disk.Add((Get-VersionResult '4.8.4813.0' $base))
+    $r.Counts.Inventory=20
+    Add-Gap Sysmon7 '事件通道未启用、为空或不可读'
+    Add-Gap IISLog '窗口内存在整日无记录，需核对日志留存及流量'
+    $decision=Get-Decision $r
+    Assert-Result $decision.ExitCode 0 'verified absence and fixed components pass despite historical gaps'
+    Assert-Result $decision.PatchState PATCHED 'pass preserves patch state'
+    Assert-Result $decision.Risk '通过' 'pass risk'
+    Assert-Result (Get-CheckEnglish $decision.Risk) 'Pass' 'pass risk in English'
+    Assert-Result ((Get-CheckEnglish $decision.Advice) -match 'W3SVC.*verified') $true 'pass advice translated'
+    Assert-Result $r.Gaps.Count 2 'keep historical coverage visible'
+    $r.IISInstalled=$true
+    Assert-Result (Get-Decision $r).ExitCode 0 'management-only components do not require a web server'
+    $r.WebRoleInstalled=$true
+    Assert-Result (Get-Decision $r).ExitCode 2 'role conflict prevents pass'
+    $r.WebRoleInstalled=$null
+    Assert-Result (Get-Decision $r).ExitCode 2 'unknown role prevents pass'
+    $r.WebRoleInstalled=$false
+    $r.Counts.Process=1
+    Assert-Result (Get-Decision $r).ExitCode 2 'live signals still require review'
+    $r.Counts.Incident=1
+    Assert-Result (Get-Decision $r).ExitCode 5 'incident takes precedence even on a patched host'
+    $r.Counts.Incident=0; $r.Counts.Process=0
+    $r.Restart='PENDING'
+    Assert-Result (Get-Decision $r).ExitCode 2 'pending restart cannot pass'
+    $r.Restart='VERIFIED'; $r.Elevated=$false; $r.WebServiceInstalled=$null
+    Assert-Result ((Get-Decision $r).Advice -match '管理员') $true 'show privilege guidance'
+    $r.Elevated=$true
+    Assert-Result (Get-Decision $r).ExitCode 2 'unknown service cannot pass'
+    $r.WebServiceInstalled=$false
+    Add-Gap DLL 'System.Web.dll 读取失败'
+    Assert-Result (Get-Decision $r).ExitCode 2 'critical evidence gaps block approval'
+}
 $r.Counts.Inventory=7
 Assert-Result (Get-Decision $r).ExitCode 0 'inventory plus CBS/WU cannot trigger a restart or investigation'
 Assert-Result ((Get-Decision $r).Advice -match '保全|安排整机重启') $false 'no evidence preservation prompt for inventory'
@@ -362,6 +400,16 @@ try {
         Get-IisEvidence
         Assert-Result $r.IISInstalled $true 'role evidence alone detects installed IIS components'
         Assert-Result $r.WebServiceInstalled $false 'role does not indicate running service'
+        Assert-Result $r.WebRoleInstalled $true 'installed role is separate evidence'
+        function Get-CimInstance($ClassName,$Filter,$OperationTimeoutSec,$ErrorAction) {
+            @{Name='IIS-WebServerRole';InstallState=1}
+            @{Name='IIS-WebServer';InstallState=2}
+        }
+        $r=New-Check; $r.Elevated=$true
+        Get-IisInstallation
+        Assert-Result $r.WebRoleInstalled $false 'disabled server with management features'
+        Assert-Result $r.IISInstalled $true 'management feature preserved'
+
         $r=New-Check; $r.Elevated=$true
         function Get-CimInstance($ClassName,$Filter,$OperationTimeoutSec,$ErrorAction) {}
         Get-IisEvidence
@@ -370,6 +418,7 @@ try {
         $r=New-Check; $r.Elevated=$true
         Get-IisEvidence
         Assert-Result $r.IISInstalled $false 'absent IIS'
+        Assert-Result $r.WebRoleInstalled $false 'absent web role'
         Assert-Result $r.WebServiceInstalled $false 'absence checked with service and registry'
         $r=New-Check
         Get-IisEvidence

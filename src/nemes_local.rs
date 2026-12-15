@@ -36,7 +36,7 @@ use winreg::{
 
 #[derive(Args, Debug)]
 #[command(
-    after_help = "使用管理员权限运行。仅检查本机，无需 PowerShell、URL 或配置文件。\nRun as administrator. Local checks only. No PowerShell, URL or config required.\n退出码 / Exit codes  0 已修复/Patched, 1 高危/High, 2 待核实/Review, 3 失败/Failed, 4 较高/Elevated, 5 紧急/Critical, 6 警告/Warning"
+    after_help = "使用管理员权限运行。仅检查本机，无需 PowerShell、URL 或配置文件。\nRun as administrator. Local checks only. No PowerShell, URL or config required.\n退出码 / Exit codes  0 通过/Pass 或已修复/Patched, 1 高危/High, 2 待核实/Review, 3 失败/Failed, 4 较高/Elevated, 5 紧急/Critical, 6 警告/Warning"
 )]
 pub(super) struct Options {
     /// 回溯天数 / Lookback in days (1–365)
@@ -204,11 +204,11 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"1.3.1","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-15",
+            "ToolVersion":"1.3.2","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-15",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
-            "IISInstalled":null,"WebServiceInstalled":null,"W3CLogging":"未知",
+            "IISInstalled":null,"WebServiceInstalled":null,"WebRoleInstalled":null,"W3CLogging":"未知",
             "Baseline":null,"Restart":"UNKNOWN","Gaps":{},"ScannedFiles":0,"InventoryOmitted":0,"DefenderExclusions":null,
             "Counts":{"Request":0,"Process":0,"WebShell":0,"File":0,"Persistence":0,"Account":0,"Defender":0,"Incident":0,"Inventory":0},
             "Limits":{"LogMBPerType":options.max_log_mb,"DirectoryEntries":options.max_files,"EventsPerChannel":options.max_events,"Findings":options.max_findings,"Seconds":options.time_limit_seconds,"FileReadMB":128}
@@ -571,6 +571,59 @@ mod tests {
         assert_eq!(scan.data["GapGuide"][0]["Count"], 17);
         assert_eq!(scan.data["Findings"][0]["Kind"], "Incident");
     }
+    // Called only by the disposable Windows test after IIS role removal.
+    // Replay the actual inventory without changing the server or the source report.
+    #[test]
+    #[ignore = "requires the Windows Server integration report"]
+    fn replay_patched_host_without_iis() {
+        let file = env::var_os("NEMESIIS_ABSENT_REPORT").unwrap();
+        let mut data: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(data["Engine"], "Rust");
+        assert_eq!(data["WebServiceInstalled"], false);
+        assert_eq!(data["WebRoleInstalled"], false);
+        assert!(data["IISInstalled"].is_boolean());
+        assert_eq!(data["Workers"], json!([]));
+        assert!(!data["Disk"].as_array().unwrap().is_empty());
+        let boot = data["BootUtc"]
+            .as_str()
+            .unwrap()
+            .parse::<DateTime<Utc>>()
+            .unwrap();
+        let baseline = data["Baseline"].clone();
+        for dll in data["Disk"].as_array_mut().unwrap() {
+            let key = format!("CLR{}", dll["CLR"].as_str().unwrap());
+            let fixed = baseline[key].as_str().unwrap();
+            dll["Version"] = json!(fixed);
+            dll["State"] = json!(host::version_state(fixed, &baseline));
+        }
+        for update in data["Updates"].as_array_mut().unwrap() {
+            *update = json!({"KB": update["KB"], "Found": true, "InstalledUtc":boot - chrono::Duration::days(1),
+                "BootRelation":"BEFORE_BOOT","Precision":"Event19"});
+        }
+        data["Restart"] = json!("VERIFIED");
+        data["GapGuide"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|gap| !matches!(gap["Area"].as_str(), Some("DLL" | "Update")));
+        data["Counts"] = json!({"Inventory":data["Counts"]["Inventory"]});
+        data["Findings"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|f| f["Kind"] == "Inventory");
+        data["Decision"] = decision::decide(&data);
+        assert_eq!(data["Decision"]["PatchState"], "PATCHED");
+        assert_eq!(data["Decision"]["ExitCode"], 0);
+        let folder = tempfile::tempdir().unwrap();
+        report::write(&mut data, folder.path()).unwrap();
+        assert_eq!(data["Summary"]["等级"], "通过");
+        assert_eq!(data["SummaryEn"]["Risk"], "Pass");
+        let html = fs::read_to_string(folder.path().join("report.html")).unwrap();
+        let overview = html.split("</section>").next().unwrap();
+        assert!(overview.contains("通过") && overview.contains("Pass"));
+        let csv = fs::read_to_string(folder.path().join("summary.csv")).unwrap();
+        assert!(csv.contains("\"通过\"") && csv.contains("\"Pass\""));
+    }
+
     #[test]
     fn report_directories_are_unique_and_local() {
         let parent = tempfile::tempdir().unwrap();

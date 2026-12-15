@@ -93,6 +93,58 @@ function Test-BilingualReport($Report, [string]$Folder) {
     Write-Host 'PASS  Bilingual JSON, CSV and HTML overview / 双语报告与首页结果'
 }
 
+function Test-VerifiedWebAbsence($Report) {
+    # The parent IIS-WebServerRole may remain enabled for management tools alone.
+    # 父功能可能仅因管理组件保留，单独核实服务、Web 服务器子功能和工作进程。
+    return ($Report.WebServiceInstalled -eq $false -and $Report.WebRoleInstalled -eq $false -and
+        $Report.IISInstalled -is [bool] -and @($Report.Workers).Count -eq 0 -and
+        $Report.IISEvidence -notcontains 'Windows 功能 IIS-WebServer')
+}
+
+function Assert-PatchedPass($Decision, [string]$RiskEn) {
+    Assert-Test ($Decision.PatchState -eq 'PATCHED' -and $Decision.ExitCode -eq 0 -and
+        $Decision.Risk -ceq '通过' -and $RiskEn -ceq 'Pass') 'patched host with verified IIS absence and no alerts must pass'
+}
+
+function Test-PatchedReplay([string]$JsonPath) {
+    # Function scope keeps the dot-sourced helpers local. Read an independent JSON
+    # copy and never call the collector or report writer. Keep live IIS and worker evidence.
+    # 仅在本函数内加载决策函数，独立读取 JSON 副本。保留实机 IIS 和工作进程证据，不采集、不写回。
+    . $scanner
+    try { $sample=[IO.File]::ReadAllText($JsonPath) | ConvertFrom-Json }
+    catch { throw 'Unable to read an independent decision replay copy' }
+
+    # Simulate fixed versions, each update installed before boot and zero alerts.
+    # 仅在内存副本中模拟 DLL 达标、更新后整机重启、无告警。保留其他采集缺口和普通清单。
+    $beforeBoot=[datetimeoffset]::Parse($sample.BootUtc).UtcDateTime.AddDays(-1).ToString('o')
+    $sample.Updates=@(foreach ($kb in $sample.Baseline.KBs) {
+        [pscustomobject]@{KB=$kb; Found=$true; InstalledUtc=$beforeBoot; Precision='Event19'}
+    })
+    $sample.Restart=Get-RestartState $sample.Updates $sample.BootUtc $sample.Pending
+    foreach ($dll in $sample.Disk) {
+        $dll.Version=$sample.Baseline.("CLR" + $dll.CLR)
+        $dll.State=(Get-VersionResult $dll.Version $sample.Baseline).State
+    }
+    # Get-Decision consumes dictionaries, while ConvertFrom-Json produces objects.
+    $gaps=[ordered]@{}
+    foreach ($gap in $sample.Gaps.PSObject.Properties) {
+        if ($gap.Name -notmatch '^(Update|DLL) \|') { $gaps[$gap.Name]=$gap.Value }
+    }
+    $sample.Gaps=$gaps
+    $counts=(New-Check).Counts
+    $counts.Inventory=$sample.Counts.Inventory
+    $sample.Counts=$counts
+    $sample.Findings=@($sample.Findings | Where-Object Kind -eq 'Inventory')
+    $decision=Get-Decision $sample
+    if (Test-VerifiedWebAbsence $sample) {
+        Assert-PatchedPass $decision (Get-CheckEnglish $decision.Risk)
+        Write-Host 'PASS  PS1 decision replay only, real IIS absence + simulated patch, reboot and zero alerts / 仅决策重放，实机无 IIS，模拟补丁、重启和零告警'
+    } else {
+        Assert-Test ($decision.ExitCode -ne 0) 'simulated patch cannot override uncertain or conflicting IIS evidence'
+        Write-Host 'PASS  PS1 replay withheld approval with unresolved IIS evidence / 仅模拟补丁，IIS 证据不确定时未放行'
+    }
+}
+
 function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     # Keep reports and console diagnostics private. Emit only fixed assertions and aggregate measurements.
     # 主机明细和标准输出仅留在虚拟机临时目录，日志只记录断言与统计结果。
@@ -170,7 +222,8 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     foreach ($name in 'result.json','report.html','summary.csv') {
         Assert-Test ((Get-Item -LiteralPath (Join-Path $folder $name)).Length -gt 0) "$name generated"
     }
-    try { $report=[IO.File]::ReadAllText((Join-Path $folder 'result.json')) | ConvertFrom-Json }
+    $jsonPath=Join-Path $folder 'result.json'
+    try { $report=[IO.File]::ReadAllText($jsonPath) | ConvertFrom-Json }
     catch { throw 'Unable to parse report JSON' }
     Assert-Test ($report.Build -eq 20348 -and $report.Elevated -eq $true) 'native OS collection succeeded'
     if ($Entry -eq 'EXE') {
@@ -189,6 +242,22 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     Assert-Test ($report.Decision.ExitCode -eq $run.ExitCode) 'report and process exit code agree'
     Test-BilingualReport $report $folder
+    if ($Scenario -eq 'absent' -and $Entry -eq 'PS1') { Test-PatchedReplay $jsonPath }
+    if ($Scenario -eq 'absent' -and $Entry -eq 'EXE') {
+        # This replay runs inside the Rust test harness only, never the distributed binary.
+        # 仅在 Rust 测试中重放，发布的 EXE 无模拟入口。
+        $env:NEMESIIS_ABSENT_REPORT=$jsonPath
+        try {
+            $testArgs=@('test','--locked','--offline','--bin','x2shell-check')
+            if ($env:MANIFEST -eq 'release/nemes-local/Cargo.toml') {
+                $testArgs+=@('--manifest-path',$env:MANIFEST,'--target',$env:TARGET)
+            }
+            $testArgs+=@('nemes_local::tests::replay_patched_host_without_iis','--','--ignored','--exact')
+            $result= & cargo @testArgs
+            Assert-Test ($LASTEXITCODE -eq 0 -and ($result -match 'test result: ok. 1 passed')) 'Rust replay must run and pass exactly one test'
+            Write-Host 'PASS  Rust replay with actual IIS absence and simulated verified updates, reboot and zero alerts / 实机无 IIS，模拟已修复和无告警，Rust 双语报告判定通过'
+        } finally { Remove-Item Env:NEMESIIS_ABSENT_REPORT }
+    }
     Write-Host "$Scenario  components=$($report.IISInstalled)  webService=$($report.WebServiceInstalled)  exit=$($run.ExitCode)  workerCount=$($report.Workers.Count)  processAlerts=$($report.Counts.Process)"
     return $report
 }
@@ -224,9 +293,19 @@ foreach ($without in (Invoke-HostChecks 'absent')) {
     }
     Write-Host "PASS  .NET Framework 3.5 installed=$has35  4.x release=$($without.Net4) / 运行时分支核对"
     Assert-Test ($without.WebServiceInstalled -eq $false) 'absent W3SVC must be recognized'
+    Assert-Test ($null -ne $without.PSObject.Properties['WebRoleInstalled']) 'web role evidence reported separately'
     Assert-Test ($without.Decision.ExitCode -notin 1,4) 'no high or elevated IIS risk from the component version alone'
     if ($without.Decision.PatchState -eq 'VULNERABLE_UNPATCHED') {
         Assert-Test ($without.Decision.ExitCode -eq 6) 'old component without IIS must be a warning'
+    } elseif ($without.Decision.PatchState -eq 'PATCHED') {
+        $alerts=@($without.Counts.PSObject.Properties | Where-Object { $_.Name -ne 'Inventory' -and $_.Value -ne 0 })
+        $findings=@($without.Findings | Where-Object Kind -ne 'Inventory')
+        if ((Test-VerifiedWebAbsence $without) -and !$alerts.Count -and !$findings.Count) {
+            Assert-PatchedPass $without.Decision $without.Decision.RiskEn
+            Write-Host 'PASS  Live patched host without IIS or alerts / 实机已修复、无 IIS 且无告警，判定通过'
+        } else {
+            Assert-Test ($without.Decision.ExitCode -ne 0) 'conflicting IIS evidence or alerts prevent a pass'
+        }
     }
 }
 Write-Host 'PASS  Web-Server and W3SVC absent / 未安装 IIS Web 服务'

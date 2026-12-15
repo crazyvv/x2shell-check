@@ -217,6 +217,21 @@ fn web_service(s: &mut Scan, status: Service, registration: io::Result<bool>) {
 struct Role {
     #[serde(rename = "Name")]
     name: String,
+    #[serde(rename = "InstallState")]
+    state: u32,
+}
+
+// IIS-WebServerRole can remain enabled for management tools alone. Prefer
+// the Web Server subfeature when Windows supplies an explicit state for it.
+fn web_role(roles: &[Role]) -> Option<bool> {
+    let feature = roles
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case("IIS-WebServer"));
+    match feature.or_else(|| roles.first()).map(|r| r.state) {
+        Some(1) => Some(true),
+        None | Some(2 | 3) => Some(false),
+        _ => None,
+    }
 }
 
 fn installation(s: &mut Scan) {
@@ -261,12 +276,18 @@ fn installation(s: &mut Scan) {
     if !matches!(status, Service::Present(_)) || info != Some(true) {
         match wmi::WMIConnection::new().and_then(|db| {
             db.raw_query::<Role>(
-                "SELECT Name FROM Win32_OptionalFeature WHERE InstallState=1 AND \
+                "SELECT Name,InstallState FROM Win32_OptionalFeature WHERE \
                  (Name='IIS-WebServerRole' OR Name='IIS-WebServer')",
             )
         }) {
             Ok(roles) => {
-                for role in roles {
+                let installed = web_role(&roles);
+                s.data["WebRoleInstalled"] = json!(installed);
+                if installed.is_none() {
+                    complete = false;
+                    s.gap("IIS", "无法读取 Windows 的 IIS 可选功能状态");
+                }
+                for role in roles.iter().filter(|r| r.state == 1) {
                     s.push("IISEvidence", json!(format!("Windows 功能 {}", role.name)));
                 }
             }
@@ -601,6 +622,22 @@ mod tests {
             Unreadable.presence(Some(true), true),
             Some((true, "已注册，状态未知"))
         );
+    }
+
+    #[test]
+    fn optional_features_distinguish_management_tools_from_the_web_server() {
+        let feature = |name: &str, state| Role {
+            name: name.into(),
+            state,
+        };
+        let parent = || feature("IIS-WebServerRole", 1);
+        let web = |state| feature("IIS-WebServer", state);
+        assert_eq!(web_role(&[]), Some(false));
+        assert_eq!(web_role(&[parent()]), Some(true));
+        assert_eq!(web_role(&[parent(), web(1)]), Some(true));
+        assert_eq!(web_role(&[parent(), web(2)]), Some(false));
+        assert_eq!(web_role(&[web(3)]), Some(false));
+        assert_eq!(web_role(&[parent(), web(4)]), None);
     }
 
     #[test]

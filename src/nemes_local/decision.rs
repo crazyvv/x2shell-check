@@ -65,18 +65,49 @@ pub(super) fn decide(data: &Value) -> Value {
             6,
             "未安装 IIS 万维网发布服务（W3SVC），发现低于修复基线的 .NET 组件。仍需更新组件，并核对其他使用 ASP.NET 运行时编译的应用。",
         )
+    } else if web != Some(true) && data["Elevated"] != true {
+        (
+            "待核实",
+            2,
+            "本次未取得管理员权限，无法核实 IIS 与补丁状态。请以管理员身份重新运行自查。",
+        )
     } else if web.is_none() {
         (
             "待核实",
             2,
             "无法确认 IIS Web 服务安装状态。请核对服务、角色和访问权限，再评估组件风险。",
         )
-    } else if web == Some(false) {
+    } else if patch == "PATCHED" && signals > 0 {
         (
             "待核实",
             2,
-            "未安装 IIS 万维网发布服务（W3SVC）。请单独核对 .NET 补丁及其他应用的适用性。",
+            "补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。",
         )
+    } else if web == Some(false) {
+        // Historical audit gaps remain visible. For a host without an IIS
+        // web server they do not invalidate verified local remediation.
+        if data["WebRoleInstalled"] != false
+            || !data["IISInstalled"].is_boolean()
+            || !workers.is_empty()
+        {
+            (
+                "待核实",
+                2,
+                "未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。",
+            )
+        } else if patch == "PATCHED" {
+            (
+                "通过",
+                0,
+                "已核实未安装 IIS Web 服务器和 W3SVC，适用的 .NET 补丁及整机重启已确认。本机整改通过，历史审计缺口请另行复核。",
+            )
+        } else {
+            (
+                "待核实",
+                2,
+                "未安装 W3SVC。请核对适用的 .NET 更新、各版本 System.Web.dll 及整机重启证据。",
+            )
+        }
     } else {
         match patch {
             "VULNERABLE_UNPATCHED" => (
@@ -93,11 +124,6 @@ pub(super) fn decide(data: &Value) -> Value {
                 "较高",
                 4,
                 "请按进程号核对加载记录、模块路径和版本，确认旧模块来源并复查工作进程。",
-            ),
-            "PATCHED" if signals > 0 => (
-                "待核实",
-                2,
-                "补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。",
             ),
             "PATCHED" if !gaps.is_empty() || data["AspNet"] != "有相关配置" => (
                 "待核实",
@@ -126,7 +152,7 @@ pub(super) fn decide(data: &Value) -> Value {
             ),
         }
     };
-    let action = if signals > 0 && code != 5 && (patch != "PATCHED" || web != Some(true)) {
+    let action = if signals > 0 && code != 5 && (patch != "PATCHED" || web.is_none()) {
         format!("{advice} 另有 {signals} 条线索需复核，请先保全日志和主机证据。")
     } else {
         advice.to_owned()
@@ -154,6 +180,46 @@ mod tests {
         assert_eq!(decide(&d)["ExitCode"], 1);
         d["WebServiceInstalled"] = json!(false);
         assert_eq!(decide(&d)["ExitCode"], 6);
+        d["Counts"]["Incident"] = json!(1);
+        assert_eq!(decide(&d)["ExitCode"], 5);
+    }
+
+    #[test]
+    fn patched_without_web_server_passes_with_audit_gaps_but_not_missing_proof() {
+        let mut d = verified();
+        d["IISInstalled"] = json!(false);
+        d["WebServiceInstalled"] = json!(false);
+        d["WebRoleInstalled"] = json!(false);
+        d["AspNet"] = json!("未检出 IIS 配置");
+        d["GapGuide"] = json!([{"Area":"Sysmon7"},{"Area":"IISLog"},{"Area":"Security4688"}]);
+        let decision = decide(&d);
+        assert_eq!(decision["PatchState"], "PATCHED");
+        assert_eq!(decision["ExitCode"], 0);
+        assert_eq!(decision["Risk"], "通过");
+        assert_eq!(decision["RiskEn"], "Pass");
+        assert!(decision["AdviceEn"].as_str().unwrap().contains("W3SVC"));
+        d["IISInstalled"] = json!(true); // management tools only
+        assert_eq!(decide(&d)["ExitCode"], 0);
+        for (key, value) in [
+            ("IISInstalled", Value::Null),
+            ("WebServiceInstalled", Value::Null),
+            ("WebServiceInstalled", json!(true)),
+            ("WebRoleInstalled", Value::Null),
+            ("WebRoleInstalled", json!(true)),
+            ("Workers", json!([{"State":"FIXED"}])),
+            ("Elevated", json!(false)),
+            ("Updates", json!([{"KB":"one","Found":true}])),
+            ("Disk", json!([{"State":"UNKNOWN"}])),
+            ("Restart", json!("UNKNOWN")),
+            ("Restart", json!("PENDING")),
+            ("GapGuide", json!([{"Area":"Worker"}])),
+            ("GapGuide", json!([{"Area":"DLL"}])),
+            ("Counts", json!({"WebShell":1})),
+        ] {
+            let mut uncertain = d.clone();
+            uncertain[key] = value;
+            assert_eq!(decide(&uncertain)["ExitCode"], 2, "{key}");
+        }
         d["Counts"]["Incident"] = json!(1);
         assert_eq!(decide(&d)["ExitCode"], 5);
     }
