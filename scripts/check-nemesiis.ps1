@@ -31,6 +31,8 @@
   仅凭缺失日志无法判定未安装 IIS。服务停止仍属于已安装。
   PATCHED means the patch checks passed. Review the overall risk separately for signs of compromise and coverage gaps.
   PATCHED 表示补丁检查通过。仍须查看综合等级，核对入侵线索和采集缺口。
+  Pass means IIS Web Server and W3SVC are absent, patch and reboot evidence is verified and there are no findings to review.
+  通过表示已确认未安装 IIS Web 服务器和 W3SVC，补丁与重启证据达标，未见需复核线索。
   UNKNOWN means there is insufficient evidence to confirm the patch status.
   UNKNOWN 表示证据不足，无法确认补丁状态。
   VULNERABLE_UNPATCHED means a component is below the fixed version. Check whether affected applications use it.
@@ -45,7 +47,7 @@
   单凭这些标志无法确认本次补丁仍需重启。
 
   Exit codes / 退出码
-  0 Patched（已修复）   1 High（高危）   2 Review（待核实）   3 Failed（运行失败）
+  0 Pass（通过）/ Patched（已修复）   1 High（高危）   2 Review（待核实）   3 Failed（运行失败）
   4 Elevated（较高）   5 Critical（紧急）   6 Warning（警告）
 .PARAMETER Help
   Show help / 查看帮助
@@ -216,6 +218,11 @@ $NemesEnglish = @{
     '警告' = 'Warning'
     '待核实' = 'Needs review'
     '已修复' = 'Patched'
+    '通过' = 'Pass'
+    '已核实未安装 IIS Web 服务器和 W3SVC，适用的 .NET 补丁及整机重启已确认。本机整改通过，历史审计缺口请另行复核。' = 'IIS Web Server and W3SVC are absent. Applicable .NET updates and the server reboot are verified. Local remediation passed. Review any historical audit gaps separately.'
+    '本次未取得管理员权限，无法核实 IIS 与补丁状态。请以管理员身份重新运行自查。' = 'This check ran without administrator privileges. Run it again as administrator to verify IIS and patch status.'
+    '未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。' = 'W3SVC is absent. Verify the IIS Web Server role and worker status using Windows features, IIS components and the process inventory.'
+    '未安装 W3SVC。请核对适用的 .NET 更新、各版本 System.Web.dll 及整机重启证据。' = 'W3SVC is absent. Check applicable .NET updates, each System.Web.dll version and the server reboot evidence.'
     '运行失败' = 'Check failed'
     '非本机绝对路径' = 'Expected an absolute local path.'
     '非本机固定盘' = 'Expected a local fixed disk.'
@@ -499,12 +506,12 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '1.3.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
+        ToolVersion = '1.3.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
         IIS = '未知'; W3SVC = '未知'; AspNet = '未知'; Net35 = $false; Net4 = ''; Release = 0
-        IISInstalled = $null; WebServiceInstalled = $null; IISEvidence = @(); W3CLogging = '未知'
+        IISInstalled = $null; WebServiceInstalled = $null; WebRoleInstalled = $null; IISEvidence = @(); W3CLogging = '未知'
         Sites = [Collections.Generic.List[object]]::new()
         Modules = [Collections.Generic.List[object]]::new()
         Baseline = $null; Updates = @(); Pending = @(); Restart = 'UNKNOWN'
@@ -679,10 +686,22 @@ function Get-Decision($Data) {
         $rank='紧急'; $code=5; $action='存在关联入侵线索。立即保全证据并启动应急复核，评估隔离和 MachineKey 轮换。'
     } elseif ($Data.WebServiceInstalled -eq $false -and $patch -eq 'VULNERABLE_UNPATCHED') {
         $rank='警告'; $code=6; $action='未安装 IIS 万维网发布服务（W3SVC），发现低于修复基线的 .NET 组件。仍需更新组件，并核对其他使用 ASP.NET 运行时编译的应用。'
-    } elseif ($Data.WebServiceInstalled -ne $true) {
-        $rank='待核实'; $code=2
-        $action=if ($null -eq $Data.WebServiceInstalled) { '无法确认 IIS Web 服务安装状态。请核对服务、角色和访问权限，再评估组件风险。' }
-            else { '未安装 IIS 万维网发布服务（W3SVC）。请单独核对 .NET 补丁及其他应用的适用性。' }
+    } elseif ($Data.WebServiceInstalled -ne $true -and !$Data.Elevated) {
+        $rank='待核实'; $code=2; $action='本次未取得管理员权限，无法核实 IIS 与补丁状态。请以管理员身份重新运行自查。'
+    } elseif ($null -eq $Data.WebServiceInstalled) {
+        $rank='待核实'; $code=2; $action='无法确认 IIS Web 服务安装状态。请核对服务、角色和访问权限，再评估组件风险。'
+    } elseif ($patch -eq 'PATCHED' -and $signals) {
+        $rank='待核实'; $code=2; $action='补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。'
+    } elseif ($Data.WebServiceInstalled -eq $false) {
+        # Keep historical coverage gaps visible separately from local remediation.
+        # 无 Web 服务器时单独保留历史审计缺口，不影响已核实的本机整改结果。
+        if ($Data.WebRoleInstalled -ne $false -or $null -eq $Data.IISInstalled -or $Data.Workers.Count) {
+            $rank='待核实'; $code=2; $action='未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。'
+        } elseif ($patch -eq 'PATCHED') {
+            $rank='通过'; $code=0; $action='已核实未安装 IIS Web 服务器和 W3SVC，适用的 .NET 补丁及整机重启已确认。本机整改通过，历史审计缺口请另行复核。'
+        } else {
+            $rank='待核实'; $code=2; $action='未安装 W3SVC。请核对适用的 .NET 更新、各版本 System.Web.dll 及整机重启证据。'
+        }
     } elseif ($patch -eq 'VULNERABLE_UNPATCHED') {
         $rank='高危'; $code=1; $action='发现低于修复基线的组件。核对适用 .NET 更新，完成整机重启后复查。'
     } elseif ($patch -eq 'PATCHED_PENDING_RESTART') {
@@ -693,16 +712,14 @@ function Get-Decision($Data) {
         $rank='待核实'; $code=2; $action='无法确认更新和开机的先后顺序。请按更新编号核对安装记录和上次整机启动时间。'
     } elseif ($allUpdates -and !$diskUnknown -and $Data.Restart -eq 'VERIFIED' -and $unknownWorker) {
         $rank='待核实'; $code=2; $action='重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。'
-    } elseif ($patch -eq 'PATCHED' -and ($signals -or $Data.Gaps.Count -or $Data.AspNet -ne '有相关配置')) {
-        $rank='待核实'; $code=2
-        $action=if ($signals) { '补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。' }
-            else { '补丁与整机重启已核实。请按下方采集缺口和应用范围补证。' }
+    } elseif ($patch -eq 'PATCHED' -and ($Data.Gaps.Count -or $Data.AspNet -ne '有相关配置')) {
+        $rank='待核实'; $code=2; $action='补丁与整机重启已核实。请按下方采集缺口和应用范围补证。'
     } elseif ($patch -ne 'PATCHED') {
         $rank='待核实'; $code=2; $action='核对适用范围、补丁证据和采集缺口，结合 HIDS、EDR、WAF 与变更记录复核线索。'
     } else {
         $rank='已修复'; $code=0; $action='补丁与重启证据符合基线，本次范围内未发现入侵线索。保留报告并复核外部审计记录。'
     }
-    if ($signals -and $code -ne 5 -and ($patch -ne 'PATCHED' -or $Data.WebServiceInstalled -ne $true)) {
+    if ($signals -and $code -ne 5 -and ($patch -ne 'PATCHED' -or $null -eq $Data.WebServiceInstalled)) {
         $action+=" 另有 $signals 条线索需复核，请先保全日志和主机证据。"
     }
     [pscustomobject]@{ PatchState=$patch; PatchStateZh=$NemesLabelsZh.PatchState[$patch]; Risk=$rank; ExitCode=$code; Advice=$action }
@@ -954,6 +971,13 @@ function Get-IisInstallation {
     if (!$service -or !$iis) {
         try {
             $features=Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='IIS-WebServerRole' OR Name='IIS-WebServer'" -OperationTimeoutSec 15 -ErrorAction Stop
+            # The parent can remain enabled for management tools alone.
+            # 可能只保留了管理工具，优先读取 Web 服务器子功能。
+            $role = $features | Where-Object Name -eq 'IIS-WebServer' | Select-Object -First 1
+            if (!$role) { $role = $features | Select-Object -First 1 }
+            if (!$role -or $role.InstallState -in 2,3) { $r.WebRoleInstalled=$false }
+            elseif ($role.InstallState -eq 1) { $r.WebRoleInstalled=$true }
+            else { $readOK=$false; Add-Gap IIS '无法读取 Windows 的 IIS 可选功能状态' }
             foreach ($feature in $features) {
                 if ($feature.InstallState -eq 1) { $r.IISEvidence+="Windows 功能 $($feature.Name)" }
             }

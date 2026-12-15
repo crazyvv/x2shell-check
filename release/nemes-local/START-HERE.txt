@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748  |  Windows x64  |  nemes-local-v1.3.1
+CVE-2026-142748  |  Windows x64  |  nemes-local-v1.3.2
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -54,12 +54,17 @@ paths. Collect the entire run folder as one archive and restrict access.
 3. 退出码与处置 / Exit codes and actions
 -----------------------------------------
 自查完成后，自动汇总请同时读取 result.json 的 Decision.ExitCode 和 Decision.PatchState。
+退出码 0 的两种结果均为 PATCHED，请读取 Decision.Risk 或 Decision.RiskEn 区分。
 报告缺失或不完整时，请先查看控制台的错误提示。
 For completed checks, read Decision.ExitCode and Decision.PatchState together in
-result.json. Check the console for errors if the report is missing or incomplete.
+result.json. Both outcomes for exit code 0 use PATCHED. Read Decision.RiskEn or
+Decision.Risk to distinguish them. Check the console if the report is missing or incomplete.
 
-0  已修复  补丁与重启证据达标，本次范围内未发现异常。保留报告。
-   Patched  Patch and reboot checks passed. No findings in scope. Keep the report.
+0  通过    未安装 IIS Web 服务，满足下文第 4 节的本机整改通过条件。补丁状态为 PATCHED。
+   Pass  IIS web service absent. The host meets the conditions in section 4. Patch status is PATCHED.
+
+0  已修复  已安装 IIS Web 服务，补丁、整机重启及审计覆盖均达标，范围内未发现异常。
+   Patched  IIS web service installed. Patch, reboot and coverage checks passed. No findings in scope.
 
 1  高危    已安装 IIS Web 服务，检出旧组件。核对适用更新并安排修复。
    High  IIS web service installed and an older component detected. Verify and apply the applicable updates.
@@ -86,6 +91,21 @@ IIS 组件、万维网发布服务（W3SVC）和 W3C 日志分别检查。服务
 IIS components, the World Wide Web Publishing Service (W3SVC) and W3C logging
 are checked separately. A stopped service is still installed. Disabled W3C logging
 limits coverage. Inventory entries do not affect the rating. Review individual findings.
+
+未安装 IIS Web 服务时，须以管理员权限运行，确认 W3SVC 和 IIS Web 服务器角色均未安装、
+没有运行中的 w3wp.exe、适用补丁及补丁后的整机重启均已核实，且未发现需复核线索，
+方可判为通过（Pass，退出码 0，补丁状态 PATCHED）。
+For a host without the IIS web service, Pass (exit code 0, patch status PATCHED)
+requires an elevated check confirming that W3SVC and the IIS Web Server role are
+absent, no w3wp.exe is running, all applicable updates were installed before a
+full server reboot, and no findings require review.
+
+此时历史审计缺口仍列在报告中，单凭这些缺口不会阻止本机整改通过。未提权或关键证据
+仍待核实时不能判为通过。已安装 IIS Web 服务的主机沿用原有规则，采集缺口仍影响综合等级。
+Historical audit gaps remain visible and alone do not block a pass in this case.
+Checks without administrator privileges or with unverified prerequisites cannot pass.
+Hosts with the IIS web service installed retain the existing rules, including the
+effect of coverage gaps on the overall rating.
 
 PATCHED 表示补丁证据达标，仍需排查历史入侵。UNKNOWN 表示证据不足。
 VULNERABLE_UNPATCHED 表示组件低于修复基线，需核对实际应用范围。

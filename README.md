@@ -293,9 +293,9 @@ x2shell-check collect > host-report.json
 
 **Windows x64 原生 EXE / Native executable**
 
-需要单独下发本机自查功能时，可使用 [Windows x64 专项发布包](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v1.3.1)。解压到独立目录，避免覆盖同名的完整版程序。
+需要单独下发本机自查功能时，可使用 [Windows x64 专项发布包 v1.3.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v1.3.2)。解压到独立目录，避免覆盖同名的完整版程序。
 
-Use the [Windows x64 local-only release](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v1.3.1) for offline deployment. Extract it to a separate folder to keep both editions of the executable.
+Use the [Windows x64 local-only release v1.3.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v1.3.2) for offline deployment. Extract it to a separate folder to keep both editions of the executable.
 
 在禁用 PowerShell 的服务器上，单独复制 `x2shell-check.exe`，用管理员身份打开 CMD 运行。`nemes-local` 仅编入 Windows 版本，直接使用本机 Windows API、注册表、事件日志和 WMI。无需分发脚本、配置文件或规则目录，无需运行 `init` 或 `serve`。本命令不启动子进程，不向站点发请求，不安装更新、不改 IIS、不重启或上传结果。
 
@@ -351,7 +351,23 @@ v1.3.0 将中英文结论放在 `report.html` 首屏。先看综合等级、补�
 
 Start with the bilingual overview in `report.html`. Check the overall risk, patch status, reboot status and recommended actions. A host can be `PATCHED` and still need review for missing evidence, findings or application scope. Inventory records are excluded from the findings count.
 
-**IIS 组件、万维网发布服务（W3SVC）和 W3C 日志独立判断。** 两种工具均核对服务管理器、服务注册项、IIS 安装信息和站点配置，必要时查询 Windows 可选功能。服务停止仍属于已安装。没有站点、未启用 W3C、日志缺失或使用其他格式都不会单独导致 IIS 被判为未安装。只有残留配置、权限不足或服务证据矛盾时，报告会提示复核。JSON 中的 `IISInstalled` 和 `WebServiceInstalled` 使用 `true`、`false`、`null` 表示检出、未检出、未核实，`IISEvidence` 列出识别依据，`W3CLogging` 单列日志配置。
+**未安装 IIS Web 服务时的判定 / Hosts without the IIS web service**
+
+从专项版 v1.3.2 起，以管理员权限运行并确认 W3SVC 和 IIS Web 服务器角色均未安装、没有运行中的 `w3wp.exe`、适用补丁及补丁后的整机重启均已核实、未发现需复核线索时，综合等级为 **通过 / Pass**（退出码 `0`，补丁状态 `PATCHED`）。历史审计缺口仍列在报告中，单凭这些缺口不会阻止本机整改通过。请另行复核历史入侵风险。
+
+Starting with local release v1.3.2, an elevated check returns **Pass** (exit code `0`, patch status `PATCHED`) when it confirms that W3SVC and the IIS Web Server role are absent, no `w3wp.exe` is running, all applicable updates were installed before a full server reboot, and no findings require review. Historical audit gaps remain in the report. These gaps alone do not block a pass for local remediation. Review past activity separately for signs of compromise.
+
+未提权或关键证据仍待核实时，不能判为通过。已安装 IIS Web 服务的主机沿用原有规则，采集缺口仍会影响综合等级。
+
+Checks without administrator privileges or with unverified prerequisites cannot pass. The existing rules still apply to hosts with the IIS web service installed, including the effect of coverage gaps on the overall rating.
+
+自动汇总时，退出码 `0` 和补丁状态 `PATCHED` 对应两种结果。请读取 `Decision.Risk` 或 `Decision.RiskEn` 区分“通过 / Pass”和“已修复 / Patched”。
+
+For automated reporting, both **Pass** and **Patched** use exit code `0` and patch status `PATCHED`. Read `Decision.RiskEn` or `Decision.Risk` to distinguish the two outcomes.
+
+In JSON, `IISInstalled` covers components, `WebServiceInstalled` covers W3SVC, and `WebRoleInstalled` records the Web Server feature when queried. A null value means the state was not verified.
+
+**IIS 组件、万维网发布服务（W3SVC）和 W3C 日志独立判断。** 两种工具均核对服务管理器、服务注册项、IIS 安装信息和站点配置，必要时查询 Windows 可选功能。服务停止仍属于已安装。没有站点、未启用 W3C、日志缺失或使用其他格式都不会单独导致 IIS 被判为未安装。只有残留配置、权限不足或服务证据矛盾时，报告会提示复核。JSON 中的 `IISInstalled`（组件）、`WebServiceInstalled`（W3SVC）和 `WebRoleInstalled`（按需查询的 Web 服务器子功能）使用 `true`、`false`、`null` 表示检出、未检出、未核实，`IISEvidence` 列出识别依据，`W3CLogging` 单列日志配置。
 
 | 英文标识 | 中文含义 | 复核指引 |
 | --- | --- | --- |
@@ -388,7 +404,8 @@ Compare each KB with the last server boot in **Update and reboot evidence**. CBS
 | 6 | 警告 | 确认未安装 W3SVC，但 .NET 组件低于基线。保留原始补丁状态，核对其他使用 ASP.NET 运行时编译的应用并安排更新 |
 | 4 | 较高 | 已检出适用更新和达标文件，整机重启或进程加载状态仍有异常 |
 | 2 | 待核实 | 存在线索、缺少证据或适用范围不明。先查采集缺口，再结合 EDR、WAF 和变更记录复核 |
-| 0 | 已修复 | 组件、更新、整机重启和采集证据符合规则，范围内未检出异常。仍需核对外部历史记录 |
+| 0 | 通过 / Pass | 已核实无 IIS Web 服务、Web 角色及运行中的工作进程，补丁与整机重启达标，未发现需复核线索。保留历史审计缺口供复查 |
+| 0 | 已修复 / Patched | 已安装 IIS Web 服务，组件、更新、整机重启和采集证据符合规则，范围内未检出异常。仍需核对外部历史记录 |
 | 3 | 运行失败 | 核对 Windows 环境、程序位数、目录和权限，不能作为闭环依据 |
 
 **判读边界**
