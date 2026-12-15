@@ -370,6 +370,7 @@ $NemesEnglish = @{
     '当前未提权，使用管理员权限复查' = 'This session is not elevated. Run the check again as administrator.'
     '系统版本或上次启动时间不可读' = 'Could not read the OS version or last boot time.'
     '未匹配 MSRC 产品与 .NET 分支，旧版系统需单独核实支持状态' = 'No matching MSRC product and .NET branch. Verify support for legacy systems separately.'
+    '检出 .NET Framework 4.0，当前基线未覆盖此版本，请核对系统支持状态和适用更新' = '.NET Framework 4.0 detected. No baseline is available for this version. Verify OS support and applicable updates.'
     '无法读取本机 QFE 补丁清单' = 'Could not read the local QFE update inventory.'
     '无法完整读取 Windows 更新事件 19 和 43' = 'Could not read Windows Update events 19 and 43 in full.'
     '无法证明整机启动晚于所有适用补丁' = 'Could not confirm a server reboot after all applicable updates.'
@@ -498,7 +499,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '1.3.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
+        ToolVersion = '1.3.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
@@ -733,6 +734,25 @@ function Read-Registry([string]$Key) {
     if (Test-Path -LiteralPath $Key -ErrorAction Stop) { Get-ItemProperty -LiteralPath $Key -ErrorAction Stop }
 }
 
+function Get-FrameworkEvidence {
+    $ndp = 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP'
+    $full = Read-Registry "$ndp\v4\Full"
+    $r.Release = [int]$full.Release
+    # Later 4.x releases share the v4.0.30319 directory. Only identify original
+    # 4.0 from an installed Full profile with an explicit version and no Release value.
+    # 4.x 共用 CLR 4 目录。仅在 Full 已安装、版本明确且没有 Release 时认定为 4.0。
+    $r.Net4 = if ($null -eq $full.Release -and $full.Install -eq 1 -and $full.Version -match '^4\.0(?:\.\d+){0,2}$') {
+        '4.0'
+    } else { Get-NetLine $r.Release }
+    $r.Net35 = (Read-Registry "$ndp\v3.5").Install -eq 1
+    $r.Baseline = Get-Baseline $r.Build $r.ProductType $r.Net4 $r.Net35
+    if ($r.Net4 -eq '4.0') {
+        Add-Gap Host '检出 .NET Framework 4.0，当前基线未覆盖此版本，请核对系统支持状态和适用更新'
+    } elseif (!$r.Baseline) {
+        Add-Gap Host '未匹配 MSRC 产品与 .NET 分支，旧版系统需单独核实支持状态'
+    }
+}
+
 function Get-HostEvidence {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $r.Elevated = [Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -744,12 +764,7 @@ function Get-HostEvidence {
         $r.ProductType = [int]$os.ProductType
         $r.BootUtc = $os.LastBootUpTime.ToUniversalTime().ToString('o')
     } catch { Add-Gap Host '系统版本或上次启动时间不可读' }
-    $ndp = 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP'
-    $r.Release = [int](Read-Registry "$ndp\v4\Full").Release
-    $r.Net4 = Get-NetLine $r.Release
-    $r.Net35 = (Read-Registry "$ndp\v3.5").Install -eq 1
-    $r.Baseline = Get-Baseline $r.Build $r.ProductType $r.Net4 $r.Net35
-    if (!$r.Baseline) { Add-Gap Host '未匹配 MSRC 产品与 .NET 分支，旧版系统需单独核实支持状态' }
+    Get-FrameworkEvidence
     foreach ($pair in @(
         @{Label='CBS'; Key='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'},
         @{Label='WU'; Key='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'}
@@ -1845,7 +1860,8 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
         Precision='来源或精度|Source or precision';BootRelation='与本次启动的关系|Reboot evidence'
     }) @{Precision='Precision';BootRelation='BootRelation'}
     [void]$h.Append('<div class="note"><p>系统标志 CBS 和 WU 也可能由其他更新触发，仅供参考。仅有本地安装日期时，同日重启的先后顺序无法确认。<span lang="en">CBS and WU are system-wide flags and may relate to other updates. A local installation date alone cannot establish the order of events on the same day.</span></p><p>更新成功事件可能在启动时补记。若事件 19 晚于开机，需核对同一更新的安装开始事件 43。<span lang="en">Windows may log installation success during startup. If event 19 follows boot, check the matching installation start event 43.</span></p></div>')
-    Add-Table $h '磁盘文件 / System.Web.dll on disk' $Data.Disk ([ordered]@{Path='文件|File';Bits='位数|Architecture';Version='版本|Version';Minimum='修复基线|Minimum fixed version';State='核对结果|Result'}) @{State='State'}
+    Add-Table $h '磁盘文件 / System.Web.dll on disk' $Data.Disk ([ordered]@{Path='文件|File';CLR='运行时|CLR';Bits='位数|Architecture';Version='版本|Version';Minimum='修复基线|Minimum fixed version';State='核对结果|Result'}) @{State='State'}
+    [void]$h.Append('<p class="note">.NET Framework 3.5 使用 CLR 2，4.x 使用 CLR 4。仅凭 IIS 应用池的 v4.0 或目录名 v4.0.30319 无法确定具体的 4.x 版本。<span lang="en">.NET Framework 3.5 uses CLR 2 and 4.x uses CLR 4. Neither the IIS pool setting v4.0 nor the v4.0.30319 folder identifies the exact 4.x release.</span></p>')
     Add-Table $h '运行中的工作进程 / Active IIS workers' $Data.Workers ([ordered]@{WorkerPID='进程号|PID';StartedUtc='启动时间|Start (UTC)';Module='模块|Module';PathVersion='磁盘路径版本|File version';LoadVersion='加载时版本|Loaded version';Sysmon7='记录号|Sysmon 7 record';State='核对结果|Result'}) @{State='State'}
     [void]$h.Append('<p class="note">以进程启动后同一 PID 和模块路径的 Sysmon 事件 7 核对加载版本。缺少加载记录时，仅凭磁盘版本无法确认运行中的版本。<span lang="en">The loaded version comes from Sysmon event 7 for the same PID and module path after process startup. Without these records, the disk version alone cannot confirm the running version.</span></p></section><section id="logs">')
     Add-Table $h '日志回溯 / Request logs' $Data.Logs ([ordered]@{Type='类型|Source';Directory='目录|Folder';Files='文件数|Files';Lines='窗口内行数|Rows in scope';Malformed='解析异常|Malformed';DaysSeen='有记录天数|Days seen';FirstUtc='最早记录|First (UTC)';LastUtc='最晚记录|Last (UTC)'}) @{Type='Area'}

@@ -365,6 +365,8 @@ Compare each KB with the last server boot in **Update and reboot evidence**. CBS
 
 **判读边界**
 
+- .NET Framework 3.5 和 4.x 可以共存。脚本分别检查 CLR 2 和 CLR 4 的 System.Web.dll。任一分支低于适用基线就会报告，缺少已安装分支的证据时不会给出已修复结论。IIS 应用池的 v4.0 和目录名 v4.0.30319 不能确定实际 4.x 版本。优先读取注册表 Release。仅当没有 Release、Full 已安装且 Version 明确为 4.0 时，才识别为原版 4.0。当前基线未覆盖原版 4.0，需单独核实。
+- .NET Framework 3.5 and 4.x can coexist. The script checks System.Web.dll for CLR 2 and CLR 4 separately. A below-baseline version on either branch is reported. Missing evidence for an installed branch prevents a patched verdict. The IIS v4.0 setting and v4.0.30319 directory are shared across 4.x releases. The registry Release value takes precedence. Original 4.0 requires an installed Full profile with an explicit 4.0 version and no Release value. It has no matching patch baseline and needs review.
 - 退出码 6 从 v1.2.0 起用于警告，请同步更新汇总规则。综合等级会优先保留关联入侵线索，即使采集时服务已卸载。单独的组件版本不能证明可从网络利用。
 - **普通清单不计入风险。** 近期文件变更、工具进程名、一般账户或计划任务变更、未读取到嵌入证书等单项信息在 HTML 中折叠展示。清单超出明细上限时，优先保留风险线索。JSON 的 `Counts.Inventory` 和 `InventoryOmitted` 分别记录总数和省略条数。
 - 进程判定结合父进程、执行路径和参数特征，命令行不写入报告。进程名和编号相同且时间相差不超过 2 秒的重复风险记录合并计数。日志区分路径和查询文本，单独的搜索词或引号换行不报警。脚本检查结合文件类型、实际调用特征和附近的输入或解码操作。规则可能漏掉间接调用，仍需结合终端审计复核。

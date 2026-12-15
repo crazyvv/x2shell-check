@@ -57,6 +57,59 @@ foreach ($oldBuild in 6002,7601,9200,9600,99999) {
 Assert-Result (Get-Baseline 20348 1 '4.8' $false) $null 'client/server distinction'
 Assert-Result (Get-NetLine 528049) '4.8' 'release'
 Assert-Result (Get-NetLine 533325) '4.8.1' 'release'
+
+# Exercise both runtime trees on one host using only simulated registry and file data.
+# 模拟同一台机器的 3.5 和 4.x 注册表、32/64 位文件，实际执行双分支判断。
+& {
+    function Read-Registry($Key) {
+        if ($Key.EndsWith('\v3.5')) { return @{Install=1} }
+        if ($Key.EndsWith('\v4\Full')) { return $profile4 }
+        throw 'Unexpected registry access'
+    }
+    function Resolve-LocalPath($Path,[switch]$AllowMissing) { $Path }
+    function Test-Path($LiteralPath,$PathType,$ErrorAction) {
+        if ($PathType -ne 'Leaf') { return $false }
+        if ($LiteralPath -match '\\v2\.0\.50727\\') { return [bool]$version2 }
+        return [bool]$version4
+    }
+    function Get-DllVersion($Path) {
+        if ($Path -match '\\v2\.0\.50727\\') { return $version2 }
+        return $version4
+    }
+    function Test-MixedHost($profile4,$version2,$version4,$expected4,$expectedPatch) {
+        $r=New-Check
+        $r.Build=17763; $r.ProductType=3; $r.Elevated=$true
+        $r.WebServiceInstalled=$true; $r.AspNet='有相关配置'
+        Get-FrameworkEvidence
+        Assert-Result $r.Net35 $true '3.5 detected independently'
+        Assert-Result $r.Net4 $expected4 'actual 4.x release'
+        Get-DiskEvidence
+        if ($version2) { Assert-Result ($r.Disk.CLR -contains '2') $true 'CLR 2 collected' }
+        if ($version4) { Assert-Result ($r.Disk.CLR -contains '4') $true 'CLR 4 collected' }
+        $r.Restart='VERIFIED'
+        $r.Updates=@([pscustomobject]@{ KB='KB5137289'; Found=$true })
+        $r.Decision=Get-Decision $r
+        Assert-Result $r.Decision.PatchState $expectedPatch "mixed .NET $version2 / $version4"
+        if ($expected4 -eq '4.0') {
+            Assert-Result $r.Baseline $null 'no borrowed servicing baseline for 4.0'
+            $r.Summary=New-Summary $r
+            Add-ReportLanguages $r
+            Assert-Result $r.SummaryEn.Net4 '4.0' 'original 4.0 visible in the report'
+            Assert-Result $r.SummaryEn.Net35 $true '3.5 still visible alongside 4.0'
+            Assert-Result ($r.GapGuide.ReasonEn -match 'Framework 4\.0 detected').Count 1 'specific 4.0 guidance'
+        }
+    }
+    $legacy=@{Install=1;Version='4.0.30319'}
+    Test-MixedHost $legacy '2.0.50727.9077' '4.0.30319.1' '4.0' UNKNOWN
+    Test-MixedHost @{Install=0;Version='4.0.30319'} '2.0.50727.9077' $null '未知或早于 4.6.2' UNKNOWN
+    Test-MixedHost @{Install=1} '2.0.50727.9077' '4.0.30319.1' '未知或早于 4.6.2' UNKNOWN
+    $modern=@{Install=1;Version='4.0.30319';Release=528049}
+    Test-MixedHost $modern '2.0.50727.9077' '4.8.4813.0' '4.8' PATCHED
+    Test-MixedHost $modern '2.0.50727.9076' '4.8.4813.0' '4.8' VULNERABLE_UNPATCHED
+    Test-MixedHost $modern '2.0.50727.9077' '4.8.4812.0' '4.8' VULNERABLE_UNPATCHED
+    Test-MixedHost $modern $null '4.8.4813.0' '4.8' UNKNOWN
+    Test-MixedHost $modern '2.0.50727.9077' $null '4.8' UNKNOWN
+}
 $base=Get-Baseline 17763 3 '4.8' $false
 Assert-Result (Get-VersionResult '4.8.4812.99' $base).State OLD 'below minimum'
 Assert-Result (Get-VersionResult '4.8.9366.0' $base).State UNKNOWN 'mismatched branch'

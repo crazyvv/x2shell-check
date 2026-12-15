@@ -112,6 +112,15 @@ if ((Get-WindowsFeature -Name Web-Server).Installed -or (Get-Service -Name 'W3SV
 Assert-Test (!(Get-WindowsFeature -Name Web-Server).Installed) 'Web-Server role absent'
 Assert-Test (!(Get-CimInstance -ClassName Win32_Service -Filter "Name='W3SVC'")) 'W3SVC absent, no reboot pending for service removal'
 $without=Invoke-HostCheck 'absent'
+# Compare the independent server feature inventory with the detected runtime branches.
+# 通过服务器功能清单交叉核对运行时分支，不额外安装 .NET 或下载组件。
+$has35=(Get-WindowsFeature -Name NET-Framework-Core).Installed
+Assert-Test ($without.Net35 -eq $has35) '.NET 3.5 detection matches Server Manager'
+Assert-Test ($without.Net4 -in '4.8','4.8.1' -and $without.Disk.CLR -contains '4') 'Server 2022 CLR 4 inventory'
+if ($has35) {
+    Assert-Test ($without.Disk.CLR -contains '2') 'CLR 2 and CLR 4 inventoried together'
+}
+Write-Host "PASS  .NET Framework 3.5 installed=$has35  4.x release=$($without.Net4) / 运行时分支核对"
 Assert-Test ($without.WebServiceInstalled -eq $false) 'absent W3SVC must be recognized'
 Assert-Test ($without.Decision.ExitCode -notin 1,4) 'no high or elevated IIS risk from the component version alone'
 if ($without.Decision.PatchState -eq 'VULNERABLE_UNPATCHED') {
