@@ -54,13 +54,12 @@ def main(tag, directory):
 
 扫描工作台按 Apache、NGINX、Java/JVM 和 PHP 展示各自证据。知识库按组件和 CVE 索引，`/tools` 提供 Bash 下载、批量用法及退出码说明。Linux 的 Rust `collect` 生成可导入网页的主机报告。
 
-## 变更日志（自 v0.8.15）
+## 变更日志（自 v0.8.17）
 
-- **NemesIIS（CVE-2026-142748）**。新增完整检测链：被动指纹、五档影响判定、服务器侧版本核对、路径前置条件与授权注入验证。Web 端把路径探测和注入拆为独立开关，注入需管理员允许并逐次勾选授权；结果可展开查看原始请求与响应报文。
-- **WinSxS 与版本模板**。默认候选集扩展为参考实现的 51 条并写入 `init` 配置与示例配置；新增 `nemes-versions.txt` 模板，管理员页和开发者页可直接下载。
-- **配置界面**。管理员设置按 PHP2Shell、Java4Shell、Nginx2Root、Apache2Root、NemesIIS 与通用采集分组，NemesIIS 参数和版本核对文件始终可见。
-- **Web 工作台**。重做页面结构：粘性顶栏、扫描状态与进度、六项统计、分段筛选、关键字搜索、复制清单与 CSV/JSON 导出；结果按行展开专项证据和原始数据包，窄屏表格保留结论与详情入口。
-- **文档**。CLI 扫描参数写入 README，合并重复的研究与部署文档。
+- **NemesIIS 本机离线自查（Windows）**。新增无需 PowerShell 的原生 Rust 命令 `nemes-local`：通过 Win32 与 WMI 读取 IIS、.NET、补丁、重启与审计证据，生成中英双语报告，保存在可执行文件同级的独立 `NemesIIS-*` 目录；无需初始化或 Web 服务。
+- **独立 PowerShell 巡检脚本**。新增 `check-nemesiis.ps1`（离线补丁与事件检查），可单独分发到 Windows 主机，与原生检查并列。
+- **双语报告与并行指引**。帮助、控制台与报告并行输出中文与英文的结论、指引和标签，优先展示双语结果。
+- **准确性**。区分 IIS 安装与日志记录、降低自检误报；按 KB 核对重启并关联 Windows Update 事件；v1.3.1 区分原始 .NET 4.0 与并排 CLR 2/CLR 4，并在 Windows Server 2022 上验证有/无 IIS、禁用 W3C 日志与常规 ASP.NET 编译等场景。
 
 源码提供可选的体积优化构建，执行 `cargo build --profile release-small --locked -j 4` 即可。下方平台附件使用标准 Release 配置。
 """, encoding="utf-8")
