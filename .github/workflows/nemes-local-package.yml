@@ -10,6 +10,9 @@ on:
       - 'src/nemes_local.rs'
       - 'src/nemes_local/**'
       - 'tests/windows-nemesiis.ps1'
+      - 'tests/check-nemesiis.ps1'
+      - 'tests/nemes-*.json'
+      - 'tests/nemes-*.ps1'
       - 'scripts/check-nemesiis.ps1'
       - 'rust-toolchain.toml'
       - '.github/workflows/nemes-local-package.yml'
@@ -34,6 +37,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Verify independent PowerShell checks and shared decision fixtures
+        shell: powershell
+        run: .\tests\check-nemesiis.ps1
       - name: Install the Rust toolchain for the GUI
         run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
       - name: Cache standalone release build dependencies
@@ -76,6 +82,14 @@ jobs:
           "$digest  $name" | Set-Content -Encoding ascii -Path dist\SHA256SUMS
           Write-Host "ZIP SHA256 $digest"
           Write-Host "EXE SHA256 $((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant())"
+      - name: Export the standalone script separately with its original UTF-8 BOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD -- scripts/check-nemesiis.ps1
+          git show HEAD:scripts/check-nemesiis.ps1 > dist/check-nemesiis.ps1
+          cd dist
+          sha256sum check-nemesiis.ps1 | tee -a SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: nemes-local-windows-x86_64

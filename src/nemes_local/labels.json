@@ -32,7 +32,8 @@
   "Precision": {
     "Event19": "更新成功事件 19",
     "Day": "仅精确到本地日期",
-    "Unknown": "安装时间未知"
+    "Unknown": "安装时间未知",
+    "CBS": "已安装 CBS 包时间与 QFE 日期一致"
   },
   "W3SVC": {
     "Running": "运行中",
@@ -56,7 +57,8 @@
     "Account": "账户或组变更",
     "Defender": "防病毒告警或排除项",
     "Incident": "关联入侵线索，需应急复核",
-    "Inventory": "清单记录，供核对"
+    "Inventory": "清单记录，供核对",
+    "MaliciousFile": "已知恶意文件哈希命中"
   },
   "Area": {
     "Host": "系统与权限",
@@ -79,7 +81,9 @@
     "ProgramData": "程序数据目录",
     "Public": "公共用户目录",
     "File": "文件检查",
-    "Limit": "采集上限"
+    "Limit": "采集上限",
+    "ASPNET1309": "ASP.NET 应用程序事件",
+    "Boot": "系统启动事件"
   },
   "Details": {
     "Status": "HTTP 状态码",
@@ -92,6 +96,39 @@
     "EmbeddedSigner": "嵌入证书主体",
     "Paths": "排除路径数",
     "Processes": "排除进程数",
-    "Extensions": "排除扩展名数"
+    "Extensions": "排除扩展名数",
+    "CompilerRecords": "编译记录号",
+    "ImageRecord": "加载记录号",
+    "ChildRecord": "子进程记录号",
+    "WindowStartUtc": "关联开始时间",
+    "SignalLine": "可疑调用行号"
+  },
+  "ComponentState": {
+    "FIXED": "适用文件均达标",
+    "OLD": "存在旧版组件",
+    "UNKNOWN": "磁盘版本待核实"
+  },
+  "RuntimeState": {
+    "FIXED": "加载版本达标",
+    "OLD": "已加载旧版组件",
+    "UNKNOWN": "加载版本待核实",
+    "NO_WORKER": "无运行中的工作进程"
+  },
+  "IncidentState": {
+    "CORRELATED": "高度疑似入侵，需应急复核",
+    "MALICIOUS_FILE": "命中已知恶意文件哈希",
+    "REVIEW": "主机线索待复核",
+    "ATTEMPT": "仅见可疑请求",
+    "INCOMPLETE": "审计证据不足",
+    "NO_INDICATORS": "范围内未发现入侵线索"
+  },
+  "CoverageState": {
+    "LIMITED": "部分检查有缺口",
+    "COMPLETE": "未见明显采集缺口"
+  },
+  "CurrentState": {
+    "INSTALLED": "当前已安装",
+    "UNKNOWN": "安装状态待核实",
+    "CONFLICT": "更新证据冲突"
   }
 }

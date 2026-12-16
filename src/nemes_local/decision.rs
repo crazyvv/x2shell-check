@@ -18,14 +18,28 @@ pub(super) fn decide(data: &Value) -> Value {
     let old = disk.iter().any(|d| d["State"] == "OLD");
     let fixed = !disk.is_empty() && disk.iter().all(|d| d["State"] == "FIXED");
     let stale = workers.iter().any(|w| w["State"] == "OLD");
-    let runtime = workers.iter().all(|w| w["State"] == "FIXED");
     let gaps = rows(&data["GapGuide"]);
-    let patch_gap = gaps.iter().any(|g| {
-        matches!(
-            g["Area"].as_str(),
-            Some("Host" | "Update" | "DLL" | "Worker")
-        )
-    });
+    let has_gap = |area: &str| gaps.iter().any(|g| g["Area"] == area);
+    // Current on-disk files and observed image loads have separate evidence.
+    let component = if old {
+        "OLD"
+    } else if fixed && !has_gap("DLL") {
+        "FIXED"
+    } else {
+        "UNKNOWN"
+    };
+    let runtime = if stale {
+        "OLD"
+    } else if has_gap("Worker") || workers.iter().any(|w| w["State"] != "FIXED") {
+        "UNKNOWN"
+    } else if workers.is_empty() {
+        "NO_WORKER"
+    } else {
+        "FIXED"
+    };
+    let patch_gap = gaps
+        .iter()
+        .any(|g| matches!(g["Area"].as_str(), Some("Host" | "Update" | "DLL" | "Boot")));
     let reboot = data["Restart"].as_str().unwrap_or("UNKNOWN");
     let patch = if old || (stale && (!fixed || !all_updates)) {
         "VULNERABLE_UNPATCHED"
@@ -33,12 +47,7 @@ pub(super) fn decide(data: &Value) -> Value {
         "PATCHED_PENDING_RESTART"
     } else if stale {
         "PATCHED_STALE_WORKER"
-    } else if data["Elevated"] == true
-        && all_updates
-        && fixed
-        && runtime
-        && !patch_gap
-        && reboot == "VERIFIED"
+    } else if data["Elevated"] == true && all_updates && fixed && !patch_gap && reboot == "VERIFIED"
     {
         "PATCHED"
     } else {
@@ -53,11 +62,39 @@ pub(super) fn decide(data: &Value) -> Value {
         .filter_map(|(_, n)| n.as_u64())
         .sum();
     let web = data["WebServiceInstalled"].as_bool();
-    let (rank, code, advice) = if counts["Incident"].as_u64().unwrap_or(0) > 0 {
+    let count = |kind: &str| counts[kind].as_u64().unwrap_or_default();
+    let incident = if count("Incident") > 0 {
+        "CORRELATED"
+    } else if count("MaliciousFile") > 0 {
+        "MALICIOUS_FILE"
+    } else if signals > count("Request") {
+        "REVIEW"
+    } else if signals > 0 {
+        "ATTEMPT"
+    } else if gaps
+        .iter()
+        .any(|g| !matches!(g["Area"].as_str(), Some("DLL" | "Update" | "Boot")))
+    {
+        "INCOMPLETE"
+    } else {
+        "NO_INDICATORS"
+    };
+    let coverage = if gaps.is_empty() {
+        "COMPLETE"
+    } else {
+        "LIMITED"
+    };
+    let (rank, code, advice) = if incident == "CORRELATED" {
         (
             "紧急",
             5,
             "存在关联入侵线索。立即保全证据并启动应急复核，评估隔离和 MachineKey 轮换。",
+        )
+    } else if incident == "MALICIOUS_FILE" {
+        (
+            "紧急",
+            5,
+            "文件哈希命中已知恶意样本。请立即保全证据，核对文件来源、隔离状态及执行记录。",
         )
     } else if web == Some(false) && patch == "VULNERABLE_UNPATCHED" {
         (
@@ -88,7 +125,7 @@ pub(super) fn decide(data: &Value) -> Value {
         // web server they do not invalidate verified local remediation.
         if data["WebRoleInstalled"] != false
             || !data["IISInstalled"].is_boolean()
-            || !workers.is_empty()
+            || runtime != "NO_WORKER"
         {
             (
                 "待核实",
@@ -125,6 +162,11 @@ pub(super) fn decide(data: &Value) -> Value {
                 4,
                 "请按进程号核对加载记录、模块路径和版本，确认旧模块来源并复查工作进程。",
             ),
+            "PATCHED" if runtime == "UNKNOWN" => (
+                "待核实",
+                2,
+                "重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。",
+            ),
             "PATCHED" if !gaps.is_empty() || data["AspNet"] != "有相关配置" => (
                 "待核实",
                 2,
@@ -140,11 +182,6 @@ pub(super) fn decide(data: &Value) -> Value {
                 2,
                 "无法确认更新和开机的先后顺序。请按更新编号核对安装记录和上次整机启动时间。",
             ),
-            _ if all_updates && fixed && !runtime && reboot == "VERIFIED" => (
-                "待核实",
-                2,
-                "重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。",
-            ),
             _ => (
                 "待核实",
                 2,
@@ -157,9 +194,20 @@ pub(super) fn decide(data: &Value) -> Value {
     } else {
         advice.to_owned()
     };
-    let meaning = labels()["PatchState"][patch].as_str().unwrap_or("未核实");
-    json!({"Risk":rank,"RiskEn":en(rank),"PatchState":patch,"PatchStateZh":meaning,
-        "PatchStateEn":en(meaning),"ExitCode":code,"Advice":action,"AdviceEn":en(&action)})
+    let mut result = json!({"Risk":rank,"RiskEn":en(rank),"ExitCode":code,"Advice":action,"AdviceEn":en(&action)});
+    for (key, value) in [
+        ("PatchState", patch),
+        ("ComponentState", component),
+        ("RuntimeState", runtime),
+        ("IncidentState", incident),
+        ("CoverageState", coverage),
+    ] {
+        let meaning = labels()[key][value].as_str().unwrap_or("未核实");
+        result[key] = json!(value);
+        result[format!("{key}Zh")] = json!(meaning);
+        result[format!("{key}En")] = json!(en(meaning));
+    }
+    result
 }
 
 #[cfg(test)]
@@ -170,6 +218,51 @@ mod tests {
         json!({"Disk":[{"State":"FIXED","CLR":"4"},{"State":"FIXED","CLR":"2"}],"Baseline":{"KBs":["one","two"]},
             "Updates":[{"KB":"one","Found":true},{"KB":"two","Found":true}],"Elevated":true,"WebServiceInstalled":true,"Workers":[],
             "Pending":["CBS","WU"],"Restart":"VERIFIED","Counts":{"Inventory":23},"AspNet":"有相关配置","GapGuide":[]})
+    }
+
+    #[test]
+    fn shares_decision_cases_with_powershell() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/nemes-decisions.json")).unwrap();
+        for case in cases {
+            let mut d = verified();
+            if case["noIis"] == true {
+                for k in ["WebServiceInstalled", "WebRoleInstalled", "IISInstalled"] {
+                    d[k] = json!(false);
+                }
+                d["AspNet"] = json!("未检出 IIS 配置");
+            }
+            if let Some(area) = case["gap"].as_str() {
+                d["GapGuide"] = json!([{"Area": area}]);
+            }
+            if let Some(worker) = case["worker"].as_str() {
+                d["Workers"] = json!([{"State":worker}]);
+            }
+            if let Some(state) = case["clr2"].as_str() {
+                d["Disk"][1]["State"] = json!(state);
+            }
+            if let Some(state) = case["restart"].as_str() {
+                d["Restart"] = json!(state);
+            }
+            if let Some(finding) = case["finding"].as_str() {
+                d["Counts"][finding] = json!(1);
+            }
+            d["Counts"]["Request"] = json!(case["requests"].as_u64().unwrap_or_default());
+            let result = decide(&d);
+            for (field, wanted) in case["want"].as_object().unwrap() {
+                assert_eq!(result[field], *wanted, "{} {field}", case["name"]);
+            }
+            for field in [
+                "PatchState",
+                "RuntimeState",
+                "ComponentState",
+                "IncidentState",
+                "CoverageState",
+            ] {
+                assert!(!result[format!("{field}Zh")].as_str().unwrap().is_ascii());
+                assert!(result[format!("{field}En")].as_str().unwrap().is_ascii());
+            }
+        }
     }
 
     #[test]

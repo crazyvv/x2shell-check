@@ -230,13 +230,13 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"1.3.2","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-15",
+            "ToolVersion":"2.1.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-15",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
             "IISInstalled":null,"WebServiceInstalled":null,"WebRoleInstalled":null,"W3CLogging":"未知",
             "Baseline":null,"Restart":"UNKNOWN","Gaps":{},"ScannedFiles":0,"InventoryOmitted":0,"DefenderExclusions":null,
-            "Counts":{"Request":0,"Process":0,"WebShell":0,"File":0,"Persistence":0,"Account":0,"Defender":0,"Incident":0,"Inventory":0},
+            "Counts":{"Request":0,"Process":0,"WebShell":0,"File":0,"Persistence":0,"Account":0,"Defender":0,"Incident":0,"MaliciousFile":0,"Inventory":0},
             "Limits":{"LogMBPerType":options.max_log_mb,"DirectoryEntries":options.max_files,"EventsPerChannel":options.max_events,"Findings":options.max_findings,"Seconds":options.time_limit_seconds,"FileReadMB":128}
         });
         for field in [
@@ -346,10 +346,16 @@ impl Scan {
             self.inventory_slots.pop()
         } else {
             self.gap("Limit", "风险明细超出保留上限，汇总仍计数");
-            if kind != "Incident" {
+            if !matches!(kind, "Incident" | "MaliciousFile") {
                 return;
             }
-            Some(0)
+            // A large batch of ordinary findings must not hide critical evidence.
+            self.data["Findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|row| !matches!(row["Kind"].as_str(), Some("Incident" | "MaliciousFile")))
+                .or(Some(0))
         };
         let row = json!({"Kind":kind,"KindZh":labels()["Kind"][kind],"KindEn":self.data["LabelsEn"]["Kind"][kind],
             "Rule":rule,"RuleEn":rule_en,"Evidence":evidence,"EvidenceEn":en(evidence),"Utc":at,"Details":details});
@@ -508,40 +514,7 @@ fn execute(options: Options) -> Result<i32> {
         3 => println!("[3/3] 访问日志与文件 / Request logs and files"),
         _ => {}
     })?;
-    let d = &data["Decision"];
-    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-    println!(
-        "主机 / Host  {}    综合等级 / Risk  {} / {}    退出码 / Exit code  {code}",
-        text(&data["Host"]),
-        text(&d["Risk"]),
-        text(&d["RiskEn"])
-    );
-    println!(
-        "IIS  {}    W3SVC  {} / {}    W3C  {} / {}",
-        text(&data["IIS"]),
-        text(&data["Summary"]["W3SVC说明"]),
-        text(&data["SummaryEn"]["ServiceDescription"]),
-        text(&data["W3CLogging"]),
-        text(&data["SummaryEn"]["W3CLogging"])
-    );
-    println!(
-        "补丁状态 / Patch status  {}  {} / {}",
-        text(&d["PatchState"]),
-        text(&d["PatchStateZh"]),
-        text(&d["PatchStateEn"])
-    );
-    println!(
-        "整机重启 / Reboot  {}  {} / {}",
-        text(&data["Restart"]),
-        text(&data["Summary"]["重启验证说明"]),
-        text(&data["SummaryEn"]["RestartDescription"])
-    );
-    println!(
-        "处置建议  {}\nNext steps  {}",
-        text(&d["Advice"]),
-        text(&d["AdviceEn"])
-    );
-    println!("采集缺口 / Coverage gaps  {}", data["Summary"]["缺口种类"]);
+    println!("{}", report::console(&data));
     println!(
         "报告目录 / Report folder  {}\nreport.html   summary.csv   result.json",
         folder.display()

@@ -24,10 +24,10 @@ if ($Standalone) {
 }
 
 $os=Get-CimInstance -ClassName Win32_OperatingSystem
-Assert-Test ($os.ProductType -eq 3 -and $os.BuildNumber -eq '20348') 'Windows Server 2022 required'
+Assert-Test ($os.ProductType -eq 3 -and $os.BuildNumber -in '20348','26100') 'Windows Server 2022 or 2025 required'
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 Assert-Test ([Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Administrator required'
-Write-Host "Windows Server 2022 build $($os.BuildNumber), Windows PowerShell $($PSVersionTable.PSVersion)"
+Write-Host "$($os.Caption) build $($os.BuildNumber), Windows PowerShell $($PSVersionTable.PSVersion)"
 Import-Module ServerManager
 $scanner=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\scripts\check-nemesiis.ps1')).Path
 $scratch=Join-Path $env:RUNNER_TEMP ("nemesiis-" + [guid]::NewGuid().ToString('N'))
@@ -117,6 +117,56 @@ function Assert-English([string]$Value, [string]$Field) {
     Assert-Test (![string]::IsNullOrWhiteSpace($Value) -and $Value -notmatch '[\u3400-\u9fff]') "$Field translated into English"
 }
 
+function Test-ReportedStates($Report, $Csv, [string]$Overview) {
+    # Check the four separate decisions against the published JSON, CSV and first screen.
+    # 四项判定分别核对，不从综合等级反推补丁或入侵状态。
+    $allowed=@{
+        Component=@('FIXED','OLD','UNKNOWN')
+        Runtime=@('FIXED','OLD','UNKNOWN','NO_WORKER')
+        Incident=@('CORRELATED','MALICIOUS_FILE','REVIEW','ATTEMPT','INCOMPLETE','NO_INDICATORS')
+        Coverage=@('LIMITED','COMPLETE')
+    }
+    $d=$Report.Decision
+    foreach ($name in $allowed.Keys) {
+        $key=$name+'State'
+        $description=$name+'Description'
+        $code=$d.$key
+        $zh=$d.($key+'Zh')
+        $en=$d.($key+'En')
+        Assert-Test ($code -cin $allowed[$name]) "$key code"
+        Assert-English $en $description
+        Assert-Test ($zh -match '[\u3400-\u9fff]' -and $zh -ceq $Report.LabelsZh.$key.$code -and
+            $en -ceq $Report.LabelsEn.$key.$code) "$key bilingual labels"
+        Assert-Test ($Report.SummaryEn.$key -ceq $code -and $Report.SummaryEn.$description -ceq $en -and
+            $Csv.('EN_'+$key) -ceq $code -and $Csv.('EN_'+$description) -ceq $en) "$key in JSON and CSV"
+        Assert-Test ($Overview.Contains(('data-state="{0}"' -f $code)) -and
+            $Overview.Contains([Net.WebUtility]::HtmlEncode($zh)) -and
+            $Overview.Contains([Net.WebUtility]::HtmlEncode($en))) "$key in first-screen results"
+    }
+    $findings=0
+    foreach ($count in $Report.Counts.PSObject.Properties) {
+        if ($count.Name -ne 'Inventory') { $findings+=$count.Value }
+    }
+    Assert-Test ($null -ne $Report.Counts.MaliciousFile -and $Report.Counts.MaliciousFile -ge 0 -and
+        $Report.SummaryEn.MaliciousFileCount -eq $Report.Counts.MaliciousFile -and
+        $Csv.EN_MaliciousFileCount -eq [string]$Report.Counts.MaliciousFile) 'malicious file counts in JSON and CSV'
+    Assert-Test ($Report.SummaryEn.FindingCount -eq $findings -and $Csv.EN_FindingCount -eq [string]$findings) 'findings exclude inventory in both summaries'
+    Assert-Test (($d.CoverageState -eq 'LIMITED') -eq ($Report.GapGuide.Count -gt 0)) 'coverage agrees with the reported gaps'
+    # Compare each scan with its own evidence. Live events may arrive between the two runs.
+    # 两次采集之间可能出现新事件，分别核对各自的入侵线索与判定。
+    Assert-Test (($d.IncidentState -in 'INCOMPLETE','NO_INDICATORS') -eq ($findings -eq 0)) 'incident state agrees with finding counts'
+    if ($Report.Counts.Incident -or $Report.Counts.MaliciousFile) {
+        Assert-Test ($d.ExitCode -eq 5 -and $d.IncidentState -in 'CORRELATED','MALICIOUS_FILE') 'incident evidence requires emergency review'
+    }
+    if ($Report.Disk.State -contains 'OLD') {
+        Assert-Test ($d.ComponentState -eq 'OLD') 'the component decision retains outdated disk evidence'
+    }
+    if ($d.RuntimeState -eq 'FIXED') {
+        Assert-Test ($Report.Workers.Count -gt 0 -and !@($Report.Workers | Where-Object State -ne 'FIXED').Count) 'fixed runtime requires worker evidence'
+    }
+    Write-Host "PASS  component=$($d.ComponentState)  runtime=$($d.RuntimeState)  incident=$($d.IncidentState)  coverage=$($d.CoverageState)"
+}
+
 function Test-BilingualReport($Report, [string]$Folder) {
     # Inspect generated descriptions only. Names, evidence and OS data may legitimately contain Chinese.
     # 仅校验内置文案，主机名、证据及操作系统原文可以包含中文。
@@ -160,12 +210,15 @@ function Test-BilingualReport($Report, [string]$Folder) {
     $end=$html.IndexOf('</section>', $start)
     Assert-Test ($end -gt $start -and $end -lt $html.IndexOf('<h2')) 'overview precedes the first detailed heading'
     $overview=$html.Substring($start, $end-$start)
-    foreach ($title in '综合等级','Overall risk','整机重启','Server reboot','处置建议','Next steps','需复核线索','Findings') {
+    foreach ($title in '综合等级','Overall risk','整机重启','Server reboot','处置建议','Next steps','需复核线索','Findings',
+        'IIS Web 服务','IIS web service','磁盘组件','On-disk component','加载版本','Loaded version',
+        '入侵线索','Indicators of compromise','采集覆盖','Coverage') {
         Assert-Test ($overview.Contains($title)) "overview heading $title"
     }
     foreach ($value in $en.Risk,$en.RestartDescription,$en.Advice) {
         Assert-Test ($overview.Contains([Net.WebUtility]::HtmlEncode($value))) 'overview displays actual English results'
     }
+    Test-ReportedStates $Report $csv $overview
     Write-Host 'PASS  Bilingual JSON, CSV and HTML overview / 双语报告与首页结果'
 }
 
@@ -214,6 +267,7 @@ function Test-PatchedReplay([string]$JsonPath) {
     $decision=Get-Decision $sample
     if (Test-VerifiedWebAbsence $sample) {
         Assert-PatchedPass $decision (Get-CheckEnglish $decision.Risk)
+        Assert-Test ($decision.ComponentState -eq 'FIXED' -and $decision.RuntimeState -eq 'NO_WORKER') 'simulated patch retains the observed worker absence'
         Write-Host 'PASS  PS1 decision replay only, real IIS absence + simulated patch, reboot and zero alerts / 仅决策重放，实机无 IIS，模拟补丁、重启和零告警'
     } else {
         Assert-Test ($decision.ExitCode -ne 0) 'simulated patch cannot override uncertain or conflicting IIS evidence'
@@ -322,7 +376,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     $jsonPath=Join-Path $folder 'result.json'
     try { $report=[IO.File]::ReadAllText($jsonPath) | ConvertFrom-Json }
     catch { throw 'Unable to parse report JSON' }
-    Assert-Test ($report.Build -eq 20348 -and $report.Elevated -eq $true) 'native OS collection succeeded'
+    Assert-Test ($report.Build -eq [int]$os.BuildNumber -and $report.Elevated -eq $true) 'native OS collection succeeded'
     if ($Entry -eq 'EXE') {
         Assert-Test ($report.Engine -eq 'Rust') 'native Rust report'
         Assert-Test ($report.BootUtc -and $report.ProductType -eq 3) 'full boot timestamp and server product type collected'
@@ -369,10 +423,11 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
 function Invoke-HostChecks([string]$Scenario) {
     $direct=Invoke-HostCheck $Scenario 'PS1'
     $native=Invoke-HostCheck $Scenario 'EXE'
-    if ($Standalone) {
-        foreach ($key in 'LogMBPerType','DirectoryEntries','EventsPerChannel','Findings','Seconds') {
-            Assert-Test ($direct.Limits.$key -eq $native.Limits.$key) "GUI and PS1 use the same $key limit"
-        }
+    foreach ($key in 'LogMBPerType','DirectoryEntries','EventsPerChannel','Findings','Seconds') {
+        Assert-Test ($direct.Limits.$key -eq $native.Limits.$key) "EXE and PS1 use the same $key limit"
+    }
+    foreach ($key in 'ComponentState','RuntimeState','CoverageState') {
+        Assert-Test ($direct.Decision.$key -ceq $native.Decision.$key) "PS1 and EXE agree on $key"
     }
     Assert-Test ($direct.ToolVersion -eq $native.ToolVersion -and
         $direct.Decision.ExitCode -eq $native.Decision.ExitCode -and
@@ -396,13 +451,14 @@ Assert-Test (!(Get-CimInstance -ClassName Win32_Service -Filter "Name='W3SVC'"))
 $has35=(Get-WindowsFeature -Name NET-Framework-Core).Installed
 foreach ($without in (Invoke-HostChecks 'absent')) {
     Assert-Test ($without.Net35 -eq $has35) '.NET 3.5 detection matches Server Manager'
-    Assert-Test ($without.Net4 -in '4.8','4.8.1' -and $without.Disk.CLR -contains '4') 'Server 2022 CLR 4 inventory'
+    Assert-Test ($without.Net4 -in '4.8','4.8.1' -and $without.Disk.CLR -contains '4') 'Windows Server CLR 4 inventory'
     if ($has35) {
         Assert-Test ($without.Disk.CLR -contains '2') 'CLR 2 and CLR 4 inventoried together'
     }
     Write-Host "PASS  .NET Framework 3.5 installed=$has35  4.x release=$($without.Net4) / 运行时分支核对"
     Assert-Test ($without.WebServiceInstalled -eq $false) 'absent W3SVC must be recognized'
     Assert-Test ($null -ne $without.PSObject.Properties['WebRoleInstalled']) 'web role evidence reported separately'
+    Assert-Test ($without.Workers.Count -eq 0 -and $without.Decision.RuntimeState -eq 'NO_WORKER') 'no worker on host without W3SVC'
     Assert-Test ($without.Decision.ExitCode -notin 1,4) 'no high or elevated IIS risk from the component version alone'
     if ($without.Decision.PatchState -eq 'VULNERABLE_UNPATCHED') {
         Assert-Test ($without.Decision.ExitCode -eq 6) 'old component without IIS must be a warning'
@@ -472,11 +528,13 @@ foreach ($active in (Invoke-HostChecks 'logging-disabled')) {
     $found=@($active.Sites | Where-Object Name -eq $label)
     Assert-Test ($found.Count -eq 1 -and $found[0].LogFormat -match '已关闭|disabled') 'test site and disabled logging recognized'
     Assert-Test (@($active.GapGuide | Where-Object Area -eq 'IISLog').Count -gt 0) 'missing logs identified as a coverage gap'
+    Assert-Test ($active.Decision.CoverageState -eq 'LIMITED' -and $active.Decision.IncidentState -ne 'NO_INDICATORS') 'disabled W3C cannot establish full investigation coverage'
     Write-Host 'PASS  Web-Server installed, W3SVC running, W3C disabled / 已安装 IIS 且已关闭 W3C 日志'
-    Assert-Test ($active.Workers.WorkerPID -contains $worker.ProcessId) 'actual worker seen in the report'
+    Assert-Test ($active.Workers.WorkerPID -contains $worker.ProcessId -and $active.Decision.RuntimeState -ne 'NO_WORKER') 'actual worker seen in the report'
     Assert-Test ($active.Counts.Process -eq 0 -and $active.Counts.Incident -eq 0) 'no process or incident alerts in the clean worker test'
     Write-Host 'PASS  idle IIS worker observed, zero process alerts / 真实空闲 IIS 进程未误报'
     Assert-Test ($active.WebRoots -contains $www) 'isolated web root discovered through IIS'
+    Assert-Test ($active.Counts.MaliciousFile -eq 0) 'no known malicious file hashes in the benign fixture scan'
     foreach ($filename in $fixtures.Keys) {
         $file=Join-Path $www $filename
         $records=@($active.Findings | Where-Object Evidence -eq $file)
@@ -513,6 +571,7 @@ for ($attempt=0;$attempt -lt 10 -and !$compiler;$attempt++) {
 Assert-Test ($null -ne $compiler) 'real ASP.NET compiler started by the test worker'
 foreach ($compiled in (Invoke-HostChecks 'page-compiled')) {
     Assert-Test ($compiled.Counts.Process -eq 0 -and $compiled.Counts.Incident -eq 0) 'ordinary compilation did not trigger alerts'
+    Assert-Test ($compiled.Counts.MaliciousFile -eq 0 -and $compiled.Decision.IncidentState -notin 'CORRELATED','MALICIOUS_FILE') 'ordinary compilation did not raise incident or malicious file verdicts'
     $observations=@($compiled.Findings | Where-Object { $_.Kind -eq 'Inventory' -and $_.RuleEn -match 'vbc\.exe' })
     Assert-Test ($observations.Count -gt 0) 'compiler captured in inventory'
 }

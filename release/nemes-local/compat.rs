@@ -34,13 +34,25 @@ fn summary(check: &Assessment) -> String {
             en[b].as_str().unwrap_or("—")
         )
     };
+    let state = |field: &str| {
+        let d = &check.data["Decision"];
+        format!(
+            "{} / {}",
+            d[format!("{field}Zh")].as_str().unwrap_or("—"),
+            d[format!("{field}En")].as_str().unwrap_or("—")
+        )
+    };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
     format!(
         "结果 / Result    {}      退出码 / Exit code    {}\r\n\
          主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\
          W3C 日志 / W3C logging    {}\r\n\r\n\
          补丁 / Patch    {}\r\n\
-         重启 / Restart    {}\r\n\r\n\
+         磁盘组件 / On-disk components    {}\r\n\
+         重启 / Restart    {}\r\n\
+         加载版本 / Loaded version    {}\r\n\
+         入侵线索 / Incident assessment    {}\r\n\
+         采集覆盖 / Coverage    {}\r\n\r\n\
          建议 / Advice\r\n{}\r\n{}\r\n\r\n\
          线索 / Indicators    请求 / Requests {}    进程 / Processes {}    WebShell {}    文件 / Files {}\r\n\
          持久化等 / Persistence and other {}    关联线索 / Correlated {}    采集缺口类型 / Gap types {}\r\n\
@@ -52,13 +64,17 @@ fn summary(check: &Assessment) -> String {
         pair("Web服务安装", "WebServiceInstalled"),
         pair("W3C日志配置", "W3CLogging"),
         pair("补丁状态说明", "PatchDescription"),
+        state("ComponentState"),
         pair("重启验证说明", "RestartDescription"),
+        state("RuntimeState"),
+        state("IncidentState"),
+        state("CoverageState"),
         zh["建议"].as_str().unwrap_or("—"),
         en["Advice"].as_str().unwrap_or("—"),
         n("Request"),
         n("Process"),
         n("WebShell"),
-        n("File"),
+        n("File") + n("MaliciousFile"),
         n("Persistence") + n("Account") + n("Defender"),
         n("Incident"),
         en["GapTypes"],

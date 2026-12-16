@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748  |  Windows x64  |  nemes-local-v2.0.0
+CVE-2026-142748  |  Windows x64  |  nemes-local-v2.1.0
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -21,11 +21,13 @@ You can minimize the window while the check runs. Wait until the reports are
 saved before closing. The check does not change IIS or updates, reboot the host,
 restart services or upload results. Windows opens files only at your request.
 
-主界面使用 GPUI。先看综合结论、建议、IIS Web 服务、补丁和重启状态。
+主界面使用 GPUI。先看综合结论、建议和补丁状态。
+六项结果分别显示 IIS 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。
 点击“本机”“修复证据”“线索”“缺口”分别核对证据。用滚轮或 Page Up / Page Down 翻页，Home / End 跳到首尾。
 回溯按钮在 7、14、30、90 天之间循环切换。点击“重新检查”才会应用选项并另存报告。
-The GPUI window shows the result, next steps, IIS web service, patch and
-reboot status first. Select Host, Updates, Findings or Gaps to inspect evidence.
+The GPUI overview shows the result, next steps and patch status. Check the IIS
+service, disk versions, reboot, loaded versions, incident assessment and coverage.
+ Select Host, Updates, Findings or Gaps to inspect evidence.
 Scroll or use Page Up, Page Down, Home and End. The Days button cycles through 7, 14, 30 and 90 days.
 Rescan applies the new window and creates a separate report folder.
 
@@ -85,8 +87,8 @@ Decision.Risk to distinguish them. Check the window if the report is missing or 
 4  较高    更新和磁盘版本达标。按补丁状态核对整机重启或工作进程加载记录。
    Elevated  Updates and disk versions meet the baseline. Check reboot or worker load records.
 
-5  紧急    发现关联入侵线索。立即保全证据并启动应急复核。
-   Critical  Correlated indicators of compromise. Preserve evidence and begin incident review immediately.
+5  紧急    发现关联入侵线索或已知恶意文件哈希。立即保全证据并启动应急复核。
+   Critical  Correlated activity or a known malicious file hash. Preserve evidence and investigate immediately.
 
 6  警告    已确认未安装 W3SVC，但 .NET 组件低于基线。核对其他应用并安排更新。
    Warning  W3SVC is absent and a .NET component is below baseline. Review other applications and plan updates.
@@ -131,6 +133,18 @@ PATCHED_STALE_WORKER 表示磁盘版本达标，但工作进程加载了旧版�
 PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker
 loaded an older version. Verify the PID, module path and Sysmon event 7.
 Disk versions alone cannot establish loaded versions.
+
+缺少加载记录时，RuntimeState 为 UNKNOWN。即使补丁与重启已核实，仍要复核运行版本。
+如只有同日安装日期、安装跨越启动或相关事件互相矛盾，先核对每个 KB 的时间和来源。
+Missing image load records leave RuntimeState UNKNOWN. Review loaded versions even
+if installation and reboot are verified. Check each KB when only a same-day date
+is available, the installation spans boot, or records conflict.
+
+IncidentState 单列入侵排查。仅有可疑请求时显示 ATTEMPT，审计证据不足时显示 INCOMPLETE。
+关联事件或文件哈希命中需要紧急复核，不能单独证明成功执行。检查时间及大小限制见报告。
+IncidentState distinguishes suspicious requests (ATTEMPT) from insufficient audit
+evidence (INCOMPLETE). Correlation or an exact hash match warrants urgent review.
+Confirm execution separately. See the report for lookback and file limits.
 
 内置基线日期为 2026-12-15。后续替代更新、缺少基线的旧系统（如 Server 2008 R2）
 均需单独复核。权限不足、WMI 不可用、日志缺失或达到采集上限时，请查看采集缺口。

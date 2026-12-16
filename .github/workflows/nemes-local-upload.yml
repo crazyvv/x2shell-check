@@ -50,10 +50,20 @@ jobs:
           gh run download "$RUN_ID" --name nemes-local-windows-x86_64 --dir dist
           cd dist
           printf '%s  %s\n' "$DIGEST" "$archive" > ../expected
+          # A separate script asset must match the tested source on main.
+          files=("$archive" SHA256SUMS)
+          if [[ -f check-nemesiis.ps1 ]]; then
+            commit=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .head_sha)
+            [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+            gh api "repos/$GH_REPO/contents/scripts/check-nemesiis.ps1?ref=$commit" --jq .content | base64 -d > ../tested.ps1
+            cmp check-nemesiis.ps1 ../tested.ps1
+            sha256sum check-nemesiis.ps1 >> ../expected
+            files+=(check-nemesiis.ps1)
+          fi
           tr -d '\r' < SHA256SUMS | cmp - ../expected
           sha256sum --check ../expected
           unzip -Z1 "$archive" | LC_ALL=C sort | diff -u <(printf '%s\n' NOTICES.txt START-HERE.txt x2shell-check.exe) -
-          for file in "$archive" SHA256SUMS; do
+          for file in "${files[@]}"; do
             gh release view "$TAG" --json isDraft,assets > ../draft.json
             jq -e '.isDraft' ../draft.json
             if ! jq -e --arg name "$file" 'any(.assets[]; .name == $name)' ../draft.json; then

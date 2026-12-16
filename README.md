@@ -293,13 +293,13 @@ x2shell-check collect > host-report.json
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
-下载 [NemesIIS Local v2.0.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.0.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**，窗口自动开始回溯 30 天。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
+下载 [NemesIIS Local v2.1.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**，窗口自动开始回溯 30 天。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.0.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.0.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation** to start a 30-day check. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
+Download the Windows x64 ZIP from [NemesIIS Local v2.1.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation** to start a 30-day check. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
 
-首屏显示结论、处置建议、IIS Web 服务、补丁和整机重启。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。每次检查在 EXE 旁新建 `NemesIIS-主机名-UTC时间-随机值` 子目录，保留 `report.html`、`summary.csv` 和 `result.json`。检查不修改系统配置或上传结果。仅在点击打开报告或目录时调用系统关联程序。
+首屏显示结论、处置建议和补丁状态，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。每次检查在 EXE 旁新建 `NemesIIS-主机名-UTC时间-随机值` 子目录，保留 `report.html`、`summary.csv` 和 `result.json`。检查不修改系统配置或上传结果。仅在点击打开报告或目录时调用系统关联程序。
 
-The first screen shows the verdict, recommended action, IIS web service, patch and reboot status. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window. Each run saves three new files beside the EXE in a separate `NemesIIS-*` directory. The check leaves settings unchanged and does not upload data. Only explicit clicks open reports or folders with Windows.
+The opening view shows the verdict, next steps and patch status. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window. Each run saves three new files beside the EXE in a separate `NemesIIS-*` directory. The check leaves settings unchanged and does not upload data. Only explicit clicks open reports or folders with Windows.
 
 需要 Windows 桌面会话。主窗口使用 [GPUI 0.3.0](https://github.com/zed-industries/gpui)。图形初始化失败时尝试使用 Windows 原生兼容窗口，固定回溯 30 天。详细操作见[中英双语指南](release/nemes-local/START-HERE.txt)。
 
@@ -315,9 +315,9 @@ A desktop session is required. If graphics initialization fails, the app tries a
 .\x2shell-check.exe nemes-local --days 30 --output-directory D:\IR --web-root D:\Sites --log-path D:\IISLogs
 ```
 
-原生报告在 JSON 中标记 `Engine` 为 `Rust`，`EngineVersion` 记录程序版本。`ToolVersion` 对应专项规则版本。原生版额外核对 CBS 中精确匹配 KB 的已安装包。运行中的子进程按路径和父进程检查，命令行特征来自本机审计事件。WMI 被禁用或审计记录不足时，请逐项查看采集缺口。
+原生报告在 JSON 中标记 `Engine` 为 `Rust`，`EngineVersion` 记录程序版本。`ToolVersion` 对应专项规则版本。两端均核对 CBS 中精确匹配 KB 的已安装包。运行中的子进程按路径和父进程检查，命令行特征来自本机审计事件。WMI 被禁用或审计记录不足时，请逐项查看采集缺口。
 
-Native JSON reports include `Engine` (`Rust`), `EngineVersion` and the check version in `ToolVersion`. The EXE also checks installed CBS packages by exact KB. Live child processes are assessed by parent and path. Command-line evidence comes from local audit events. Review coverage gaps if WMI or audit data is unavailable.
+Native JSON reports include `Engine` (`Rust`), `EngineVersion` and the check version in `ToolVersion`. Both editions check current registration by exact KB. Live child processes are assessed by parent and path. Command-line evidence comes from local audit events. Review coverage gaps if WMI or audit data is unavailable.
 
 **独立脚本 / Standalone script**
 
@@ -351,9 +351,24 @@ scripts/
 
 **Read the results / 如何判读**
 
-v1.3.0 将中英文结论放在 `report.html` 首屏。先看综合等级、补丁状态、整机重启和处置建议，再按线索数及采集缺口数查看明细。例如，`PATCHED` 与“待核实”可以同时出现，表示补丁证据达标，但还有采集缺口、可疑线索或待确认的应用范围。普通清单不计入线索数。
+v2.1.0 的 Windows GUI、PowerShell 控制台和 HTML 首屏使用相同的判定。**补丁检查通过仍可能需要复核**。例如，安装更新和整机重启均已确认，但缺少 Sysmon 7 加载证据时，`PatchState=PATCHED` 与 `RuntimeState=UNKNOWN` 可同时出现。此时核对加载记录，无需仅因缺少记录重复重启。
 
-Start with the bilingual overview in `report.html`. Check the overall risk, patch status, reboot status and recommended actions. A host can be `PATCHED` and still need review for missing evidence, findings or application scope. Inventory records are excluded from the findings count.
+The Windows GUI, PowerShell console and HTML overview use the same decisions in v2.1.0. **A patched server may still need review.** If update and reboot evidence is verified but Sysmon 7 records are missing, `PatchState=PATCHED` can coexist with `RuntimeState=UNKNOWN`. Check the image load history. Missing records alone do not warrant another reboot.
+
+| JSON 判定 / Decision | 结果与复核要点 / How to read it |
+| --- | --- |
+| `ComponentState` | `FIXED`、`OLD`、`UNKNOWN` 分别表示适用文件达标、发现旧文件、证据不足。File versions meet the baseline, an old file was found, or evidence is missing. |
+| `RuntimeState` | 上述三种状态用于进程实际加载的版本，`NO_WORKER` 表示未见运行中的工作进程。The same codes apply to loaded versions. `NO_WORKER` means there was no active worker. |
+| `IncidentState` | `CORRELATED` 关联行为、`MALICIOUS_FILE` 已知哈希、`REVIEW` 主机线索、`ATTEMPT` 仅可疑请求、`INCOMPLETE` 审计证据不足、`NO_INDICATORS` 范围内未发现。These indicate correlated activity, a known hash, host findings, suspicious requests only, insufficient audit data, or no findings in scope. |
+| `CoverageState` | `LIMITED` 有采集缺口，`COMPLETE` 本次范围内未记录缺口。Check `GapGuide` for limitations. Complete coverage applies only to the configured scope. |
+
+普通清单不计入线索。对同一有效工作进程标识，先去重，再按顺序核对编译、页面程序集加载和独立异常子进程。单次普通编译、重复事件、同一编译器兼任异常子进程均不能组成紧急关联。请求、脚本内容和文件时间单独命中需要复核。ASP.NET 1309 可补充 W3C 之外的请求记录。Defender 检测、处置、失败及相关排除项变更分别记录。站点脚本检查区分注释与可执行区，编译缓存检查虚拟路径，报告不包含请求参数或脚本正文。
+
+Inventory is excluded from findings. Correlation requires distinct, ordered events for the same verified IIS worker. Review requests, script matches and file timestamps in context. ASP.NET 1309 can supplement W3C logs. The checker separates Defender detections, actions, failures and relevant exclusion changes. It distinguishes code from comments, checks compilation metadata and omits request parameters and script contents from reports.
+
+在文件读取预算内，程序将近期程序文件、编译清单和受检页面的 SHA-256 与[微软公布的四个样本](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/#december-15-update-indicators-of-compromise-iocs)离线比对。精确匹配要立即保全证据，另行核实执行记录与入侵途径。超出单文件或总读取限制的内容未核验。
+
+Within the file budget, recent programs, compilation metadata and scanned pages are checked offline against four published Microsoft SHA-256 indicators. Preserve exact matches and verify execution and attribution separately. Files beyond the per-file or total budget remain unverified.
 
 **未安装 IIS Web 服务时的判定 / Hosts without the IIS web service**
 
@@ -384,15 +399,19 @@ In JSON, `IISInstalled` covers components, `WebServiceInstalled` covers W3SVC, a
 | `FIXED` / `OLD` | 该版本达到基线 / 低于基线 | 分别核对磁盘文件和实际加载的版本 |
 | `Inventory` / `Incident` | 清单记录 / 关联入侵线索 | 前者供核对，后者需应急复核 |
 
-CSV 保留原有列及顺序，在末尾追加 `EN_*` 英文列。JSON 的 `Summary` 和 `SummaryEn` 分别给出中英文摘要，`LabelsZh` 和 `LabelsEn` 提供代码释义，`GapGuide` 和 `Findings` 含双语说明。自动汇总仍可读取 `Decision.PatchState` 和 `Decision.ExitCode`，请将新增的 `PATCHED_STALE_WORKER` 纳入退出码 4 的汇总规则。主机名、路径、证书主体和站点名保留原文。
+CSV 保留原有 84 列及顺序，末尾追加 20 个中英文字段，包含四组判定、说明、线索总数与已知恶意文件数。JSON 的 `Summary` 和 `SummaryEn` 分别给出中英文摘要，`LabelsZh` 和 `LabelsEn` 提供代码释义，`GapGuide` 和 `Findings` 含双语说明。自动汇总仍可读取 `Decision.PatchState` 和 `Decision.ExitCode`，请将新增的 `PATCHED_STALE_WORKER` 纳入退出码 4 的汇总规则。主机名、路径、证书主体和站点名保留原文。
 
-The CSV appends English columns prefixed with `EN_`. For JSON, use `SummaryEn`, `LabelsEn`, `GapGuide[].NextStepEn` and `Findings[].RuleEn`. Automation can still read `Decision.PatchState` and `Decision.ExitCode`. Both `PATCHED_PENDING_RESTART` and the new `PATCHED_STALE_WORKER` can produce exit code 4. Keep the original identifiers and paths when comparing reports.
+The CSV preserves the first 84 columns and appends 20 bilingual fields. English columns use the `EN_` prefix. For JSON, use `SummaryEn`, `LabelsEn`, `GapGuide[].NextStepEn` and `Findings[].RuleEn`. Automation can still read `Decision.PatchState` and `Decision.ExitCode`. Both `PATCHED_PENDING_RESTART` and the new `PATCHED_STALE_WORKER` can produce exit code 4. Keep the original identifiers and paths when comparing reports.
 
 **重启核对 / Reboot verification**
 
 打开“更新与重启依据”，按 KB 对照上次启动时间、QFE 本地安装日期和 Windows 更新事件。CBS 和 WU 标志仅供系统维护参考，不能单独证明该补丁待重启。每项更新的判断原因保存在 `Updates[].BootRelation`。
 
 Compare each KB with the last server boot in **Update and reboot evidence**. CBS and WU flags apply to the whole system. They cannot identify which update needs a reboot. The report records the reason for each KB in `Updates[].BootRelation`.
+
+每项适用更新都需核实当前安装登记。历史成功事件不能单独证明仍已安装。对 Server 2019、2022 的已知汇总更新，仅当具体子包当前已安装且日期一致时，才用汇总事件补充安装时间。Server 2016 构建 14393 识别 KB5143581 对 KB5134786 的更新关系，.NET 4.8 仍单独检查。检查最新安装、后续失败或重试、系统启动记录顺序及来源冲突。只有日期时，安装时间留空。仅当已安装的 CBS 包时间早于本次启动、与 QFE 登记同日且无事件冲突时，才用它补充同日重启证据。
+
+Check each applicable update against current registration. A historical success alone is insufficient. On Server 2019 and 2022 a matching bundle can corroborate timing for a currently installed child with the same date. On build 14393, KB5143581 can cover KB5134786. Verify .NET 4.8 separately. The check accounts for later retries, failures, record order and conflicts. Date-only records have no synthetic timestamp. Same-day CBS evidence requires an installed package, a matching QFE date, an installation time before boot and no conflicts.
 
 | 依据 / Evidence | 判读 / Interpretation |
 | --- | --- |
@@ -403,7 +422,7 @@ Compare each KB with the last server boot in **Update and reboot evidence**. CBS
 
 | 退出码 | 结果 | 处置 |
 | --- | --- | --- |
-| 5 | 紧急 | 同一 Sysmon 进程标识下 60 秒内出现至少 3 次 VB 编译、指定动态程序集加载和可疑子进程。保全证据并启动应急复核，仍需确认是否入侵 |
+| 5 | 紧急 | 关联事件达到应急阈值，或文件哈希命中已知恶意样本。保全证据并启动复核，另行确认是否执行和入侵途径 |
 | 1 | 高危 | IIS Web 服务已安装，检出低于修复基线的组件。核对适用更新和实际应用范围 |
 | 6 | 警告 | 确认未安装 W3SVC，但 .NET 组件低于基线。保留原始补丁状态，核对其他使用 ASP.NET 运行时编译的应用并安排更新 |
 | 4 | 较高 | 已检出适用更新和达标文件，整机重启或进程加载状态仍有异常 |

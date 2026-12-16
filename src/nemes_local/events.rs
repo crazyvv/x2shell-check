@@ -35,7 +35,8 @@ impl Event {
 
     fn relevant(&self) -> bool {
         let image = match self.id {
-            19 | 43 => return self.get("updateTitle").to_ascii_uppercase().contains("KB"),
+            12 => return self.channel == "Boot",
+            19 | 20 | 43 => return self.get("updateTitle").to_ascii_uppercase().contains("KB"),
             1 | 4688 => self.parent(),
             7 => self.get("Image"),
             _ => return false,
@@ -45,6 +46,55 @@ impl Event {
             .next()
             .is_some_and(|s| s.eq_ignore_ascii_case("w3wp.exe"))
     }
+}
+
+// ASP.NET health monitoring uses unnamed insertion strings in classic events.
+// Only inspect the request slots, never exception text, stack traces or query data.
+fn request_path(value: &str) -> Option<&str> {
+    let stem = value.split(['?', '#']).next()?.trim_start();
+    if stem.starts_with('/') {
+        return Some(stem);
+    }
+    let (scheme, authority) = stem.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let slash = authority.find('/')?;
+    (slash > 0).then_some(&authority[slash..])
+}
+
+fn aspnet_request(provider: &str, data: roxmltree::Node<'_, '_>) -> Option<&'static str> {
+    let provider = provider.to_ascii_uppercase();
+    if provider != "ASP.NET"
+        && !matches!(provider.strip_prefix("ASP.NET "), Some(v) if v.starts_with(['2','4']) && v.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
+    {
+        return None;
+    }
+    let mut expected = false;
+    let mut found = false;
+    for (i, field) in data
+        .children()
+        .filter(|n| n.has_tag_name("Data"))
+        .enumerate()
+    {
+        let name = field.attribute("Name").unwrap_or_default().replace(' ', "");
+        let value = field.text().unwrap_or_default();
+        if i == 0 && name.is_empty() {
+            expected = value.trim() == "3005";
+        }
+        let named =
+            name.eq_ignore_ascii_case("RequestPath") || name.eq_ignore_ascii_case("RequestUrl");
+        if !named && !(expected && name.is_empty() && matches!(i, 18 | 19)) {
+            continue;
+        }
+        if let Some(path) = request_path(value) {
+            found = true;
+            if super::files::request_signal(path, "").is_some() {
+                return Some("match");
+            }
+        }
+    }
+    (expected && !found).then_some("missing")
 }
 
 fn parse_event(xml: &str, channel: &str) -> Option<Event> {
@@ -60,18 +110,20 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
         .parse()
         .ok()?;
     let keys: &[&str] = match id {
-        19 | 43 => &["updateTitle", "updateGuid", "updateRevisionNumber"],
+        19 | 20 | 43 => &["updateTitle", "updateGuid", "updateRevisionNumber"],
         1 => &[
             "ParentImage",
             "Image",
             "ProcessId",
             "CommandLine",
             "ParentProcessGuid",
+            "ParentProcessId",
         ],
         4688 => &[
             "ParentProcessName",
             "NewProcessName",
             "NewProcessId",
+            "ProcessId",
             "CommandLine",
         ],
         7 => &[
@@ -82,12 +134,23 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
             "FileVersion",
         ],
         4728 | 4732 | 4756 => &["TargetSid"],
-        1116 | 1117 => &["Threat Name"],
+        1116..=1119 => &["Threat Name"],
+        5007 => &["New Value"],
         _ => &[],
     };
     let mut fields = HashMap::new();
     if let Some(data) = root.children().find(|n| n.has_tag_name("EventData")) {
-        for field in data.children().filter(|n| n.has_tag_name("Data")) {
+        if id == 1309
+            && channel == "ASPNET1309"
+            && let Some(provider) = property("Provider").and_then(|n| n.attribute("Name"))
+            && let Some(result) = aspnet_request(provider, data)
+        {
+            fields.insert("RequestSignal".to_owned(), result.to_owned());
+        }
+        for field in data
+            .children()
+            .filter(|n| !keys.is_empty() && n.has_tag_name("Data"))
+        {
             let Some(name) = field.attribute("Name") else {
                 continue;
             };
@@ -95,6 +158,8 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
                 "updateTitle"
             } else if name.eq_ignore_ascii_case("ThreatName") {
                 "Threat Name"
+            } else if name.eq_ignore_ascii_case("NewValue") {
+                "New Value"
             } else {
                 name
             };
@@ -264,6 +329,25 @@ fn privileged(sid: &str) -> bool {
         && parts.next().is_none()
 }
 
+fn exclusion_changed(value: &str) -> bool {
+    // Defender 5007 also records ordinary definition updates and exclusion removals.
+    // Consider only a specific exclusion present in the new value.
+    let value = value.to_ascii_lowercase().replace('/', "\\");
+    let Some((_, key)) = value.split_once("\\exclusions\\") else {
+        return false;
+    };
+    let path = key
+        .split('=')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([' ', '"', '\\']);
+    if let Some(process) = path.strip_prefix("processes\\") {
+        return process.rsplit('\\').next() == Some("w3wp.exe");
+    }
+    path.strip_prefix("paths\\")
+        .is_some_and(|v| v.split('\\').any(|part| part == "temporary asp.net files"))
+}
+
 fn review(s: &mut Scan, event: &Event) {
     let id = event.id;
     let (kind, rule) = match id {
@@ -278,19 +362,41 @@ fn review(s: &mut Scan, event: &Event) {
             s.gap("Security", "审计窗口内安全日志被清除");
             ("Persistence", "安全日志被清除，事件 1102".to_owned())
         }
-        1116 | 1117 => {
+        1116..=1119 => {
             let threat = event.get("Threat Name").to_ascii_lowercase();
-            if !["iisnemes", "webshell", "backdoor:asp"]
+            if threat.trim().is_empty() {
+                s.gap("Defender", "Defender 检测或处置事件缺少威胁名称");
+                return;
+            }
+            if !["iisnemes", "nemesiis", "webshell", "backdoor:asp"]
                 .iter()
                 .any(|part| threat.contains(part))
             {
                 return;
             }
-            (
-                "Defender",
-                format!("相关 Defender 检测或处置，事件 {id}（核对是否已拦截）"),
-            )
+            let rule = match id {
+                1116 => "相关 Defender 检测，事件 1116，需核对处置结果",
+                1117 => "相关 Defender 处置记录，事件 1117，需核对动作与状态",
+                1118 => "相关 Defender 处置失败，事件 1118",
+                _ => "相关 Defender 处置严重失败，事件 1119",
+            };
+            ("Defender", rule.to_owned())
         }
+        5007 if exclusion_changed(event.get("New Value")) => (
+            "Defender",
+            "Defender 排除项变更涉及 IIS 工作进程或 ASP.NET 临时编译目录，事件 5007".to_owned(),
+        ),
+        1309 => match event.get("RequestSignal") {
+            "match" => (
+                "Request",
+                "ASP.NET 事件 1309 中的请求路径包含多项异常特征".to_owned(),
+            ),
+            "missing" => {
+                s.gap("ASPNET1309", "部分 ASP.NET 请求事件缺少可用的请求路径");
+                return;
+            }
+            _ => return,
+        },
         _ => return,
     };
     let reference = format!("{} #{}", event.channel, event.record);
@@ -301,7 +407,7 @@ fn filter(label: &str, ids: &[u32], since: DateTime<Utc>, until: DateTime<Utc>) 
     // Only fixed IDs and internal timestamps enter the XPath. The update lookback is
     // independent of the shorter operator-selected audit window.
     if label == "Update" {
-        return "*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19 or EventID=43) and TimeCreated[@SystemTime>='2026-12-08T00:00:00.000Z']]]".to_owned();
+        return "*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19 or EventID=20 or EventID=43) and TimeCreated[@SystemTime>='2026-12-08T00:00:00.000Z']]]".to_owned();
     }
     let ids = ids
         .iter()
@@ -317,12 +423,13 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
     let updates = label == "Update";
     let max = if updates { 2000 } else { s.options.max_events };
     let failure = if updates {
-        "无法完整读取 Windows 更新事件 19 和 43"
+        "无法完整读取 Windows 更新事件 19、20 和 43"
     } else {
         "历史事件读取或解析中断"
     };
     let mut count = 0;
     let mut with_parent = 0;
+    let mut missing_parent = false;
     let mut earliest = None;
     let mut state = "未完成";
     if s.expired() {
@@ -372,6 +479,18 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
                     };
                     if !event.parent().is_empty() {
                         with_parent += 1;
+                    } else if matches!(event.id, 1 | 4688) {
+                        // Startup processes with PID 0/4 parents often lack a parent image.
+                        let key = if event.id == 1 {
+                            "ParentProcessId"
+                        } else {
+                            "ProcessId"
+                        };
+                        let pid = event.get(key);
+                        missing_parent |= pid
+                            .strip_prefix("0x")
+                            .map_or_else(|| pid.parse::<u64>(), |hex| u64::from_str_radix(hex, 16))
+                            .is_ok_and(|id| id > 4);
                     }
                     if event.relevant() {
                         let cost =
@@ -396,6 +515,8 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
                 }
                 if matches!(label, "Security4688" | "Sysmon1") && with_parent == 0 {
                     s.gap(label, "无可用的父进程审计记录");
+                } else if missing_parent {
+                    s.gap(label, "部分进程创建事件缺少父进程名称");
                 }
                 if label == "Sysmon7" && count == 0 {
                     s.gap(label, "未见模块加载事件");
@@ -412,11 +533,41 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
     );
 }
 
+// Kernel-General 12 is optional corroboration for WMI. A missing System record
+// alone must not invalidate an otherwise verified boot.
+fn boot_history(s: &mut Scan, out: &mut Vec<Event>) {
+    let since =
+        (s.until - chrono::Duration::days(365)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let until = s.until.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let filter = format!(
+        "*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12 and TimeCreated[@SystemTime>='{since}' and @SystemTime<='{until}']]]"
+    );
+    let Ok(mut query) = Query::open("System", &filter, EvtQueryReverseDirection) else {
+        return;
+    };
+    for _ in 0..100 {
+        if s.expired() {
+            break;
+        }
+        let Ok(Some(record)) = query.next() else {
+            break;
+        };
+        if let Some(event) = query
+            .render(&record)
+            .and_then(|xml| parse_event(&xml, "Boot"))
+            && event.id == 12
+        {
+            out.push(event);
+        }
+    }
+}
+
 pub(super) fn collect(s: &mut Scan) -> Vec<Event> {
     const SYSMON: &str = "Microsoft-Windows-Sysmon/Operational";
     let mut events = Vec::new();
+    boot_history(s, &mut events);
     for (label, path, ids) in [
-        ("Update", "System", &[19, 43][..]),
+        ("Update", "System", &[19, 20, 43][..]),
         ("Sysmon1", SYSMON, &[1]),
         ("Sysmon7", SYSMON, &[7]),
         (
@@ -428,8 +579,9 @@ pub(super) fn collect(s: &mut Scan) -> Vec<Event> {
         (
             "Defender",
             "Microsoft-Windows-Windows Defender/Operational",
-            &[1116, 1117],
+            &[1116, 1117, 1118, 1119, 5007],
         ),
+        ("ASPNET1309", "Application", &[1309]),
     ] {
         collect_channel(s, &mut events, label, path, ids);
     }
@@ -452,7 +604,7 @@ mod tests {
 
     #[test]
     fn windows_update_identity_is_available_without_raw_xml() {
-        for id in [19, 43] {
+        for id in [19, 20, 43] {
             let item = sample(
                 "Update",
                 id,
@@ -476,6 +628,94 @@ mod tests {
             )
             .relevant()
         );
+    }
+
+    #[test]
+    fn only_boot_identity_and_timestamp_are_retained() {
+        let item = sample("Boot", 12, r#"<Data Name="BootMode">private</Data>"#);
+        assert!(item.relevant());
+        assert_eq!(item.record, 987);
+        assert!(item.fields.is_empty());
+        assert!(!sample("Other", 12, "").relevant());
+    }
+
+    #[test]
+    fn related_detections_and_failed_actions_are_distinct_without_disclosing_fields() {
+        let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+        for id in 1116..=1119 {
+            let event = sample(
+                "Defender",
+                id,
+                r#"<Data Name="Threat Name">Exploit:Script/IISNemes.private</Data>
+                <Data Name="Path">unrelated-private-path</Data>"#,
+            );
+            review(&mut scan, &event);
+            let unrelated = sample("Defender", id, r#"<Data Name="ThreatName">Other</Data>"#);
+            review(&mut scan, &unrelated);
+        }
+        assert_eq!(scan.data["Counts"]["Defender"], 4);
+        assert_eq!(scan.data["Counts"]["Incident"], 0);
+        assert!(!scan.data["Findings"].to_string().contains("private"));
+        for (i, item) in scan.data["Findings"].as_array().unwrap().iter().enumerate() {
+            assert!(
+                item["Rule"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&(1116 + i).to_string())
+            );
+        }
+        review(&mut scan, &sample("Defender", 1116, ""));
+        assert_eq!(scan.data["Counts"]["Defender"], 4);
+        assert_eq!(
+            scan.data["Gaps"]["Defender | Defender 检测或处置事件缺少威胁名称"],
+            1
+        );
+    }
+
+    #[test]
+    fn configuration_change_needs_a_relevant_new_exclusion() {
+        assert!(exclusion_changed(
+            r"HKLM\Exclusions\Processes\W3WP.EXE = 0x0"
+        ));
+        assert!(exclusion_changed(
+            r"HKLM\Exclusions\Paths\C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\ = 0x0"
+        ));
+        assert!(!exclusion_changed(
+            r"HKLM\Exclusions\Processes\not-w3wp.exe = 0x0"
+        ));
+        assert!(!exclusion_changed(
+            r"HKLM\Exclusions\Paths\D:\Vendor\cache = 0x0"
+        ));
+        assert!(!exclusion_changed(r"HKLM\Definitions\Version = 1"));
+        let removed = sample(
+            "Defender",
+            5007,
+            r#"<Data Name="Old Value">HKLM\Exclusions\Processes\w3wp.exe = 0x0</Data>"#,
+        );
+        assert!(removed.fields.is_empty());
+    }
+
+    #[test]
+    fn aspnet_event_does_not_scan_exceptions_or_export_request_data() {
+        assert_eq!(
+            request_path("https://example.invalid/ok?q=private"),
+            Some("/ok")
+        );
+        assert_eq!(request_path("/ok#private"), Some("/ok"));
+        assert!(request_path("private exception").is_none());
+        let xml = format!(
+            r#"<EventData><Data>3005</Data>{}<Data>https://example.invalid/ok?q=private</Data>
+            <Data>/ok</Data></EventData>"#,
+            "<Data>private</Data>".repeat(17)
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        assert!(aspnet_request("ASP.NET 4.0.30319.0", doc.root_element()).is_none());
+        let doc = roxmltree::Document::parse("<EventData><Data>3005</Data></EventData>").unwrap();
+        assert_eq!(
+            aspnet_request("ASP.NET 2.0.50727.0", doc.root_element()),
+            Some("missing")
+        );
+        assert!(aspnet_request("Unrelated", doc.root_element()).is_none());
     }
 
     #[test]

@@ -112,7 +112,9 @@ pub(super) fn en(text: &str) -> String {
 pub(super) fn next_step(area: &str) -> &'static str {
     match area {
         "Host" => "核对管理员权限、Windows 版本和 .NET 分支。旧系统请查微软支持范围。",
-        "Update" => "对照更新管理记录、替代更新与上次开机时间。仅回收应用池无法证明已整机重启。",
+        "Update" | "Boot" => {
+            "对照更新管理记录、替代更新与上次开机时间。仅回收应用池无法证明已整机重启。"
+        }
         "DLL" => "核对 32 位和 64 位 Framework 及全局程序集缓存（GAC）中的 System.Web.dll。",
         "Worker" | "Sysmon7" => {
             "核对工作进程启动后的 Sysmon 事件 7 或终端模块加载记录。磁盘版本无法证明加载时的版本。"
@@ -121,6 +123,7 @@ pub(super) fn next_step(area: &str) -> &'static str {
             "分别核对 Windows 的 IIS 角色、W3SVC 服务及站点配置。权限不足时请用管理员身份复查。"
         }
         "Modules" => "核对站点、应用、模块清单和共享配置。对照已批准的部署记录。",
+        "ASPNET1309" => "核对应用程序日志的 ASP.NET 事件和留存时间，并与站点请求记录交叉验证。",
         "IISLog" | "HTTPERR" => "核对 W3C 日志目录、留存天数和归档，并对照防火墙记录复查缺失时段。",
         "Security" | "Security4688" | "Sysmon1" | "Account" => {
             "核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。"
