@@ -57,7 +57,8 @@ jobs:
             [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
             gh api "repos/$GH_REPO/contents/scripts/check-nemesiis.ps1?ref=$commit" --jq .content | base64 -d > ../tested.ps1
             cmp check-nemesiis.ps1 ../tested.ps1
-            sha256sum check-nemesiis.ps1 >> ../expected
+            # Git Bash on Windows emits the GNU binary marker for the script.
+            sha256sum --binary check-nemesiis.ps1 >> ../expected
             files+=(check-nemesiis.ps1)
           fi
           tr -d '\r' < SHA256SUMS | cmp - ../expected
