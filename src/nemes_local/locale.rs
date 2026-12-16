@@ -130,6 +130,7 @@ pub(super) fn next_step(area: &str) -> &'static str {
         "Security" | "Security4688" | "Sysmon1" | "Account" => {
             "核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。"
         }
+        "DefenderScope" => "如使用其他防护产品，请核对其历史告警或集中日志。无需启动 Defender。",
         "Tasks" | "Defender" => "对照集中防护策略、任务清单和变更记录，核实最近的调整。",
         "Limit" => "在业务低峰缩短回溯天数后重新检查，用集中审计记录补齐未覆盖的时段。",
         _ => "核对本机站点目录、访问权限和读取上限，单独复核跳过的文件。",

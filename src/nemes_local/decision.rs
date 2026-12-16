@@ -167,12 +167,15 @@ pub(super) fn decide(data: &Value) -> Value {
                 2,
                 "重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。",
             ),
-            // The configured size cap and optional query field limit coverage
+            // Size limits and optional query fields or Defender history affect coverage
             // but do not create an incident or invalidate the patch evidence.
             "PATCHED"
                 if data["AspNet"] != "有相关配置"
                     || gaps.iter().any(|g| {
-                        !matches!(g["Area"].as_str(), Some("HashScope" | "QueryScope"))
+                        !matches!(
+                            g["Area"].as_str(),
+                            Some("HashScope" | "QueryScope" | "DefenderScope")
+                        )
                     }) =>
             {
                 (

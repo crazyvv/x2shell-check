@@ -355,8 +355,9 @@ Assert-Result (Get-ScriptSignal ('Request.Form'+(' '*500)+'Process.Start(') '.as
     Assert-Result $r.Counts.Persistence 1 'audit log clearing still requires review'
 }
 & {
-    $r=New-Check
-    function Get-MpPreference($ErrorAction) { @{ExclusionPath=@('D:\Vendor\cache')} }
+    function Get-Service($Name,$ErrorAction) { @{Status='Running';StartType='Automatic'} }
+    $r=New-Check; $r.DefenderService=Get-DefenderServiceState
+    function Read-DefenderRegistry { @{ExclusionPath=@('D:\Vendor\cache')} }
     function Get-ScheduledTask($ErrorAction) {
         [pscustomobject]@{TaskName='Updater'; Actions=@(@{Execute='D:\Vendor\update.exe'; Arguments='https://example.invalid/version'})}
     }
@@ -364,13 +365,99 @@ Assert-Result (Get-ScriptSignal ('Request.Form'+(' '*500)+'Process.Start(') '.as
     Assert-Result $r.Counts.Defender 0 'ordinary vendor exclusion is not an alert'
     Assert-Result $r.Counts.Inventory 1 'vendor exclusion remains visible'
     Assert-Result $r.Counts.Persistence 0 'an updater URL alone is not suspicious'
-    function Get-MpPreference($ErrorAction) { @{ExclusionProcess=@('C:\Windows\System32\inetsrv\w3wp.exe')} }
+    function Read-DefenderRegistry { @{ExclusionProcess=@('C:\Windows\System32\inetsrv\w3wp.exe')} }
     function Get-ScheduledTask($ErrorAction) {
         [pscustomobject]@{TaskName='Review'; Actions=@(@{Execute='C:\Windows\Temp\fixture.exe'})}
     }
     Get-OtherEvidence
     Assert-Result $r.Counts.Defender 1 'worker exclusion still reviewed'
     Assert-Result $r.Counts.Persistence 1 'task executing a temporary file still reviewed'
+    Assert-Result $r.DefenderLive READ 'read visible Defender configuration while running'
+    Assert-Result (($r | ConvertTo-Json -Depth 6) -match 'Vendor\\+cache|inetsrv\\+w3wp') $false 'exclusion paths not exported'
+}
+& {
+    $calls=@{Service=0; Registry=0; Tasks=0}
+    function Get-Service($Name,$ErrorAction) {
+        $calls.Service++
+        if ($Name -ne 'WinDefend') { throw 'unexpected service' }
+        if ($state -eq 'absent') { return }
+        if ($state -eq 'unreadable') { throw 'access denied' }
+        if ($state -eq 'Disabled') { return @{Status='Running';StartType='Disabled'} }
+        if ($state -eq 'unknownMode') { return @{Status='Running'} }
+        return @{Status=$state;StartType='Manual'}
+    }
+    function Get-ScheduledTask($ErrorAction) { $calls.Tasks++ }
+    function Read-DefenderRegistry { $calls.Registry++; throw 'access denied' }
+    foreach ($case in @(
+        @('absent','ABSENT'), @('Stopped','STOPPED'), @('Disabled','STOPPED'),
+        @('Paused','STOPPED'), @('StartPending','STOPPED'), @('StopPending','STOPPED'),
+        @('unreadable','UNKNOWN'), @('unexpected','UNKNOWN'), @('unknownMode','UNKNOWN')
+    )) {
+        $state=$case[0]
+        $r=New-Check; $r.DefenderService=Get-DefenderServiceState
+        $state='Running'
+        $calls.Service=0; $calls.Tasks=0
+        Get-OtherEvidence
+        Assert-Result $r.DefenderService $case[1] "initial state retained for $($case[0])"
+        Assert-Result $r.DefenderLive SKIPPED 'skip Defender configuration'
+        Assert-Result $calls.Service 0 'no second check for an initially inactive or unknown service'
+        Assert-Result $calls.Registry 0 'inactive and unknown services never trigger a configuration read'
+        Assert-Result $calls.Tasks 1 'scheduled task checks are independent'
+        Assert-Result $r.Counts.Defender 0 'service state never creates a suspicious finding'
+        Assert-Result $r.Gaps.Count ([int]($case[1] -eq 'UNKNOWN')) 'only indeterminate service state needs verification'
+    }
+    $r=New-Check; $r.DefenderService='RUNNING'; $state='Stopped'
+    Get-DefenderEvidence
+    Assert-Result $r.DefenderService STOPPED 'service stopped during scan'
+    Assert-Result $r.DefenderLive SKIPPED 'configuration skipped after service stopped'
+    Assert-Result $calls.Registry 0 'confirm running state immediately before reading'
+    $r=New-Check; $r.DefenderService='RUNNING'; $state='Running'
+    Get-DefenderEvidence
+    Assert-Result $calls.Registry 1 'read only when both checks show running'
+    Assert-Result $r.DefenderLive UNAVAILABLE 'access denied is not an empty exclusion list'
+    Assert-Result $r.DefenderExclusions $null 'no misleading zero counts on failure'
+    Assert-Result $r.Gaps.Count 1 'unreadable configuration is a gap'
+    Assert-Result $r.Counts.Defender 0 'access denied is not an intrusion indicator'
+}
+& {
+    # Exercise the real registry traversal using read-only fixtures, including
+    # policy hiding, disabled local merge and case-insensitive deduplication.
+    # 只读模拟注册表，核对策略隐藏、禁止本地合并和不区分大小写的去重。
+    function New-RegistryFixture($Children,$Values) {
+        $node=[pscustomobject]@{Children=$Children; Values=$Values}
+        $node | Add-Member ScriptMethod OpenSubKey {
+            param($path,$writable)
+            if ($writable -ne $false) { throw 'A writable key was requested' }
+            $this.Children[$path]
+        }
+        $node | Add-Member ScriptMethod GetValue {
+            param($name,$fallback)
+            if ($this.Values.ContainsKey($name)) { return $this.Values[$name] }
+            return $fallback
+        }
+        $node | Add-Member ScriptMethod GetValueNames { $this.Values.Keys }
+        $node | Add-Member ScriptMethod Dispose {}
+        return $node
+    }
+    $local=New-RegistryFixture @{
+        'Exclusions\Paths'=(New-RegistryFixture @{} @{'D:\private'=0; 'D:\local'=0; ''=0})
+    } @{}
+    $policy=New-RegistryFixture @{
+        'Exclusions\Paths'=(New-RegistryFixture @{} @{'d:\PRIVATE'=0})
+        'Exclusions\Extensions'=(New-RegistryFixture @{} @{'log'=0})
+    } @{}
+    $baseKey=New-RegistryFixture @{
+        'SOFTWARE\Microsoft\Windows Defender'=$local
+        'SOFTWARE\Policies\Microsoft\Windows Defender'=$policy
+    } @{}
+    $visible=Get-DefenderRegistryExclusions $baseKey
+    Assert-Result $visible.ExclusionPath.Count 2 'deduplicate local and policy exclusions'
+    Assert-Result $visible.ExclusionExtension.Count 1 'policy exclusions read'
+    Assert-Result $visible.ExclusionProcess.Count 0 'optional category may be empty'
+    $policy.Values.DisableLocalAdminMerge=1
+    Assert-Result (Get-DefenderRegistryExclusions $baseKey).ExclusionPath.Count 1 'local merge disabled'
+    $policy.Values.HideExclusionsFromLocalAdmins=1
+    Assert-Result (Get-DefenderRegistryExclusions $baseKey) $null 'hidden policy remains hidden'
 }
 & {
     $r=New-Check; $r.IISInstalled=$false; $r.WebServiceInstalled=$false
@@ -691,7 +778,7 @@ try {
             if ($LiteralPath -like 'HKLM:*') { return $true }
             return [IO.File]::Exists($LiteralPath)
         }
-        function Get-Service($Name,$ErrorAction) { @{Status='Running'} }
+        function Get-Service($Name,$ErrorAction) { @{Status='Running';StartType='Automatic'} }
         function Get-HostEvidence {
             $r.OS='Test Server'; $r.Build=17763; $r.ProductType=3; $r.Net4='4.8'
             $r.Elevated=$true; $r.Baseline=Get-Baseline 17763 3 '4.8' $false
@@ -718,7 +805,7 @@ try {
             return $e
         }
         function Get-CimInstance($ClassName,$Property,$OperationTimeoutSec,$ErrorAction) { [pscustomobject]@{Name='test.exe'} }
-        function Get-MpPreference($ErrorAction) { @{} }
+        function Read-DefenderRegistry { @{ExclusionPath=@();ExclusionProcess=@();ExclusionExtension=@()} }
         function Get-ScheduledTask($ErrorAction) {}
         [IO.File]::WriteAllText((Join-Path $fixture 'Temp\updater.dll'),'ordinary update')
         $status=Invoke-NemesIISCheck

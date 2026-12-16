@@ -2,6 +2,8 @@
   {"name":"healthy","want":{"PatchState":"PATCHED","RuntimeState":"NO_WORKER","ComponentState":"FIXED","IncidentState":"NO_INDICATORS","CoverageState":"COMPLETE","ExitCode":0}},
   {"name":"size cap limits audit only","gap":"HashScope","want":{"PatchState":"PATCHED","IncidentState":"INCOMPLETE","CoverageState":"LIMITED","ExitCode":0}},
   {"name":"missing query field limits audit only","gap":"QueryScope","want":{"PatchState":"PATCHED","IncidentState":"INCOMPLETE","CoverageState":"LIMITED","ExitCode":0}},
+  {"name":"inactive Defender history limits audit only","gap":"DefenderScope","want":{"PatchState":"PATCHED","IncidentState":"INCOMPLETE","CoverageState":"LIMITED","ExitCode":0}},
+  {"name":"Defender access failure requires review","gap":"Defender","want":{"PatchState":"PATCHED","IncidentState":"INCOMPLETE","CoverageState":"LIMITED","ExitCode":2}},
   {"name":"no IIS with historical gaps","noIis":true,"gap":"IISLog","want":{"PatchState":"PATCHED","IncidentState":"INCOMPLETE","CoverageState":"LIMITED","ExitCode":0}},
   {"name":"no IIS with old CLR 2","noIis":true,"clr2":"OLD","want":{"PatchState":"VULNERABLE_UNPATCHED","ComponentState":"OLD","ExitCode":6}},
   {"name":"IIS with old CLR 2","clr2":"OLD","want":{"PatchState":"VULNERABLE_UNPATCHED","ComponentState":"OLD","ExitCode":1}},

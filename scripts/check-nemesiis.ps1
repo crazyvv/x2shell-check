@@ -162,6 +162,12 @@ if ($Help) {
 
 # Keep the original codes for automation. 中文释义仅用于展示，自动化仍可读取原始代码。
 $NemesLabelsZh = [ordered]@{
+    DefenderService = [ordered]@{
+        ABSENT='未安装 WinDefend 服务'; STOPPED='服务未运行或已禁用'; RUNNING='服务运行中'; UNKNOWN='服务状态未知'
+    }
+    DefenderLive = [ordered]@{
+        SKIPPED='已跳过注册表读取'; READ='已读取注册表可见项'; UNAVAILABLE='配置不可读或受策略限制'
+    }
     ComponentState = @{
         FIXED='适用文件均达标'
         OLD='存在旧版组件'
@@ -228,6 +234,7 @@ $NemesLabelsZh = [ordered]@{
         Account='账户、组和任务审计'; Security='安全日志'; Defender='防病毒记录及策略'; Tasks='计划任务'
         Web='网站目录'; Temp='临时目录'; ProgramData='程序数据目录'; Public='公共用户目录'
         File='文件检查'; Limit='采集上限'; HashScope='文件哈希范围'; QueryScope='请求字段范围'
+        DefenderScope='Defender 历史记录范围'
     }
     Details = @{
         CompilerRecords='编译记录号'
@@ -244,6 +251,17 @@ $NemesLabelsZh = [ordered]@{
 # Translate only known messages. Never rewrite a site name, host, path or certificate subject.
 # 仅翻译工具生成的文案，站点名、主机名、路径和证书主体保留原文。
 $NemesEnglish = @{
+    'Defender 历史通道不存在或为空' = 'The Defender event log is absent or empty.'
+    '如使用其他防护产品，请核对其历史告警或集中日志。无需启动 Defender。' = 'Review alerts from your endpoint protection product or central logs. You do not need to start Defender.'
+    '未安装 WinDefend 服务' = 'WinDefend service not installed'
+    '服务未运行或已禁用' = 'Service inactive or disabled'
+    '服务运行中' = 'Service running'
+    '服务状态未知' = 'Service status unknown'
+    '已跳过注册表读取' = 'Registry read skipped'
+    '已读取注册表可见项' = 'Visible registry settings read'
+    '配置不可读或受策略限制' = 'Settings unreadable or restricted by policy'
+    'Defender 历史记录范围' = 'Defender history coverage'
+    '无法核实 WinDefend 服务状态，已跳过实时配置检查' = 'Could not verify the WinDefend service state. The settings check was skipped.'
     '文件哈希范围' = 'File hash scope'
     '请求字段范围' = 'Request field coverage'
     '补丁与整机重启已核实。部分内容超出检查范围，请查看缺口并用终端或集中日志补证。' = 'Updates and reboot verified. Review the scope limits and consult endpoint or centralized logs for missing evidence.'
@@ -631,6 +649,7 @@ function New-Check {
         Counts = [ordered]@{ Request=0; Process=0; WebShell=0; File=0; Persistence=0; Account=0; Defender=0; Incident=0; MaliciousFile=0; Inventory=0 }
         Findings = [Collections.Generic.List[object]]::new()
         Gaps = [ordered]@{}; ScannedFiles = 0; DefenderExclusions = $null; InventoryOmitted = 0
+        DefenderService = 'UNKNOWN'; DefenderLive = 'SKIPPED'
         Limits = [ordered]@{ LogMBPerType=$MaxLogMB; DirectoryEntries=$MaxFiles; EventsPerChannel=$MaxEvents
             Findings=$MaxFindings; Seconds=$TimeLimitSeconds; FileReadMB=128 }
     }
@@ -856,7 +875,7 @@ function Get-Decision($Data) {
     } elseif ($patch -eq 'PATCHED' -and $runtime -eq 'UNKNOWN') {
         $rank='待核实'; $code=2; $action='重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。'
     } elseif ($patch -eq 'PATCHED' -and ($Data.AspNet -ne '有相关配置' -or
-        @($Data.Gaps.Keys | Where-Object { $_ -notmatch '^(HashScope|QueryScope) \|' }).Count)) {
+        @($Data.Gaps.Keys | Where-Object { $_ -notmatch '^(HashScope|QueryScope|DefenderScope) \|' }).Count)) {
         $rank='待核实'; $code=2; $action='补丁与整机重启已核实。请按下方采集缺口和应用范围补证。'
     } elseif ($patch -ne 'PATCHED') {
         $rank='待核实'; $code=2; $action='核对适用范围、补丁证据和采集缺口，结合 HIDS、EDR、WAF 与变更记录复核线索。'
@@ -1684,12 +1703,33 @@ function Get-AuditChannel($Label, $Channel, [int[]]$Ids) {
     $row = [pscustomobject]@{ Name=$Label; Count=0; OldestUtc=$null; WithParent=0; State='未完成' }
     $r.Channels.Add($row)
     if (Test-Expired) { return }
+    # WinEvent history may still exist after the Defender service has stopped or been removed.
+    # Defender 服务停止或已卸载后仍可保留历史事件，先通过事件日志核对。
+    $archiveOnly=$Label -eq 'Defender' -and $r.DefenderService -in 'ABSENT','STOPPED'
+    $retentionArea=if ($archiveOnly) { 'DefenderScope' } else { $Label }
     try {
         $first = Get-WinEvent -LogName $Channel -Oldest -MaxEvents 1 -ErrorAction Stop
+        if ($archiveOnly -and $null -eq $first) {
+            Add-Gap $retentionArea 'Defender 历史通道不存在或为空'
+            return
+        }
         $oldest = $first.TimeCreated.ToUniversalTime()
         $row.OldestUtc=$oldest.ToString('o')
-        if ($oldest -gt $since) { Add-Gap $Label '通道保留时间不足' }
-    } catch { Add-Gap $Label '事件通道未启用、为空或不可读'; return }
+        if ($oldest -gt $since) { Add-Gap $retentionArea '通道保留时间不足' }
+    } catch {
+        if ($archiveOnly) {
+            $id=($_.FullyQualifiedErrorId -split ',',2)[0]
+            $absent=$id -in 'NoMatchingEventsFound','NoMatchingLogsFound'
+            $denied=$_.CategoryInfo.Category -in 'PermissionDenied','SecurityError'
+            for ($errorDetail=$_.Exception; $null -ne $errorDetail; $errorDetail=$errorDetail.InnerException) {
+                if ($errorDetail -is [UnauthorizedAccessException] -or $errorDetail -is [Security.SecurityException]) { $denied=$true }
+                if ($errorDetail.GetType().FullName -eq 'System.Diagnostics.Eventing.Reader.EventLogNotFoundException') { $absent=$true }
+            }
+            if ($absent -and !$denied) { Add-Gap $retentionArea 'Defender 历史通道不存在或为空'; return }
+        }
+        Add-Gap $Label '事件通道未启用、为空或不可读'
+        return
+    }
     $missingParent = $false
     $missingModuleProcess = $false
     $incomplete = $false
@@ -1853,12 +1893,82 @@ function Get-LiveProcesses {
     }
 }
 
-function Get-OtherEvidence {
+function Get-DefenderServiceState {
+    # Query the local service controller only. Never load a Defender provider.
+    # 只查询本机服务管理器，不加载 Defender 提供程序。
     try {
-        $p = Get-MpPreference -ErrorAction Stop
-        $r.DefenderExclusions = [pscustomobject]@{ Paths=@($p.ExclusionPath | Where-Object { $_ }).Count
-            Processes=@($p.ExclusionProcess | Where-Object { $_ }).Count
-            Extensions=@($p.ExclusionExtension | Where-Object { $_ }).Count }
+        $service=Get-Service -Name WinDefend -ErrorAction Stop
+        if ($null -eq $service) { return 'ABSENT' }
+        if ($service.Status -eq 'Running') {
+            $mode=[string]$service.StartType
+            if ($mode -eq 'Disabled') { return 'STOPPED' }
+            if ($mode -notin 'Automatic','Manual','Boot','System') { return 'UNKNOWN' }
+            return 'RUNNING'
+        }
+        if ($service.Status -in 'Stopped','Paused','StartPending','StopPending','PausePending','ContinuePending') { return 'STOPPED' }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { return 'ABSENT' }
+    }
+    return 'UNKNOWN'
+}
+
+function Get-DefenderRegistryExclusions($BaseKey) {
+    # Read value names from the local and Group Policy keys. These are not a
+    # complete effective policy. Hidden settings must stay hidden.
+    # 仅枚举本机和组策略注册表值名，不代表完整的生效策略。尊重排除项隐藏设置。
+    $policy=$null; $local=$null
+    try {
+        $policy=$BaseKey.OpenSubKey('SOFTWARE\Policies\Microsoft\Windows Defender',$false)
+        if ($policy -and $policy.GetValue('HideExclusionsFromLocalAdmins',0) -eq 1) { return }
+        $policyOnly=$policy -and $policy.GetValue('DisableLocalAdminMerge',0) -eq 1
+        if (!$policyOnly) {
+            $local=$BaseKey.OpenSubKey('SOFTWARE\Microsoft\Windows Defender',$false)
+            if (!$local) { throw [IO.IOException]::new() }
+        }
+        $groups=@{Paths=@{}; Processes=@{}; Extensions=@{}}
+        foreach ($root in $local,$policy) {
+            if (!$root) { continue }
+            foreach ($category in $groups.Keys) {
+                $subkey=$root.OpenSubKey("Exclusions\$category",$false)
+                if (!$subkey) { continue }
+                try {
+                    foreach ($name in $subkey.GetValueNames()) {
+                        if (![string]::IsNullOrWhiteSpace($name)) { $groups[$category][$name.Trim()]=$true }
+                    }
+                } finally { $subkey.Dispose() }
+            }
+        }
+        [pscustomobject]@{ExclusionPath=@($groups.Paths.Keys); ExclusionProcess=@($groups.Processes.Keys)
+            ExclusionExtension=@($groups.Extensions.Keys); DisableLocalAdminMerge=$policyOnly}
+    } finally {
+        if ($local) { $local.Dispose() }
+        if ($policy) { $policy.Dispose() }
+    }
+}
+
+function Read-DefenderRegistry {
+    $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+    try { Get-DefenderRegistryExclusions $base } finally { $base.Dispose() }
+}
+
+function Get-DefenderEvidence {
+    $r.DefenderLive='SKIPPED'
+    $r.DefenderExclusions=$null
+    # A service that was not running at the start stays out of scope for the entire scan.
+    # 首次未确认服务运行时，本次检查始终跳过配置采集。
+    if ($r.DefenderService -eq 'RUNNING') { $r.DefenderService=Get-DefenderServiceState }
+    if ($r.DefenderService -in 'STOPPED','ABSENT') { return }
+    if ($r.DefenderService -ne 'RUNNING') {
+        Add-Gap Defender '无法核实 WinDefend 服务状态，已跳过实时配置检查'
+        return
+    }
+    $r.DefenderLive='UNAVAILABLE'
+    try {
+        $p = Read-DefenderRegistry
+        if (!$p) { Add-Gap Defender '需核对集中管理的排除策略'; return }
+        $r.DefenderExclusions = [pscustomobject]@{ Paths=$p.ExclusionPath.Count
+            Processes=$p.ExclusionProcess.Count; Extensions=$p.ExclusionExtension.Count }
+        $r.DefenderLive='READ'
         if ($p.DisableLocalAdminMerge) { Add-Gap Defender '需核对集中管理的排除策略' }
         if ($p.ExclusionPath -or $p.ExclusionProcess -or $p.ExclusionExtension) {
             $sensitive=($p.ExclusionProcess -match '(?:^|[\\/])w3wp\.exe$') -or ($p.ExclusionExtension -match '^\*?\.?(?:aspx?|ashx|asmx)$') -or
@@ -1867,6 +1977,10 @@ function Get-OtherEvidence {
             else { Add-Finding Inventory '已配置 Defender 排除项，供核对策略' '仅记录各类数量' $null $r.DefenderExclusions }
         }
     } catch { Add-Gap Defender '无法读取 Defender 排除项' }
+}
+
+function Get-OtherEvidence {
+    Get-DefenderEvidence
     try {
         Get-ScheduledTask -ErrorAction Stop | ForEach-Object {
             foreach ($a in $_.Actions) {
@@ -2352,6 +2466,7 @@ function Get-GapGuide($Data) {
             '^Modules$' { '核对站点、应用、模块清单和共享配置。对照已批准的部署记录。' }
             '^(IISLog|HTTPERR|QueryScope)$' { '检查日志目录、留存天数与归档。可用 -LogPath 补充本机 W3C 日志目录，并对照防火墙记录。' }
             '^(Security|Security4688|Sysmon1|Account)$' { '核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。' }
+            '^DefenderScope$' { '如使用其他防护产品，请核对其历史告警或集中日志。无需启动 Defender。' }
             '^(Tasks|Defender)$' { '对照集中防护策略、任务清单和变更记录，核实最近的调整。' }
             '^Limit$' { '按缺口原因调整 -TimeLimitSeconds 或 -MaxFindings，在业务低峰复查。' }
             default { '检查本地目录、权限和读取上限。可用 -WebRoot 补充站点目录，单独复核跳过的文件。' }
@@ -2366,8 +2481,8 @@ function New-Summary($Data) {
     $logGap=$limit -or ($gapAreas -match '^(IIS|IISLog|HTTPERR|ASPNET1309|QueryScope)$').Count
     $procGap=$limit -or ($gapAreas -match '^(Worker|Security4688|Sysmon1|Sysmon7|Security)$').Count
     $fileGap=$limit -or ($gapAreas -match '^(Web|IIS|Temp|ProgramData|Public|File|HashScope)$').Count
-    $auditGap=$logGap -or $procGap -or ($gapAreas -match '^(Defender|Account)$').Count
-    $persGap=$limit -or ($gapAreas -match '^(Tasks|IIS|Modules|Account|Defender)$').Count
+    $auditGap=$logGap -or $procGap -or ($gapAreas -match '^(Defender|DefenderScope|Account)$').Count
+    $persGap=$limit -or ($gapAreas -match '^(Tasks|IIS|Modules|Account|Defender|DefenderScope)$').Count
     $c=$Data.Counts
     $total=0
     foreach ($kind in $c.Keys) { if ($kind -ne 'Inventory') { $total+=$c[$kind] } }
@@ -2565,6 +2680,18 @@ function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
     [void]$Builder.Append('</tbody></table></div>')
 }
 
+function Format-DefenderStatus($Data, [string]$Field, [switch]$Html) {
+    $code=$Data.$Field
+    $zh='未采集'
+    $en='Not collected'
+    if ($code -and $Data.LabelsZh.$Field.$code -and $Data.LabelsEn.$Field.$code) {
+        $zh=$Data.LabelsZh.$Field.$code
+        $en=$Data.LabelsEn.$Field.$code
+    }
+    if ($Html) { return Format-Pair $zh $en }
+    "$zh / $en"
+}
+
 function New-ReportHtml($Data) {
     $h=[Text.StringBuilder]::new()
     $s=$Data.Summary
@@ -2722,7 +2849,15 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
         $value=Format-Pair $s.$field $en.($SummaryNames[$field])
         [void]$h.Append("<div><dt>$label</dt><dd>$value</dd></div>")
     }
-    [void]$h.Append('</dl></section><section id="patch">')
+    [void]$h.Append(@"
+</dl>
+<h2>Microsoft Defender</h2>
+<dl>
+<div><dt>Defender 服务 / Defender service</dt><dd>$(Format-DefenderStatus $Data DefenderService -Html)</dd></div>
+<div><dt>Defender 配置 / Defender settings</dt><dd>$(Format-DefenderStatus $Data DefenderLive -Html)</dd></div>
+<div><dt>历史事件日志 / Event history</dt><dd>单独检查，详见<a href="#logs">审计通道</a>。<span lang="en">Checked separately. See <a href="#logs">Audit channels</a>.</span></dd></div>
+</dl></section><section id="patch">
+"@)
     Add-Table $h '更新与重启依据 / Update and reboot evidence' $Data.Updates ([ordered]@{
         KB='基线 KB|Baseline KB';EvidenceKB='检出 KB|Observed KB';CurrentState='当前安装状态|Current installation'
         Found='有记录|Found';QFE='本机补丁清单|QFE inventory';CBS='组件维护包清单|CBS inventory'
@@ -2834,6 +2969,7 @@ function Invoke-NemesIISCheck {
     Invoke-Collection Sysmon7 { Find-Correlations }
     Invoke-Collection Account { Get-AuditChannel Account Security @(4720,4728,4732,4756,4698,4702,1102) }
     Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
+    Invoke-Collection Defender { $r.DefenderService=Get-DefenderServiceState }
     Invoke-Collection Defender { Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117,1118,1119,5007) }
     Invoke-Collection ASPNET1309 { Get-AuditChannel ASPNET1309 Application @(1309) }
     Invoke-Collection Tasks { Get-OtherEvidence }
@@ -2862,6 +2998,9 @@ function Invoke-NemesIISCheck {
     $iisText=if ($zh.IIS -eq $en.IISVersion) { $zh.IIS } else { "$($zh.IIS) / $($en.IISVersion)" }
     $w3cText=if ($zh.W3C日志配置 -eq $en.W3CLogging) { $zh.W3C日志配置 } else { "$($zh.W3C日志配置) / $($en.W3CLogging)" }
     Write-Host "IIS  $iisText    W3C  $w3cText"
+    Write-Host "Defender 服务 / Defender service  $(Format-DefenderStatus $r DefenderService)"
+    Write-Host "Defender 配置 / Defender settings  $(Format-DefenderStatus $r DefenderLive)"
+    Write-Host 'Defender 历史日志单独检查。 / Defender event history is checked separately.'
     Write-Host "Report folder / 报告目录  $folder"
     Write-Host 'report.html (Report / 查看报告)  summary.csv (Fleet summary / 集团汇总)  result.json (Evidence / 核查证据)'
     return $r.Decision.ExitCode

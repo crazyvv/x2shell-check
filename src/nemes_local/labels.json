@@ -1,4 +1,15 @@
 {
+  "DefenderService": {
+    "ABSENT": "未安装 WinDefend 服务",
+    "STOPPED": "服务未运行或已禁用",
+    "RUNNING": "服务运行中",
+    "UNKNOWN": "服务状态未知"
+  },
+  "DefenderLive": {
+    "SKIPPED": "已跳过注册表读取",
+    "READ": "已读取注册表可见项",
+    "UNAVAILABLE": "配置不可读或受策略限制"
+  },
   "PatchState": {
     "PATCHED": "补丁与整机重启已核实",
     "VULNERABLE_UNPATCHED": "组件版本低于修复基线",
@@ -88,7 +99,8 @@
     "ASPNET1309": "ASP.NET 应用程序事件",
     "Boot": "系统启动事件",
     "HashScope": "文件哈希范围",
-    "QueryScope": "请求字段范围"
+    "QueryScope": "请求字段范围",
+    "DefenderScope": "Defender 历史记录范围"
   },
   "Details": {
     "Status": "HTTP 状态码",

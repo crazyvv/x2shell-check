@@ -301,9 +301,9 @@ Download the Windows x64 ZIP from [NemesIIS Local v2.1.1](https://github.com/cra
 
 After the scan, the overview shows the verdict, next steps and patch status. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window. Each run saves three new files beside the EXE in a separate `NemesIIS-*` directory. The check leaves settings unchanged and does not upload data. Only explicit clicks open reports or folders with Windows.
 
-需要 Windows 桌面会话。主窗口使用 [GPUI 0.3.0](https://github.com/zed-industries/gpui)。图形初始化失败时尝试使用 Windows 原生兼容窗口，固定回溯 30 天。详细操作见[中英双语指南](release/nemes-local/START-HERE.txt)。
+需要 Windows 桌面会话。启动时先用 DXGI 和 Direct3D 11 检查可用硬件。通过后初始化 [GPUI 0.3.0](https://github.com/zed-industries/gpui)。无可用硬件、仅有软件或远程适配器、无法核实或初始化失败时，使用 Win32 原生窗口。点击“回溯”切换相同的四档天数。原生窗口显示摘要，完整证据见报告。详见[中英双语指南](release/nemes-local/START-HERE.txt)。
 
-A desktop session is required. If graphics initialization fails, the app tries a standard Windows window with a fixed 30-day lookback. See the [bilingual guide](release/nemes-local/START-HERE.txt).
+Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
 [启动与结果截图 / Screenshots](design/nemes-local/README.md) · [2.1.0 复核及 2.1.1 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
@@ -371,6 +371,16 @@ Inventory is excluded from findings. Correlation requires distinct, ordered even
 在文件读取预算内，程序将近期程序文件、编译清单和受检页面的 SHA-256 与[微软公布的四个样本](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/#december-15-update-indicators-of-compromise-iocs)离线比对。精确匹配要立即保全证据，另行核实执行记录与入侵途径。超出单文件或总读取限制的内容未核验。
 
 Within the file budget, recent programs, compilation metadata and scanned pages are checked offline against four published Microsoft SHA-256 indicators. Preserve exact matches and verify execution and attribution separately. Files beyond the per-file or total budget remain unverified.
+
+**Defender 只读检查 / Read-only Defender checks**
+
+两版先查询本机 `WinDefend` 服务。服务缺失、未运行、已禁用或状态未知时跳过排除项配置检查。只有两次确认运行，才读取本机与组策略注册表中可见的排除项，仅报告分类数量。不启用、启动或重启 Defender，不加载其管理提供程序。可用的 Windows 历史事件单独读取。服务未安装或未运行时，历史日志缺失或留存不足仅影响覆盖度。实际告警、状态查询失败和权限问题仍需复核。
+
+Both editions check the local `WinDefend` service first. Only two checks confirming an active service allow a read of visible exclusion names in the local and Group Policy registry. Reports contain category counts. The checker never enables, starts or restarts Defender or invokes its management provider. Available Windows events are reviewed independently. Missing or short history when the service is absent or inactive limits coverage. Review findings, unknown service status and access failures separately.
+
+`result.json` 的 `DefenderService` 表示服务状态。`DefenderLive` 的 `SKIPPED` 表示跳过，`UNAVAILABLE` 表示配置不可读或受限，`READ` 表示读取了注册表可见项。零项也不能排除云管策略。
+
+In `result.json`, see `DefenderService` for service status. `DefenderLive` distinguishes skipped (`SKIPPED`), unreadable or restricted (`UNAVAILABLE`) and visible registry data read (`READ`). Zero visible entries cannot exclude cloud-managed policy.
 
 **未安装 IIS Web 服务时的判定 / Hosts without the IIS web service**
 

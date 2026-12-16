@@ -239,6 +239,8 @@ impl Scan {
             "Counts":{"Request":0,"Process":0,"WebShell":0,"File":0,"Persistence":0,"Account":0,"Defender":0,"Incident":0,"MaliciousFile":0,"Inventory":0},
             "Limits":{"LogMBPerType":options.max_log_mb,"DirectoryEntries":options.max_files,"EventsPerChannel":options.max_events,"Findings":options.max_findings,"Seconds":options.time_limit_seconds,"FileReadMB":128}
         });
+        data["DefenderService"] = json!("UNKNOWN");
+        data["DefenderLive"] = json!("SKIPPED");
         data["FileCoverage"] = json!({"Hashed":0,"ExcludedBySize":0,"SkippedByBudget":0,"OversizedContent":0,"MissingQueryField":0});
         for field in [
             "IISEvidence",
@@ -427,6 +429,7 @@ impl Scan {
 
     fn collect(&mut self, progress: &mut impl FnMut(u8)) {
         progress(1);
+        self.data["DefenderService"] = json!(persistence::defender_service());
         let events = events::collect(self);
         host::collect(self, &events);
         progress(2);

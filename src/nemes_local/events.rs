@@ -4,7 +4,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::json;
 use std::{collections::HashMap, io};
 use windows_sys::Win32::{
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS},
+    Foundation::{
+        ERROR_EVT_CHANNEL_NOT_FOUND, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
+        ERROR_NO_MORE_ITEMS,
+    },
     System::EventLog::{
         EVT_HANDLE, EVT_VARIANT, EvtChannelConfigEnabled, EvtClose, EvtGetChannelConfigProperty,
         EvtNext, EvtOpenChannelConfig, EvtQuery, EvtQueryChannelPath, EvtQueryForwardDirection,
@@ -312,10 +315,26 @@ impl Query {
     }
 }
 
-fn oldest(path: &str) -> Option<DateTime<Utc>> {
-    let mut query = Query::open(path, "*", EvtQueryForwardDirection).ok()?;
-    let first = query.next().ok()??;
-    Some(parse_event(&query.render(&first)?, "")?.at)
+fn oldest(path: &str) -> io::Result<Option<DateTime<Utc>>> {
+    let mut query = Query::open(path, "*", EvtQueryForwardDirection)?;
+    let Some(first) = query.next()? else {
+        return Ok(None);
+    };
+    let event = query
+        .render(&first)
+        .and_then(|xml| parse_event(&xml, ""))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    Ok(Some(event.at))
+}
+
+fn no_history(first: &io::Result<Option<DateTime<Utc>>>) -> bool {
+    match first {
+        Ok(event) => event.is_none(),
+        Err(err) => matches!(
+            err.raw_os_error().map(|n| n as u32),
+            Some(ERROR_EVT_CHANNEL_NOT_FOUND | ERROR_FILE_NOT_FOUND)
+        ),
+    }
 }
 
 fn privileged(sid: &str) -> bool {
@@ -470,16 +489,32 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
     if s.expired() {
         s.gap(label, "超时未采集");
     } else {
-        earliest = oldest(path);
-        if disabled(path) || earliest.is_none() {
+        // The WinEvent archive may outlive the service. Only confirmed absence
+        // or short retention is a scope limitation. Read errors stay actionable.
+        let archive_only = label == "Defender"
+            && matches!(
+                s.data["DefenderService"].as_str(),
+                Some("ABSENT" | "STOPPED")
+            );
+        let first = oldest(path);
+        let skip = archive_only && no_history(&first);
+        earliest = first.ok().flatten();
+        if skip {
+            s.gap("DefenderScope", "Defender 历史通道不存在或为空");
+        } else if disabled(path) || earliest.is_none() {
             s.gap(label, "事件通道未启用、为空或不可读");
         } else if !updates && earliest.is_some_and(|at| at > s.since) {
-            s.gap(label, "通道保留时间不足");
+            let area = if archive_only { "DefenderScope" } else { label };
+            s.gap(area, "通道保留时间不足");
         }
-        let xpath = filter(label, ids, s.since, s.until);
-        match Query::open(path, &xpath, EvtQueryReverseDirection) {
-            Err(_) => s.gap(label, failure),
-            Ok(mut query) => {
+        let query = (!skip).then(|| {
+            let xpath = filter(label, ids, s.since, s.until);
+            Query::open(path, &xpath, EvtQueryReverseDirection)
+        });
+        match query {
+            None => (),
+            Some(Err(_)) => s.gap(label, failure),
+            Some(Ok(mut query)) => {
                 let mut incomplete = false;
                 // Large command lines must not make the retained event set unbounded.
                 let mut budget = 32usize * 1024 * 1024;
@@ -623,6 +658,24 @@ mod tests {
             <EventData>{data}</EventData></Event>"#
         );
         parse_event(&xml, channel).unwrap()
+    }
+
+    #[test]
+    fn empty_or_missing_event_log_is_distinct_from_a_failed_read() {
+        assert!(no_history(&Ok(None)));
+        assert!(!no_history(&Ok(Some(Utc::now()))));
+        for code in [ERROR_EVT_CHANNEL_NOT_FOUND, ERROR_FILE_NOT_FOUND] {
+            assert!(no_history(&Err(io::Error::from_raw_os_error(code as i32))));
+        }
+        for error in [
+            io::Error::from_raw_os_error(
+                windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32,
+            ),
+            io::Error::from(io::ErrorKind::InvalidData),
+            io::Error::from(io::ErrorKind::TimedOut),
+        ] {
+            assert!(!no_history(&Err(error)));
+        }
     }
 
     #[test]

@@ -1,7 +1,84 @@
-//! Read local CIM providers directly. Never serialize preferences, task commands or arguments.
+//! Read Defender via SCM/registry only. CIM is used for scheduled tasks, never for Defender.
 use super::Scan;
 use serde_json::json;
+use std::{
+    collections::HashSet,
+    io,
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SUCCESS, GetLastError},
+    System::{
+        Registry::RegEnumValueW,
+        Services::{
+            CloseServiceHandle, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW,
+            QueryServiceConfigW, QueryServiceStatus, SC_MANAGER_CONNECT, SERVICE_CONTINUE_PENDING,
+            SERVICE_DISABLED, SERVICE_PAUSE_PENDING, SERVICE_PAUSED, SERVICE_QUERY_CONFIG,
+            SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
+            SERVICE_STOP_PENDING, SERVICE_STOPPED,
+        },
+    },
+};
+use winreg::{
+    RegKey,
+    enums::{KEY_QUERY_VALUE, KEY_WOW64_64KEY},
+};
 use wmi::{IWbemClassWrapper, Variant, WMIConnection};
+
+fn service_state(status: u32, disabled: bool) -> &'static str {
+    match status {
+        SERVICE_RUNNING if !disabled => "RUNNING",
+        SERVICE_RUNNING
+        | SERVICE_STOPPED
+        | SERVICE_PAUSED
+        | SERVICE_PAUSE_PENDING
+        | SERVICE_CONTINUE_PENDING
+        | SERVICE_START_PENDING
+        | SERVICE_STOP_PENDING => "STOPPED",
+        _ => "UNKNOWN",
+    }
+}
+
+pub(super) fn defender_service() -> &'static str {
+    // SAFETY: local SCM, query rights only. Each successful open is closed on all paths.
+    unsafe {
+        let scm = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return "UNKNOWN";
+        }
+        let service = OpenServiceW(
+            scm,
+            windows_sys::w!("WinDefend"),
+            SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG,
+        );
+        let absent = service.is_null() && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
+        CloseServiceHandle(scm);
+        if service.is_null() {
+            return if absent { "ABSENT" } else { "UNKNOWN" };
+        }
+        let mut status = SERVICE_STATUS::default();
+        let result = if QueryServiceStatus(service, &mut status) == 0 {
+            "UNKNOWN"
+        } else if status.dwCurrentState != SERVICE_RUNNING {
+            service_state(status.dwCurrentState, false)
+        } else {
+            // The maximum configuration size is 8 KiB. Use pointer-aligned storage.
+            let mut buf = [0usize; 8192 / size_of::<usize>()];
+            let config = buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+            let mut used = 0;
+            if QueryServiceConfigW(service, config, size_of_val(&buf) as u32, &mut used) == 0 {
+                "UNKNOWN"
+            } else {
+                service_state(
+                    status.dwCurrentState,
+                    (*config).dwStartType == SERVICE_DISABLED,
+                )
+            }
+        };
+        CloseServiceHandle(service);
+        result
+    }
+}
 
 fn sensitive_exclusions(paths: &[String], processes: &[String], extensions: &[String]) -> bool {
     processes.iter().any(|p| {
@@ -32,36 +109,129 @@ fn sensitive_exclusions(paths: &[String], processes: &[String], extensions: &[St
     })
 }
 
-fn defender(s: &mut Scan) -> Option<()> {
-    let db = WMIConnection::with_namespace_path(r"ROOT\Microsoft\Windows\Defender").ok()?;
-    let row = db
-        .exec_query("SELECT * FROM MSFT_MpPreference")
-        .ok()?
-        .next()?
-        .ok()?;
-    if matches!(
-        row.get_property("DisableLocalAdminMerge"),
-        Ok(Variant::Bool(true))
-    ) || super::reg_dword(
+fn optional<T>(value: io::Result<T>) -> io::Result<Option<T>> {
+    match value {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+// Only read value names. No exclusion data, policy contents or paths enter a report.
+fn exclusion_names(base: &RegKey, category: &str, names: &mut HashSet<String>) -> io::Result<()> {
+    let path = format!(r"Exclusions\{category}");
+    let Some(key) = optional(base.open_subkey_with_flags(path, KEY_QUERY_VALUE | KEY_WOW64_64KEY))?
+    else {
+        return Ok(());
+    };
+    let mut buf = vec![0u16; 16384]; // The maximum registry value name and its terminator.
+    for index in 0..=u32::MAX {
+        let mut len = buf.len() as u32;
+        // SAFETY: the live key is read-only. The writable name buffer holds len UTF-16
+        // units, and all optional value-data outputs are null.
+        let status = unsafe {
+            RegEnumValueW(
+                key.raw_handle(),
+                index,
+                buf.as_mut_ptr(),
+                &mut len,
+                null(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        match status {
+            ERROR_NO_MORE_ITEMS => return Ok(()),
+            ERROR_SUCCESS => {
+                let name = String::from_utf16(&buf[..len as usize]).map_err(io::Error::other)?;
+                if !name.trim().is_empty() {
+                    names.insert(name.trim().to_lowercase());
+                }
+            }
+            code => return Err(io::Error::from_raw_os_error(code as i32)),
+        }
+    }
+    Err(io::Error::other("Incomplete registry enumeration"))
+}
+
+#[derive(Default)]
+struct Exclusions {
+    groups: [HashSet<String>; 3],
+    policy_only: bool,
+}
+
+fn defender_registry() -> io::Result<Option<Exclusions>> {
+    let policy = optional(super::registry(
         r"SOFTWARE\Policies\Microsoft\Windows Defender",
-        "HideExclusionsFromLocalAdmins",
-    ) == Some(1)
-    {
+    ))?;
+    let mut result = Exclusions::default();
+    if let Some(key) = &policy {
+        if optional(key.get_value::<u32, _>("HideExclusionsFromLocalAdmins"))? == Some(1) {
+            return Ok(None);
+        }
+        result.policy_only =
+            optional(key.get_value::<u32, _>("DisableLocalAdminMerge"))? == Some(1);
+    }
+    let local = if result.policy_only {
+        None
+    } else {
+        Some(super::registry(r"SOFTWARE\Microsoft\Windows Defender")?)
+    };
+    for root in [local, policy].into_iter().flatten() {
+        for (category, names) in ["Paths", "Processes", "Extensions"]
+            .into_iter()
+            .zip(&mut result.groups)
+        {
+            exclusion_names(&root, category, names)?;
+        }
+    }
+    Ok(Some(result))
+}
+
+fn defender(
+    s: &mut Scan,
+    recheck: impl FnOnce() -> &'static str,
+    read: impl FnOnce() -> io::Result<Option<Exclusions>>,
+) {
+    s.data["DefenderLive"] = json!("SKIPPED");
+    s.data["DefenderExclusions"] = json!(null);
+    // Never upgrade an initially inactive or unknown service during this scan.
+    if s.data["DefenderService"] == "RUNNING" {
+        s.data["DefenderService"] = json!(recheck());
+    }
+    match s.data["DefenderService"].as_str() {
+        Some("RUNNING") => {}
+        Some("ABSENT" | "STOPPED") => return,
+        _ => {
+            s.gap(
+                "Defender",
+                "无法核实 WinDefend 服务状态，已跳过实时配置检查",
+            );
+            return;
+        }
+    }
+    s.data["DefenderLive"] = json!("UNAVAILABLE");
+    let result = match read() {
+        Ok(Some(result)) => result,
+        Ok(None) => {
+            s.gap("Defender", "需核对集中管理的排除策略");
+            return;
+        }
+        Err(_) => {
+            s.gap("Defender", "无法读取 Defender 排除项");
+            return;
+        }
+    };
+    if result.policy_only {
         s.gap("Defender", "需核对集中管理的排除策略");
     }
-    let values = |key: &str| -> Option<Vec<String>> {
-        let mut items = match row.get_property(key).ok()? {
-            Variant::Null | Variant::Empty => Vec::new(),
-            values => Vec::<String>::try_from(values).ok()?,
-        };
-        items.retain(|item| !item.trim().is_empty());
-        Some(items)
-    };
-    let paths = values("ExclusionPath")?;
-    let processes = values("ExclusionProcess")?;
-    let extensions = values("ExclusionExtension")?;
+    let [paths, processes, extensions] = result
+        .groups
+        .map(|group| group.into_iter().collect::<Vec<_>>());
     let counts =
         json!({"Paths":paths.len(),"Processes":processes.len(),"Extensions":extensions.len()});
+    s.data["DefenderLive"] = json!("READ");
     s.data["DefenderExclusions"] = counts.clone();
     if !paths.is_empty() || !processes.is_empty() || !extensions.is_empty() {
         let (category, rule) = if sensitive_exclusions(&paths, &processes, &extensions) {
@@ -74,7 +244,6 @@ fn defender(s: &mut Scan) -> Option<()> {
         };
         s.finding(category, rule, "仅记录各类数量", None, counts);
     }
-    Some(())
 }
 
 fn sensitive_action(command: &str, arguments: &str) -> bool {
@@ -180,8 +349,8 @@ fn tasks(s: &mut Scan) -> Option<()> {
 pub(super) fn collect(s: &mut Scan) {
     if s.expired() {
         s.gap("Defender", "超时未采集");
-    } else if defender(s).is_none() {
-        s.gap("Defender", "无法读取 Defender 排除项");
+    } else {
+        defender(s, defender_service, defender_registry);
     }
     if s.expired() {
         s.gap("Tasks", "超时未采集");
@@ -193,6 +362,79 @@ pub(super) fn collect(s: &mut Scan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(state: &str) -> Scan {
+        let mut s = Scan::new(Default::default(), r"C:\Windows".into());
+        s.data["DefenderService"] = json!(state);
+        s
+    }
+
+    #[test]
+    fn defender_service_requires_an_unambiguous_running_state() {
+        assert_eq!(service_state(SERVICE_RUNNING, false), "RUNNING");
+        assert_eq!(service_state(SERVICE_RUNNING, true), "STOPPED");
+        assert_eq!(service_state(0, false), "UNKNOWN");
+        for state in [
+            SERVICE_STOPPED,
+            SERVICE_PAUSED,
+            SERVICE_START_PENDING,
+            SERVICE_STOP_PENDING,
+            SERVICE_CONTINUE_PENDING,
+            SERVICE_PAUSE_PENDING,
+        ] {
+            assert_eq!(service_state(state, false), "STOPPED");
+        }
+    }
+
+    #[test]
+    fn never_query_configuration_if_either_service_check_is_inactive() {
+        for state in ["ABSENT", "STOPPED", "UNKNOWN"] {
+            let mut scan = sample(state);
+            defender(
+                &mut scan,
+                || panic!("must not recheck"),
+                || panic!("must not read"),
+            );
+            assert_eq!(scan.data["DefenderService"], state);
+            assert_eq!(scan.data["DefenderLive"], "SKIPPED");
+            assert_eq!(scan.data["Counts"]["Defender"], 0);
+            assert_eq!(
+                scan.data["GapGuide"].as_array().unwrap().len(),
+                usize::from(state == "UNKNOWN")
+            );
+            let mut changed = sample("RUNNING");
+            defender(&mut changed, || state, || panic!("must not read"));
+            assert_eq!(changed.data["DefenderService"], state);
+            assert_eq!(changed.data["DefenderLive"], "SKIPPED");
+            assert!(changed.data["DefenderExclusions"].is_null());
+        }
+    }
+
+    #[test]
+    fn unreadable_or_hidden_defender_settings_are_not_an_empty_configuration() {
+        for result in [
+            Ok(None),
+            Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        ] {
+            let mut scan = sample("RUNNING");
+            defender(&mut scan, || "RUNNING", || result);
+            assert_eq!(scan.data["DefenderLive"], "UNAVAILABLE");
+            assert!(scan.data["DefenderExclusions"].is_null());
+            assert_eq!(scan.data["Counts"]["Defender"], 0);
+            assert_eq!(scan.data["GapGuide"][0]["Area"], "Defender");
+        }
+        let mut scan = sample("RUNNING");
+        let mut items = Exclusions::default();
+        items.groups[0].insert(r"D:\private\cache".into());
+        defender(&mut scan, || "RUNNING", || Ok(Some(items)));
+        assert_eq!(scan.data["DefenderLive"], "READ");
+        assert_eq!(
+            scan.data["DefenderExclusions"],
+            json!({"Paths":1,"Processes":0,"Extensions":0})
+        );
+        assert_eq!(scan.data["Counts"]["Defender"], 0);
+        assert!(!scan.data["Findings"].to_string().contains("private"));
+    }
 
     #[test]
     fn ordinary_exclusions_do_not_trigger_defender_alerts() {

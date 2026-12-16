@@ -8,13 +8,15 @@ This review compares the 2.1.0 source with the 2.1.1 implementation and regressi
 
 | 检查项 / Area | 2.1.0 复核 / Review | 2.1.1 变更及边界 / Changes and limits |
 | --- | --- | --- |
-| [启动与报告](README.md) / Startup | 打开窗口就采集，首次无法选择天数。Collection started on launch. | 就绪后按需开始，可先选 7、14、30、90 天。兼容窗口固定 30 天。Each GUI waits for input. The fallback uses 30 days. |
+| [启动与报告](README.md) / Startup | 打开窗口就采集，首次无法选择天数。Collection started on launch. | 就绪后按需开始，可先选 7、14、30、90 天。Each GUI waits for input and offers four lookbacks. |
+| [图形设备](../../release/nemes-local/platform.rs) / Graphics | 先启动 GPUI，软件适配器也可能成功。GPUI could start on a software adapter. | 启动前按渲染器顺序核实 DXGI 适配器和 D3D11 功能，排除软件、远程和 Basic Render Driver。硬件不明时直接走 Win32，保留初始化失败回退。Only verified hardware starts GPUI. Uncertain or unsupported graphics use Win32 controls. |
+| [Defender](../../src/nemes_local/persistence.rs) | 主动调用配置提供程序。A management provider was queried. | 先查服务，复核运行后仅查可见注册表项。工具不会启动 Defender。历史日志单独读取，未安装或停用时，通道缺失或留存不足仅限制覆盖度。Two active service checks gate read-only registry access. No service start. Windows event history remains independent. Missing history on inactive hosts affects coverage only. |
 | [IIS 配置](../../src/nemes_local/iis.rs) / IIS | 已区分服务、角色和 W3C。数字配置与 ETW 目标未完全覆盖。Service and logging were separate. Some numeric modes and ETW targets were missed. | 核对数字枚举与继承。仅 ETW 标为缺口，文件与 ETW 并用时读文件。The checker reads file logs when configured and flags ETW-only sites. It does not read ETW traces. |
 | [更新时序](../../src/nemes_local/host.rs) / Updates | 已核实当前登记并按适用 KB 判断。无日期的登记可能和旧成功事件组合，同日总包时间也可能被当成子包时间。An older success or bundle timestamp could be assigned to the current installation. | 缺少登记日期、仅有同日总包、只有启动日之后的日期均保留待核实。需核实匹配的更新标识、修订号与开始、成功顺序才提示待重启。Date and bundle ambiguities remain unverified. Pending requires matching start and success records after boot. |
 | [运行版本](../../src/nemes_local/process.rs) / Loaded version | 已区分磁盘和加载证据。旧进程迟写的加载记录或不同 CLR 的版本存在错配风险。Late records and mismatched CLR branches could distort the result. | 核对加载时刻、进程生命周期、标识、路径和 CLR。缺失或冲突时运行版本待核实，保留独立的重启结论。Missing or inconsistent load evidence leaves the runtime unknown. |
 | [进程关联](../../tests/nemes-process.json) / Process correlation | 已校验工作进程标识和时序。普通命令的多段参数仍可能拼成风险线索。Unrelated arguments could jointly trigger an alert. | 区分程序与参数，拒绝身份冲突。合成样例中，6 条正常命令由 6 条进程告警、1 条关联告警降为 0，另 3 组预期关联仍命中。Six benign commands no longer produce alerts. Three positive controls still correlate. |
 | [文件与请求](../../tests/nemes-files.ps1) / Files and requests | 已区分注释、已知哈希和一般清单。无代码标记的说明文字可能误报，部分截断行未计入缺口。Plain text and incomplete rows were edge cases. | 强化服务端代码区和 W3C 列校验，保留响应子状态。区分独立站点与已扫描子目录。Stricter code context and W3C validation, with response substatus and overlapping directory checks. |
-| [覆盖和结论](../../tests/nemes-decisions.json) / Coverage | 首屏已有六项结果。超大程序和缺少可选查询字段的范围限制不明显。Some scope limits were hard to see. | 在“缺口”和 JSON 中显示计数。仅这两项可与补丁达标并存。缺失实际审计来源、预算耗尽等仍须补证。Scope limits remain visible independently of patch status. Review unavailable audit sources and exhausted budgets. |
+| [覆盖和结论](../../tests/nemes-decisions.json) / Coverage | 首屏已有六项结果。超大程序和缺少可选查询字段的范围限制不明显。Some scope limits were hard to see. | 在“缺口”和 JSON 中显示计数。这些范围限制可与补丁达标并存。缺失实际审计来源、预算耗尽等仍须补证。Scope limits remain visible independently of patch status. Review unavailable audit sources and exhausted budgets. |
 
 ## 仍需外部验证 / Remaining work
 

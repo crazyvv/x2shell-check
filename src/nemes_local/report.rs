@@ -197,8 +197,16 @@ fn add_summary(data: &mut Value) {
             "File",
             "HashScope",
         ]);
-    let audit = logs || processes || gap(&["Defender", "Account"]);
-    let persistence = limit || gap(&["Tasks", "IIS", "Modules", "Account", "Defender"]);
+    let audit = logs || processes || gap(&["Defender", "DefenderScope", "Account"]);
+    let persistence = limit
+        || gap(&[
+            "Tasks",
+            "IIS",
+            "Modules",
+            "Account",
+            "Defender",
+            "DefenderScope",
+        ]);
     let count = |key: &str| data["Counts"][key].as_u64().unwrap_or_default();
     let kbs = |found| {
         rows(&data["Updates"])
@@ -345,6 +353,14 @@ fn add_summary(data: &mut Value) {
             }
         }
     }
+}
+
+fn defender_status<'a>(data: &'a Value, field: &str) -> (&'a str, &'a str) {
+    let code = data[field].as_str().unwrap_or_default();
+    data["LabelsZh"][field][code]
+        .as_str()
+        .zip(data["LabelsEn"][field][code].as_str())
+        .unwrap_or(("未采集", "Not collected"))
 }
 
 // Labels are drawn from the same dictionaries exported in result.json.
@@ -694,6 +710,10 @@ fn html(data: &Value) -> String {
         .replace('T', " ");
     let section =
         |key: &str, title: &str, columns| table(data, key, title, rows(&data[key]), columns);
+    let defender = |key| {
+        let (zh, en) = defender_status(data, key);
+        pair(zh, en)
+    };
     format!(
         include_str!("report.html"),
         css = include_str!("report.css"),
@@ -731,6 +751,8 @@ fn html(data: &Value) -> String {
         ),
         inventory = inventory,
         host_info = field_list(HOST_INFO, |key| summary_pair(data, key)),
+        defender_service = defender("DefenderService"),
+        defender_live = defender("DefenderLive"),
         boot = summary_pair(data, "BootUTC"),
         file_coverage = field_list(FILE_COVERAGE, |key| {
             data["FileCoverage"][key]
@@ -765,6 +787,10 @@ fn html(data: &Value) -> String {
 pub(super) fn console(data: &Value) -> String {
     let zh = &data["Summary"];
     let en = &data["SummaryEn"];
+    let defender = |key| {
+        let (zh, en) = defender_status(data, key);
+        format!("{zh} / {en}")
+    };
     let value = |a: &str, b: &str| {
         let (a, b) = (text(&zh[a]), text(&en[b]));
         if a == b || b.is_empty() {
@@ -823,6 +849,15 @@ pub(super) fn console(data: &Value) -> String {
             value("IIS", "IISVersion"),
             value("W3C日志配置", "W3CLogging")
         ),
+        format!(
+            "Defender 服务 / Defender service  {}",
+            defender("DefenderService")
+        ),
+        format!(
+            "Defender 配置 / Defender settings  {}",
+            defender("DefenderLive")
+        ),
+        "Defender 历史日志单独检查。 / Defender event history is checked separately.".to_owned(),
     ];
     lines.join("\n")
 }
@@ -848,22 +883,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn defender_settings_and_historical_events_are_separate() {
+        let mut data = json!({});
+        assert!(console(&data).contains("Defender settings  未采集 / Not collected"));
+        data["DefenderService"] = json!("STOPPED");
+        data["DefenderLive"] = json!("SKIPPED");
+        data["LabelsZh"] = json!({
+            "DefenderService":{"STOPPED":"服务未运行"},
+            "DefenderLive":{"SKIPPED":"已跳过注册表读取"}
+        });
+        data["LabelsEn"] = json!({
+            "DefenderService":{"STOPPED":"Service stopped"},
+            "DefenderLive":{"SKIPPED":"Registry read skipped"}
+        });
+        for view in [html(&data), console(&data)] {
+            assert!(view.contains("服务未运行") && view.contains("Service stopped"));
+            assert!(view.contains("已跳过注册表读取") && view.contains("Registry read skipped"));
+            assert!(view.contains("单独检查") && view.contains("separately"));
+        }
+    }
+
+    #[test]
     fn file_coverage_distinguishes_zero_from_unavailable_counts() {
+        fn coverage_panel(page: &str) -> &str {
+            let (_, section) = page.split_once("id=\"gaps\"").unwrap();
+            section.split_once("</dl>").unwrap().0
+        }
         let mut data = json!({});
         let old = html(&data);
-        assert_eq!(old.matches("Not collected").count(), FILE_COVERAGE.len());
+        assert_eq!(
+            coverage_panel(&old).matches("Not collected").count(),
+            FILE_COVERAGE.len()
+        );
         data["FileCoverage"] = json!({
             "Hashed": 135, "ExcludedBySize": 0, "SkippedByBudget": 2,
             "OversizedContent": null, "MissingQueryField": 1204
         });
         let page = html(&data);
-        let gaps = page
-            .split("id=\"gaps\"")
-            .nth(1)
-            .unwrap()
-            .split("</dl>")
-            .next()
-            .unwrap();
+        let gaps = coverage_panel(&page);
         assert_eq!(gaps.matches("Not collected").count(), 1);
         for count in [135, 0, 2, 1204] {
             assert!(gaps.contains(&format!("<dd>{count}</dd>")));

@@ -15,6 +15,14 @@ use std::{
 };
 
 const LOOKBACKS: [u32; 4] = [7, 14, 30, 90];
+
+pub(super) fn next_lookback(days: u32) -> u32 {
+    LOOKBACKS
+        .iter()
+        .copied()
+        .find(|d| *d > days)
+        .unwrap_or(LOOKBACKS[0])
+}
 const NAVY: u32 = 0x142d43;
 const INK: u32 = 0x193047;
 const MUTED: u32 = 0x526b7f;
@@ -282,11 +290,7 @@ impl Dashboard {
                 window.focus(&self.focus, cx);
             }
             Action::Days => {
-                self.days = LOOKBACKS
-                    .iter()
-                    .copied()
-                    .find(|d| *d > self.days)
-                    .unwrap_or(LOOKBACKS[0]);
+                self.days = next_lookback(self.days);
                 self.notice = format!(
                     "下次检查回溯 {} 天 / Next scan covers {} days",
                     self.days, self.days
@@ -631,6 +635,36 @@ impl Dashboard {
         };
         for (title, zh, en) in fields {
             cards = cards.child(item(*title, summary(data, zh, en)));
+        }
+        if self.tab == Tab::Host {
+            let defender = |key: &str| {
+                let code = data[key].as_str().unwrap_or_default();
+                let zh = &data["LabelsZh"][key][code];
+                let en = &data["LabelsEn"][key][code];
+                if zh.is_string() && en.is_string() {
+                    pair(zh, en)
+                } else {
+                    "未采集 / Not collected".to_owned()
+                }
+            };
+            cards = cards.child(
+                metric_row()
+                    .child(metric(
+                        "Defender 服务 / Defender service",
+                        defender("DefenderService"),
+                        INK,
+                    ))
+                    .child(metric(
+                        "Defender 配置 / Defender settings",
+                        defender("DefenderLive"),
+                        INK,
+                    ))
+                    .child(metric(
+                        "Defender 历史日志 / Defender event history",
+                        "单独检查 / Checked separately".to_owned(),
+                        INK,
+                    )),
+            );
         }
         if self.tab == Tab::Updates {
             for update in data["Updates"].as_array().into_iter().flatten() {

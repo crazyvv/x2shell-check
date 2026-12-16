@@ -1,4 +1,4 @@
-//! Native controls for sessions where the GPU renderer cannot initialize.
+//! Standard Win32 controls for desktops without a usable hardware renderer.
 use crate::{
     Update,
     nemes_local::{Assessment, Options},
@@ -42,11 +42,21 @@ fn summary(check: &Assessment) -> String {
             d[format!("{field}En")].as_str().unwrap_or("—")
         )
     };
+    let defender = |key: &str| {
+        let code = check.data[key].as_str().unwrap_or_default();
+        check.data["LabelsZh"][key][code]
+            .as_str()
+            .zip(check.data["LabelsEn"][key][code].as_str())
+            .map_or_else(
+                || "未采集 / Not collected".to_owned(),
+                |(zh, en)| format!("{zh} / {en}"),
+            )
+    };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
     format!(
         "结果 / Result    {}      退出码 / Exit code    {}\r\n\
          主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\
-         W3C 日志 / W3C logging    {}\r\n\r\n\
+         回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\r\n\
          补丁 / Patch    {}\r\n\
          磁盘组件 / On-disk components    {}\r\n\
          重启 / Restart    {}\r\n\
@@ -57,11 +67,15 @@ fn summary(check: &Assessment) -> String {
          线索 / Indicators    请求 / Requests {}    进程 / Processes {}    WebShell {}    文件 / Files {}\r\n\
          持久化等 / Persistence and other {}    关联线索 / Correlated {}    采集缺口类型 / Gap types {}\r\n\
          普通清单 / Inventory {}    日志覆盖 / Log coverage    {}\r\n\r\n\
+         Defender 服务 / Defender service    {}\r\n\
+         Defender 配置 / Defender settings    {}\r\n\
+         Defender 历史日志单独检查。 / Defender event history is checked separately.\r\n\r\n\
          报告目录 / Report folder\r\n{}",
         pair("等级", "Risk"),
         check.code,
         en["Host"].as_str().unwrap_or("—"),
         pair("Web服务安装", "WebServiceInstalled"),
+        en["LookbackDays"],
         pair("W3C日志配置", "W3CLogging"),
         pair("补丁状态说明", "PatchDescription"),
         state("ComponentState"),
@@ -80,6 +94,8 @@ fn summary(check: &Assessment) -> String {
         en["GapTypes"],
         n("Inventory"),
         pair("日志覆盖", "LogCoverage"),
+        defender("DefenderService"),
+        defender("DefenderLive"),
         check.folder.display()
     )
 }
@@ -251,19 +267,23 @@ pub(super) fn launch() -> Result<i32> {
             Ok(child)
         };
         let body = control(10, "", 16, 792)?;
-        let scan = control(13, "开始扫描 / Start scan", 16, 204)?;
-        let report = control(11, "打开报告 / Open report", 232, 204)?;
-        let folder = control(12, "报告目录 / Open folder", 448, 204)?;
-        let exit = control(14, "退出 / Exit", 672, 136)?;
+        let mut days = Options::default().days;
+        let days_label = |n: u32| format!("回溯 / Days {n}");
+        let scan = control(13, "开始扫描 / Start scan", 16, 174)?;
+        let lookback = control(15, &days_label(days), 198, 132)?;
+        let report = control(11, "报告 / Open report", 338, 175)?;
+        let folder = control(12, "目录 / Open folder", 521, 171)?;
+        let exit = control(14, "退出 / Exit", 700, 108)?;
         EnableWindow(report, 0);
         EnableWindow(folder, 0);
-        let days = Options::default().days;
-        set_text(
-            body,
-            &format!(
-                "NemesIIS   本机自查 / Local check    ·    尚未扫描 / Not scanned\r\n\r\n\
-                 点击“开始扫描”或按 Enter 键，检查这台服务器。\r\n\
-                 Select Start scan or press Enter to check this server.\r\n\r\n\
+        let ready = |days: u32| {
+            set_text(
+                body,
+                &format!(
+                    "NemesIIS   本机自查 / Local check    ·    尚未扫描 / Not scanned\r\n\r\n\
+                 Windows 原生窗口 / Native Windows UI\r\n\
+                 点击“回溯”切换 7、14、30、90 天，点击“开始扫描”或按 Enter。\r\n\
+                 Select Days to cycle through 7, 14, 30 or 90 days. Click Start scan or press Enter.\r\n\r\n\
                  检查范围 / Scope\r\n\
                  核对 IIS、.NET 补丁与整机重启记录，排查近 {days} 天的入侵线索。\r\n\
                  Check IIS, .NET updates and reboot history, then review the past {days} days\r\n\
@@ -272,9 +292,11 @@ pub(super) fn launch() -> Result<i32> {
                  扫描离线运行，不更改系统配置。每次扫描的报告保存在程序旁的独立子目录中。\r\n\
                  The scan runs offline and leaves system settings unchanged.\r\n\
                  Each scan saves reports in a new folder next to the application."
-            ),
-        );
-        let progress = |stage: &str| {
+                ),
+            );
+        };
+        ready(days);
+        let progress = |stage: &str, days: u32| {
             set_text(
                 body,
                 &format!(
@@ -299,7 +321,7 @@ pub(super) fn launch() -> Result<i32> {
                 };
                 let result = match updates.try_recv() {
                     Ok(Update::Progress(stage)) => {
-                        progress(stage_name(stage));
+                        progress(stage_name(stage), days);
                         continue;
                     }
                     Ok(Update::Finished(result)) => result,
@@ -327,6 +349,7 @@ pub(super) fn launch() -> Result<i32> {
                 EnableWindow(report, result.is_ok() as i32);
                 EnableWindow(folder, result.is_ok() as i32);
                 EnableWindow(scan, 1);
+                EnableWindow(lookback, 1);
                 EnableWindow(exit, 1);
                 state = State::Finished(result);
                 set_text(hwnd, &title);
@@ -349,14 +372,21 @@ pub(super) fn launch() -> Result<i32> {
                         _ => 3, // Closed before starting, or no assessment was produced.
                     });
                 }
-                if source == scan {
+                if source == lookback {
+                    days = crate::ui::next_lookback(days);
+                    set_text(lookback, &days_label(days));
+                    if matches!(state, State::Ready) {
+                        ready(days);
+                    }
+                    SetFocus(scan);
+                } else if source == scan {
                     set_text(hwnd, "NemesIIS Local | Scanning");
                     SetFocus(body);
-                    for button in [report, folder, scan, exit] {
+                    for button in [report, folder, scan, lookback, exit] {
                         EnableWindow(button, 0);
                     }
                     set_text(scan, "扫描中 / Scanning");
-                    progress(stage_name(0));
+                    progress(stage_name(0), days);
                     if SetTimer(hwnd, 1, 120, None) == 0 {
                         return Err(io::Error::last_os_error().into());
                     }

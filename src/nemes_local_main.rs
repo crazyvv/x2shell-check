@@ -121,10 +121,14 @@ fn open_report(folder: &Path, is_folder: bool) -> Result<()> {
 }
 
 fn main() {
-    let result = platform::launch().or_else(|gpu| {
+    let result = if platform::hardware_graphics_available() {
+        platform::launch().or_else(|gpu| {
+            compat::launch()
+                .with_context(|| format!("图形界面初始化失败 / UI initialization failed\n{gpu:#}"))
+        })
+    } else {
         compat::launch()
-            .with_context(|| format!("图形界面初始化失败 / UI initialization failed\n{gpu:#}"))
-    });
+    };
     let code = result.unwrap_or_else(|error| {
         let message: Vec<_> = format!("{error:#}").encode_utf16().chain([0]).collect();
         // SAFETY: valid strings are live through the modal dialog.

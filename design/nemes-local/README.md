@@ -45,6 +45,6 @@ Cycle through **Days** to select 7, 14, 30 or 90 days. **Rescan** applies the se
 
 ## 运行环境 / Desktop requirements
 
-独立版使用 [Zed GPUI 0.3.0](https://github.com/zed-industries/gpui) 和 Direct3D 11。Rust 在后台线程读取本机数据，窗口与报告读取同一份判定。检查无需 PowerShell 或网络。图形设备初始化失败时将尝试使用 Windows 兼容窗口，固定回溯 30 天，同样等待点击开始，提供摘要、复查和打开报告功能。请在有桌面的 Windows x64 系统上运行。
+独立版使用 [Zed GPUI 0.3.0](https://github.com/zed-industries/gpui) 和 Direct3D 11。Rust 在后台线程读取本机数据，窗口与报告读取同一份判定。检查无需 PowerShell 或网络。启动时先核实本机 DXGI 硬件和 D3D11 功能。只有软件或远程适配器、硬件不可用、无法确认或初始化失败时，使用原生 Win32 控件。点击“回溯”切换四档天数，手动扫描后可查看摘要、复查或打开报告。请在有桌面的 Windows x64 系统上运行。
 
-The standalone edition uses GPUI 0.3.0 and Direct3D 11. A Rust worker reads local data. The window and reports share one assessment. The check requires neither PowerShell nor network access. If graphics initialization fails, the app attempts to open a standard Windows window with a fixed 30-day lookback. Start the check manually, review the summary, rescan or open the report. Run it in a Windows x64 desktop session.
+The standalone edition uses GPUI 0.3.0 and Direct3D 11. A Rust worker reads local data. The window and reports share one assessment. The check requires neither PowerShell nor network access. The app checks DXGI hardware and D3D11 capabilities first. Software or remote adapters, missing or unverified hardware support and initialization failures lead to native Win32 controls with the same four lookbacks. Start the check manually, review the summary, rescan or open the report. Run it in a Windows x64 desktop session.
