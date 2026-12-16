@@ -136,14 +136,21 @@ pub(super) fn decide(data: &Value) -> Value {
             (
                 "通过",
                 0,
-                "已核实未安装 IIS Web 服务器和 W3SVC，适用的 .NET 补丁及整机重启已确认。本机整改通过，历史审计缺口请另行复核。",
+                "本机整改通过。未安装 IIS Web 服务器和 W3SVC，适用的 .NET 更新、组件版本和补丁后整机重启均已核实。历史审计覆盖单独列示。",
             )
         } else {
-            (
-                "待核实",
-                2,
-                "未安装 W3SVC。请核对适用的 .NET 更新、各版本 System.Web.dll 及整机重启证据。",
-            )
+            let reason = if !all_updates {
+                "未安装 W3SVC。尚未确认全部适用更新，请查看未核实的基线 KB 和安装记录。"
+            } else if component != "FIXED" {
+                "未安装 W3SVC，适用更新已登记。请按磁盘组件缺口核对 System.Web.dll 的版本和读取权限。"
+            } else if reboot == "PENDING" {
+                "未安装 W3SVC。适用更新在本次启动后安装，请安排整机重启后复查。"
+            } else if reboot != "VERIFIED" {
+                "未安装 W3SVC，适用更新已登记，磁盘组件达标。仅重启顺序未确认，请查看各 KB 的安装与启动时间。"
+            } else {
+                "未安装 W3SVC，磁盘组件和重启顺序已核实。请查看系统与补丁采集缺口。"
+            };
+            ("待核实", 2, reason)
         }
     } else {
         match patch {

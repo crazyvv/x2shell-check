@@ -423,7 +423,7 @@ function Test-PatchedReplay([string]$JsonPath) {
     foreach ($fix in (Get-CimInstance -ClassName Win32_QuickFixEngineering -Property HotFixID,InstalledOn)) {
         $row=$sample.Updates | Where-Object EvidenceKB -eq $fix.HotFixID
         if (!$row -or !$row.QFE) { continue }
-        $rawDay=ConvertTo-QfeDay $fix.CimInstanceProperties['InstalledOn'].Value
+        $rawDay=ConvertTo-QfeDay $fix.CimInstanceProperties['InstalledOn'].Value $row.EvidenceKB $sample.StartUtc
         $displayDay=ConvertTo-QfeDay $fix.InstalledOn
         Write-Host "QFE  $($row.KB)  displayDiffersFromRaw=$($rawDay -ne $displayDay)"
         Assert-Test ([bool]$rawDay -eq [bool]$row.QfeDate) 'QFE date availability matches raw CIM evidence'
@@ -458,6 +458,39 @@ function Test-PatchedReplay([string]$JsonPath) {
         Assert-PatchedPass $decision (Get-CheckEnglish $decision.Risk)
         Assert-Test ($decision.ComponentState -eq 'FIXED' -and $decision.RuntimeState -eq 'NO_WORKER') 'simulated patch retains the observed worker absence'
         Write-Host 'PASS  PS1 decision replay only, real IIS absence + simulated patch, reboot and zero alerts / 仅决策重放，实机无 IIS，模拟补丁、重启和零告警'
+
+        # Replace only the simulated updates. Match each undated QFE registration to its own 43/19 pair.
+        # 保留实机 IIS 证据和前一轮模拟的达标 DLL。仅替换内存中的更新证据，不写回报告。
+        $boot=[datetimeoffset]::Parse($sample.BootUtc).UtcDateTime
+        $at=$boot.AddMinutes(-2 * $sample.Baseline.KBs.Count)
+        $sequence=[long]0
+        $records=@(foreach ($kb in $sample.Baseline.KBs) {
+            $guid=[guid]::NewGuid().ToString('D')
+            foreach ($id in 43,19) {
+                $sequence++
+                [pscustomobject]@{Id=$id; Record=$sequence; At=$at; KBs=@($kb); Guid=$guid; Revision='1'}
+                $at=$at.AddMinutes(1)
+            }
+        })
+        $bootRecord=@{Record=$sequence+1; At=$boot}
+        $sample.Updates=@(foreach ($kb in $sample.Baseline.KBs) {
+            $pair=Get-KbTimeline $records $kb $null $null $boot $bootRecord
+            Assert-Test (!$pair.Conflict -and $pair.Start -and $pair.Success -and
+                $pair.Start.Record -lt $pair.Success.Record -and $pair.Start.At -lt $pair.Success.At -and
+                $pair.Success.At -lt $boot) 'synthetic 43/19 events pair before boot for each registered KB'
+            [pscustomobject]@{
+                KB=$kb; EvidenceKB=$kb; EventKB=$pair.Success.KBs[0]; CurrentState='INSTALLED'; Found=$true
+                QFE=$true; QfeDate=$null; CBS=$false; CbsDate=$null; CbsInstalledUtc=$null
+                Event43=$pair.Start.Record; Event19=$pair.Success.Record; Precision='Event19'
+                StartedUtc=$pair.Start.At.ToString('o'); InstalledUtc=$pair.Success.At.ToString('o')
+                Incomplete=$false; EvidenceConflict=$false
+            }
+        })
+        $sample.Restart=Get-RestartState $sample.Updates $sample.BootUtc $sample.Pending
+        Assert-Test ($sample.Restart -ceq 'VERIFIED' -and !@($sample.Updates | Where-Object BootRelation -ne 'BEFORE_BOOT').Count) 'paired direct events verify reboot without QFE dates'
+        $decision=Get-Decision $sample
+        Assert-PatchedPass $decision (Get-CheckEnglish $decision.Risk)
+        Write-Host 'PASS  PS1 replay with simulated undated QFE and direct pre-boot 43/19 pairs / 模拟未记日期的 QFE 与开机前配对的更新事件，重启已核实'
     } else {
         Assert-Test ($decision.ExitCode -ne 0) 'simulated patch cannot override uncertain or conflicting IIS evidence'
         Write-Host 'PASS  PS1 replay withheld approval with unresolved IIS evidence / 仅模拟补丁，IIS 证据不确定时未放行'

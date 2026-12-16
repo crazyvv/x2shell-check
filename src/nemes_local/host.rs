@@ -383,27 +383,56 @@ fn filetime(ticks: u64) -> Option<DateTime<Utc>> {
     )
 }
 
-fn qfe_day(input: &str) -> Option<NaiveDate> {
+// Only for KBs selected by the bundled baseline and its verified replacements.
+fn release_utc(kb: &str) -> DateTime<Utc> {
+    let release_day = if kb == "KB5143581" { 10 } else { 8 };
+    NaiveDate::from_ymd_opt(2026, 12, release_day)
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .unwrap()
+        .and_utc()
+}
+
+#[derive(Debug, PartialEq)]
+enum QfeDate {
+    Day(NaiveDate),
+    Unknown,
+    OutsideWindow,
+}
+
+fn qfe_day(input: &str, window: Option<(DateTime<Utc>, DateTime<Utc>)>) -> QfeDate {
     let text = input.trim();
     if text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Some(
-            filetime(u64::from_str_radix(text, 16).ok()?)?
-                .with_timezone(&Local)
-                .date_naive(),
-        );
+        return u64::from_str_radix(text, 16)
+            .ok()
+            .and_then(filetime)
+            .map_or(QfeDate::Unknown, |t| {
+                QfeDate::Day(t.with_timezone(&Local).date_naive())
+            });
     }
-    for fmt in ["%Y-%m-%d", "%Y/%m/%d", "%Y%m%d"] {
+    for fmt in ["%Y-%m-%d", "%Y/%m/%d", "%Y%m%d", "%Y年%m月%d日"] {
         if let Ok(date) = NaiveDate::parse_from_str(text, fmt) {
-            return Some(date);
+            return QfeDate::Day(date);
         }
     }
-    // An ambiguous localized date is insufficient to order two actions.
+    // Resolve MDY vs DMY only if the KB release and this scan exclude exactly
+    // one reading. Never use the boot time or an old success to select a date.
     let mdy = NaiveDate::parse_from_str(text, "%m/%d/%Y").ok();
     let dmy = NaiveDate::parse_from_str(text, "%d/%m/%Y").ok();
-    if mdy.is_some() && dmy.is_some() && mdy != dmy {
-        None
-    } else {
-        mdy.or(dmy)
+    match (mdy, dmy) {
+        (Some(a), Some(b)) if a != b => {
+            let Some((release, captured)) = window else {
+                return QfeDate::Unknown;
+            };
+            let days = release.with_timezone(&Local).date_naive()
+                ..=captured.with_timezone(&Local).date_naive();
+            match (days.contains(&a), days.contains(&b)) {
+                (true, false) => QfeDate::Day(a),
+                (false, true) => QfeDate::Day(b),
+                (false, false) => QfeDate::OutsideWindow,
+                (true, true) => QfeDate::Unknown,
+            }
+        }
+        _ => mdy.or(dmy).map_or(QfeDate::Unknown, QfeDate::Day),
     }
 }
 
@@ -433,12 +462,25 @@ struct Registration {
     qfe: bool,
     cbs: bool,
     qfe_day: Option<NaiveDate>,
+    qfe_outside_window: bool,
     cbs_day: Option<NaiveDate>,
     cbs_at: Option<DateTime<Utc>>,
     conflict: bool,
 }
 
 impl Registration {
+    fn add_qfe(&mut self, kb: &str, raw: &str, captured: DateTime<Utc>) {
+        let day = match qfe_day(raw, Some((release_utc(kb), captured))) {
+            QfeDate::Day(day) => Some(day),
+            QfeDate::Unknown => None,
+            QfeDate::OutsideWindow => {
+                self.qfe_outside_window = true;
+                None
+            }
+        };
+        self.add(false, true, day);
+    }
+
     fn add_cbs(&mut self, installed: bool, time: Option<DateTime<Utc>>) {
         if installed {
             if self.cbs && self.cbs_at != time {
@@ -673,6 +715,9 @@ fn update_events<'a>(
         .rev()
         .skip(1)
         .take_while(|e| e.id == 43)
+        // With no registration date, never reach past a newer attempt
+        // to find a matching start from an older installation.
+        .take(if day.is_none() { 1 } else { relevant.len() })
         .find(|e| {
             title_has(e, kb) == title_has(last, kb)
                 && guid.eq_ignore_ascii_case(e.get("updateGuid").trim())
@@ -755,6 +800,7 @@ fn update_row(
         qfe,
         cbs,
         qfe_day,
+        qfe_outside_window,
         cbs_day,
         cbs_at,
         conflict,
@@ -775,12 +821,12 @@ fn update_row(
     // The exact CBS time is supplementary. It must agree with a separate
     // dated registration, have a plausible release date and not contradict
     // the event timeline. It cannot by itself prove a reboot is pending.
-    let release_day = if actual == "KB5143581" { 10 } else { 8 };
-    let release = NaiveDate::from_ymd_opt(2026, 12, release_day)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .unwrap()
-        .and_utc();
-    let invalid_time = day.is_some_and(|d| d < release.with_timezone(&Local).date_naive())
+    let release = release_utc(actual);
+    let invalid_time = qfe_outside_window
+        || day.is_some_and(|d| {
+            d < release.with_timezone(&Local).date_naive()
+                || d > now.with_timezone(&Local).date_naive()
+        })
         || [started, ended, cbs_at]
             .into_iter()
             .flatten()
@@ -811,7 +857,18 @@ fn update_row(
     } else if !found || !complete {
         "TIME_UNKNOWN"
     } else if day.is_none() && ended.is_some() {
-        "REGISTRATION_UNDATED"
+        // An exact, current QFE registration can lack InstalledOn. update_events
+        // has already paired the latest 43/19 by KB, GUID, revision, record ID
+        // and time. Only a direct pair completed before boot resolves this gap.
+        if qfe
+            && event_kb == Some(actual)
+            && started.is_some()
+            && ended.zip(boot).is_some_and(|(at, b)| at < b && b <= now)
+        {
+            "BEFORE_BOOT"
+        } else {
+            "REGISTRATION_UNDATED"
+        }
     } else if bundle_only
         && !boot.zip(day).is_some_and(|(b, d)| {
             d < b.with_timezone(&Local).date_naive()
@@ -849,6 +906,18 @@ fn update_row(
     })
 }
 
+// Verify every applicable KB. One confirmed post-boot installation takes
+// precedence over missing evidence for another KB.
+fn restart_state(rows: &[Value]) -> &'static str {
+    if rows.iter().any(|row| row["BootRelation"] == "AFTER_BOOT") {
+        "PENDING"
+    } else if !rows.is_empty() && rows.iter().all(|row| row["BootRelation"] == "BEFORE_BOOT") {
+        "VERIFIED"
+    } else {
+        "UNKNOWN"
+    }
+}
+
 fn updates(
     s: &mut Scan,
     wmi: Option<&WMIConnection>,
@@ -873,11 +942,10 @@ fn updates(
     });
     if let Some(fixes) = fixes {
         for fix in fixes {
-            if let Some(row) = fix
-                .kb
-                .and_then(|kb| inventory.get_mut(&kb.to_ascii_uppercase()))
+            if let Some(kb) = fix.kb.map(|kb| kb.to_ascii_uppercase())
+                && let Some(row) = inventory.get_mut(&kb)
             {
-                row.add(false, true, fix.installed.as_deref().and_then(qfe_day));
+                row.add_qfe(&kb, fix.installed.as_deref().unwrap_or_default(), s.until);
             }
         }
     } else {
@@ -892,21 +960,15 @@ fn updates(
             "The installed CBS package inventory is incomplete.",
         );
     }
-    let mut restart = "VERIFIED";
     for &kb in kbs {
         let row = update_row(kb, build, &inventory, events, boot, s.until, complete);
         if row["Found"] != true {
             s.gap("Update", &format!("未检出 {kb}，核实替代更新或安装记录"));
         }
-        match row["BootRelation"].as_str() {
-            Some("AFTER_BOOT") => restart = "PENDING",
-            Some("BEFORE_BOOT") => {}
-            _ if restart != "PENDING" => restart = "UNKNOWN",
-            _ => {}
-        }
         s.push("Updates", row);
     }
     // System-wide CBS/WU reboot flags do not identify the affected KBs.
+    let restart = restart_state(s.data["Updates"].as_array().unwrap());
     if restart == "UNKNOWN" {
         s.gap("Update", "无法证明整机启动晚于所有适用补丁");
     }
@@ -979,7 +1041,7 @@ mod tests {
     fn local_calendar_and_event_timestamps_keep_different_precision() {
         let boot = dmtf_time("20261210080530.123456+480").unwrap();
         assert_eq!(boot.to_rfc3339(), "2026-12-10T00:05:30.123456+00:00");
-        assert_eq!(qfe_day("12/09/2026"), None);
+        assert_eq!(qfe_day("12/09/2026", None), QfeDate::Unknown);
         let day = boot.with_timezone(&Local).date_naive();
         let now = boot + Duration::days(2);
         let before = Some(boot - Duration::minutes(1));
@@ -1005,12 +1067,9 @@ mod tests {
         let base = baseline(26100, 3, "4.8.1", true).unwrap();
         assert_eq!(base.kbs, &["KB5137282"]);
         let boot = dmtf_time("20261211120000.000000+000").unwrap();
-        for (raw, expected) in [
-            ("12/09/2026", "TIME_UNKNOWN"),
-            ("2026-12-09", "BEFORE_BOOT"),
-        ] {
+        for raw in ["12/09/2026", "9/12/2026", "2026-12-09"] {
             let mut entry = Registration::default();
-            entry.add(false, true, qfe_day(raw));
+            entry.add_qfe(base.kbs[0], raw, boot + Duration::hours(1));
             let items = HashMap::from([("KB5137282".to_owned(), entry)]);
             let row = update_row(
                 base.kbs[0],
@@ -1022,8 +1081,124 @@ mod tests {
                 true,
             );
             assert_eq!(row["Found"], true);
-            assert_eq!(row["BootRelation"], expected);
+            assert_eq!(row["BootRelation"], "BEFORE_BOOT");
         }
+    }
+
+    #[test]
+    fn client_26300_resolves_only_one_possible_qfe_date() {
+        let base = baseline(26300, 1, "4.8.1", false).unwrap();
+        assert_eq!(base.kbs, &["KB5137299"]);
+        assert_eq!(base.clr4, "4.8.10011.0");
+        let kb = base.kbs[0];
+        let boot = dmtf_time("20261211101700.000000+000").unwrap();
+        let captured = boot + Duration::days(2);
+        let window = Some((release_utc(kb), captured));
+        let release_day = release_utc(kb).with_timezone(&Local).date_naive();
+        let stamp = release_day.format("%m/%d/%Y").to_string();
+        assert_eq!(qfe_day(&stamp, window), QfeDate::Day(release_day));
+        for raw in ["12/9/2026", "09/12/2026", "2026年12月9日", "2026年12月09日"] {
+            let mut entry = Registration::default();
+            entry.add_qfe(kb, raw, captured);
+            let items = HashMap::from([(kb.to_owned(), entry)]);
+            let row = update_row(kb, 26300, &items, &[], Some(boot), captured, true);
+            assert_eq!(row["QfeDate"], "2026-12-09");
+            assert_eq!(row["BootRelation"], "BEFORE_BOOT");
+        }
+        for raw in ["11/10/2026", "01/02/2027", "2026年11月10日"] {
+            let mut entry = Registration::default();
+            entry.add_qfe(kb, raw, captured);
+            let items = HashMap::from([(kb.to_owned(), entry)]);
+            let row = update_row(kb, 26300, &items, &[], Some(boot), captured, true);
+            assert_eq!(row["Found"], true);
+            assert_eq!(row["CurrentState"], "INSTALLED");
+            assert_eq!(row["EvidenceConflict"], true);
+            assert_eq!(row["BootRelation"], "CONFLICT");
+        }
+        let jan = dmtf_time("20270115000000.000000+000").unwrap();
+        let mar = dmtf_time("20270301000000.000000+000").unwrap();
+        assert_eq!(
+            qfe_day("01/02/2027", Some((release_utc(kb), jan))),
+            QfeDate::Day(NaiveDate::from_ymd_opt(2027, 1, 2).unwrap())
+        );
+        for raw in ["", "0", "-", "01/02/2027", "2026年2月30日"] {
+            assert_eq!(qfe_day(raw, Some((release_utc(kb), mar))), QfeDate::Unknown);
+        }
+    }
+
+    #[test]
+    fn undated_qfe_requires_the_latest_direct_pair_to_finish_before_boot() {
+        let kb = "KB5137299";
+        let boot = dmtf_time("20261215100000.000000+000").unwrap();
+        let now = boot + Duration::hours(1);
+        let event = |id, record, minutes, revision: &str| Event {
+            channel: "Update".into(),
+            id,
+            record,
+            at: boot + Duration::minutes(minutes),
+            fields: HashMap::from([
+                ("updateTitle".into(), format!(".NET ({kb})")),
+                (
+                    "updateGuid".into(),
+                    "{3ee9e980-890e-49ab-8106-57d95505224c}".into(),
+                ),
+                ("updateRevisionNumber".into(), revision.into()),
+            ]),
+        };
+        let start = || event(43, 10, -2001, "2");
+        let success = || event(19, 11, -2000, "2");
+        let mut reg = Registration::default();
+        reg.add_qfe(kb, "", now);
+        let inventory = HashMap::from([(kb.to_owned(), reg)]);
+        let evaluate = |events: &[Event], complete| {
+            update_row(kb, 26300, &inventory, events, Some(boot), now, complete)
+        };
+        let row = evaluate(&[success(), start()], true);
+        assert_eq!(row["QfeDate"], Value::Null);
+        assert_eq!(row["BootRelation"], "BEFORE_BOOT");
+        let mut data = json!({
+            "Baseline":{"KBs":[kb]}, "Updates":[row], "Elevated":true,
+            "IISInstalled":false, "WebServiceInstalled":false, "WebRoleInstalled":false,
+            "Workers":[], "Disk":[{"State":"FIXED"}], "Counts":{"Inventory":3},
+            "GapGuide":[{"Area":"Sysmon7"},{"Area":"HTTPERR"},{"Area":"ProgramData"}]
+        });
+        data["Restart"] = json!(restart_state(data["Updates"].as_array().unwrap()));
+        assert_eq!(data["Restart"], "VERIFIED");
+        let decision = super::super::decision::decide(&data);
+        assert_eq!(decision["PatchState"], "PATCHED");
+        assert_eq!(decision["RiskEn"], "Pass");
+        assert_eq!(decision["ExitCode"], 0);
+        assert_eq!(decision["IncidentState"], "INCOMPLETE");
+        assert_eq!(decision["CoverageState"], "LIMITED");
+
+        let mut unrelated = start();
+        unrelated
+            .fields
+            .insert("updateTitle".into(), "KB5137282".into());
+        for events in [
+            vec![success()],
+            vec![unrelated, success()],
+            vec![start(), event(19, 11, -2000, "3")],
+            vec![
+                start(),
+                event(43, 11, -2000, "3"),
+                event(19, 12, -1999, "2"),
+            ],
+            vec![start(), success(), event(20, 12, -1999, "2")],
+            vec![start(), success(), event(43, 12, -1999, "2")],
+            vec![start(), event(19, 11, 1, "2")],
+            vec![event(43, 10, 1, "2"), event(19, 11, 2, "2")],
+        ] {
+            assert_eq!(restart_state(&[evaluate(&events, true)]), "UNKNOWN");
+        }
+        let events = [start(), success()];
+        let without_registration =
+            update_row(kb, 26300, &HashMap::new(), &events, Some(boot), now, true);
+        assert_eq!(without_registration["Found"], false);
+        assert_eq!(restart_state(&[without_registration]), "UNKNOWN");
+        assert_eq!(restart_state(&[evaluate(&events, false)]), "UNKNOWN");
+        let other = json!({"BootRelation":"REGISTRATION_UNDATED"});
+        assert_eq!(restart_state(&[evaluate(&events, true), other]), "UNKNOWN");
     }
 
     #[test]
@@ -1148,8 +1323,8 @@ mod tests {
             );
         }
         let mut events = vec![
-            record(43, 7, kb, a, "3"),
-            record(19, 6, kb, a, "3"),
+            record(43, 9, kb, a, "3"),
+            record(19, 8, kb, a, "3"),
             record(43, 5, kb, b, "3"),
             record(43, 4, kb, a, "2"),
             record(43, 3, "KB51372890", a, "3"),
@@ -1157,16 +1332,20 @@ mod tests {
         let timeline = |events: &[Event]| update_events(events, kb, None, None, None).conflict;
         assert!(timeline(&events));
         events[0].at = events[1].at;
-        events[0].record = 5;
+        events[0].record = 7;
         assert!(timeline(&events));
         events[0].at -= Duration::seconds(1);
-        events[0].record = 8;
+        events[0].record = 9;
         assert!(timeline(&events));
         events.remove(0);
         events.push(record(43, 2, kb, &a.to_ascii_uppercase(), "3"));
         events.push(record(43, 1, kb, &a.to_ascii_uppercase(), "3"));
-        let timeline = update_events(&events, kb, None, None, None);
+        // A dated registration may search back for the matching identity.
+        // With no date the newer start for another identity prevents reuse.
+        let day = at.with_timezone(&Local).date_naive();
+        assert!(update_events(&events, kb, None, None, None).start.is_none());
+        let timeline = update_events(&events, kb, None, Some(day), None);
         assert_eq!(timeline.start.unwrap().record, 2);
-        assert_eq!(timeline.success.unwrap().record, 6);
+        assert_eq!(timeline.success.unwrap().record, 8);
     }
 }

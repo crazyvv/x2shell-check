@@ -908,11 +908,13 @@ try {
     # 旧成功事件与上级总包均不能代替当前子包的安装记录。
     function Get-CbsInventory($Inventory) { $mockCbs }
     function Get-QfeInventory { $mockQfe }
-    function Test-Registration($mockQfe,$mockCbs,$fixtureRecords,$build=17763,$v2=$false,$line='4.8') {
+    function Test-Registration($mockQfe,$mockCbs,$fixtureRecords,$build=17763,$v2=$false,$line='4.8',$product=3) {
         $r=New-Check
         $r.Build=$build
-        $r.Baseline=Get-Baseline $build 3 $line $v2
+        $r.ProductType=$product
+        $r.Baseline=Get-Baseline $build $product $line $v2
         $r.BootUtc=$boot
+        $r.StartUtc=$fixtureBoot.AddDays(2).ToUniversalTime().ToString('o')
         Get-UpdateEvidence
         $r
     }
@@ -925,7 +927,7 @@ try {
         HotFixID=$q.HotFixID;InstalledOn=$fixtureBoot.Date.AddDays(-1)
         CimInstanceProperties=@{ InstalledOn=@{ Value='12/09/2026' } }
     }
-    Assert-Result (Test-Registration $projected $null @()).Restart UNKNOWN 'ambiguous raw date overrides formatted property'
+    Assert-Result (Test-Registration $projected $null @()).Restart VERIFIED 'only December is within the release window'
     $projected.CimInstanceProperties.InstalledOn.Value=$null
     Assert-Result (Test-Registration $projected $null @()).Restart UNKNOWN 'missing raw date cannot be inferred from a display property'
     $projected.CimInstanceProperties.InstalledOn.Value='2026-12-10'
@@ -934,15 +936,86 @@ try {
     foreach ($day in '12/09/2026','2026-12-09') {
         $projected.CimInstanceProperties.InstalledOn.Value=$day
         $server25=Test-Registration $projected $null @() 26100 $true '4.8.1'
-        $expected=if ($day -eq '2026-12-09') { 'VERIFIED' } else { 'UNKNOWN' }
         Assert-Result $server25.Updates[0].Found $true '2025 mixed framework registration'
-        Assert-Result $server25.Restart $expected "2025 mixed framework date $day"
+        Assert-Result $server25.Restart VERIFIED "2025 mixed framework date $day"
+    }
+    $projected.HotFixID='KB5137299'
+    foreach ($day in '12/9/2026','09/12/2026','2026年12月9日','2026年12月09日') {
+        $projected.CimInstanceProperties.InstalledOn.Value=$day
+        $client=Test-Registration $projected $null @() 26300 $false '4.8.1' 1
+        Assert-Result $client.Updates[0].QfeDate '2026-12-09' "localized KB5137299 registration $day"
+        Assert-Result $client.Restart VERIFIED '26300 reboot after the latest possible registration'
+        $client.WebServiceInstalled=$false; $client.WebRoleInstalled=$false; $client.IISInstalled=$false
+        $client.Elevated=$true
+        $client.Disk.Add((Get-VersionResult '4.8.10011.0' $client.Baseline))
+        Assert-Result (Get-Decision $client).ExitCode 0 '26300, no IIS, KB5137299 and a verified reboot'
+    }
+    $projected.CimInstanceProperties.InstalledOn.Value='12/10/2026'
+    Assert-Result (Test-Registration $projected $null @() 26300 $false '4.8.1' 1).Updates[0].BootRelation SAME_DAY 'resolving month does not establish time'
+    foreach ($day in '11/10/2026','01/02/2027','2026年11月10日') {
+        $projected.CimInstanceProperties.InstalledOn.Value=$day
+        $sequence=@((New-UpdateEvent 43 -35 -KB 'KB5137299'),(New-UpdateEvent 19 -25 -KB 'KB5137299'))
+        $invalid=(Test-Registration $projected $null $sequence 26300 $false '4.8.1' 1).Updates[0]
+        Assert-Result $invalid.Found $true "out-of-window QFE still confirms registration $day"
+        Assert-Result $invalid.CurrentState INSTALLED "preserve current inventory $day"
+        Assert-Result $invalid.EvidenceConflict $true "out-of-window QFE blocks event fallback $day"
+        Assert-Result $invalid.BootRelation CONFLICT "out-of-window QFE chronology $day"
+    }
+    $localRelease=(Get-UpdateReleaseUtc 'KB5137299').ToLocalTime().Date
+    $slash=$localRelease.ToString('MM/dd/yyyy',[cultureinfo]::InvariantCulture)
+    Assert-Result (ConvertTo-QfeDay $slash KB5137299 $fixtureBoot) $localRelease 'UTC release bound uses local calendar day'
+    $jan=[datetime]::new(2027,1,15,12,0,0,[DateTimeKind]::Utc)
+    $mar=$jan.AddMonths(2)
+    Assert-Result (ConvertTo-QfeDay '01/02/2027' KB5137299 $jan) ([datetime]'2027-01-02') 'capture time rules out February'
+    foreach ($raw in '0','-','01/02/2027','2026年2月30日') {
+        $outside=$true
+        Assert-Result (ConvertTo-QfeDay $raw KB5137299 $mar ([ref]$outside)) $null "unresolved value $raw"
+        Assert-Result $outside $false "unresolved is not a contradiction $raw"
     }
     $c=[pscustomobject]@{KB='KB5137289';Installed=$true;Day=$fixtureBoot.Date;At=$fixtureBoot.AddMinutes(-30).ToUniversalTime()}
     $parent=New-UpdateEvent 19 -15 -KB 'KB5139772'
     Assert-Result (Test-Registration $null $null @($parent)).Updates[0].Found $false 'parent event alone'
     $impossible=[pscustomobject]@{HotFixID=$q.HotFixID;InstalledOn=$fixtureBoot.AddMonths(-1).Date}
     Assert-Result (Test-Registration $impossible $null @()).Restart UNKNOWN 'a pre-release date is not proof'
+    # A current QFE item without a usable date needs the latest direct pair.
+    # 当前登记无日期时须有同一更新最新的直接配对记录，保留其他审计缺口。
+    & {
+        $r=New-Check
+        $r.Build=26300; $r.ProductType=1; $r.Net4='4.8.1'
+        $r.Baseline=Get-Baseline $r.Build $r.ProductType $r.Net4 $false
+        $r.WebRoleInstalled=$r.IISInstalled=$r.WebServiceInstalled=$false
+        $r.BootUtc=$boot; $r.Elevated=$true
+        $r.Disk.Add((Get-VersionResult '4.8.10011.0' $r.Baseline))
+        $r.Counts.Inventory=3
+        Add-Gap Sysmon7 '未见模块加载事件'
+        $mockQfe=[pscustomobject]@{HotFixID='KB5137299'; InstalledOn=$null}
+        $fixtureRecords=@((New-UpdateEvent 19 -10 -KB 'KB5137299'),(New-UpdateEvent 43 -11 -KB 'KB5137299'))
+        Get-UpdateEvidence
+        $d=Get-Decision $r
+        Assert-Result $r.Updates[0].QfeDate $null 'do not invent a QFE day'
+        Assert-Result $r.Updates[0].BootRelation BEFORE_BOOT 'paired direct KB events verify ordering'
+        Assert-Result $r.Restart VERIFIED 'undated current QFE with matched events'
+        Assert-Result $d.PatchState PATCHED 'KB5137299 installed before boot'
+        Assert-Result $d.ExitCode 0 'no web server after verified update'
+        Assert-Result $d.Risk '通过' 'no web server passes with historical gaps'
+        Assert-Result $d.CoverageState LIMITED 'historical coverage gaps remain visible'
+        Assert-Result $d.IncidentState INCOMPLETE 'no assurance beyond collection coverage'
+    }
+    $blank=[pscustomobject]@{HotFixID=$q.HotFixID;InstalledOn=$null}
+    $startedBefore=New-UpdateEvent 43 -11
+    $endedBefore=New-UpdateEvent 19 -10
+    foreach ($bad in @(
+        @($endedBefore,(New-UpdateEvent 43 -11 -Revision 5)),
+        @($endedBefore,(New-UpdateEvent 43 -11 -Guid '-')),
+        @($endedBefore,(New-UpdateEvent 43 -11 -KB 'KB5137299')),
+        @($endedBefore,(New-UpdateEvent 43 -11 -Revision 5),(New-UpdateEvent 43 -12)),
+        @((New-UpdateEvent 20 -5),$endedBefore,$startedBefore),
+        @((New-UpdateEvent 43 -5),$endedBefore,$startedBefore),
+        @($successAfter,$startedBefore),@($successAfter,$startAfter)
+    )) {
+        Assert-Result (Test-Registration $blank $null $bad).Restart UNKNOWN 'no undated fallback for mismatches, retries or post-boot events'
+    }
+    Assert-Result (Test-Registration $null $null @($startedBefore,$endedBefore)).Restart UNKNOWN 'the pair alone cannot replace registration'
     $bootMarker=New-UpdateEvent 12 0 -RecordId 995
     Assert-Result (Test-Registration $q $null @($bootMarker,(New-UpdateEvent 19 -1))).Restart UNKNOWN 'boot order contradicts time'
     Assert-Result (Test-Registration $q $null @((New-UpdateEvent 19 -5),(New-UpdateEvent 20 -15))).Restart VERIFIED 'successful retry'
@@ -950,7 +1023,7 @@ try {
     Assert-Result (Test-Registration $null $null @((New-UpdateEvent 19 -5))).Restart UNKNOWN 'historical success alone'
     Assert-Result (Test-Registration $q $null @($parent)).Updates[0].BootRelation BUNDLE_ONLY 'bundle time cannot establish child timing on the boot date'
     Assert-Result (Test-Registration $q $null @((New-UpdateEvent 19 5 -KB 'KB5139772'),(New-UpdateEvent 43 1 -KB 'KB5139772'))).Restart UNKNOWN 'bundle after boot cannot require another reboot by itself'
-    foreach ($day in $null,'12/09/2026') {
+    foreach ($day in $null,'0','-') {
         $undated=[pscustomobject]@{HotFixID=$q.HotFixID;InstalledOn=$day}
         Assert-Result (Test-Registration $undated $null @((New-UpdateEvent 19 -60))).Updates[0].BootRelation REGISTRATION_UNDATED 'no link between current registration and old success'
     }
