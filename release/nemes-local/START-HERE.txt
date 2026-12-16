@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748  |  Windows x64  |  nemes-local-v2.1.1
+CVE-2026-142748  |  Windows x64  |  nemes-local-v2.1.2
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -158,9 +158,15 @@ Missing image load records leave RuntimeState UNKNOWN. Review loaded versions ev
 if installation and reboot are verified. Check each KB when only a same-day date
 is available, the installation spans boot, or records conflict.
 
-只有总包事件、当前安装日期无法核实，或只有晚于启动日的安装日期时，请核对部署平台回执。
-Check deployment records for bundle-only events, an undated current installation or
-a date after the boot day without an installation start record.
+如果 QFE 已登记该更新但没有日期，程序会核对最近的安装开始事件 43 和成功事件 19。
+两条记录须直接匹配该 KB、更新标识和修订号，时间与记录号递增且都早于本次启动。
+采集不全、后续失败、重试或证据冲突时不能据此确认重启。若仅有总包事件、孤立的成功记录
+或晚于启动日的日期，请核对部署平台回执。
+If QFE lists the update without a usable date, the latest start (43) and success
+(19) must match that KB, update ID and revision. Both records must precede boot
+in increasing time and record order. Missing coverage, later failures, retries or
+conflicts prevent this fallback. Check deployment records for bundle-only events,
+a lone success with no registration date or a later date without a start record.
 
 “缺口”页展示文件哈希和日志字段的覆盖计数。部分普通程序超过 8 MiB 或 W3C 未记录查询字段
 会标为覆盖有限。它们本身不会触发入侵告警，也不会单独改变已核实的补丁结论。

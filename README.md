@@ -293,9 +293,9 @@ x2shell-check collect > host-report.json
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
-下载 [NemesIIS Local v2.1.1](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.1) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
+下载 [NemesIIS Local v2.1.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.2) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.1.1](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.1). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
+Download the Windows x64 ZIP from [NemesIIS Local v2.1.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.2). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
 
 扫描完成后，首屏显示结论、处置建议和补丁状态，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。每次检查在 EXE 旁新建 `NemesIIS-主机名-UTC时间-随机值` 子目录，保留 `report.html`、`summary.csv` 和 `result.json`。检查不修改系统配置或上传结果。仅在点击打开报告或目录时调用系统关联程序。
 
@@ -305,7 +305,7 @@ After the scan, the overview shows the verdict, next steps and patch status. Sep
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
-[启动与结果截图 / Screenshots](design/nemes-local/README.md) · [2.1.0 复核及 2.1.1 变更 / Review and changes](design/nemes-local/REVIEW.md)
+[启动与结果截图 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.1.2 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -353,9 +353,9 @@ scripts/
 
 **Read the results / 如何判读**
 
-v2.1.1 的 Windows GUI、PowerShell 控制台和 HTML 首屏使用相同的判定。**补丁检查通过仍可能需要复核**。例如，安装更新和整机重启均已确认，但缺少 Sysmon 7 加载证据时，`PatchState=PATCHED` 与 `RuntimeState=UNKNOWN` 可同时出现。此时核对加载记录，无需仅因缺少记录重复重启。
+v2.1.2 的 Windows GUI、PowerShell 控制台和 HTML 首屏使用相同的判定。**补丁检查通过仍可能需要复核**。例如，安装更新和整机重启均已确认，但缺少 Sysmon 7 加载证据时，`PatchState=PATCHED` 与 `RuntimeState=UNKNOWN` 可同时出现。此时核对加载记录，无需仅因缺少记录重复重启。
 
-The Windows GUI, PowerShell console and HTML overview use the same decisions in v2.1.1. **A patched server may still need review.** If update and reboot evidence is verified but Sysmon 7 records are missing, `PatchState=PATCHED` can coexist with `RuntimeState=UNKNOWN`. Check the image load history. Missing records alone do not warrant another reboot.
+The Windows GUI, PowerShell console and HTML overview use the same decisions in v2.1.2. **A patched server may still need review.** If update and reboot evidence is verified but Sysmon 7 records are missing, `PatchState=PATCHED` can coexist with `RuntimeState=UNKNOWN`. Check the image load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
@@ -425,11 +425,15 @@ Compare each KB with the last server boot in **Update and reboot evidence**. CBS
 
 Check each applicable update against current registration. A historical success alone is insufficient. On Server 2019 and 2022 a bundle identifies a candidate update. Same-day child registration and a bundle event alone cannot establish installation order. On build 14393, KB5143581 can cover KB5134786. Verify .NET 4.8 separately. The check accounts for later retries, failures, record order and conflicts. Date-only records have no synthetic timestamp. Same-day CBS evidence requires an installed package, a matching QFE date, an installation time before boot and no conflicts.
 
+**QFE 未提供可用日期时**，只有本机清单确认当前已安装、最近的事件 43 和 19 直接匹配同一 KB、更新标识及修订号、记录号和时间顺序一致，且成功早于整机启动时，才用这对事件确认已重启。采集不全、证据冲突、后续失败或重试都会阻止这项判断。QFE 原日期缺失时仍留空。对于月日顺序有歧义的日期，只在发布日期至采集日之间有唯一合理读法时才采用。
+
+**If QFE has no usable date**, the checker requires current QFE registration and a matching latest start (43) and success (19) for the exact KB, update ID and revision. Record IDs and timestamps must increase, and success must precede boot. Incomplete collection, conflicts, subsequent failures or retries prevent this fallback. A missing QFE date stays blank. Ambiguous numeric dates are resolved only when exactly one interpretation falls between release and collection.
+
 | 依据 / Evidence | 判读 / Interpretation |
 | --- | --- |
 | `BEFORE_BOOT` | 成功事件早于启动，或仅有的安装日期早于启动日。 / Success was logged before boot, or the only available installation date precedes the boot date. |
 | `AFTER_BOOT` | 事件 43 与 19 按 KB、更新标识和修订号配对，均晚于启动。 / Matched installation start and success events both occurred after boot. |
-| `DATE_AFTER_BOOT`、`BUNDLE_ONLY`、`REGISTRATION_UNDATED` | 只有晚于启动日的日期、只有总包事件，或当前安装日期不明。均需复核。 / Verify the installation timeline for a later date without a start event, bundle-only evidence or an undated current registration. |
+| `DATE_AFTER_BOOT`、`BUNDLE_ONLY`、`REGISTRATION_UNDATED` | 只有晚于启动日的日期、只有总包事件，或缺少安装日期和有效的启动前配对事件。均需复核。 / Verify the installation timeline for a later date without a start event, bundle-only evidence or an undated registration without a valid pre-boot pair. |
 | `SAME_DAY`、`UNPAIRED`、`ACROSS_BOOT` | 只有同日日期、启动后补记成功且缺少匹配开始记录，或安装跨越启动。请核实更新历史。 / Check update history if only a same-day date is available, a post-boot success lacks a matching start, or installation spanned the reboot. |
 | `CONFLICT`、`TIME_UNKNOWN` | 记录矛盾或时间缺失，无法确定顺序。 / Conflicting or missing timestamps leave the order unverified. |
 

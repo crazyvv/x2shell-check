@@ -1,6 +1,6 @@
 # NemesIIS Local · Windows 桌面版 / Desktop edition
 
-[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.1) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.2) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
 以下截图使用发布版的 [GPUI 视图](../../release/nemes-local/ui.rs) 和虚构的 WEB-LAB-01 检查数据在测试环境中渲染。Windows 上的字体、窗口边框和缩放可能不同。
 

@@ -39,6 +39,8 @@
   CoverageState=LIMITED 表示部分检查有缺口。请按 GapGuide 逐项补证。
   Pass means IIS Web Server and W3SVC are absent, patch and reboot evidence is verified and there are no findings to review.
   通过表示已确认未安装 IIS Web 服务器和 W3SVC，补丁与重启证据达标，未见需复核线索。
+  If the current QFE registration has no usable date, matching events 43 and 19 for the same KB, update ID and revision before boot can verify the order.
+  已确认当前安装但 QFE 日期缺失时，可用本次启动前同一 KB、更新标识和修订号的配对事件 43 和 19 核实安装顺序。
   UNKNOWN means there is insufficient evidence to confirm the patch status.
   UNKNOWN 表示证据不足，无法确认补丁状态。
   VULNERABLE_UNPATCHED means a component is below the fixed version. Check whether affected applications use it.
@@ -345,10 +347,14 @@ $NemesEnglish = @{
     '待核实' = 'Needs review'
     '已修复' = 'Patched'
     '通过' = 'Pass'
-    '已核实未安装 IIS Web 服务器和 W3SVC，适用的 .NET 补丁及整机重启已确认。本机整改通过，历史审计缺口请另行复核。' = 'IIS Web Server and W3SVC are absent. Applicable .NET updates and the server reboot are verified. Local remediation passed. Review any historical audit gaps separately.'
+    '本机整改通过。未安装 IIS Web 服务器和 W3SVC，适用的 .NET 更新、组件版本和补丁后整机重启均已核实。历史审计覆盖单独列示。' = 'Local remediation passed. IIS Web Server and W3SVC are absent. Applicable .NET updates, component versions and a subsequent reboot are verified. Historical audit coverage is shown separately.'
     '本次未取得管理员权限，无法核实 IIS 与补丁状态。请以管理员身份重新运行自查。' = 'This check ran without administrator privileges. Run it again as administrator to verify IIS and patch status.'
     '未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。' = 'W3SVC is absent. Verify the IIS Web Server role and worker status using Windows features, IIS components and the process inventory.'
-    '未安装 W3SVC。请核对适用的 .NET 更新、各版本 System.Web.dll 及整机重启证据。' = 'W3SVC is absent. Check applicable .NET updates, each System.Web.dll version and the server reboot evidence.'
+    '未安装 W3SVC。尚未确认全部适用更新，请查看未核实的基线 KB 和安装记录。' = 'W3SVC is absent. Check the unverified baseline KBs and their current installation records.'
+    '未安装 W3SVC，适用更新已登记。请按磁盘组件缺口核对 System.Web.dll 的版本和读取权限。' = 'W3SVC is absent and applicable updates are registered. Check System.Web.dll versions and read access for the listed component gaps.'
+    '未安装 W3SVC。适用更新在本次启动后安装，请安排整机重启后复查。' = 'W3SVC is absent. An applicable update was installed after boot. Schedule a full reboot and check again.'
+    '未安装 W3SVC，适用更新已登记，磁盘组件达标。仅重启顺序未确认，请查看各 KB 的安装与启动时间。' = 'W3SVC is absent. Updates are registered and on-disk versions meet the baseline. Check the installation time for each KB against the last boot.'
+    '未安装 W3SVC，磁盘组件和重启顺序已核实。请查看系统与补丁采集缺口。' = 'W3SVC is absent. File versions and reboot order are verified. Review host and update collection gaps.'
     '运行失败' = 'Check failed'
     '非本机绝对路径' = 'Expected an absolute local path.'
     '非本机固定盘' = 'Expected a local fixed disk.'
@@ -632,7 +638,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.1.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
+        ToolVersion = '2.1.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
@@ -780,7 +786,18 @@ function Get-KbBootRelation($Update, $BootUtc) {
         }
         if ($Update.Precision -ne 'Event19' -or !$Update.InstalledUtc) { return 'TIME_UNKNOWN' }
         $installed=[datetimeoffset]::Parse($Update.InstalledUtc).UtcDateTime
-        if (!$day -and ($Update.QFE -or $Update.CBS)) { return 'REGISTRATION_UNDATED' }
+        if (!$day -and ($Update.QFE -or $Update.CBS)) {
+            # Get-KbTimeline only emits a start after matching the update GUID and revision.
+            # 无登记日期时，仅用同一已安装 KB 的最新配对事件核实重启，不借用总包或单个成功事件。
+            if ($Update.QFE -and $Update.Found -eq $true -and $Update.CurrentState -eq 'INSTALLED' -and
+                $Update.EvidenceKB -and $Update.EventKB -eq $Update.EvidenceKB -and
+                $Update.StartedUtc -and [long]$Update.Event43 -gt 0 -and
+                [long]$Update.Event43 -lt [long]$Update.Event19 -and $installed -lt $boot -and
+                [datetimeoffset]::Parse($Update.StartedUtc).UtcDateTime -lt $installed) {
+                return 'BEFORE_BOOT'
+            }
+            return 'REGISTRATION_UNDATED'
+        }
         # Parent bundle events alone cannot resolve child installation order on the boot date.
         # 同日总包事件不能独立证明子包的安装顺序。
         if ($Update.EventKB -and $Update.EventKB -ne $Update.EvidenceKB -and $day -ge $bootDay) {
@@ -860,9 +877,14 @@ function Get-Decision($Data) {
         if ($Data.WebRoleInstalled -ne $false -or $null -eq $Data.IISInstalled -or $runtime -ne 'NO_WORKER') {
             $rank='待核实'; $code=2; $action='未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。'
         } elseif ($patch -eq 'PATCHED') {
-            $rank='通过'; $code=0; $action='已核实未安装 IIS Web 服务器和 W3SVC，适用的 .NET 补丁及整机重启已确认。本机整改通过，历史审计缺口请另行复核。'
+            $rank='通过'; $code=0; $action='本机整改通过。未安装 IIS Web 服务器和 W3SVC，适用的 .NET 更新、组件版本和补丁后整机重启均已核实。历史审计覆盖单独列示。'
         } else {
-            $rank='待核实'; $code=2; $action='未安装 W3SVC。请核对适用的 .NET 更新、各版本 System.Web.dll 及整机重启证据。'
+            $rank='待核实'; $code=2
+            $action=if (!$allUpdates) { '未安装 W3SVC。尚未确认全部适用更新，请查看未核实的基线 KB 和安装记录。' }
+                elseif ($component -ne 'FIXED') { '未安装 W3SVC，适用更新已登记。请按磁盘组件缺口核对 System.Web.dll 的版本和读取权限。' }
+                elseif ($Data.Restart -eq 'PENDING') { '未安装 W3SVC。适用更新在本次启动后安装，请安排整机重启后复查。' }
+                elseif ($Data.Restart -ne 'VERIFIED') { '未安装 W3SVC，适用更新已登记，磁盘组件达标。仅重启顺序未确认，请查看各 KB 的安装与启动时间。' }
+                else { '未安装 W3SVC，磁盘组件和重启顺序已核实。请查看系统与补丁采集缺口。' }
         }
     } elseif ($patch -eq 'VULNERABLE_UNPATCHED') {
         $rank='高危'; $code=1; $action='发现低于修复基线的组件。核对适用 .NET 更新，完成整机重启后复查。'
@@ -963,9 +985,17 @@ function Get-HostEvidence {
     }
 }
 
-# QFE dates can be localized strings or FILETIME. Never guess an ambiguous month.
-# QFE 可能使用不同地区日期或 FILETIME。月日有歧义时保留未知。
-function ConvertTo-QfeDay($Value) {
+# Only called for KBs in the servicing baseline and verified replacements.
+# 仅用于当前修复基线及其已核实的替代更新。
+function Get-UpdateReleaseUtc([string]$KB) {
+    $day=if ($KB -eq 'KB5143581') { 10 } else { 8 }
+    [datetime]::new(2026,12,$day,0,0,0,[DateTimeKind]::Utc)
+}
+
+# Use the release and collection dates to rule out impossible interpretations.
+# 仅用发布日期与本次采集日期排除不可能的日序，不能用开机时间推断。
+function ConvertTo-QfeDay($Value,[string]$KB,$CapturedUtc,[ref]$OutsideWindow) {
+    if ($null -ne $OutsideWindow) { $OutsideWindow.Value=$false }
     if ($Value -is [datetime]) { return $Value.Date }
     $text=([string]$Value).Trim()
     if ($text -match '^[0-9a-f]{16}$') {
@@ -981,7 +1011,17 @@ function ConvertTo-QfeDay($Value) {
     $other=[datetime]::MinValue
     $mdy=[datetime]::TryParseExact($text,'M/d/yyyy',$p,0,[ref]$date)
     $dmy=[datetime]::TryParseExact($text,'d/M/yyyy',$p,0,[ref]$other)
-    if ($mdy -and $dmy -and $date -ne $other) { return }
+    if ($mdy -and $dmy -and $date -ne $other) {
+        if (!$KB -or !$CapturedUtc) { return }
+        $first=(Get-UpdateReleaseUtc $KB).ToLocalTime().Date
+        $last=([datetimeoffset]$CapturedUtc).LocalDateTime.Date
+        $firstValid=$date -ge $first -and $date -le $last
+        $secondValid=$other -ge $first -and $other -le $last
+        if ($firstValid -and !$secondValid) { return $date }
+        if ($secondValid -and !$firstValid) { return $other }
+        if (!$firstValid -and !$secondValid -and $null -ne $OutsideWindow) { $OutsideWindow.Value=$true }
+        return
+    }
     if ($mdy) { return $date }
     if ($dmy) { return $other }
 }
@@ -1056,7 +1096,9 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
         $last.Revision -cmatch '^[0-9]+$' -and $null -ne ($last.Revision -as [uint32])) {
         for ($i=$history.Count-2; $i -ge 0; $i--) {
             $prior=$history[$i]
-            if ($prior.Id -ne 43) { break }
+            # An undated registration must not reuse a start from an earlier attempt.
+            # 登记日期缺失时，不可跳过最近一次尝试去匹配更早的开始记录。
+            if ($prior.Id -ne 43 -or (!$Day -and $i -lt $history.Count-2)) { break }
             if ($prior.Guid -ne $last.Guid -or $prior.Revision -ne $last.Revision -or
                 (($prior.KBs -contains $KB) -ne ($last.KBs -contains $KB))) { continue }
             if (!$prior.Record -or $prior.Record -ge $last.Record -or $prior.At -ge $last.At) {
@@ -1080,6 +1122,7 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
 function Get-UpdateEvidence {
     if (!$r.Baseline) { return }
     $inventory=@{}
+    $now=([datetimeoffset]$r.StartUtc).UtcDateTime
     $complete=$true
     # See the System.Web.dll file lists at support.microsoft.com/help/5134786 and /5143581.
     # 14393 的系统更新替代关系仅覆盖 5134786，不覆盖 .NET 4.8 的独立包。
@@ -1097,7 +1140,10 @@ function Get-UpdateEvidence {
                 $raw=if ($null -ne $fix.CimInstanceProperties) {
                     $fix.CimInstanceProperties['InstalledOn'].Value
                 } else { $fix.InstalledOn }
-                Add-UpdateRegistration $inventory[$id] $false $true (ConvertTo-QfeDay $raw)
+                $outside=$false
+                $qfeDay=ConvertTo-QfeDay $raw $id $now ([ref]$outside)
+                if ($outside) { $inventory[$id].QfeOutsideWindow=$true }
+                Add-UpdateRegistration $inventory[$id] $false $true $qfeDay
             }
         }
     } catch { $complete=$false; Add-Gap Update '无法读取本机 QFE 补丁清单' }
@@ -1159,10 +1205,9 @@ function Get-UpdateEvidence {
         # corroboration. It never resolves an ambiguous or conflicting event.
         # 同日需有独立 QFE 日期佐证，CBS 安装时间不能覆盖不明确或冲突的事件。
         $at=$item.CbsAt
-        $release=[datetime]::new(2026,12,8,0,0,0,[DateTimeKind]::Utc)
-        if ($actual -eq 'KB5143581') { $release=$release.AddDays(2) }
-        $now=[datetime]::UtcNow
-        $invalid=($day -and $day -lt $release.ToLocalTime().Date) -or
+        $release=Get-UpdateReleaseUtc $actual
+        $invalid=$item.QfeOutsideWindow -or
+            ($day -and ($day -lt $release.ToLocalTime().Date -or $day -gt $now.ToLocalTime().Date)) -or
             ($begin -and ($begin.At -lt $release -or $begin.At -gt $now)) -or
             ($end -and ($end.At -lt $release -or $end.At -gt $now)) -or
             ($at -and ($at -lt $release -or $at -gt $now -or
@@ -2873,7 +2918,7 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
         })
     }
     [void]$h.Append("<div class='note'><p><b>上次整机启动 / Last boot (UTC)　$(Format-Pair $s.整机启动UTC $en.BootUTC)</b></p>")
-    [void]$h.Append('<p>按基线 KB 核对本机安装记录和更新事件。捆绑更新的事件 KB 可能与检出的 KB 不同。事件记录号可用于定位本机 Windows 更新日志。<span lang="en">Compare each baseline KB with the local installation and update events. A bundled update may use a different KB in the event log. Use record IDs to locate the original Windows Update events.</span></p><p>系统标志 CBS 和 WU 也可能由其他更新触发，仅供参考。仅有本地安装日期时，同日重启的先后顺序无法确认。<span lang="en">CBS and WU are system-wide flags and may relate to other updates. A local installation date alone cannot establish the order of events on the same day.</span></p><p>更新成功事件可能在启动时补记。若事件 19 晚于开机，需核对同一更新的安装开始事件 43。<span lang="en">Windows may log installation success during startup. If event 19 follows boot, check the matching installation start event 43.</span></p></div>')
+    [void]$h.Append('<p>按基线 KB 核对本机安装记录和更新事件。捆绑更新的事件 KB 可能与检出的 KB 不同。事件记录号可用于定位本机 Windows 更新日志。<span lang="en">Compare each baseline KB with the local installation and update events. A bundled update may use a different KB in the event log. Use record IDs to locate the original Windows Update events.</span></p><p>系统标志 CBS 和 WU 也可能由其他更新触发，仅供参考。仅有本地安装日期时，同日重启的先后顺序无法确认。<span lang="en">CBS and WU are system-wide flags and may relate to other updates. A local installation date alone cannot establish the order of events on the same day.</span></p><p>已确认当前安装但 QFE 日期缺失时，可用本次启动前同一 KB、更新标识和修订号的配对事件 43 和 19 核实安装顺序。更新成功事件可能在启动时补记。若事件 19 晚于开机，需核对同一更新的安装开始事件 43。<span lang="en">If the current QFE registration has no usable date, matching events 43 and 19 for the same KB, update ID and revision before boot can verify the order. Windows may log installation success during startup. If event 19 follows boot, check the matching installation start event 43.</span></p></div>')
     Add-Table $h '磁盘文件 / System.Web.dll on disk' $Data.Disk ([ordered]@{Path='文件|File';CLR='运行时|CLR';Bits='位数|Architecture';Version='版本|Version';Minimum='修复基线|Minimum fixed version';State='核对结果|Result'}) @{State='State'}
     [void]$h.Append('<p class="note">.NET Framework 3.5 使用 CLR 2，4.x 使用 CLR 4。仅凭 IIS 应用池的 v4.0 或目录名 v4.0.30319 无法确定具体的 4.x 版本。<span lang="en">.NET Framework 3.5 uses CLR 2 and 4.x uses CLR 4. Neither the IIS pool setting v4.0 nor the v4.0.30319 folder identifies the exact 4.x release.</span></p>')
     Add-Table $h '运行中的工作进程 / Active IIS workers' $Data.Workers ([ordered]@{WorkerPID='进程号|PID';StartedUtc='启动时间|Start (UTC)';Module='模块|Module';PathVersion='磁盘路径版本|File version';LoadVersion='加载时版本|Loaded version';Sysmon7='记录号|Sysmon 7 record';State='核对结果|Result'}) @{State='State'}

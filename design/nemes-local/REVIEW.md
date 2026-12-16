@@ -4,7 +4,17 @@
 
 This review compares the 2.1.0 source with the 2.1.1 implementation and regression cases. Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
-## 逐项核对 / Findings
+## 2.1.2 补丁后重启 / Verifying a reboot after installation
+
+2.1.1 在 QFE 日期空缺时会丢弃已配对的安装时序。[KB5137299](https://support.microsoft.com/help/5137299) 回归样例覆盖 Windows 11 26H2、.NET 4.8.1、无 IIS、组件达标、无异常线索的主机。有效的安装事件对早于开机时，两版应给出 `BEFORE_BOOT`、`VERIFIED`、`PATCHED` 和“通过 / Pass”（退出码 0）。历史审计缺口另列。
+
+Version 2.1.1 discarded paired installation evidence when the QFE date was missing. The KB5137299 regression covers Windows 11 26H2 with .NET 4.8.1, no IIS, fixed components and no alerts. A valid pair before boot results in Pass (exit 0) in both editions. Historical coverage remains separate.
+
+**QFE 未提供可用日期时**，只有本机清单确认当前已安装、最近的事件 43 和 19 直接匹配同一 KB、更新标识及修订号、记录号和时间顺序一致，且成功早于整机启动时，才用这对事件确认已重启。采集不全、证据冲突、后续失败或重试都会阻止这项判断。QFE 原日期缺失时仍留空。对于月日顺序有歧义的日期，只在发布日期至采集日之间有唯一合理读法时才采用。
+
+**If QFE has no usable date**, the checker requires current QFE registration and a matching latest start (43) and success (19) for the exact KB, update ID and revision. Record IDs and timestamps must increase, and success must precede boot. Incomplete collection, conflicts, subsequent failures or retries prevent this fallback. A missing QFE date stays blank. Ambiguous numeric dates are resolved only when exactly one interpretation falls between release and collection.
+
+## 2.1.1 逐项核对 / Findings
 
 | 检查项 / Area | 2.1.0 复核 / Review | 2.1.1 变更及边界 / Changes and limits |
 | --- | --- | --- |
