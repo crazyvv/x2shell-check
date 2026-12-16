@@ -8,7 +8,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
@@ -256,84 +256,153 @@ fn deduplicate(mut entries: Vec<Child>) -> Vec<Child> {
 }
 
 #[derive(Clone, Copy)]
-enum Trace {
+enum Role {
     Compiler,
     Image,
     Child,
 }
 
+#[derive(Clone, Copy)]
+struct Trace {
+    at: DateTime<Utc>,
+    record: u64,
+    pid: Option<u32>,
+    role: Role,
+}
+
+fn worker_guid(text: &str) -> Option<String> {
+    static GUID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$").unwrap()
+    });
+    let raw = text.trim();
+    let id = raw
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(raw);
+    (GUID.is_match(id) && id != "00000000-0000-0000-0000-000000000000")
+        .then(|| format!("{{{}}}", id.to_ascii_lowercase()))
+}
+
 #[derive(Default)]
 struct History<'a> {
     loads: HashMap<u32, Vec<&'a Event>>,
-    traces: BTreeMap<String, Vec<(DateTime<Utc>, Trace)>>,
+    // Sysmon 1 and 7 share one channel and the same record ID namespace.
+    seen: HashSet<(bool, u64)>,
+    traces: BTreeMap<String, Vec<Trace>>,
     children: Vec<Child>,
 }
 
 impl<'a> History<'a> {
-    fn trace(&mut self, guid: &str, at: DateTime<Utc>, kind: Trace) {
-        if !guid.is_empty() && guid != "{00000000-0000-0000-0000-000000000000}" {
-            self.traces
-                .entry(guid.to_ascii_lowercase())
-                .or_default()
-                .push((at, kind));
-        }
-    }
-
     // events.rs filters process starts by w3wp parent image and loads by worker image.
-    fn observe(&mut self, e: &'a Event) {
+    fn observe(&mut self, s: &mut Scan, e: &'a Event) {
         static PAGE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i)^App_Web_default\.aspx\..+\.dll$").unwrap());
-        if e.id == 7 {
-            let path = e.get("ImageLoaded");
-            if PAGE.is_match(basename(path)) {
-                self.trace(e.get("ProcessGuid"), e.at, Trace::Image);
-            } else if web_dll(path)
-                && let Some(pid) = process_id(e.get("ProcessId"))
+        let (image, id, guid) = match e.id {
+            1 => (
+                e.get("Image"),
+                e.get("ProcessId"),
+                worker_guid(e.get("ParentProcessGuid")),
+            ),
+            7 => (
+                e.get("ImageLoaded"),
+                e.get("ProcessId"),
+                worker_guid(e.get("ProcessGuid")),
+            ),
+            4688 => (e.get("NewProcessName"), e.get("NewProcessId"), None),
+            _ => return,
+        };
+        if e.record != 0 && !self.seen.insert((e.id == 4688, e.record)) {
+            return;
+        }
+        // Keep independent process or module evidence even if the event cannot
+        // reliably participate in a correlation. Never group missing identities.
+        if e.id != 4688 && (guid.is_none() || e.record == 0) {
+            s.gap(&e.channel, "工作进程审计记录缺少有效的进程标识或记录号");
+        }
+        if matches!(basename(image).trim(), "" | "-") {
+            s.gap(&e.channel, "工作进程审计记录缺少映像路径");
+            return;
+        }
+        let pid = process_id(id).filter(|&p| p > 0);
+        let role = if e.id == 7 {
+            if web_dll(image)
+                && let Some(pid) = pid
             {
                 self.loads.entry(pid).or_default().push(e);
             }
-            return;
-        }
-        let (image, id) = match e.id {
-            1 => (e.get("Image"), e.get("ProcessId")),
-            4688 => (e.get("NewProcessName"), e.get("NewProcessId")),
-            _ => return,
+            PAGE.is_match(basename(image)).then_some(Role::Image)
+        } else {
+            let reference = format!("{} #{}", e.channel, e.record);
+            let Some(obs) = child(image, e.get("CommandLine"), pid, e.at, reference) else {
+                return;
+            };
+            // A compiler in a temporary folder can warrant review on its own,
+            // but never supplies the independent child required for escalation.
+            let role = if obs.name == "vbc.exe" {
+                Some(Role::Compiler)
+            } else {
+                obs.alert.then_some(Role::Child)
+            };
+            self.children.push(obs);
+            role
         };
-        let reference = format!("{} #{}", e.channel, e.record);
-        let Some(obs) = child(image, e.get("CommandLine"), process_id(id), e.at, reference) else {
-            return;
-        };
-        if e.id == 1 {
-            let guid = e.get("ParentProcessGuid");
-            if obs.name == "vbc.exe" {
-                self.trace(guid, e.at, Trace::Compiler);
-            }
-            // A routine tool launch stays informational even during page compilation.
-            if obs.alert {
-                self.trace(guid, e.at, Trace::Child);
-            }
+        if let (Some(guid), Some(role)) = (guid, role)
+            && e.record != 0
+        {
+            self.traces.entry(guid).or_default().push(Trace {
+                at: e.at,
+                record: e.record,
+                pid,
+                role,
+            });
         }
-        self.children.push(obs);
     }
 }
 
-// Events arrive newest first. Only events with one Sysmon process GUID can
-// contribute to the same 60-second review window, even when a PID is reused.
-fn correlated(events: &mut [(DateTime<Utc>, Trace)]) -> Option<DateTime<Utc>> {
-    events.sort_unstable_by_key(|e| e.0);
-    let mut counts = [0usize; 3];
-    let mut left = 0;
-    for &(at, kind) in events.iter() {
-        while at - events[left].0 > TimeDelta::seconds(60) {
-            counts[events[left].1 as usize] -= 1;
-            left += 1;
-        }
-        counts[kind as usize] += 1;
-        if counts[Trace::Compiler as usize] >= 3
-            && counts[Trace::Image as usize] > 0
-            && counts[Trace::Child as usize] > 0
+// One Sysmon worker GUID per call. Freeze the last three distinct compiler
+// launches at image load, so later compilations cannot complete an older chain.
+fn correlated(events: &mut [Trace]) -> Option<(DateTime<Utc>, Value)> {
+    events.sort_unstable_by_key(|e| (e.at, e.record));
+    let mut starts = HashMap::new();
+    let mut compilers = VecDeque::with_capacity(3);
+    let mut loaded = None;
+    for &event in events.iter() {
+        if !matches!(event.role, Role::Image)
+            && let Some(pid) = event.pid
         {
-            return Some(at);
+            if let Some(&last) = starts.get(&pid)
+                && event.at - last <= TimeDelta::seconds(2)
+            {
+                continue;
+            }
+            starts.insert(pid, event.at);
+        }
+        match event.role {
+            Role::Compiler => {
+                if compilers.len() == 3 {
+                    compilers.pop_front();
+                }
+                compilers.push_back(event);
+            }
+            Role::Image if compilers.len() == 3 => {
+                loaded = Some(([compilers[0], compilers[1], compilers[2]], event.record));
+            }
+            Role::Child => {
+                if let Some((sources, image)) = loaded
+                    && event.at - sources[0].at <= TimeDelta::seconds(60)
+                {
+                    return Some((
+                        event.at,
+                        json!({
+                            "WindowStartUtc": sources[0].at,
+                            "CompilerRecords": sources.map(|e| format!("Sysmon1 #{}", e.record)).join(", "),
+                            "ImageRecord": format!("Sysmon7 #{image}"),
+                            "ChildRecord": format!("Sysmon1 #{}", event.record),
+                        }),
+                    ));
+                }
+            }
+            Role::Image => (),
         }
     }
     None
@@ -513,21 +582,25 @@ pub(super) fn collect(s: &mut Scan, events: &[Event]) {
         if s.expired() {
             break;
         }
-        history.observe(event);
+        history.observe(s, event);
     }
     if !s.expired() {
         live(s, &mut history);
     } else {
         s.gap("Worker", "超时未采集");
     }
+    report(s, history);
+}
+
+fn report(s: &mut Scan, history: History<'_>) {
     for (guid, mut traces) in history.traces {
-        if let Some(at) = correlated(&mut traces) {
+        if let Some((at, details)) = correlated(&mut traces) {
             s.finding(
                 "Incident",
                 "同一 IIS 工作进程 60 秒内出现多次 VB 编译、动态页面程序集加载及可疑子进程",
                 &format!("Sysmon {guid}"),
                 Some(at),
-                Value::Null,
+                details,
             );
         }
     }
@@ -588,85 +661,104 @@ mod tests {
     }
 
     #[test]
-    fn routine_shells_during_compilation_are_inventory_only() {
-        let start = Utc::now() - TimeDelta::minutes(2);
-        let launch = |record: u64, image: &str| Event {
-            channel: "Sysmon1".into(),
-            id: 1,
-            record,
-            at: start + TimeDelta::seconds(record as i64),
-            fields: HashMap::from([
-                ("ParentProcessGuid".into(), "worker".into()),
-                (
-                    "ParentImage".into(),
-                    r"C:\Windows\System32\inetsrv\w3wp.exe".into(),
-                ),
-                ("Image".into(), image.into()),
-                ("ProcessId".into(), record.to_string()),
-            ]),
-        };
-        let events = [
-            launch(1, r"C:\Framework\vbc.exe"),
-            launch(2, r"C:\Framework\vbc.exe"),
-            launch(3, r"C:\Framework\vbc.exe"),
-            Event {
-                channel: "Sysmon7".into(),
-                id: 7,
-                record: 4,
-                at: start + TimeDelta::seconds(4),
-                fields: HashMap::from([
-                    ("ProcessGuid".into(), "worker".into()),
-                    (
-                        "ImageLoaded".into(),
-                        r"C:\App_Web_default.aspx.sample.dll".into(),
-                    ),
-                ]),
-            },
-            launch(5, r"C:\Windows\System32\cmd.exe"),
-            launch(
-                6,
-                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
-            ),
-            launch(7, r"C:\Program Files\PowerShell\7\pwsh.exe"),
-            launch(8, r"C:\Windows\System32\cscript.exe"),
-            launch(9, r"C:\Windows\System32\wscript.exe"),
-            launch(10, r"C:\Windows\System32\mshta.exe"),
-        ];
-        let suspicious = launch(11, r"C:\Windows\Temp\fixture.exe");
-        let mut history = History::default();
-        for event in &events {
-            history.observe(event);
+    fn process_correlation_matches_offline_powershell_fixtures() {
+        let fixtures: Value =
+            serde_json::from_str(include_str!("../../tests/nemes-process.json")).unwrap();
+        let start = Utc::now() - TimeDelta::minutes(5);
+        for case in fixtures["cases"].as_array().unwrap() {
+            let events: Vec<_> = case["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|key| {
+                    let row = &fixtures["events"][key.as_str().unwrap()];
+                    let id = row["id"].as_u64().unwrap() as u32;
+                    let guid = row["guid"]
+                        .as_str()
+                        .unwrap_or_else(|| fixtures["worker"].as_str().unwrap());
+                    let image = row["image"].as_str().unwrap();
+                    let pid = row["pid"].as_str().unwrap_or_default();
+                    let worker = r"C:\Windows\System32\inetsrv\w3wp.exe";
+                    let (channel, values) = match id {
+                        1 => (
+                            "Sysmon1",
+                            vec![
+                                ("ParentImage", worker),
+                                ("ParentProcessGuid", guid),
+                                ("Image", image),
+                                ("ProcessId", pid),
+                            ],
+                        ),
+                        7 => (
+                            "Sysmon7",
+                            vec![
+                                ("Image", worker),
+                                ("ProcessGuid", guid),
+                                ("ImageLoaded", image),
+                            ],
+                        ),
+                        4688 => (
+                            "Security4688",
+                            vec![
+                                ("ParentProcessName", worker),
+                                ("NewProcessName", image),
+                                ("NewProcessId", pid),
+                            ],
+                        ),
+                        _ => panic!("unexpected fixture ID: {id}"),
+                    };
+                    Event {
+                        channel: channel.into(),
+                        id,
+                        at: start + TimeDelta::seconds(row["seconds"].as_i64().unwrap()),
+                        record: row["record"].as_u64().unwrap(),
+                        fields: values
+                            .into_iter()
+                            .chain([("CommandLine", "private-fixture-marker")])
+                            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                            .collect(),
+                    }
+                })
+                .collect();
+            let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+            let mut history = History::default();
+            for event in &events {
+                history.observe(&mut scan, event);
+            }
+            report(&mut scan, history);
+            let data = &scan.data;
+            for key in ["Inventory", "Process", "Incident"] {
+                assert_eq!(
+                    data["Counts"][key],
+                    case[key.to_ascii_lowercase()],
+                    "{case}"
+                );
+            }
+            let gaps: u64 = data["Gaps"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|n| n.as_u64().unwrap())
+                .sum();
+            assert_eq!(gaps, case["gaps"].as_u64().unwrap(), "{case}");
+            assert!(
+                !data["Findings"]
+                    .to_string()
+                    .contains("private-fixture-marker")
+            );
+            if case["incident"] == 1 {
+                let hit = &data["Findings"][0];
+                assert_eq!(hit["Kind"], "Incident");
+                assert_eq!(
+                    hit["Details"]["CompilerRecords"],
+                    "Sysmon1 #11, Sysmon1 #12, Sysmon1 #13"
+                );
+                assert_eq!(hit["Details"]["ImageRecord"], "Sysmon7 #16");
+                assert_eq!(hit["Details"]["ChildRecord"], "Sysmon1 #19");
+                assert_eq!(hit["Details"]["WindowStartUtc"], json!(start));
+                assert_eq!(hit["Utc"], json!(start + TimeDelta::seconds(60)));
+            }
         }
-        assert_eq!(history.children.len(), 9);
-        assert!(history.children.iter().all(|obs| !obs.alert));
-        let traces = history.traces.get_mut("worker").unwrap();
-        assert_eq!(traces.len(), 4);
-        assert_eq!(correlated(traces), None);
-
-        history.observe(&suspicious);
-        assert_eq!(
-            correlated(history.traces.get_mut("worker").unwrap()),
-            Some(suspicious.at)
-        );
-    }
-
-    #[test]
-    fn correlation_requires_the_same_worker_and_a_single_minute() {
-        let mut history = History::default();
-        let now = Utc::now();
-        let at = |offset| now + TimeDelta::seconds(offset);
-        history.trace("A", at(90), Trace::Child);
-        history.trace("B", at(6), Trace::Child);
-        history.trace("A", at(5), Trace::Image);
-        for offset in 0..3 {
-            history.trace("A", at(offset), Trace::Compiler);
-        }
-        assert!(history.traces.values_mut().all(|t| correlated(t).is_none()));
-        history.trace("a", at(60), Trace::Child);
-        assert_eq!(
-            correlated(history.traces.get_mut("a").unwrap()),
-            Some(at(60))
-        );
     }
 
     #[test]

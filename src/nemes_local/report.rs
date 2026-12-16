@@ -53,6 +53,20 @@ const FIELDS: &[(&str, &str)] = &[
     ("清单省略条数", "OmittedInventory"),
 ];
 
+// Keep both original language blocks in place before appending new columns.
+const EVIDENCE_FIELDS: &[(&str, &str)] = &[
+    ("组件状态", "ComponentState"),
+    ("组件状态说明", "ComponentDescription"),
+    ("运行时状态", "RuntimeState"),
+    ("运行时状态说明", "RuntimeDescription"),
+    ("入侵线索状态", "IncidentState"),
+    ("入侵线索状态说明", "IncidentDescription"),
+    ("采集覆盖状态", "CoverageState"),
+    ("采集覆盖状态说明", "CoverageDescription"),
+    ("需复核线索数", "FindingCount"),
+    ("已知恶意文件数", "MaliciousFileCount"),
+];
+
 fn text(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
@@ -84,22 +98,20 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
         .terminator(csv::Terminator::CRLF)
         .quote_style(csv::QuoteStyle::Always)
         .from_writer(file);
-    csv.write_record(
-        FIELDS
-            .iter()
-            .map(|(zh, _)| zh.to_string())
-            .chain(FIELDS.iter().map(|(_, en)| format!("EN_{en}"))),
-    )?;
-    csv.write_record(
-        FIELDS
-            .iter()
-            .map(|(zh, _)| csv_cell(&data["Summary"][*zh]))
-            .chain(
-                FIELDS
-                    .iter()
-                    .map(|(_, en)| csv_cell(&data["SummaryEn"][*en])),
-            ),
-    )?;
+    let mut headers = Vec::new();
+    let mut values = Vec::new();
+    for fields in [FIELDS, EVIDENCE_FIELDS] {
+        for &(zh, _) in fields {
+            headers.push(zh.to_owned());
+            values.push(csv_cell(&data["Summary"][zh]));
+        }
+        for &(_, en) in fields {
+            headers.push(format!("EN_{en}"));
+            values.push(csv_cell(&data["SummaryEn"][en]));
+        }
+    }
+    csv.write_record(headers)?;
+    csv.write_record(values)?;
     csv.flush()?;
     Ok(())
 }
@@ -173,7 +185,7 @@ fn add_summary(data: &mut Value) {
             .any(|g| areas.contains(&g["Area"].as_str().unwrap_or_default()))
     };
     let limit = gap(&["Limit"]);
-    let logs = limit || gap(&["IIS", "IISLog", "HTTPERR"]);
+    let logs = limit || gap(&["IIS", "IISLog", "HTTPERR", "ASPNET1309"]);
     let processes = limit || gap(&["Worker", "Security4688", "Sysmon1", "Sysmon7", "Security"]);
     let files = limit || gap(&["Web", "IIS", "Temp", "ProgramData", "Public", "File"]);
     let audit = logs || processes || gap(&["Defender", "Account"]);
@@ -242,7 +254,7 @@ fn add_summary(data: &mut Value) {
     summary["入侵关联线索"] = json!(status(count("Incident"), audit || files));
     summary["异常进程"] = json!(status(count("Process"), processes));
     summary["可疑WebShell"] = json!(status(count("WebShell"), files));
-    summary["可疑文件"] = json!(status(count("File"), files));
+    summary["可疑文件"] = json!(status(count("File") + count("MaliciousFile"), files));
     summary["持久化等线索"] = json!(status(
         count("Persistence") + count("Account") + count("Defender"),
         persistence
@@ -267,6 +279,15 @@ fn add_summary(data: &mut Value) {
     summary["W3C日志配置"] = json!(data["W3CLogging"]);
     summary["普通清单条数"] = json!(count("Inventory"));
     summary["清单省略条数"] = json!(data["InventoryOmitted"]);
+    let finding_count: u64 = data["Counts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(kind, _)| kind.as_str() != "Inventory")
+        .filter_map(|(_, count)| count.as_u64())
+        .sum();
+    summary["需复核线索数"] = json!(finding_count);
+    summary["已知恶意文件数"] = json!(count("MaliciousFile"));
     let mut english = json!({});
     for &(zh, key) in FIELDS {
         let v = &summary[zh];
@@ -280,6 +301,26 @@ fn add_summary(data: &mut Value) {
             }
             (_, Some(s)) => json!(super::en(s)),
         };
+    }
+    // Use the decision's exact wording. Earlier records may lack separate evidence states.
+    for &(zh, key) in EVIDENCE_FIELDS {
+        if let Some(name) = key.strip_suffix("Description") {
+            summary[zh] = json!(
+                decision[format!("{name}StateZh")]
+                    .as_str()
+                    .unwrap_or("未核实")
+            );
+            english[key] = json!(
+                decision[format!("{name}StateEn")]
+                    .as_str()
+                    .unwrap_or("Unverified")
+            );
+        } else {
+            if key.ends_with("State") {
+                summary[zh] = json!(decision[key].as_str().unwrap_or("UNKNOWN"));
+            }
+            english[key] = summary[zh].clone();
+        }
     }
     data["Summary"] = summary;
     data["SummaryEn"] = english;
@@ -352,10 +393,10 @@ fn cell(data: &Value, table: &str, row: &Value, key: &str) -> String {
     }
     match (table, key) {
         (_, "EmbeddedSigner") => signer(&raw),
-        (_, "InstalledUtc") if row["Precision"] == "Day" => "—".into(),
+        (_, "InstalledUtc") if row["Precision"] != "Event19" => "—".into(),
         (_, "Area" | "Type") | ("Channels", "Name") => labeled(data, "Area", &raw),
         (_, "State") if table == "Disk" || table == "Workers" => labeled(data, "State", &raw),
-        (_, "Kind" | "Precision" | "BootRelation") => labeled(data, key, &raw),
+        (_, "Kind" | "Precision" | "BootRelation" | "CurrentState") => labeled(data, key, &raw),
         (_, "NextStepZh") => pair(&raw, &text(&row["NextStepEn"])),
         (_, "Reason" | "State" | "LogFormat" | "Rule" | "Evidence") => {
             pair(&raw, &text(&row[format!("{key}En")]))
@@ -413,6 +454,7 @@ fn table<'a>(
 fn summary_pair(data: &Value, key: &str) -> String {
     let zh = FIELDS
         .iter()
+        .chain(EVIDENCE_FIELDS)
         .find(|(_, en)| *en == key)
         .map(|(zh, _)| *zh)
         .unwrap_or_default();
@@ -452,6 +494,8 @@ const HOST_INFO: Columns = &[
     ("Host", "主机", "Host"),
     ("OperatingSystem", "操作系统", "Operating system"),
     ("IISVersion", "IIS 版本", "IIS version"),
+    ("IISComponents", "IIS 组件", "IIS components"),
+    ("W3CLogging", "W3C 日志", "W3C logging"),
     (
         "WebServiceInstalled",
         "Web 服务安装",
@@ -467,8 +511,12 @@ const HOST_INFO: Columns = &[
     ("DiskVersion", "磁盘版本", "On-disk version"),
     ("LoadedVersion", "加载版本", "Loaded version"),
     ("ApplicableKBs", "适用更新", "Applicable KBs"),
-    ("DetectedKBs", "检出更新", "Detected KBs"),
-    ("UndetectedKBs", "未检出更新", "KBs not found"),
+    ("DetectedKBs", "已覆盖的基线 KB", "Covered baseline KBs"),
+    (
+        "UndetectedKBs",
+        "未核实的基线 KB",
+        "Unverified baseline KBs",
+    ),
     ("ToolVersion", "工具版本", "Tool version"),
     (
         "OmittedInventory",
@@ -493,16 +541,26 @@ const GAP_GUIDE: Columns = &[
 ];
 
 const UPDATES: Columns = &[
-    ("KB", "更新编号", "KB"),
+    ("KB", "基线 KB", "Baseline KB"),
+    ("EvidenceKB", "检出 KB", "Observed KB"),
+    ("CurrentState", "当前安装状态", "Current installation"),
     ("Found", "有记录", "Found"),
     ("QFE", "本机补丁清单", "QFE inventory"),
-    ("QfeDate", "QFE 日期（本地）", "QFE date (local)"),
     ("CBS", "组件维护包清单", "CBS inventory"),
-    ("CbsDate", "CBS 日期（本地）", "CBS date (local)"),
-    ("StartedUtc", "事件 43 开始", "Start (UTC)"),
-    ("InstalledUtc", "事件 19 成功", "Success (UTC)"),
+    ("CbsInstalledUtc", "CBS 安装时间", "CBS install time (UTC)"),
     ("Precision", "来源或精度", "Source or precision"),
     ("BootRelation", "与本次启动的关系", "Reboot evidence"),
+];
+
+const UPDATE_EVENTS: Columns = &[
+    ("KB", "基线 KB", "Baseline KB"),
+    ("EventKB", "事件 KB", "Event KB"),
+    ("Event43", "事件 43 记录号", "Event 43 record ID"),
+    ("StartedUtc", "安装开始", "Start (UTC)"),
+    ("Event19", "事件 19 记录号", "Event 19 record ID"),
+    ("InstalledUtc", "事件 19 时间", "Event 19 time (UTC)"),
+    ("QfeDate", "QFE 日期（本地）", "QFE date (local)"),
+    ("CbsDate", "CBS 日期（本地）", "CBS date (local)"),
 ];
 
 const DISK: Columns = &[
@@ -563,24 +621,17 @@ fn html(data: &Value) -> String {
     let summary = &data["SummaryEn"];
     let exit = summary["ExitCode"].as_u64().unwrap_or(3);
     let color = match exit {
-        0 => "#076b50",
-        1 => "#b82935",
-        4 => "#a5410a",
-        5 => "#a10930",
-        6 => "#906000",
-        _ => "#845600",
+        0 => "#006f6d",
+        1 | 3 | 5 => "#a52c36",
+        _ => "#955500",
     };
-    let count: u64 = data["Counts"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(kind, _)| kind.as_str() != "Inventory")
-        .filter_map(|(_, count)| count.as_u64())
-        .sum();
     let (mut findings, inventory): (Vec<_>, Vec<_>) = rows(&data["Findings"])
         .iter()
         .partition(|row| row["Kind"] != "Inventory");
-    findings.sort_by_key(|v| (v["Kind"] != "Incident", v["Utc"].as_str()));
+    findings.sort_by_key(|v| {
+        let urgent = matches!(v["Kind"].as_str(), Some("Incident" | "MaliciousFile"));
+        (!urgent, v["Utc"].as_str())
+    });
     let total = summary["Inventory"].as_u64().unwrap_or_default();
     let inventory = if total == 0 {
         String::new()
@@ -621,9 +672,16 @@ fn html(data: &Value) -> String {
         restart = summary_pair(data, "RestartDescription"),
         restart_code = escape(&text(&summary["Restart"])),
         service = labeled(data, "W3SVC", &text(&data["W3SVC"])),
-        iis = summary_pair(data, "IISComponents"),
-        logging = summary_pair(data, "W3CLogging"),
-        count = count,
+        web = summary_pair(data, "WebServiceInstalled"),
+        component_code = escape(&text(&summary["ComponentState"])),
+        component = summary_pair(data, "ComponentDescription"),
+        runtime_code = escape(&text(&summary["RuntimeState"])),
+        runtime = summary_pair(data, "RuntimeDescription"),
+        incident_code = escape(&text(&summary["IncidentState"])),
+        incident = summary_pair(data, "IncidentDescription"),
+        coverage_code = escape(&text(&summary["CoverageState"])),
+        coverage = summary_pair(data, "CoverageDescription"),
+        count = summary["FindingCount"].as_u64().unwrap_or_default(),
         gaps = rows(&data["GapGuide"]).len(),
         advice = summary_pair(data, "Advice"),
         signals = summary_list(data, SIGNALS),
@@ -636,12 +694,22 @@ fn html(data: &Value) -> String {
         ),
         inventory = inventory,
         host_info = summary_list(data, HOST_INFO),
+        boot = summary_pair(data, "BootUTC"),
         gap_guide = section("GapGuide", "采集缺口 / Coverage gaps", GAP_GUIDE),
         updates = section(
             "Updates",
             "更新与重启依据 / Update and reboot evidence",
             UPDATES
         ),
+        update_events = if rows(&data["Updates"]).is_empty() {
+            String::new()
+        } else {
+            section(
+                "Updates",
+                "更新事件与本机日期 / Update events and local dates",
+                UPDATE_EVENTS,
+            )
+        },
         disk = section("Disk", "磁盘文件 / System.Web.dll on disk", DISK),
         workers = section("Workers", "运行中的工作进程 / Active IIS workers", WORKERS),
         logs = section("Logs", "日志回溯 / Request logs", LOGS),
@@ -649,6 +717,72 @@ fn html(data: &Value) -> String {
         sites = section("Sites", "站点 / Sites", SITES),
         modules = section("Modules", "IIS 全局模块 / IIS global modules", MODULES),
     )
+}
+
+#[cfg(any(not(feature = "desktop"), test))]
+pub(super) fn console(data: &Value) -> String {
+    let zh = &data["Summary"];
+    let en = &data["SummaryEn"];
+    let value = |a: &str, b: &str| {
+        let (a, b) = (text(&zh[a]), text(&en[b]));
+        if a == b || b.is_empty() {
+            a
+        } else {
+            format!("{a} / {b}")
+        }
+    };
+    let lines = [
+        format!(
+            "主机 / Host  {}    综合等级 / Overall risk  {}    退出码 / Exit code  {}",
+            text(&en["Host"]),
+            value("等级", "Risk"),
+            text(&en["ExitCode"])
+        ),
+        format!(
+            "补丁状态 / Patch status  {}  {}",
+            text(&en["PatchState"]),
+            value("补丁状态说明", "PatchDescription")
+        ),
+        format!(
+            "需复核线索 / Findings  {}    采集缺口 / Coverage gaps  {}",
+            text(&en["FindingCount"]),
+            text(&en["GapTypes"])
+        ),
+        format!("处置建议  {}", text(&zh["建议"])),
+        format!("Next steps  {}", text(&en["Advice"])),
+        format!(
+            "IIS Web 服务 / IIS web service  {}    W3SVC  {}",
+            value("Web服务安装", "WebServiceInstalled"),
+            value("W3SVC说明", "ServiceDescription")
+        ),
+        format!(
+            "磁盘组件 / On-disk component  {}",
+            value("组件状态说明", "ComponentDescription")
+        ),
+        format!(
+            "整机重启 / Server reboot  {}  {}",
+            text(&en["Restart"]),
+            value("重启验证说明", "RestartDescription")
+        ),
+        format!(
+            "加载版本 / Loaded version  {}",
+            value("运行时状态说明", "RuntimeDescription")
+        ),
+        format!(
+            "入侵线索 / Indicators of compromise  {}",
+            value("入侵线索状态说明", "IncidentDescription")
+        ),
+        format!(
+            "采集覆盖 / Coverage  {}",
+            value("采集覆盖状态说明", "CoverageDescription")
+        ),
+        format!(
+            "IIS  {}    W3C  {}",
+            value("IIS", "IISVersion"),
+            value("W3C日志配置", "W3CLogging")
+        ),
+    ];
+    lines.join("\n")
 }
 
 /// The caller validates and creates a dedicated directory for this run.
@@ -672,6 +806,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn evidence_and_reboot_sources_stay_distinct() {
+        let mut data = json!({
+            "Decision": {
+                "ComponentState":"FIXED", "ComponentStateZh":"已达标", "ComponentStateEn":"Meets baseline",
+                "RuntimeState":"NO_WORKER", "RuntimeStateZh":"无运行进程", "RuntimeStateEn":"No active worker",
+                "IncidentState":"MALICIOUS_FILE", "IncidentStateZh":"恶意文件", "IncidentStateEn":"Malicious file",
+                "CoverageState":"LIMITED", "CoverageStateZh":"有限", "CoverageStateEn":"Limited"
+            },
+            "Counts": {"Inventory":9, "MaliciousFile":1, "Process":2},
+            "Updates": [
+                {"Precision":"CBS", "CbsInstalledUtc":"2026-12-12T02:00:00Z", "InstalledUtc":"2026-12-12T02:00:00Z"},
+                {"Precision":"Event19", "Event19":21, "InstalledUtc":"2026-12-13T02:00:00Z"},
+                {"Precision":"Day", "QfeDate":"2026-12-14", "InstalledUtc":"2026-12-14T00:00:00Z"}
+            ]
+        });
+        add_summary(&mut data);
+        let page = html(&data);
+        let first = page.split("</section>").next().unwrap();
+        let terminal = console(&data);
+        for field in ["Component", "Runtime", "Incident", "Coverage"] {
+            let code = text(&data["Decision"][format!("{field}State")]);
+            let en = text(&data["Decision"][format!("{field}StateEn")]);
+            assert_eq!(data["SummaryEn"][format!("{field}Description")], en);
+            assert!(terminal.contains(&en) && first.contains(&en));
+            assert!(first.contains(&format!(r#"data-state="{code}""#)));
+        }
+        assert_eq!(data["SummaryEn"]["FindingCount"], 3);
+        assert_eq!(data["SummaryEn"]["MaliciousFileCount"], 1);
+        assert_eq!(data["Summary"]["可疑文件"], "需复核 (1)");
+        assert_eq!(page.matches("2026-12-12T02:00:00Z").count(), 1);
+        assert!(page.contains("2026-12-13T02:00:00Z"));
+        assert!(page.contains("2026-12-14") && !page.contains("2026-12-14T00:00:00Z"));
+    }
+
+    #[test]
     fn bilingual_outputs_agree_and_escape_untrusted_values() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let mut data = json!({
@@ -690,10 +859,12 @@ mod tests {
         write(&mut data, folder.path())?;
         let read = |name| std::fs::read_to_string(folder.path().join(name));
         let report: Value = serde_json::from_str(&read("result.json")?)?;
-        for &(zh, en) in FIELDS {
+        for &(zh, en) in FIELDS.iter().chain(EVIDENCE_FIELDS) {
             assert!(report["Summary"].get(zh).is_some());
             assert!(report["SummaryEn"].get(en).is_some());
         }
+        assert_eq!(report["SummaryEn"]["ComponentState"], "UNKNOWN");
+        assert!(console(&report).contains("未核实 / Unverified"));
         assert_eq!(report["SummaryEn"]["OperatingSystem"], "服务器<test>");
         assert_eq!(report["Summary"]["可疑请求"], "采集不全");
         assert_eq!(report["Summary"]["异常进程"], "范围内未发现");
@@ -711,9 +882,15 @@ mod tests {
         let csv = read("summary.csv")?;
         assert!(csv.starts_with('\u{feff}'));
         let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let headers = reader.headers()?;
+        assert_eq!(
+            headers.get(2 * FIELDS.len() - 1),
+            Some("EN_OmittedInventory")
+        );
+        assert_eq!(headers.get(2 * FIELDS.len()), Some("组件状态"));
         let row: std::collections::HashMap<String, String> =
             reader.deserialize().next().unwrap()?;
-        assert_eq!(row.len(), 2 * FIELDS.len());
+        assert_eq!(row.len(), 2 * (FIELDS.len() + EVIDENCE_FIELDS.len()));
         assert_eq!(row["主机"], "' =1+1");
         assert_eq!(row["EN_Host"], row["主机"]);
         assert_eq!(row["EN_Advice"], report["Decision"]["AdviceEn"]);

@@ -119,16 +119,64 @@ fn item(name: impl Into<String>, value: impl Into<String>) -> Div {
         .child(label(name, 13., MUTED).w(px(198.)).flex_shrink_0())
         .child(label(value, 14., INK).flex_1().min_w_0().overflow_hidden())
 }
-fn metric(title: &str, value: String) -> Div {
+fn decision_text(data: &Value, field: &str) -> String {
+    let d = &data["Decision"];
+    pair(&d[format!("{field}Zh")], &d[format!("{field}En")])
+}
+
+fn status_tone(code: &Value) -> u32 {
+    match code.as_str() {
+        Some("MALICIOUS_FILE" | "CORRELATED" | "OLD" | "VULNERABLE_UNPATCHED") => RED,
+        Some("FIXED" | "VERIFIED" | "NO_INDICATORS" | "COMPLETE" | "PATCHED") => TEAL,
+        Some("NO_WORKER") | None => INK,
+        _ => OCHRE,
+    }
+}
+
+fn metric(title: &str, value: String, tone: u32) -> Div {
     col()
         .flex_1()
         .min_w_0()
-        .gap_1()
         .px_4()
-        .py_3()
+        .py_2()
+        .gap_1()
         .child(label(title, 12., MUTED))
-        .child(bold(value, 14., INK))
+        .child(bold(value, 14., tone))
 }
+
+fn metric_row() -> Div {
+    row()
+        .items_start()
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .bg(rgb(0xf8fafc))
+}
+
+fn update_text(data: &Value, update: &Value) -> String {
+    let label = |group: &str| {
+        let key = update[group].as_str().unwrap_or("UNKNOWN");
+        pair(&data["LabelsZh"][group][key], &data["LabelsEn"][group][key])
+    };
+    let mut lines = vec![label("CurrentState"), label("BootRelation")];
+    for (key, title) in [
+        ("EvidenceKB", "安装记录 / Installed"),
+        ("EventKB", "更新事件 / Update event"),
+        ("StartedUtc", "开始 / Start UTC"),
+        ("InstalledUtc", "安装时间 / Installed UTC"),
+        ("CbsInstalledUtc", "CBS 时间 / CBS time UTC"),
+        ("QfeDate", "QFE 日期 / Date"),
+        ("CbsDate", "CBS 日期 / Date"),
+    ] {
+        if key == "InstalledUtc" && update["Precision"] != "Event19" {
+            continue;
+        }
+        if let Some(value) = update[key].as_str() {
+            lines.push(format!("{title}    {value}"));
+        }
+    }
+    lines.join("\n")
+}
+
 fn color(code: i32) -> u32 {
     match code {
         0 => TEAL,
@@ -399,21 +447,58 @@ impl Dashboard {
             )
             .child(
                 row()
-                    .items_start()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(0xf8fafc))
+                    .px_5()
+                    .pb_3()
+                    .gap_3()
+                    .child(label("补丁 / Patch", 13., MUTED))
+                    .child(
+                        bold(
+                            decision_text(data, "PatchState"),
+                            14.,
+                            status_tone(&decision["PatchState"]),
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    ),
+            )
+            .child(
+                metric_row()
                     .child(metric(
                         "IIS Web 服务 / Web service",
                         summary(data, "Web服务安装", "WebServiceInstalled"),
+                        if data["WebServiceInstalled"].is_boolean() {
+                            INK
+                        } else {
+                            OCHRE
+                        },
                     ))
                     .child(metric(
-                        "补丁 / Patch",
-                        summary(data, "补丁状态说明", "PatchDescription"),
+                        "磁盘组件 / On-disk components",
+                        decision_text(data, "ComponentState"),
+                        status_tone(&decision["ComponentState"]),
                     ))
                     .child(metric(
-                        "整机重启 / Reboot",
+                        "整机重启 / Server reboot",
                         summary(data, "重启验证说明", "RestartDescription"),
+                        status_tone(&data["Restart"]),
+                    )),
+            )
+            .child(
+                metric_row()
+                    .child(metric(
+                        "加载版本 / Loaded version",
+                        decision_text(data, "RuntimeState"),
+                        status_tone(&decision["RuntimeState"]),
+                    ))
+                    .child(metric(
+                        "入侵线索 / Incident assessment",
+                        decision_text(data, "IncidentState"),
+                        status_tone(&decision["IncidentState"]),
+                    ))
+                    .child(metric(
+                        "采集覆盖 / Coverage",
+                        decision_text(data, "CoverageState"),
+                        status_tone(&decision["CoverageState"]),
                     )),
             )
     }
@@ -481,6 +566,9 @@ impl Dashboard {
             cards = cards.child(item(*title, summary(data, zh, en)));
         }
         if self.tab == Tab::Updates {
+            for update in data["Updates"].as_array().into_iter().flatten() {
+                cards = cards.child(item(text(&update["KB"]), update_text(data, update)));
+            }
             for dll in data["Disk"].as_array().into_iter().flatten() {
                 let key = dll["State"].as_str().unwrap_or("UNKNOWN");
                 cards = cards.child(item(
@@ -510,12 +598,23 @@ impl Dashboard {
             }
         }
         if self.tab == Tab::Findings {
-            let findings = data["Findings"]
+            cards = cards.child(item(
+                "恶意哈希 / Hash matches",
+                text(&data["Counts"]["MaliciousFile"]),
+            ));
+            let mut findings: Vec<_> = data["Findings"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|entry| entry["Kind"] != "Inventory");
-            for entry in findings.take(20) {
+                .filter(|entry| entry["Kind"] != "Inventory")
+                .collect();
+            // A flood of low-confidence request matches must not obscure urgent findings.
+            findings.sort_by_key(|entry| match entry["Kind"].as_str() {
+                Some("Incident" | "MaliciousFile") => 0,
+                Some("Request") => 2,
+                _ => 1,
+            });
+            for entry in findings.into_iter().take(20) {
                 cards = cards.child(item(
                     pair(&entry["KindZh"], &entry["KindEn"]),
                     format!(
@@ -525,7 +624,7 @@ impl Dashboard {
                     ),
                 ));
             }
-            cards = cards.child(label("仅预览前 20 条留存线索，详见报告。 / Preview of up to 20 retained findings. See report for details.", 12., MUTED).p_3());
+            cards = cards.child(label("优先展示紧急线索，最多 20 条。 / Up to 20 findings, urgent items first. See the full report for details.", 12., MUTED).p_3());
         }
         cards
     }
@@ -666,6 +765,18 @@ impl Render for Dashboard {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn update_cards_distinguish_dates_from_event_times() {
+        let data = json!({"LabelsZh":{"BootRelation":{"SAME_DAY":"同一天"}},"LabelsEn":{"BootRelation":{"SAME_DAY":"Same day"}}});
+        let view = update_text(
+            &data,
+            &json!({"BootRelation":"SAME_DAY","QfeDate":"2026-12-16","InstalledUtc":null}),
+        );
+        assert!(view.contains("同一天 / Same day") && view.contains("2026-12-16"));
+        assert!(!view.contains("Success UTC"));
+        assert_eq!(status_tone(&json!("MALICIOUS_FILE")), RED);
+        assert_ne!(status_tone(&json!("UNKNOWN")), TEAL);
+    }
     #[test]
     fn inventory_is_separate_and_badges_use_the_report() {
         let data = json!({"Counts":{"Inventory":25,"Process":1,"Request":2},

@@ -62,7 +62,7 @@ fn decoded(part: &str) -> Cow<'_, str> {
     text
 }
 
-fn request_signal(uri: &str, query: &str) -> Option<&'static str> {
+pub(super) fn request_signal(uri: &str, query: &str) -> Option<&'static str> {
     static DOT: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:^|[/\\])\.{2,}\s*[/\\]"));
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"/\([XS]\("));
     static WINSXS: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]winsxs[/\\]"));
@@ -73,6 +73,10 @@ fn request_signal(uri: &str, query: &str) -> Option<&'static str> {
         LazyLock::new(|| pattern(r"\bshared\s+sub\s+new\b|#end\s+externalsource\b"));
     static BEGIN_SUB: LazyLock<Regex> = LazyLock::new(|| pattern(r"\bshared\s+sub\b"));
     static END_SUB: LazyLock<Regex> = LazyLock::new(|| pattern(r"\bend\s+sub\b"));
+    if uri.len() > MAX_LINE || query.len() > MAX_LINE {
+        return None;
+    }
+    let uri = uri.split_once('#').map_or(uri, |(path, _)| path);
     let (stem, suffix) = uri.split_once('?').unwrap_or((uri, ""));
     // The overwhelming majority of requests need no decoding or regex work.
     if stem.is_ascii() && !stem.contains(['%', '"']) && !stem.contains("..") {
@@ -99,14 +103,15 @@ fn request_signal(uri: &str, query: &str) -> Option<&'static str> {
 
 // Two forward-only iterators bound the search even on very large pages.
 // A namespace, ordinary data binding or decoding alone is not an alert.
-fn nearby(text: &str, calls: &Regex, indicators: &Regex) -> bool {
+fn nearby(text: &str, calls: &Regex, indicators: &Regex) -> Option<usize> {
     let mut signals = indicators.find_iter(text).peekable();
     for call in calls.find_iter(text) {
         while let Some(signal) = signals.peek() {
             let start = call.end().min(signal.end());
             let end = call.start().max(signal.start());
             if end <= start || (end - start <= 4 * 384 && text[start..end].chars().count() <= 384) {
-                return true;
+                let offset = call.start() + call.as_str().len() - call.as_str().trim_start().len();
+                return Some(offset);
             }
             if signal.start() > call.end() {
                 break;
@@ -117,10 +122,38 @@ fn nearby(text: &str, calls: &Regex, indicators: &Regex) -> bool {
             break;
         }
     }
-    false
+    None
 }
 
-fn script_signal(text: &str, extension: &str) -> Option<&'static str> {
+// Mask non-code without shifting byte offsets. Keep server blocks separate:
+// a call in one block and input printed elsewhere are not a single signal.
+fn mask_code(code: &str, vb: bool, php: bool) -> String {
+    static CS: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r#"(?s)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\r\n])*'|//[^\r\n]*|/\*.*?(?:\*/|\z)|"#,
+            r"@\*.*?(?:\*@|\z)|<!--.*?(?:-->|\z)|<%--.*?(?:--%>|\z))"
+        ))
+    });
+    static VB: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r#"(?ms)"(?:[^"\r\n]|"")*"|'[^\r\n]*|^[ \t]*rem\b[^\r\n]*|@\*.*?(?:\*@|\z)|<!--.*?(?:-->|\z)|<%--.*?(?:--%>|\z)"#,
+        )
+    });
+    static HASH: LazyLock<Regex> = LazyLock::new(|| pattern(r"#[^\r\n]*"));
+    let mut out = code.as_bytes().to_owned();
+    for m in (if vb { &VB } else { &CS }).find_iter(code) {
+        out[m.range()].fill(b' ');
+    }
+    let clean = String::from_utf8(out).expect("whole UTF-8 matches were masked");
+    if php {
+        HASH.replace_all(&clean, |m: &regex::Captures<'_>| " ".repeat(m[0].len()))
+            .into_owned()
+    } else {
+        clean
+    }
+}
+
+fn script_signal(text: &str, extension: &str) -> Option<(&'static str, usize)> {
     static PHP: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"(?:^|[^\w.])(?:eval|system|shell_exec|passthru|exec)\s*\("));
     static JSP: LazyLock<Regex> = LazyLock::new(|| {
@@ -148,13 +181,70 @@ fn script_signal(text: &str, extension: &str) -> Option<&'static str> {
         "asp" | "asa" | "cer" => &ASP,
         _ => &NET,
     };
-    if nearby(text, calls, &INPUT) {
-        Some("脚本执行或程序集加载调用附近出现请求输入，需核对数据流")
-    } else if nearby(text, calls, &DECODE) {
-        Some("脚本执行或程序集加载调用附近出现解码操作")
-    } else {
-        None
+    if !calls.is_match(text) || !(INPUT.is_match(text) || DECODE.is_match(text)) {
+        return None;
     }
+    static VB_LANG: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r#"\blanguage\s*=\s*["']?vb(?:script)?\b"#));
+    let vb = matches!(extension, "asp" | "asa" | "cer" | "vbhtml") || VB_LANG.is_match(text);
+    let php = extension.starts_with("php");
+    let inspect = |start: usize, end: usize| {
+        let clean = mask_code(&text[start..end], vb, php);
+        let (rule, at) = if let Some(at) = nearby(&clean, calls, &INPUT) {
+            ("脚本执行或程序集加载调用附近出现请求输入，需核对数据流", at)
+        } else {
+            (
+                "脚本执行或程序集加载调用附近出现解码操作",
+                nearby(&clean, calls, &DECODE)?,
+            )
+        };
+        Some((
+            rule,
+            1 + text[..start + at].bytes().filter(|&c| c == b'\n').count(),
+        ))
+    };
+    // Handler and service files may contain inline source after the directive.
+    if matches!(extension, "ashx" | "asmx") {
+        static DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?s)\A\s*<%@.*?%>"));
+        return inspect(DIRECTIVE.find(text).map_or(0, |m| m.end()), text.len());
+    }
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r"(?s)<%--.*?(?:--%>|\z)|<%@.*?(?:%>|\z)|<%(.*?)(?:%>|\z)|",
+            r#"<script\b[^>]*\brunat\s*=\s*["']?server\b[^>]*>(.*?)(?:</script\s*>|\z)"#
+        ))
+    });
+    static PHP_BLOCK: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"(?s)<\?(?:php\b|=)(.*?)(?:\?>|\z)"));
+    static HTML: LazyLock<Regex> = LazyLock::new(|| pattern(r"<[!/]?[a-z][\w:-]*(?:\s|/?>)"));
+    let mut tagged = false;
+    for region in (if php { &PHP_BLOCK } else { &BLOCK }).captures_iter(text) {
+        tagged = true;
+        if let Some(part) = region.get(1).or_else(|| region.get(2))
+            && let Some(signal) = inspect(part.start(), part.end())
+        {
+            return Some(signal);
+        }
+    }
+    if tagged {
+        return None;
+    }
+    if HTML.is_match(text) {
+        // Razor templates also allow server expressions embedded in markup.
+        if !matches!(extension, "cshtml" | "vbhtml") {
+            return None;
+        }
+        static RAZOR: LazyLock<Regex> = LazyLock::new(|| {
+            pattern(
+                r"(?s)@\*.*?(?:\*@|\z)|(@\{.*?(?:\}|\z)|@code\b.*?(?:\bend\s+code\b|\z)|@[\w(][^<\r\n]*)",
+            )
+        });
+        return RAZOR
+            .captures_iter(text)
+            .filter_map(|r| r.get(1))
+            .find_map(|part| inspect(part.start(), part.end()));
+    }
+    inspect(0, text.len())
 }
 
 fn open_local(path: &Path) -> anyhow::Result<File> {
@@ -260,6 +350,36 @@ fn walk(
     }
 }
 
+// Microsoft Security Blog, 2026-12-11, Indicators of compromise (two loaders,
+// two propagation components). Exact content hashes only, never file names.
+fn malicious_hash(digest: &str) -> bool {
+    const SHA256: [&str; 4] = [
+        "3915ffe2f8f9bf922b3c2932bc36567d3502eb3d4ea39c6227ebb178715e5647",
+        "9a58148e4e1c76300bfb963558d0c8a66bee0a7f8a724ec91b6b3b05c0081b83",
+        "02c28d2dc4913434607a15947b93dc7c6185f7009f190bac8fc648e2d681fd41",
+        "31ded54b265bfca16fcf092de87066e39c57c492a80ad967b5d4cc21998c7ac3",
+    ];
+    SHA256.iter().any(|hash| digest.eq_ignore_ascii_case(hash))
+}
+
+fn compiled_signal(xml: &str) -> anyhow::Result<bool> {
+    let doc = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 65_536,
+            ..Default::default()
+        },
+    )?;
+    let root = doc.root_element();
+    if !root.has_tag_name("preserve") {
+        return Ok(false);
+    }
+    let path = root.attribute("virtualPath").unwrap_or_default();
+    anyhow::ensure!(path.len() <= MAX_LINE);
+    Ok(request_signal(path, "").is_some())
+}
+
 fn inspect_file(
     s: &mut Scan,
     area: &str,
@@ -271,8 +391,8 @@ fn inspect_file(
     static PAGE: LazyLock<Regex> = LazyLock::new(|| {
         pattern(r"^(?:aspx?|ashx|asmx|asax|ascx|cshtml|vbhtml|php[0-9]*|jsp|cer|asa)$")
     });
-    static BINARY: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"^(?:exe|dll|scr|com|hta|ps1|bat|vbs|js|cmd|zip|7z|rar|dmp)$"));
+    static INVENTORY: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"^(?:hta|ps1|bat|vbs|js|cmd|zip|7z|rar|dmp)$"));
     static DOUBLE: LazyLock<Regex> = LazyLock::new(|| {
         pattern(
             r"\.(?:jpg|jpeg|gif|png|pdf|docx?|xlsx?|txt)\.(?:exe|scr|com|hta|vbs|cmd|bat|ps1|aspx?|ashx|php[0-9]*|jsp)$",
@@ -285,7 +405,14 @@ fn inspect_file(
         .to_string_lossy()
         .to_ascii_lowercase();
     let page = PAGE.is_match(&ext);
-    if !page && !BINARY.is_match(&ext) && !name.eq_ignore_ascii_case("web.config") {
+    let compiled = ext == "compiled" && matches!(area, "Web" | "Temp");
+    let program = matches!(ext.as_str(), "exe" | "dll" | "com" | "scr" | "bin" | "tmp");
+    if !page
+        && !program
+        && !compiled
+        && !INVENTORY.is_match(&ext)
+        && !name.eq_ignore_ascii_case("web.config")
+    {
         return Ok(());
     }
     let written = DateTime::<Utc>::from(md.modified()?);
@@ -306,41 +433,61 @@ fn inspect_file(
     }
     let mut digest = None;
     let mut signer = None;
-    if page || kind == "File" {
+    let mut signal_line = None;
+    if page || compiled || program || kind == "File" {
         let n = md.len();
-        if n > 8 * MIB || n > *left {
+        if n > 8 * MIB && program && kind == "Inventory" {
+            rule = "近期程序超过 8 MB，未计算 SHA-256";
+        } else if n > 8 * MIB || n > *left {
             s.gap(area, "单文件超过 8 MB 或内容预算不足，未读取内容或哈希");
         } else {
             let mut stream = open_local(path)?;
+            anyhow::ensure!(stream.metadata()?.len() == n);
             *left -= n;
             let mut content = vec![0; n as usize];
             stream.read_exact(&mut content)?;
             let after = stream.metadata()?;
             anyhow::ensure!(after.len() == n && after.modified()? == md.modified()?);
-            if page {
+            let hash = hex::encode_upper(Sha256::digest(&content));
+            if malicious_hash(&hash) {
+                kind = "MaliciousFile";
+                rule = "文件 SHA-256 与微软公布的 NemesIIS 相关恶意文件完全匹配";
+            } else if compiled {
+                let (xml, _, bad) = encoding_rs::UTF_8.decode(&content);
+                anyhow::ensure!(!bad);
+                if compiled_signal(&xml)? {
+                    kind = "File";
+                    rule = "ASP.NET 编译元数据中的虚拟路径出现多项异常特征";
+                } else {
+                    rule = "近期 ASP.NET 编译元数据，供核对部署记录";
+                }
+            } else if page {
                 let text = encoding_rs::UTF_8.decode(&content).0;
-                if let Some(signal) = script_signal(&text, &ext) {
+                if let Some((signal, line)) = script_signal(&text, &ext) {
                     kind = "WebShell";
                     rule = signal;
+                    signal_line = Some(line);
                 }
             }
             if kind != "Inventory" || recent {
-                digest = Some(hex::encode_upper(Sha256::digest(&content)));
-                signer = embedded_signer(path);
+                digest = Some(hash);
+                if program && content.starts_with(b"MZ") && kind != "Inventory" {
+                    signer = safe_path(path, false)
+                        .ok()
+                        .and_then(|p| embedded_signer(&p));
+                }
             }
         }
     }
     if kind != "Inventory" || recent {
-        s.finding(
-            kind,
-            rule,
-            &path_text,
-            Some(written),
-            json!({
-                "Area":area,"Size":md.len(),"CreatedUtc":created,"WrittenUtc":written,
-                "SHA256":digest,"EmbeddedSigner":signer
-            }),
-        );
+        let mut details = json!({
+            "Area":area,"Size":md.len(),"CreatedUtc":created,"WrittenUtc":written,
+            "SHA256":digest,"EmbeddedSigner":signer
+        });
+        if let Some(line) = signal_line {
+            details["SignalLine"] = json!(line);
+        }
+        s.finding(kind, rule, &path_text, Some(written), details);
     }
     Ok(())
 }
@@ -680,13 +827,40 @@ pub(super) fn collect(s: &mut Scan) {
     let mut entries = s.options.max_files;
     let mut remaining = 128 * MIB;
     let mut seen = HashSet::new();
-    let roots = s
+    let mut roots = s
         .web_roots
         .iter()
         .cloned()
         .map(|d| (d, "Web".to_owned()))
-        .chain(s.other_roots.iter().cloned())
         .collect::<Vec<_>>();
+    if s.data["IISInstalled"] == true && !s.expired() {
+        for tree in ["Framework", "Framework64"] {
+            for version in ["v2.0.50727", "v4.0.30319"] {
+                let cache = s
+                    .windows
+                    .join("Microsoft.NET")
+                    .join(tree)
+                    .join(version)
+                    .join("Temporary ASP.NET Files");
+                match safe_path(&cache, true) {
+                    Ok(path) if matches!(path.try_exists(), Ok(false)) => (),
+                    Ok(path) if path.is_dir() => roots.push((path, "Temp".to_owned())),
+                    _ => s.gap(
+                        "Temp",
+                        "目录不可访问、为盘根、非本地固定盘或含重解析点，已跳过",
+                    ),
+                }
+            }
+        }
+    }
+    roots.extend(s.other_roots.iter().cloned());
+    s.data["OtherRoots"] = json!(
+        roots
+            .iter()
+            .filter(|(_, area)| area != "Web")
+            .map(|(dir, _)| dir.to_string_lossy())
+            .collect::<Vec<_>>()
+    );
     for (dir, area) in roots {
         if s.expired() {
             break;
@@ -786,10 +960,17 @@ mod tests {
             "/docs?term=shared+sub+new",
             "/search?q=/winsxs/../example",
             "/page%20one.aspx",
+            "/help#note%22%0Atext",
+            "/manual/%22quoted",
+            "/readme/%0A",
+            "/search?q=%2522note%250Atext",
         ] {
             assert_eq!(request_signal(uri, ""), None);
         }
         assert_eq!(request_signal("/lookup", "q=%22Sample%22%0Atext"), None);
+        assert_eq!(request_signal("/lookup", "q=/winsxs/../notes"), None);
+        assert!(request_signal("/note%2522%250Atext", "-").is_some());
+        assert_eq!(request_signal(&"x".repeat(MAX_LINE + 1), ""), None);
         assert!(request_signal("/note%22%0Atext", "-").is_some());
         assert_eq!(decoded("a%2520b"), "a b");
         assert_eq!(decoded("bad%ZZ"), "bad%ZZ");
@@ -820,6 +1001,56 @@ mod tests {
             assert_eq!(row.status, Some("200"));
             assert!(record(&line, None, false).is_none());
         }
+    }
+
+    #[test]
+    fn exact_hash_and_xml_only_no_path_export() {
+        let hash = "3915ffe2f8f9bf922b3c2932bc36567d3502eb3d4ea39c6227ebb178715e5647";
+        assert!(malicious_hash(&hash.to_ascii_uppercase()));
+        assert!(!malicious_hash(&hash[1..]));
+        assert!(!malicious_hash(&format!("{hash}0")));
+        assert!(!malicious_hash("iis.exe"));
+        assert!(compiled_signal(r#"<preserve virtualPath="/note%22%0Atext" />"#).unwrap());
+        assert!(!compiled_signal(r#"<preserve virtualPath="/health.aspx" />"#).unwrap());
+        assert!(
+            !compiled_signal(r#"<preserve><filedep name="/note%22%0Atext" /></preserve>"#).unwrap()
+        );
+        assert!(compiled_signal(r#"<!DOCTYPE preserve [<!ENTITY x "text">]><preserve/>"#).is_err());
+    }
+
+    #[test]
+    fn require_signals_in_the_same_server_block() {
+        for text in [
+            "<pre>Request.Form and Process.Start(</pre>",
+            "<!-- Request.Form and Process.Start( -->",
+            "<%-- Request.Form and Process.Start( --%>",
+            "<% // Request.Form and Process.Start( %>",
+            "<% /* Request.Form and Process.Start( */ %>",
+            r#"<% "Request.Form and Process.Start(" %>"#,
+            "<% Request.Form %> <%= Process.Start( %>",
+            "<script>Request.Form and Process.Start(</script>",
+            "<% Request.Form %> <pre>Process.Start(</pre>",
+            "<%@ Page Language='VB' %>\n<% ' Request.Form and Process.Start( %>",
+        ] {
+            assert_eq!(script_signal(text, "aspx"), None, "{text}");
+        }
+        assert_eq!(
+            script_signal("<!-- Request.Form and Process.Start( -->", "cshtml"),
+            None
+        );
+        assert_eq!(
+            script_signal("@* Request.Form and Process.Start( *@", "cshtml"),
+            None
+        );
+        let fixture =
+            "<p>Example</p>\n<script runat='server'>\nRequest.Form and Process.Start(\n</script>";
+        assert_eq!(script_signal(fixture, "aspx").unwrap().1, 3);
+        assert_eq!(
+            script_signal("<%@ WebHandler %>\nRequest.Form and Process.Start(", "ashx")
+                .unwrap()
+                .1,
+            2
+        );
     }
 
     #[test]

@@ -1,0 +1,16 @@
+[
+  {"name":"healthy","want":{"PatchState":"PATCHED","RuntimeState":"NO_WORKER","ComponentState":"FIXED","IncidentState":"NO_INDICATORS","CoverageState":"COMPLETE","ExitCode":0}},
+  {"name":"no IIS with historical gaps","noIis":true,"gap":"IISLog","want":{"PatchState":"PATCHED","IncidentState":"INCOMPLETE","CoverageState":"LIMITED","ExitCode":0}},
+  {"name":"no IIS with old CLR 2","noIis":true,"clr2":"OLD","want":{"PatchState":"VULNERABLE_UNPATCHED","ComponentState":"OLD","ExitCode":6}},
+  {"name":"IIS with old CLR 2","clr2":"OLD","want":{"PatchState":"VULNERABLE_UNPATCHED","ComponentState":"OLD","ExitCode":1}},
+  {"name":"IIS missing W3C","gap":"IISLog","want":{"PatchState":"PATCHED","CoverageState":"LIMITED","IncidentState":"INCOMPLETE","ExitCode":2}},
+  {"name":"current disk missing load evidence","worker":"UNKNOWN","gap":"Worker","want":{"PatchState":"PATCHED","RuntimeState":"UNKNOWN","CoverageState":"LIMITED","ExitCode":2}},
+  {"name":"stale worker after verified restart","worker":"OLD","want":{"PatchState":"PATCHED_STALE_WORKER","RuntimeState":"OLD","ExitCode":4}},
+  {"name":"loaded current","worker":"FIXED","want":{"RuntimeState":"FIXED","ExitCode":0}},
+  {"name":"reboot unclear","restart":"UNKNOWN","gap":"Update","want":{"PatchState":"UNKNOWN","IncidentState":"NO_INDICATORS","ExitCode":2}},
+  {"name":"installation after boot","restart":"PENDING","want":{"PatchState":"PATCHED_PENDING_RESTART","ExitCode":4}},
+  {"name":"only requests","requests":40,"want":{"IncidentState":"ATTEMPT","PatchState":"PATCHED","ExitCode":2}},
+  {"name":"requests and host evidence","requests":2,"finding":"Process","want":{"IncidentState":"REVIEW","ExitCode":2}},
+  {"name":"known hash despite absent IIS","noIis":true,"finding":"MaliciousFile","want":{"IncidentState":"MALICIOUS_FILE","ExitCode":5}},
+  {"name":"strong correlation and old CLR 2","clr2":"OLD","finding":"Incident","want":{"IncidentState":"CORRELATED","PatchState":"VULNERABLE_UNPATCHED","ExitCode":5}}
+]

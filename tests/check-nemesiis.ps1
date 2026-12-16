@@ -222,7 +222,9 @@ $ev.At=$start.AddSeconds(1)
 $fixedLoad=[pscustomobject]@{At=$start.AddSeconds(2);Path='path';Version='4.8.4813.0';Record=112}
 Assert-Result (Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($ev,$fixedLoad)).State UNKNOWN 'mixed versions for one module are inconclusive'
 $r.Workers.Add($row)
-Assert-Result (Get-Decision $r).PatchState UNKNOWN 'missing worker version does not imply pending reboot'
+Assert-Result (Get-Decision $r).PatchState PATCHED 'missing load records do not invalidate verified updates and reboot'
+Assert-Result (Get-Decision $r).RuntimeState UNKNOWN 'missing worker version stays unverified'
+Assert-Result (Get-Decision $r).ExitCode 2 'missing load records still require investigation'
 Assert-Result ((Get-Decision $r).Advice -match '重启顺序已核实.*加载版本') $true 'specific worker review when reboot already verified'
 $r.Workers.Clear()
 $r.Workers.Add((Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($ev)))
@@ -243,21 +245,23 @@ Assert-Result (Get-Decision $r).Risk '警告' 'management components alone are i
 $r.WebServiceInstalled=$null
 Assert-Result (Get-Decision $r).ExitCode 2 'unknown service evidence cannot prove absence or exposure'
 $r.WebServiceInstalled=$false
-$traces=@{}; $loads=@{}
+& (Join-Path $PSScriptRoot 'nemes-process.ps1')
+$traces=@{}; $loads=@{}; $processHits=@{}
+$workerGuid='{92216abd-0e16-405f-a829-977e181d9934}'
 foreach ($n in 1,2,3) {
-    Read-AuditEvent 1 $start.AddSeconds($n) @{ParentImage='C:\w3wp.exe';Image='C:\vbc.exe';ParentProcessGuid='worker'} $n Sysmon1
+    Read-AuditEvent 1 $start.AddSeconds($n) @{ParentImage='C:\w3wp.exe';Image='C:\vbc.exe';ParentProcessGuid=$workerGuid;ProcessId=$n} $n Sysmon1
 }
-Read-AuditEvent 7 $start.AddSeconds(4) @{Image='C:\w3wp.exe';ImageLoaded='C:\App_Web_default.aspx.test.dll';ProcessGuid='worker'} 4 Sysmon7
-Read-AuditEvent 1 $start.AddSeconds(5) @{ParentImage='C:\w3wp.exe';Image='C:\cmd.exe';ParentProcessGuid='other'} 5 Sysmon1
-Add-Trace 'worker' Child $start.AddSeconds(95)
+Read-AuditEvent 7 $start.AddSeconds(4) @{Image='C:\w3wp.exe';ImageLoaded='C:\App_Web_default.aspx.test.dll';ProcessGuid=$workerGuid} 4 Sysmon7
+Read-AuditEvent 1 $start.AddSeconds(5) @{ParentImage='C:\w3wp.exe';Image='C:\Temp\fixture.exe';ParentProcessGuid='{92216abd-0e16-405f-a829-977e181d9935}';ProcessId=55} 5 Sysmon1
+Read-AuditEvent 1 $start.AddSeconds(95) @{ParentImage='C:\w3wp.exe';Image='C:\Temp\fixture.exe';ParentProcessGuid=$workerGuid;ProcessId=95} 95 Sysmon1
 Find-Correlations
 Assert-Result $r.Counts.Incident 0 'distinct workers and time windows'
-Add-Trace 'worker' Child $start.AddSeconds(6)
+Read-AuditEvent 1 $start.AddSeconds(6) @{ParentImage='C:\w3wp.exe';Image='C:\Temp\fixture.exe';ParentProcessGuid=$workerGuid;ProcessId=66} 6 Sysmon1
 Find-Correlations
 Assert-Result (Get-Decision $r).ExitCode 5 'incident overrides unpatched'
 Assert-Result (Get-Decision $r).Risk '紧急' 'current absence of IIS does not dismiss incident evidence'
 Assert-Result (Get-Decision $r).PatchState VULNERABLE_UNPATCHED 'keep patch severity'
-Read-AuditEvent 7 $start.AddSeconds(7) @{Image='C:\w3wp.exe';ImageLoaded='C:\System.Web.ni.dll';ProcessId='50';FileVersion='4.8.4813.0 built'} 7 Sysmon7
+Read-AuditEvent 7 $start.AddSeconds(7) @{Image='C:\w3wp.exe';ImageLoaded='C:\System.Web.ni.dll';ProcessId='50';ProcessGuid=$workerGuid;FileVersion='4.8.4813.0 built'} 7 Sysmon7
 Assert-Result (Get-WorkerRow 50 $start 'C:\System.Web.ni.dll' '4.8.4813.0' $loads['50']).State FIXED 'Sysmon version'
 Assert-Result (Get-RequestSignal '/images/site.png') $null 'benign path'
 Assert-Result (Get-RequestSignal '/(S(example))/page.aspx') $null 'plain session token'
@@ -274,7 +278,7 @@ Assert-Result (Get-ScriptSignal ('Request.Form'+(' '*500)+'Process.Start(') '.as
 & {
     $r=New-Check; $processHits=@{}; $traces=@{}
     $at=[datetime]::UtcNow
-    $event=@{ParentImage='C:\Windows\System32\inetsrv\w3wp.exe';Image='C:\Tools\msbuild.exe';ParentProcessGuid='a';ProcessId='50'}
+    $event=@{ParentImage='C:\Windows\System32\inetsrv\w3wp.exe';Image='C:\Tools\msbuild.exe';ParentProcessGuid=$workerGuid;ProcessId='50'}
     Read-AuditEvent 1 $at $event 1 Sysmon1
     Read-AuditEvent 4688 $at @{ParentProcessName=$event.ParentImage;NewProcessName=$event.Image;NewProcessId='0x32'} 2 Security4688
     Assert-Result $r.Counts.Inventory 1 'duplicate observations do not inflate inventory'
@@ -610,7 +614,8 @@ try {
             $r.BootUtc='2026-12-11T00:00:00Z'
         }
         function Get-DiskEvidence { $r.Disk.Add((Get-VersionResult '4.8.4813.0' $r.Baseline)) }
-        function Get-HotFix($ErrorAction) { [pscustomobject]@{HotFixID='KB5137289';InstalledOn=[datetime]'2026-12-09'} }
+        function Get-QfeInventory { [pscustomobject]@{HotFixID='KB5137289';InstalledOn=[datetime]'2026-12-09'} }
+        function Get-CbsInventory($Inventory) {}
         function Get-WinEvent($FilterHashtable,$LogName,[switch]$Oldest,$MaxEvents,$ErrorAction) {
             if ($Oldest) { return [pscustomobject]@{TimeCreated=$now.AddDays(-2)} }
             $id=[int]@($FilterHashtable.Id)[0]
@@ -637,7 +642,8 @@ try {
         Assert-Result $obj.Counts.Inventory 1 'ordinary inventory does not alter the overall rating'
         Assert-Result $obj.Updates[0].Precision Event19 'WU timestamp'
         Assert-Result $obj.Logs.Count 2 'both logs'
-        Assert-Result $obj.Channels.Count 5 'five audit checks'
+        Assert-Result $obj.Channels.Count 6 'six audit checks including ASP.NET application events'
+        Assert-Result ($obj.Channels.Name -contains 'ASPNET1309') $true 'ASP.NET event channel'
         Assert-Result $obj.Decision.PatchState PATCHED 'patch coverage'
         Assert-Result $obj.Decision.PatchStateZh '补丁与整机重启已核实' 'patch meaning'
         Assert-Result $obj.GapGuide.Count 0 'empty coverage gaps'
@@ -658,14 +664,15 @@ try {
 & {
     $fixtureBoot=[datetime]::new(2026,12,10,12,0,0,[DateTimeKind]::Local)
     $fixtureGuid='{7309c75b-10e2-4636-8f02-ec2524fcbba3}'
-    function New-UpdateEvent($Id,$Minute,$Guid=$fixtureGuid,$Revision=2,$KB='KB5137289') {
-        $record=[pscustomobject]@{Id=$Id;TimeCreated=$fixtureBoot.AddMinutes($Minute);Guid=$Guid;Revision=$Revision;KB=$KB}
+    function New-UpdateEvent($Id,$Minute,$Guid=$fixtureGuid,$Revision=2,$KB='KB5137289',$RecordId=(1000+$Minute)) {
+        $record=[pscustomobject]@{Id=$Id;RecordId=$RecordId;TimeCreated=$fixtureBoot.AddMinutes($Minute);Guid=$Guid;Revision=$Revision;KB=$KB}
         $record | Add-Member ScriptMethod ToXml {
             '<Event><EventData><Data Name="updateTitle">.NET Framework ({0})</Data><Data Name="updateGuid">{1}</Data><Data Name="updateRevisionNumber">{2}</Data></EventData></Event>' -f $this.KB,$this.Guid,$this.Revision
         }
         $record
     }
-    function Get-HotFix($ErrorAction) {
+    function Get-CbsInventory($Inventory) {}
+    function Get-QfeInventory {
         [pscustomobject]@{HotFixID='KB5137289';InstalledOn=$fixtureQfeDay}
     }
     function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
@@ -691,8 +698,11 @@ try {
     $null=Test-UpdateRecords @($successAfter) UNKNOWN UNPAIRED
     $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 -1)) UNKNOWN ACROSS_BOOT
     $null=Test-UpdateRecords @($successAfter,$startAfter) UNKNOWN CONFLICT $fixtureBoot.AddDays(-1).Date
+    $null=Test-UpdateRecords @((New-UpdateEvent 43 15),$successAfter) UNKNOWN CONFLICT
+    $null=Test-UpdateRecords @((New-UpdateEvent 20 15),$successAfter) UNKNOWN CONFLICT
+    $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 10 -RecordId 1005)) UNKNOWN CONFLICT
+    $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 5 -RecordId 1011)) UNKNOWN CONFLICT
     $unrelated=@(
-        New-UpdateEvent 43 15
         $successAfter
         New-UpdateEvent 43 8 -KB 'KB5137290'
         New-UpdateEvent 43 7 -Revision 1
@@ -712,5 +722,105 @@ try {
     $unknown.Precision='Event19'
     $unknown.InstalledUtc=[datetime]::UtcNow.AddDays(1).ToString('o')
     Assert-Result (Get-RestartState @($unknown) $boot @('CBS')) UNKNOWN 'a future timestamp cannot prove status'
+
+    # Neither an old success nor a parent bundle replaces a current child registration.
+    # 旧成功事件与上级总包均不能代替当前子包的安装记录。
+    function Get-CbsInventory($Inventory) { $mockCbs }
+    function Get-QfeInventory { $mockQfe }
+    function Test-Registration($mockQfe,$mockCbs,$fixtureRecords,$build=17763,$v2=$false,$line='4.8') {
+        $r=New-Check
+        $r.Build=$build
+        $r.Baseline=Get-Baseline $build 3 $line $v2
+        $r.BootUtc=$boot
+        Get-UpdateEvidence
+        $r
+    }
+    $q=[pscustomobject]@{HotFixID='KB5137289';InstalledOn=$fixtureBoot.Date}
+    $absent=(Test-Registration $null $null @()).Updates[0] | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    foreach ($key in 'EvidenceKB','EventKB','QfeDate','CbsDate','CbsInstalledUtc','StartedUtc','InstalledUtc','Event19','Event43') {
+        Assert-Result ($null -ne $absent.PSObject.Properties[$key] -and $null -eq $absent.$key) $true "missing update evidence is JSON null after round-trip ($key)"
+    }
+    $projected=[pscustomobject]@{
+        HotFixID=$q.HotFixID;InstalledOn=$fixtureBoot.Date.AddDays(-1)
+        CimInstanceProperties=@{ InstalledOn=@{ Value='12/09/2026' } }
+    }
+    Assert-Result (Test-Registration $projected $null @()).Restart UNKNOWN 'ambiguous raw date overrides formatted property'
+    $projected.CimInstanceProperties.InstalledOn.Value=$null
+    Assert-Result (Test-Registration $projected $null @()).Restart UNKNOWN 'missing raw date cannot be inferred from a display property'
+    $projected.CimInstanceProperties.InstalledOn.Value='2026-12-10'
+    Assert-Result (Test-Registration $projected $null @()).Updates[0].BootRelation SAME_DAY 'raw CIM date takes precedence over display date'
+    $projected.HotFixID='KB5137282'
+    foreach ($day in '12/09/2026','2026-12-09') {
+        $projected.CimInstanceProperties.InstalledOn.Value=$day
+        $server25=Test-Registration $projected $null @() 26100 $true '4.8.1'
+        $expected=if ($day -eq '2026-12-09') { 'VERIFIED' } else { 'UNKNOWN' }
+        Assert-Result $server25.Updates[0].Found $true '2025 mixed framework registration'
+        Assert-Result $server25.Restart $expected "2025 mixed framework date $day"
+    }
+    $c=[pscustomobject]@{KB='KB5137289';Installed=$true;Day=$fixtureBoot.Date;At=$fixtureBoot.AddMinutes(-30).ToUniversalTime()}
+    $parent=New-UpdateEvent 19 -15 -KB 'KB5139772'
+    Assert-Result (Test-Registration $null $null @($parent)).Updates[0].Found $false 'parent event alone'
+    $impossible=[pscustomobject]@{HotFixID=$q.HotFixID;InstalledOn=$fixtureBoot.AddMonths(-1).Date}
+    Assert-Result (Test-Registration $impossible $null @()).Restart UNKNOWN 'a pre-release date is not proof'
+    $bootMarker=New-UpdateEvent 12 0 -RecordId 995
+    Assert-Result (Test-Registration $q $null @($bootMarker,(New-UpdateEvent 19 -1))).Restart UNKNOWN 'boot order contradicts time'
+    Assert-Result (Test-Registration $q $null @((New-UpdateEvent 19 -5),(New-UpdateEvent 20 -15))).Restart VERIFIED 'successful retry'
+    Assert-Result (Test-Registration $q $null @($successAfter,(New-UpdateEvent 19 -5),(New-UpdateEvent 43 -20))).Restart UNKNOWN 'earlier success consumes its start'
+    Assert-Result (Test-Registration $null $null @((New-UpdateEvent 19 -5))).Restart UNKNOWN 'historical success alone'
+    Assert-Result (Test-Registration $q $null @($parent)).Restart VERIFIED 'current child plus parent event'
+    Assert-Result (Test-Registration $null $c @()).Restart UNKNOWN 'CBS without same-day QFE'
+    $confirmed=Test-Registration $q $c @()
+    Assert-Result $confirmed.Restart VERIFIED 'exact CBS and corroborated local QFE date'
+    Assert-Result $confirmed.Updates[0].Precision CBS 'timestamp source'
+    Assert-Result (Test-Registration $q $c @($successAfter,$startAfter)).Restart UNKNOWN 'event and CBS cross boot'
+    Assert-Result (Test-Registration $q $c @((New-UpdateEvent 20 1))).Restart UNKNOWN 'CBS cannot cancel a failure'
+    $c.At=$fixtureBoot.AddMinutes(1).ToUniversalTime()
+    Assert-Result (Test-Registration $q $c @()).Restart UNKNOWN 'CBS alone does not prove reboot pending'
+    Assert-Result (Test-Registration $q $c @($parent)).Restart UNKNOWN 'later CBS cannot reuse old parent'
+    $c.Installed=$false
+    Assert-Result (Test-Registration $q $c @($parent)).Updates[0].Found $false 'staged package blocks verification'
+    $c.Installed=$true
+    $c.Day=$fixtureBoot.Date.AddDays(-1)
+    $c.At=$fixtureBoot.AddDays(-1).ToUniversalTime()
+    Assert-Result (Test-Registration $null $c @()).Restart VERIFIED 'installed CBS prior date, no events'
+    Assert-Result (Test-Registration $q $c @()).Restart UNKNOWN 'disagreeing dates block verification'
+    Assert-Result (Test-Registration @($q,[pscustomobject]@{HotFixID=$q.HotFixID;InstalledOn=$c.Day}) $null @($parent)).Restart UNKNOWN 'multiple dates for one package'
+    $replacement=[pscustomobject]@{HotFixID='KB5143581';InstalledOn=$fixtureBoot.Date}
+    $mixed=Test-Registration $replacement $null @() 14393 $true
+    Assert-Result $mixed.Updates.Count 2 'both 3.5 and 4.8 need coverage'
+    Assert-Result $mixed.Updates[0].Found $false 'OS rollup cannot cover standalone 4.8'
+    Assert-Result $mixed.Updates[1].EvidenceKB KB5143581 'verified 14393 OS rollup replacement'
+    Assert-Result $mixed.Restart UNKNOWN 'incomplete multi-component coverage'
+    Assert-Result (ConvertTo-QfeDay '12/09/2026') $null 'ambiguous locale date'
 }
+# Both engines use the same expected verdicts. 两个引擎共用同一组预期结论。
+& {
+    foreach ($case in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nemes-decisions.json') -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+        $r=New-Check
+        $r.Elevated=$true
+        $r.WebRoleInstalled=$r.WebServiceInstalled=$r.IISInstalled=(!$case.noIis)
+        $r.AspNet=if ($case.noIis) { '未检出 IIS 配置' } else { '有相关配置' }
+        $r.Baseline=@{KBs=@('one','two')}
+        $r.Updates=@([pscustomobject]@{KB='one';Found=$true},[pscustomobject]@{KB='two';Found=$true})
+        $r.Restart=if ($case.restart) { $case.restart } else { 'VERIFIED' }
+        $r.Pending=@('CBS','WU')
+        $r.Disk.Add([pscustomobject]@{CLR='4';State='FIXED'})
+        $r.Disk.Add([pscustomobject]@{CLR='2';State=if ($case.clr2) { $case.clr2 } else { 'FIXED' }})
+        if ($case.gap) { Add-Gap $case.gap 'test' }
+        if ($case.worker) { $r.Workers.Add([pscustomobject]@{State=$case.worker}) }
+        if ($case.finding) { $r.Counts[$case.finding]=1 }
+        $r.Counts.Request=[int]$case.requests
+        $r.Counts.Inventory=23
+        $d=Get-Decision $r
+        foreach ($test in $case.want.PSObject.Properties) {
+            Assert-Result $d.($test.Name) $test.Value "$($case.name) $($test.Name)"
+        }
+        foreach ($key in 'PatchState','RuntimeState','ComponentState','IncidentState','CoverageState') {
+            Assert-Result ($d.("${key}Zh") -match '[\u4e00-\u9fff]') $true "$key Chinese"
+            Assert-Result ($d.("${key}En") -match '^[\x20-\x7e]+$') $true "$key English"
+        }
+    }
+}
+& (Join-Path $PSScriptRoot 'nemes-events.ps1')
+& (Join-Path $PSScriptRoot 'nemes-files.ps1')
 Write-Output "NemesIIS offline tests passed / 离线测试通过（$script:checks 项断言）。"

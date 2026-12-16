@@ -4,24 +4,26 @@
 <style>
 {css}</style></head>
 <body style="--risk:{color}">
-<header><h1><b>NemesIIS</b>　安全自查 / Local security check</h1><small>内部资料 / Internal use　·　{cve}</small></header>
+<header><h1><b>NemesIIS</b>本机自查 / Local security check</h1><small>内部资料 / Internal use　·　{cve}</small></header>
 <section class="overview" id="result" aria-label="检查结果 / Results">
-<div class="bar"><strong>{host}</strong><time>{time} UTC　·　{days} 天 / days</time></div>
+<div class="bar"><strong>{host}</strong><time>{time} UTC　·　回溯 / Lookback　{days} 天 / days</time></div>
 <div class="results">
 <div class="grade"><small>综合等级 / Overall risk</small><strong>{risk}</strong><code>退出码 / Exit {exit}</code></div>
 <div><small>补丁状态 / Patch status</small><strong>{patch}</strong><code>{patch_code}</code></div>
-<div><small>整机重启 / Server reboot</small><strong>{restart}</strong><code>{restart_code}</code></div>
-</div>
-<div class="checks">
-<div><small>IIS Web 服务 / Web service (W3SVC)</small><strong>{service}</strong></div>
-<div><small>IIS 组件 / IIS components</small><strong>{iis}</strong></div>
-<div><small>W3C 日志 / W3C logging</small><strong>{logging}</strong></div>
-<div><small>需复核线索 / Findings</small><strong class="metric">{count}</strong></div>
-<div><small>采集缺口 / Coverage gaps</small><strong class="metric">{gaps}</strong></div>
+<a href="#signals"><small>需复核线索 / Findings</small><strong class="metric">{count}</strong></a>
+<a href="#gaps"><small>采集缺口 / Coverage gaps</small><strong class="metric">{gaps}</strong></a>
 </div>
 <div class="action"><b>处置建议 / Next steps</b>{advice}</div>
+<div class="checks">
+<div><small>IIS Web 服务 / IIS web service</small><strong>{web}</strong><code>W3SVC　{service}</code></div>
+<div data-state="{component_code}"><small>磁盘组件 / On-disk component</small><strong>{component}</strong><code>System.Web.dll</code></div>
+<div data-state="{restart_code}"><small>整机重启 / Server reboot</small><strong>{restart}</strong><code>{restart_code}</code></div>
+<div data-state="{runtime_code}"><small>加载版本 / Loaded version</small><strong>{runtime}</strong></div>
+<div data-state="{incident_code}"><small>入侵线索 / Indicators of compromise</small><strong>{incident}</strong></div>
+<div data-state="{coverage_code}"><small>采集覆盖 / Coverage</small><strong>{coverage}</strong></div>
+</div>
 </section>
-<nav><a href="#signals">线索 / Findings</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#guide">说明 / Guide</a></nav>
+<nav aria-label="报告目录 / Report sections"><a href="#signals">线索 / Findings</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#guide">说明 / Guide</a></nav>
 <section id="signals"><h2>检查结果 / Check results</h2>
 <dl>{signals}</dl>
 {findings}
@@ -35,7 +37,8 @@
 </section>
 <section id="patch">
 {updates}
-<div class="note"><p>系统标志 CBS 和 WU 也可能由其他更新触发，仅供参考。仅有本地安装日期时，同日重启的先后顺序无法确认。<span lang="en">CBS and WU are system-wide flags and may relate to other updates. A local installation date alone cannot establish the order of events on the same day.</span></p><p>更新成功事件可能在启动时补记。若事件 19 晚于开机，需核对同一更新的安装开始事件 43。<span lang="en">Windows may log installation success during startup. If event 19 follows boot, check the matching installation start event 43.</span></p></div>
+{update_events}
+<div class="note"><p><b>上次整机启动 / Last boot (UTC)　{boot}</b></p><p>按基线 KB 核对本机安装记录和更新事件。捆绑更新的事件 KB 可能与检出的 KB 不同。事件记录号可用于定位本机 Windows 更新日志。<span lang="en">Compare each baseline KB with the local installation and update events. A bundled update may use a different KB in the event log. Use record IDs to locate the original Windows Update events.</span></p><p>系统标志 CBS 和 WU 也可能由其他更新触发，仅供参考。仅有本地安装日期时，同日重启的先后顺序无法确认。<span lang="en">CBS and WU are system-wide flags and may relate to other updates. A local installation date alone cannot establish the order of events on the same day.</span></p><p>更新成功事件可能在启动时补记。若事件 19 晚于开机，需核对同一更新的安装开始事件 43。<span lang="en">Windows may log installation success during startup. If event 19 follows boot, check the matching installation start event 43.</span></p></div>
 {disk}
 <p class="note">.NET Framework 3.5 使用 CLR 2，4.x 使用 CLR 4。仅凭 IIS 应用池的 v4.0 或目录名 v4.0.30319 无法确定具体的 4.x 版本。<span lang="en">.NET Framework 3.5 uses CLR 2 and 4.x uses CLR 4. Neither the IIS pool setting v4.0 nor the v4.0.30319 folder identifies the exact 4.x release.</span></p>
 {workers}
