@@ -185,9 +185,18 @@ fn add_summary(data: &mut Value) {
             .any(|g| areas.contains(&g["Area"].as_str().unwrap_or_default()))
     };
     let limit = gap(&["Limit"]);
-    let logs = limit || gap(&["IIS", "IISLog", "HTTPERR", "ASPNET1309"]);
+    let logs = limit || gap(&["IIS", "IISLog", "HTTPERR", "ASPNET1309", "QueryScope"]);
     let processes = limit || gap(&["Worker", "Security4688", "Sysmon1", "Sysmon7", "Security"]);
-    let files = limit || gap(&["Web", "IIS", "Temp", "ProgramData", "Public", "File"]);
+    let files = limit
+        || gap(&[
+            "Web",
+            "IIS",
+            "Temp",
+            "ProgramData",
+            "Public",
+            "File",
+            "HashScope",
+        ]);
     let audit = logs || processes || gap(&["Defender", "Account"]);
     let persistence = limit || gap(&["Tasks", "IIS", "Modules", "Account", "Defender"]);
     let count = |key: &str| data["Counts"][key].as_u64().unwrap_or_default();
@@ -461,15 +470,43 @@ fn summary_pair(data: &Value, key: &str) -> String {
     pair(&text(&data["Summary"][zh]), &text(&data["SummaryEn"][key]))
 }
 
-fn summary_list(data: &Value, columns: Columns) -> String {
+fn field_list(columns: Columns, render: impl Fn(&str) -> String) -> String {
     let mut html = String::new();
     for &(key, zh, en) in columns {
         let title = pair(zh, en);
-        let content = summary_pair(data, key);
+        let content = render(key);
         html.push_str(&format!("<div><dt>{title}</dt><dd>{content}</dd></div>"));
     }
     html
 }
+
+const FILE_COVERAGE: Columns = &[
+    (
+        "Hashed",
+        "已计算 SHA-256 的文件",
+        "Files hashed with SHA-256",
+    ),
+    (
+        "ExcludedBySize",
+        "超 8 MiB 未计算哈希的普通程序",
+        "Unhashed program files over 8 MiB",
+    ),
+    (
+        "SkippedByBudget",
+        "因读取预算不足跳过的文件",
+        "Files skipped due to the read limit",
+    ),
+    (
+        "OversizedContent",
+        "超出大小限制的页面或可疑文件",
+        "Pages or suspicious files over the size limit",
+    ),
+    (
+        "MissingQueryField",
+        "未启用 cs-uri-query 的 W3C 日志行",
+        "W3C rows without the cs-uri-query field",
+    ),
+];
 
 const SIGNALS: Columns = &[
     ("Requests", "可疑请求", "Suspicious requests"),
@@ -684,7 +721,7 @@ fn html(data: &Value) -> String {
         count = summary["FindingCount"].as_u64().unwrap_or_default(),
         gaps = rows(&data["GapGuide"]).len(),
         advice = summary_pair(data, "Advice"),
-        signals = summary_list(data, SIGNALS),
+        signals = field_list(SIGNALS, |key| summary_pair(data, key)),
         findings = table(
             data,
             "Findings",
@@ -693,8 +730,13 @@ fn html(data: &Value) -> String {
             FINDING
         ),
         inventory = inventory,
-        host_info = summary_list(data, HOST_INFO),
+        host_info = field_list(HOST_INFO, |key| summary_pair(data, key)),
         boot = summary_pair(data, "BootUTC"),
+        file_coverage = field_list(FILE_COVERAGE, |key| {
+            data["FileCoverage"][key]
+                .as_u64()
+                .map_or_else(|| pair("未采集", "Not collected"), |n| n.to_string())
+        }),
         gap_guide = section("GapGuide", "采集缺口 / Coverage gaps", GAP_GUIDE),
         updates = section(
             "Updates",
@@ -804,6 +846,32 @@ pub(super) fn write(data: &mut Value, folder: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_coverage_distinguishes_zero_from_unavailable_counts() {
+        let mut data = json!({});
+        let old = html(&data);
+        assert_eq!(old.matches("Not collected").count(), FILE_COVERAGE.len());
+        data["FileCoverage"] = json!({
+            "Hashed": 135, "ExcludedBySize": 0, "SkippedByBudget": 2,
+            "OversizedContent": null, "MissingQueryField": 1204
+        });
+        let page = html(&data);
+        let gaps = page
+            .split("id=\"gaps\"")
+            .nth(1)
+            .unwrap()
+            .split("</dl>")
+            .next()
+            .unwrap();
+        assert_eq!(gaps.matches("Not collected").count(), 1);
+        for count in [135, 0, 2, 1204] {
+            assert!(gaps.contains(&format!("<dd>{count}</dd>")));
+        }
+        for &(_, zh, en) in FILE_COVERAGE {
+            assert!(gaps.contains(zh) && gaps.contains(en));
+        }
+    }
 
     #[test]
     fn evidence_and_reboot_sources_stay_distinct() {

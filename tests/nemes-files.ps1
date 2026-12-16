@@ -15,7 +15,8 @@
     }
     Assert-FileCase ([bool](Get-RequestSignal '/note%2522%250Atext')) 'combined request indicators / 请求组合线索'
     Assert-FileCase (!(Get-RequestSignal ('x'*65537))) 'oversized path / 超长路径'
-    foreach ($sample in '<pre>Request.Form and Process.Start(</pre>', '<!-- Request.Form and Process.Start( -->',
+    foreach ($sample in 'Manual: Request.Form and Process.Start( are two FAQ terms.',
+        '<pre>Request.Form and Process.Start(</pre>', '<!-- Request.Form and Process.Start( -->',
         '<%-- Request.Form and Process.Start( --%>', '<% // Request.Form and Process.Start( %>',
         '<% /* Request.Form and Process.Start( */ %>', '<% "Request.Form and Process.Start(" %>',
         '<% Request.Form %> <%= Process.Start( %>', '<script>Request.Form and Process.Start(</script>',
@@ -24,6 +25,9 @@
         $cases++
     }
     Assert-FileCase (!(Get-ScriptSignal '@* Request.Form and Process.Start( *@' '.cshtml')) 'Razor comment / Razor 注释'
+    Assert-FileCase (!(Get-ScriptSignal 'FAQ Request.Form and Process.Start(' '.cshtml')) 'Razor plain text / Razor 纯说明文字'
+    Assert-FileCase (Get-ScriptSignal '@{ Fixture labels only - Request.Form and Process.Start( }' '.cshtml') 'Razor region / Razor 代码区'
+    Assert-FileCase (Get-ScriptSignal '<% Fixture labels only - Request.Form and Process.Start( %>' '.aspx') 'inline block / 内联代码块'
     $line=$null
     $sample="<p>Example</p>`n<script runat='server'>`nRequest.Form and Process.Start(`n</script>"
     Assert-FileCase ((Get-ScriptSignal $sample '.aspx' ([ref]$line)) -and $line -eq 3) 'source line / 源码行号'
@@ -80,6 +84,53 @@
         }
         Get-FileEvidence (Get-Item $path) Temp @{Bytes=1}
         Assert-FileCase ($r.Gaps.Count -gt 0) 'bounded read / 限制读取'
+        Assert-FileCase ($r.FileCoverage.Hashed -eq 4 -and $r.FileCoverage.SkippedByBudget -eq 1) 'read budget counters / 内容预算计数'
+        $r=New-Check
+        foreach ($name in 'large.dll','large.aspx') {
+            $path=Join-Path $folder $name
+            $stream=[IO.File]::Create($path)
+            try { $stream.SetLength(8MB+1) } finally { $stream.Dispose() }
+            Get-FileEvidence (Get-Item $path) Web $budget
+            if ($name -eq 'large.dll') {
+                Assert-FileCase (!$r.Gaps.Count -and $r.FileCoverage.ExcludedBySize -eq 1) 'policy exclusion / 超出默认哈希范围'
+            }
+        }
+        Assert-FileCase ($r.Gaps.Count -eq 1 -and $r.FileCoverage.OversizedContent -eq 1 -and !$r.FileCoverage.Hashed) 'oversized page / 页面超限'
+
+        $root=Join-Path $folder 'logs'
+        $site=Join-Path $root 'W3SVC1'
+        $empty=Join-Path $root 'W3SVC2'
+        $http=Join-Path $folder 'HTTPERR'
+        foreach ($sub in $site,$empty,$http) { [void][IO.Directory]::CreateDirectory($sub) }
+        $logDirs=@{$site='IISLog';$root='IISLog';$http='HTTPERR'}
+        $log=Join-Path $site 'requests.log'
+        $stamp=$until.AddMinutes(-1).ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+        $header='#Fields: date time cs-uri-stem cs-uri-query sc-status sc-substatus'
+        [IO.File]::WriteAllLines($log,@($header,"$stamp /normal - 200 0","$stamp /note%22%0Atext private=redact-me 400 3"))
+        $r=New-Check
+        Get-LogEvidence
+        Assert-FileCase (!$r.Gaps.Count -and $r.Logs.Count -eq 2 -and $r.Counts.Request -eq 1) 'overlapping root counted once / 重叠日志目录去重'
+        Assert-FileCase ($r.Findings[0].Details.SubStatus -eq '3' -and ($r.Findings | ConvertTo-Json -Depth 8) -notmatch 'redact-me') 'redacted substatus / 保留子状态并脱敏'
+        $logDirs[$empty]='IISLog'
+        $r=New-Check
+        Get-LogEvidence
+        Assert-FileCase ($r.Gaps.Count -gt 0 -and $r.Logs.Count -eq 3 -and $r.Counts.Request -eq 1) 'independent site remains incomplete / 独立站点仍需核对'
+        $logDirs.Remove($empty)
+        [IO.File]::WriteAllLines($log,@($header,"$stamp /normal - 200","$stamp /normal - 200 0 extra",
+            "$stamp - - 200 0","$stamp /normal - abc 0","$stamp /normal - 200 err","2026-02-30 12:00:00 /normal - 200 0",
+            '#Fields: date time cs-uri-stem sc-status',"$stamp /health 200",
+            '#Fields: date time cs-uri sc-status',"$stamp /home 200"))
+        $r=New-Check
+        Get-LogEvidence
+        $row=$r.Logs | Where-Object Type -eq 'IISLog'
+        Assert-FileCase ($row.Lines -eq 2 -and $row.Malformed -eq 6 -and $r.Gaps.Count -gt 0) 'W3C record validation / W3C 记录校验'
+        Assert-FileCase ($r.FileCoverage.MissingQueryField -eq 1 -and !$r.Counts.Request) 'query availability / 查询字段覆盖'
+        Assert-FileCase (!(Get-RequestColumns '#Fields: date time cs-uri-stem DATE')) 'duplicate columns / 表头字段重复'
+        [IO.File]::WriteAllLines((Join-Path $http 'quiet.log'),@("$stamp 192.0.2.2 1000 192.0.2.1 80 HTTP/1.1 - - - - Timer_ConnectionIdle -"))
+        [IO.File]::WriteAllLines($log,@($header,"$stamp /normal - 200 0"))
+        $r=New-Check
+        Get-LogEvidence
+        Assert-FileCase (!$r.Gaps.Count -and !$r.Counts.Request) 'ordinary HTTPERR without URI / HTTPERR 无请求超时'
     } finally {
         [IO.Directory]::Delete($folder,$true)
     }

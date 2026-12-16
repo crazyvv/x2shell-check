@@ -132,6 +132,7 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
             "ProcessId",
             "ProcessGuid",
             "FileVersion",
+            "UtcTime",
         ],
         4728 | 4732 | 4756 => &["TargetSid"],
         1116..=1119 => &["Threat Name"],
@@ -419,6 +420,41 @@ fn filter(label: &str, ids: &[u32], since: DateTime<Utc>, until: DateTime<Utc>) 
     format!("*[System[({ids}) and TimeCreated[@SystemTime>='{start}' and @SystemTime<='{end}']]]")
 }
 
+#[derive(Default)]
+struct ImageCoverage {
+    with_parent: u32,
+    missing_parent: bool,
+    missing_module_process: bool,
+}
+
+impl ImageCoverage {
+    // Inspect before the IIS filter. A placeholder cannot establish that a
+    // process was unrelated to IIS, even if the channel was readable.
+    fn observe(&mut self, event: &Event) {
+        let valid = |text: &str| !matches!(text.trim(), "" | "-" | "?");
+        let key = match event.id {
+            1 => "ParentProcessId",
+            4688 => "ProcessId",
+            7 => {
+                self.missing_module_process |= !valid(event.get("Image"));
+                return;
+            }
+            _ => return,
+        };
+        if valid(event.parent()) {
+            self.with_parent += 1;
+            return;
+        }
+        // Startup processes with PID 0/4 parents often lack a parent image.
+        let raw = event.get(key).trim();
+        let pid = raw
+            .strip_prefix("0x")
+            .or_else(|| raw.strip_prefix("0X"))
+            .map_or_else(|| raw.parse::<u32>(), |hex| u32::from_str_radix(hex, 16));
+        self.missing_parent |= !matches!(pid, Ok(0 | 4));
+    }
+}
+
 fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, ids: &[u32]) {
     let updates = label == "Update";
     let max = if updates { 2000 } else { s.options.max_events };
@@ -428,8 +464,7 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
         "历史事件读取或解析中断"
     };
     let mut count = 0;
-    let mut with_parent = 0;
-    let mut missing_parent = false;
+    let mut images = ImageCoverage::default();
     let mut earliest = None;
     let mut state = "未完成";
     if s.expired() {
@@ -477,21 +512,7 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
                         incomplete = true;
                         continue;
                     };
-                    if !event.parent().is_empty() {
-                        with_parent += 1;
-                    } else if matches!(event.id, 1 | 4688) {
-                        // Startup processes with PID 0/4 parents often lack a parent image.
-                        let key = if event.id == 1 {
-                            "ParentProcessId"
-                        } else {
-                            "ProcessId"
-                        };
-                        let pid = event.get(key);
-                        missing_parent |= pid
-                            .strip_prefix("0x")
-                            .map_or_else(|| pid.parse::<u64>(), |hex| u64::from_str_radix(hex, 16))
-                            .is_ok_and(|id| id > 4);
-                    }
+                    images.observe(&event);
                     if event.relevant() {
                         let cost =
                             256 + event.fields.values().map(|v| v.len() + 128).sum::<usize>();
@@ -513,13 +534,15 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
                 if incomplete {
                     s.gap(label, failure);
                 }
-                if matches!(label, "Security4688" | "Sysmon1") && with_parent == 0 {
+                if matches!(label, "Security4688" | "Sysmon1") && images.with_parent == 0 {
                     s.gap(label, "无可用的父进程审计记录");
-                } else if missing_parent {
+                } else if images.missing_parent {
                     s.gap(label, "部分进程创建事件缺少父进程名称");
                 }
                 if label == "Sysmon7" && count == 0 {
                     s.gap(label, "未见模块加载事件");
+                } else if images.missing_module_process {
+                    s.gap(label, "部分模块加载事件缺少进程映像");
                 }
             }
         }
@@ -527,7 +550,7 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
     s.push(
         "Channels",
         json!({
-            "Name":label,"Count":count,"OldestUtc":earliest,"WithParent":with_parent,
+            "Name":label,"Count":count,"OldestUtc":earliest,"WithParent":images.with_parent,
             "State":state,"StateEn":super::en(state)
         }),
     );
@@ -631,6 +654,17 @@ mod tests {
     }
 
     #[test]
+    fn module_load_time_is_distinct_from_event_write_time() {
+        let item = sample(
+            "Sysmon7",
+            7,
+            r#"<Data Name="UtcTime">2026-12-10 03:29:59.857</Data>"#,
+        );
+        assert_eq!(item.get("UtcTime"), "2026-12-10 03:29:59.857");
+        assert_eq!(item.at.timestamp_subsec_nanos(), 12_345_600);
+    }
+
+    #[test]
     fn only_boot_identity_and_timestamp_are_retained() {
         let item = sample("Boot", 12, r#"<Data Name="BootMode">private</Data>"#);
         assert!(item.relevant());
@@ -716,6 +750,32 @@ mod tests {
             Some("missing")
         );
         assert!(aspnet_request("Unrelated", doc.root_element()).is_none());
+    }
+
+    #[test]
+    fn placeholder_images_cannot_establish_audit_coverage() {
+        let mut coverage = ImageCoverage::default();
+        coverage.observe(&sample(
+            "Security4688",
+            4688,
+            r#"<Data Name="ProcessId">0x4</Data>"#,
+        ));
+        assert!(!coverage.missing_parent);
+        for (id, label, field, pid) in [
+            (1, "Sysmon1", "ParentImage", "ParentProcessId"),
+            (4688, "Security4688", "ParentProcessName", "ProcessId"),
+        ] {
+            let mut coverage = ImageCoverage::default();
+            let xml = format!(r#"<Data Name="{field}"> - </Data><Data Name="{pid}">812</Data>"#);
+            coverage.observe(&sample(label, id, &xml));
+            assert_eq!(coverage.with_parent, 0);
+            assert!(coverage.missing_parent);
+            coverage.observe(&sample(label, id, &xml.replace(" - ", "normal.exe")));
+            assert_eq!(coverage.with_parent, 1);
+            assert!(coverage.missing_parent);
+        }
+        coverage.observe(&sample("Sysmon7", 7, r#"<Data Name="Image">-</Data>"#));
+        assert!(coverage.missing_module_process);
     }
 
     #[test]

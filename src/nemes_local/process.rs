@@ -172,6 +172,84 @@ struct Child {
     alert: bool,
 }
 
+// Treat a single argument as a path. Do not join a temporary log directory
+// with an unrelated file argument, or interpret text passed to dir/echo.
+fn suspicious_arguments(name: &str, command: &str) -> bool {
+    static ARG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"\r\n]*"|[^\s"]+"#).unwrap());
+    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)^(?:[a-z]:)?(?:[/\\][^/\\"]*)*[/\\](?:temp|users[/\\]public|appdata)[/\\][^"\r\n]{1,240}\.(?:exe|ps1|cmd|bat|vbs|hta|js)$"#).unwrap()
+    });
+    let mut tokens = ARG
+        .find_iter(command)
+        .map(|m| m.as_str().trim_matches('"'))
+        .peekable();
+    let tool = |token: &str| {
+        let base = basename(token).to_ascii_lowercase();
+        base.strip_suffix(".exe").unwrap_or(&base).to_owned()
+    };
+    let mut launcher = name.strip_suffix(".exe").unwrap_or(name).to_owned();
+    if tokens.peek().is_some_and(|t| tool(t) == launcher) {
+        tokens.next();
+    }
+    if launcher == "cmd" {
+        if !tokens.any(|t| t.eq_ignore_ascii_case("/c") || t.eq_ignore_ascii_case("/k")) {
+            return false;
+        }
+        let mut target = tokens.next().unwrap_or_default();
+        if target.eq_ignore_ascii_case("call") {
+            target = tokens.next().unwrap_or_default();
+        }
+        if PROGRAM.is_match(target) {
+            return true;
+        }
+        launcher = tool(target);
+        if !matches!(launcher.as_str(), "powershell" | "pwsh" | "powershell_ise") {
+            return false;
+        }
+    }
+    if matches!(launcher.as_str(), "powershell" | "pwsh" | "powershell_ise") {
+        // Only launcher options count. Script parameters and command text
+        // after -File/-Command have a different meaning.
+        while let Some(token) = tokens.next() {
+            let lower = token.to_ascii_lowercase();
+            let (flag, inline) = lower.split_once(':').unwrap_or((&lower, ""));
+            match flag {
+                "-enc" | "-encodedcommand" => {
+                    return !inline.is_empty() || tokens.next().is_some_and(|arg| !arg.is_empty());
+                }
+                "-file" | "-f" | "-command" | "-c" => {
+                    let target = if inline.is_empty() {
+                        tokens.next().unwrap_or_default()
+                    } else {
+                        inline
+                    };
+                    return PROGRAM.is_match(target);
+                }
+                "-executionpolicy" | "-ep" | "-windowstyle" | "-w" | "-inputformat"
+                | "-outputformat" | "-workingdirectory" | "-configurationname" => {
+                    if inline.is_empty() {
+                        tokens.next();
+                    }
+                }
+                _ if token.starts_with('-') => (),
+                _ => return PROGRAM.is_match(token),
+            }
+        }
+        return false;
+    }
+    let remote = matches!(
+        launcher.as_str(),
+        "mshta" | "regsvr32" | "rundll32" | "certutil" | "bitsadmin"
+    );
+    tokens.any(|arg| {
+        PROGRAM.is_match(arg)
+            || (remote && {
+                let lower = arg.to_ascii_lowercase();
+                lower.contains("http://") || lower.contains("https://")
+            })
+    })
+}
+
 fn child(
     image: &str,
     command: &str,
@@ -187,12 +265,6 @@ fn child(
     });
     static UNUSUAL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)[\\/](?:temp|users[\\/]public|appdata)[\\/]").unwrap());
-    static PARAMETERS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i)(?:^|\s)-(?:enc|encodedcommand)(?:\s|:)|",
-            r#"[\\/](?:temp|users[\\/]public|appdata)[\\/][^"\r\n]{0,240}\.(?:exe|ps1|cmd|bat|vbs|hta|js)\b"#
-        )).unwrap()
-    });
     let name = basename(image).to_ascii_lowercase();
     if name.is_empty() {
         return None;
@@ -203,15 +275,7 @@ fn child(
         (false, "VB 编译器，可由正常页面编译触发")
     } else if !TOOL.is_match(&name) {
         return None;
-    } else if PARAMETERS.is_match(command)
-        || (matches!(
-            name.as_str(),
-            "mshta.exe" | "regsvr32.exe" | "rundll32.exe" | "certutil.exe" | "bitsadmin.exe"
-        ) && {
-            let lower = command.to_ascii_lowercase();
-            lower.contains("http://") || lower.contains("https://")
-        })
-    {
+    } else if suspicious_arguments(&name, command) {
         (true, "工具调用同时出现编码命令、临时目录程序或异常远程参数")
     } else {
         (false, "仅观察到工具启动，未取得其他异常证据")
@@ -288,6 +352,8 @@ struct History<'a> {
     loads: HashMap<u32, Vec<&'a Event>>,
     // Sysmon 1 and 7 share one channel and the same record ID namespace.
     seen: HashSet<(bool, u64)>,
+    // A zero value marks a conflicting worker identity for this entire scan.
+    worker_pids: HashMap<String, u32>,
     traces: BTreeMap<String, Vec<Trace>>,
     children: Vec<Child>,
 }
@@ -297,7 +363,7 @@ impl<'a> History<'a> {
     fn observe(&mut self, s: &mut Scan, e: &'a Event) {
         static PAGE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i)^App_Web_default\.aspx\..+\.dll$").unwrap());
-        let (image, id, guid) = match e.id {
+        let (image, id, mut guid) = match e.id {
             1 => (
                 e.get("Image"),
                 e.get("ProcessId"),
@@ -318,8 +384,27 @@ impl<'a> History<'a> {
         // reliably participate in a correlation. Never group missing identities.
         if e.id != 4688 && (guid.is_none() || e.record == 0) {
             s.gap(&e.channel, "工作进程审计记录缺少有效的进程标识或记录号");
+            guid = None;
         }
-        if matches!(basename(image).trim(), "" | "-") {
+        if let Some(key) = &guid {
+            let worker_id = if e.id == 1 {
+                e.get("ParentProcessId")
+            } else {
+                id
+            };
+            if let Some(pid) = process_id(worker_id).filter(|&p| p > 0) {
+                let known = self.worker_pids.entry(key.clone()).or_insert(pid);
+                if *known != 0 && *known != pid {
+                    *known = 0;
+                    self.traces.remove(key);
+                    s.gap(&e.channel, "工作进程审计记录缺少有效的进程标识或记录号");
+                }
+            }
+            if self.worker_pids.get(key) == Some(&0) {
+                guid = None;
+            }
+        }
+        if matches!(basename(image).trim(), "" | "-" | "?") {
             s.gap(&e.channel, "工作进程审计记录缺少映像路径");
             return;
         }
@@ -346,9 +431,7 @@ impl<'a> History<'a> {
             self.children.push(obs);
             role
         };
-        if let (Some(guid), Some(role)) = (guid, role)
-            && e.record != 0
-        {
+        if let (Some(guid), Some(role)) = (guid, role) {
             self.traces.entry(guid).or_default().push(Trace {
                 at: e.at,
                 record: e.record,
@@ -408,12 +491,48 @@ fn correlated(events: &mut [Trace]) -> Option<(DateTime<Utc>, Value)> {
     None
 }
 
+// Sysmon records UtcTime at the load. System.TimeCreated may be written
+// considerably later, after Windows has assigned this PID to another worker.
+fn load_time(raw: &str) -> Option<DateTime<Utc>> {
+    static STAMP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?Z?$")
+            .unwrap()
+    });
+    let text = raw.trim();
+    if !STAMP.is_match(text) {
+        return None;
+    }
+    chrono::NaiveDateTime::parse_from_str(
+        &text.trim_end_matches('Z').replace('T', " "),
+        "%Y-%m-%d %H:%M:%S%.f",
+    )
+    .ok()
+    .map(|dt| dt.and_utc())
+}
+
+// Framework, GAC and native-image paths identify the CLR generation only.
+// They cannot supply a missing load version or a .NET 4.x servicing release.
+fn worker_clr(path: &str, current: Option<&str>, net35: bool) -> Option<&'static str> {
+    static CLR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[\\/](?:NativeImages_v|Framework(?:64)?[\\/]v|System\.Web[\\/]v?)([24])\.0(?:[._\\/])").unwrap()
+    });
+    let major = match current?.split('.').next()? {
+        "2" if net35 => "2",
+        "4" => "4",
+        _ => return None,
+    };
+    CLR.captures_iter(path)
+        .all(|hit| &hit[1] == major)
+        .then_some(major)
+}
+
 fn worker_row(
     pid: u32,
     started: DateTime<Utc>,
     path: &str,
     current: Option<&str>,
     loads: &[&Event],
+    worker_pids: &HashMap<String, u32>,
     data: &Value,
 ) -> Value {
     static VERSION: LazyLock<Regex> =
@@ -426,15 +545,40 @@ fn worker_row(
     let now = Utc::now();
     let mut versions = Vec::new();
     let mut records = Vec::new();
-    let (mut old, mut fixed, mut unknown) = (false, false, false);
-    for e in loads
-        .iter()
-        .filter(|e| e.at >= since && e.at <= now && path.eq_ignore_ascii_case(e.get("ImageLoaded")))
-    {
+    let mut identity = None;
+    let clr = worker_clr(path, current, data["Net35"] == true);
+    let path_state = version_state(current.unwrap_or_default(), base);
+    let mut unknown = started < since || clr.is_none() || path_state == "UNKNOWN";
+    let (mut old, mut fixed) = (false, false);
+    for e in loads {
+        if e.at < since || e.at > now || process_id(e.get("ProcessId")) != Some(pid) {
+            continue;
+        }
+        let matching = path.eq_ignore_ascii_case(e.get("ImageLoaded"));
+        let Some(at) = load_time(e.get("UtcTime")) else {
+            unknown |= matching;
+            continue;
+        };
+        if at < since {
+            continue;
+        }
+        let Some(guid) = worker_guid(e.get("ProcessGuid")).filter(|_| e.record != 0 && at <= e.at)
+        else {
+            unknown |= matching;
+            continue;
+        };
+        // All loaded modules for the live PID must belong to one process instance.
+        unknown |= worker_pids.get(&guid).is_some_and(|&known| known != pid)
+            || identity.as_ref().is_some_and(|known| known != &guid);
+        identity = Some(guid);
+        if !matching {
+            continue;
+        }
         let v = VERSION
             .captures(e.get("FileVersion"))
             .and_then(|c| c.get(1))
             .map_or("", |m| m.as_str());
+        unknown |= v.split('.').next() != clr;
         match version_state(v, base) {
             "OLD" => old = true,
             "FIXED" => fixed = true,
@@ -445,11 +589,11 @@ fn worker_row(
     }
     // A path version is never proof of the version loaded into this process.
     let conflict = old && fixed;
-    let state = if conflict {
+    let state = if conflict || unknown {
         "UNKNOWN"
     } else if old {
         "OLD"
-    } else if fixed && !unknown && version_state(current.unwrap_or_default(), base) == "FIXED" {
+    } else if fixed && path_state == "FIXED" {
         "FIXED"
     } else {
         "UNKNOWN"
@@ -565,7 +709,15 @@ fn live(s: &mut Scan, history: &mut History<'_>) {
                 .get(&pid)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let entry = worker_row(pid, started, &path, current.as_deref(), loads, &s.data);
+            let entry = worker_row(
+                pid,
+                started,
+                &path,
+                current.as_deref(),
+                loads,
+                &history.worker_pids,
+                &s.data,
+            );
             if entry["ConflictingVersions"] == true {
                 s.gap("Worker", "同一工作进程和模块路径有相互矛盾的加载版本");
             } else if entry["State"] == "UNKNOWN" {
@@ -678,6 +830,8 @@ mod tests {
                         .unwrap_or_else(|| fixtures["worker"].as_str().unwrap());
                     let image = row["image"].as_str().unwrap();
                     let pid = row["pid"].as_str().unwrap_or_default();
+                    let worker_pid = row["workerPid"].as_str().unwrap_or("800");
+                    let command = row["command"].as_str().unwrap_or("private-fixture-marker");
                     let worker = r"C:\Windows\System32\inetsrv\w3wp.exe";
                     let (channel, values) = match id {
                         1 => (
@@ -685,6 +839,7 @@ mod tests {
                             vec![
                                 ("ParentImage", worker),
                                 ("ParentProcessGuid", guid),
+                                ("ParentProcessId", worker_pid),
                                 ("Image", image),
                                 ("ProcessId", pid),
                             ],
@@ -694,6 +849,7 @@ mod tests {
                             vec![
                                 ("Image", worker),
                                 ("ProcessGuid", guid),
+                                ("ProcessId", worker_pid),
                                 ("ImageLoaded", image),
                             ],
                         ),
@@ -714,7 +870,7 @@ mod tests {
                         record: row["record"].as_u64().unwrap(),
                         fields: values
                             .into_iter()
-                            .chain([("CommandLine", "private-fixture-marker")])
+                            .chain([("CommandLine", command)])
                             .map(|(key, value)| (key.to_owned(), value.to_owned()))
                             .collect(),
                     }
@@ -764,7 +920,7 @@ mod tests {
     #[test]
     fn require_current_worker_start_path_and_consistent_load_records() {
         let start = Utc::now() - TimeDelta::minutes(5);
-        let data = json!({"BootUtc":start-TimeDelta::seconds(30),"Baseline":{"CLR4":"4.8.4813.0"}});
+        let data = json!({"BootUtc":start-TimeDelta::seconds(30),"Baseline":{"CLR4":"4.8.4813.0","CLR2":"2.0.50727.9077"}});
         let module = r"C:\Runtime\System.Web.ni.dll";
         let load = |offset, image: &str, ver: &str| Event {
             id: 7,
@@ -772,6 +928,17 @@ mod tests {
             channel: "Sysmon7".into(),
             at: start + TimeDelta::seconds(offset),
             fields: HashMap::from([
+                ("ProcessId".into(), "42".into()),
+                (
+                    "ProcessGuid".into(),
+                    "{92216abd-0e16-405f-a829-977e181d9934}".into(),
+                ),
+                (
+                    "UtcTime".into(),
+                    (start + TimeDelta::seconds(offset))
+                        .format("%Y-%m-%d %H:%M:%S%.3f")
+                        .to_string(),
+                ),
                 ("ImageLoaded".into(), image.into()),
                 ("FileVersion".into(), ver.into()),
             ]),
@@ -780,13 +947,85 @@ mod tests {
         let other = load(2, r"D:\Other\System.Web.dll", "4.8.4812.0");
         let old = load(3, module, "4.8.4812.0");
         let fixed = load(4, &module.to_lowercase(), "4.8.4813.0 build");
-        let row =
-            |loads: &[&Event]| worker_row(42, start, module, Some("4.8.4813.0"), loads, &data);
+        let row = |loads: &[&Event]| {
+            worker_row(
+                42,
+                start,
+                module,
+                Some("4.8.4813.0"),
+                loads,
+                &HashMap::new(),
+                &data,
+            )
+        };
+        let ambiguous = HashMap::from([(fixed.get("ProcessGuid").to_owned(), 0)]);
+        let disputed = worker_row(
+            42,
+            start,
+            module,
+            Some("4.8.4813.0"),
+            &[&fixed],
+            &ambiguous,
+            &data,
+        );
+        assert_eq!(disputed["State"], "UNKNOWN");
         assert_eq!(row(&[&stale, &other])["State"], "UNKNOWN");
         assert_eq!(row(&[&stale, &other, &fixed])["State"], "FIXED");
         assert_eq!(row(&[&old])["State"], "OLD");
         let mixed = row(&[&fixed, &old]);
         assert_eq!(mixed["State"], "UNKNOWN");
         assert_eq!(mixed["ConflictingVersions"], true);
+        let mut delayed = load(-2, module, "4.8.4812.0");
+        delayed.at = start + TimeDelta::seconds(20);
+        assert_eq!(row(&[&delayed])["State"], "UNKNOWN");
+        assert_eq!(row(&[&delayed, &fixed])["State"], "FIXED");
+        let mut inconsistent = load(2, module, "4.8.4813.0");
+        inconsistent.record = 3;
+        inconsistent.at = start + TimeDelta::seconds(1);
+        assert_eq!(row(&[&inconsistent])["State"], "UNKNOWN");
+        inconsistent.at = start + TimeDelta::seconds(5);
+        inconsistent.fields.insert(
+            "ProcessGuid".into(),
+            "{92216abd-0e16-405f-a829-977e181d9935}".into(),
+        );
+        assert_eq!(row(&[&fixed, &inconsistent])["State"], "UNKNOWN");
+        for (key, invalid) in [
+            ("ProcessId", "73"),
+            ("ProcessGuid", "-"),
+            ("UtcTime", ""),
+            ("UtcTime", "invalid"),
+        ] {
+            let mut bad = load(3, module, "4.8.4813.0");
+            bad.fields.insert(key.to_owned(), invalid.to_owned());
+            assert_eq!(row(&[&bad])["State"], "UNKNOWN", "{key}");
+        }
+        inconsistent.record = 0;
+        assert_eq!(row(&[&inconsistent])["State"], "UNKNOWN");
+        let clr2 = load(3, module, "2.0.50727.9077");
+        assert_eq!(row(&[&clr2])["State"], "UNKNOWN");
+        let test_clr2 = |path: &str, net35| {
+            let mut host = data.clone();
+            host["Net35"] = json!(net35);
+            let record = load(3, path, "2.0.50727.9077");
+            worker_row(
+                42,
+                start,
+                path,
+                Some("2.0.50727.9077"),
+                &[&record],
+                &HashMap::new(),
+                &host,
+            )
+        };
+        let native =
+            r"C:\Windows\assembly\NativeImages_v2.0.50727_64\System.Web\hash\System.Web.ni.dll";
+        assert_eq!(test_clr2(native, false)["State"], "UNKNOWN");
+        assert_eq!(test_clr2(native, true)["State"], "FIXED");
+        for path in [
+            r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll",
+            r"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\System.Web\v4.0_4.0.0.0__abcd\System.Web.dll",
+        ] {
+            assert_eq!(test_clr2(path, true)["State"], "UNKNOWN");
+        }
     }
 }

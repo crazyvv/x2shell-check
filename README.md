@@ -293,17 +293,19 @@ x2shell-check collect > host-report.json
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
-下载 [NemesIIS Local v2.1.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**，窗口自动开始回溯 30 天。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
+下载 [NemesIIS Local v2.1.1](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.1) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.1.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation** to start a 30-day check. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
+Download the Windows x64 ZIP from [NemesIIS Local v2.1.1](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.1). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
 
-首屏显示结论、处置建议和补丁状态，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。每次检查在 EXE 旁新建 `NemesIIS-主机名-UTC时间-随机值` 子目录，保留 `report.html`、`summary.csv` 和 `result.json`。检查不修改系统配置或上传结果。仅在点击打开报告或目录时调用系统关联程序。
+扫描完成后，首屏显示结论、处置建议和补丁状态，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。每次检查在 EXE 旁新建 `NemesIIS-主机名-UTC时间-随机值` 子目录，保留 `report.html`、`summary.csv` 和 `result.json`。检查不修改系统配置或上传结果。仅在点击打开报告或目录时调用系统关联程序。
 
-The opening view shows the verdict, next steps and patch status. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window. Each run saves three new files beside the EXE in a separate `NemesIIS-*` directory. The check leaves settings unchanged and does not upload data. Only explicit clicks open reports or folders with Windows.
+After the scan, the overview shows the verdict, next steps and patch status. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window. Each run saves three new files beside the EXE in a separate `NemesIIS-*` directory. The check leaves settings unchanged and does not upload data. Only explicit clicks open reports or folders with Windows.
 
 需要 Windows 桌面会话。主窗口使用 [GPUI 0.3.0](https://github.com/zed-industries/gpui)。图形初始化失败时尝试使用 Windows 原生兼容窗口，固定回溯 30 天。详细操作见[中英双语指南](release/nemes-local/START-HERE.txt)。
 
 A desktop session is required. If graphics initialization fails, the app tries a standard Windows window with a fixed 30-day lookback. See the [bilingual guide](release/nemes-local/START-HERE.txt).
+
+[启动与结果截图 / Screenshots](design/nemes-local/README.md) · [2.1.0 复核及 2.1.1 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -351,9 +353,9 @@ scripts/
 
 **Read the results / 如何判读**
 
-v2.1.0 的 Windows GUI、PowerShell 控制台和 HTML 首屏使用相同的判定。**补丁检查通过仍可能需要复核**。例如，安装更新和整机重启均已确认，但缺少 Sysmon 7 加载证据时，`PatchState=PATCHED` 与 `RuntimeState=UNKNOWN` 可同时出现。此时核对加载记录，无需仅因缺少记录重复重启。
+v2.1.1 的 Windows GUI、PowerShell 控制台和 HTML 首屏使用相同的判定。**补丁检查通过仍可能需要复核**。例如，安装更新和整机重启均已确认，但缺少 Sysmon 7 加载证据时，`PatchState=PATCHED` 与 `RuntimeState=UNKNOWN` 可同时出现。此时核对加载记录，无需仅因缺少记录重复重启。
 
-The Windows GUI, PowerShell console and HTML overview use the same decisions in v2.1.0. **A patched server may still need review.** If update and reboot evidence is verified but Sysmon 7 records are missing, `PatchState=PATCHED` can coexist with `RuntimeState=UNKNOWN`. Check the image load history. Missing records alone do not warrant another reboot.
+The Windows GUI, PowerShell console and HTML overview use the same decisions in v2.1.1. **A patched server may still need review.** If update and reboot evidence is verified but Sysmon 7 records are missing, `PatchState=PATCHED` can coexist with `RuntimeState=UNKNOWN`. Check the image load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
@@ -409,14 +411,15 @@ The CSV preserves the first 84 columns and appends 20 bilingual fields. English 
 
 Compare each KB with the last server boot in **Update and reboot evidence**. CBS and WU flags apply to the whole system. They cannot identify which update needs a reboot. The report records the reason for each KB in `Updates[].BootRelation`.
 
-每项适用更新都需核实当前安装登记。历史成功事件不能单独证明仍已安装。对 Server 2019、2022 的已知汇总更新，仅当具体子包当前已安装且日期一致时，才用汇总事件补充安装时间。Server 2016 构建 14393 识别 KB5143581 对 KB5134786 的更新关系，.NET 4.8 仍单独检查。检查最新安装、后续失败或重试、系统启动记录顺序及来源冲突。只有日期时，安装时间留空。仅当已安装的 CBS 包时间早于本次启动、与 QFE 登记同日且无事件冲突时，才用它补充同日重启证据。
+每项适用更新都需核实当前安装登记。历史成功事件不能单独证明仍已安装。对 Server 2019、2022 的已知汇总更新，可用总包事件辅助定位，单凭总包事件和子包同日登记无法确定子包与重启的先后顺序。Server 2016 构建 14393 识别 KB5143581 对 KB5134786 的更新关系，.NET 4.8 仍单独检查。检查最新安装、后续失败或重试、系统启动记录顺序及来源冲突。只有日期时，安装时间留空。仅当已安装的 CBS 包时间早于本次启动、与 QFE 登记同日且无事件冲突时，才用它补充同日重启证据。
 
-Check each applicable update against current registration. A historical success alone is insufficient. On Server 2019 and 2022 a matching bundle can corroborate timing for a currently installed child with the same date. On build 14393, KB5143581 can cover KB5134786. Verify .NET 4.8 separately. The check accounts for later retries, failures, record order and conflicts. Date-only records have no synthetic timestamp. Same-day CBS evidence requires an installed package, a matching QFE date, an installation time before boot and no conflicts.
+Check each applicable update against current registration. A historical success alone is insufficient. On Server 2019 and 2022 a bundle identifies a candidate update. Same-day child registration and a bundle event alone cannot establish installation order. On build 14393, KB5143581 can cover KB5134786. Verify .NET 4.8 separately. The check accounts for later retries, failures, record order and conflicts. Date-only records have no synthetic timestamp. Same-day CBS evidence requires an installed package, a matching QFE date, an installation time before boot and no conflicts.
 
 | 依据 / Evidence | 判读 / Interpretation |
 | --- | --- |
 | `BEFORE_BOOT` | 成功事件早于启动，或仅有的安装日期早于启动日。 / Success was logged before boot, or the only available installation date precedes the boot date. |
-| `AFTER_BOOT` | 事件 43 与 19 按 KB、更新标识和修订号配对，均晚于启动，或仅有的安装日期晚于启动日。 / Matching start and success events occurred after boot, or the only installation date is later than the boot date. |
+| `AFTER_BOOT` | 事件 43 与 19 按 KB、更新标识和修订号配对，均晚于启动。 / Matched installation start and success events both occurred after boot. |
+| `DATE_AFTER_BOOT`、`BUNDLE_ONLY`、`REGISTRATION_UNDATED` | 只有晚于启动日的日期、只有总包事件，或当前安装日期不明。均需复核。 / Verify the installation timeline for a later date without a start event, bundle-only evidence or an undated current registration. |
 | `SAME_DAY`、`UNPAIRED`、`ACROSS_BOOT` | 只有同日日期、启动后补记成功且缺少匹配开始记录，或安装跨越启动。请核实更新历史。 / Check update history if only a same-day date is available, a post-boot success lacks a matching start, or installation spanned the reboot. |
 | `CONFLICT`、`TIME_UNKNOWN` | 记录矛盾或时间缺失，无法确定顺序。 / Conflicting or missing timestamps leave the order unverified. |
 
@@ -430,6 +433,12 @@ Check each applicable update against current registration. A historical success 
 | 0 | 通过 / Pass | 已核实无 IIS Web 服务、Web 角色及运行中的工作进程，补丁与整机重启达标，未发现需复核线索。保留历史审计缺口供复查 |
 | 0 | 已修复 / Patched | 已安装 IIS Web 服务，组件、更新、整机重启和采集证据符合规则，范围内未检出异常。仍需核对外部历史记录 |
 | 3 | 运行失败 | 核对 Windows 环境、程序位数、目录和权限，不能作为闭环依据 |
+
+**检查范围 / Coverage**
+
+`FileCoverage` 和“缺口”页列出已计算哈希、普通程序超出 8 MiB、总预算不足、页面或可疑文件过大、W3C 未记录查询字段的计数。最后一项按日志行计。仅有普通程序超出默认大小或可选查询字段缺失时，`CoverageState` 为 `LIMITED`。这两项不计入可疑线索，也不单独推翻已核实的修复。无文件、日志损坏、预算耗尽等其他缺口仍需复核。
+
+`FileCoverage` and the Gaps view show how many files were hashed, excluded by the 8 MiB program limit, skipped due to the total budget, or too large for content inspection. The last counter measures W3C rows without query logging. The program size limit and missing optional query field indicate partial coverage. Neither alone creates a finding or invalidates verified remediation. Review other gaps such as missing or malformed logs and exhausted budgets.
 
 **判读边界**
 

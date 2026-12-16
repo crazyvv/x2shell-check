@@ -1,4 +1,4 @@
-//! Windows desktop startup. Do not start a scan until GPUI has created the window.
+//! Windows desktop startup. Open an idle dashboard. Scanning requires a user action.
 use anyhow::{Context, Result, ensure};
 use gpui::{
     AppContext, Application, AsyncApp, Bounds, GraphicalEnvironment, QuitMode, TitlebarOptions,
@@ -33,7 +33,7 @@ async fn open_dashboard(cx: &mut AsyncApp) -> Result<()> {
         ))),
         window_min_size: Some(size(px(720.), px(500.)).min(&initial)),
         titlebar: Some(TitlebarOptions {
-            title: Some("NemesIIS Local | Scanning".into()),
+            title: Some("NemesIIS Local | Ready".into()),
             ..Default::default()
         }),
         ..Default::default()

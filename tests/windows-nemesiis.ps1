@@ -61,7 +61,8 @@ if ($Standalone) {
         Assert-Test ($pe.ReadUInt16() -eq 2) 'IMAGE_SUBSYSTEM_WINDOWS_GUI'
     } finally { $pe.Dispose() }
     Write-Host 'PASS  Windows x64 GUI subsystem / 已确认 Windows x64 图形子系统'
-    # Read only the application window's class. A loaded DLL alone cannot identify the active renderer.
+    # Address Enter only to the launched process's window, even on a noninteractive runner.
+    # 仅向本次启动的窗口发送回车，不依赖桌面焦点或系统级键盘输入。
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -69,36 +70,72 @@ using System.Text;
 public static class NemesWindow {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hwnd, StringBuilder buffer, int capacity);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+    public static bool PressEnter(IntPtr hwnd, uint expectedPid) {
+        uint pid;
+        if (GetWindowThreadProcessId(hwnd, out pid) == 0 || pid != expectedPid) return false;
+        const uint WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101;
+        var enter = new IntPtr(0x0D);
+        // Repeat once with scan code 0x1C. Key-up also sets the previous and transition bits.
+        return PostMessage(hwnd, WM_KEYDOWN, enter, new IntPtr(0x001C0001)) &&
+               PostMessage(hwnd, WM_KEYUP, enter, new IntPtr(0xC01C0001L));
+    }
 }
 '@
     Write-Host "Interactive desktop / 交互桌面 $([Environment]::UserInteractive)"
 }
 
-function Wait-GuiResult([Diagnostics.Process]$App) {
+function Wait-GuiResult([Diagnostics.Process]$App, [int]$ExistingReports) {
     # Keep the process handle open to retain ExitCode on Windows PowerShell 5.1.
     # 等待本次启动的窗口显示结果，再发出正常关闭请求并核对退出码。
     $null=$App.Handle
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $seenWindow=$false
+    $requestedUtc=$null
     try {
         while ($timer.Elapsed.TotalSeconds -lt 420) {
             $App.Refresh()
             if ($App.HasExited) { throw "GUI exited before displaying a result (exit=$($App.ExitCode))" }
+            if (!$requestedUtc -and $timer.Elapsed.TotalSeconds -gt 60) { throw 'GUI did not reach Ready' }
             if ($App.MainWindowHandle -ne [IntPtr]::Zero) {
                 $seenWindow=$true
                 $title=$App.MainWindowTitle
                 if ($title -clike 'NemesIIS Local | Error*') { throw $title }
-                if ($title -cmatch '^NemesIIS Local \| Result ([012456])$') {
-                    $code=[int]$Matches[1]
+                if (!$requestedUtc -and $title -ceq 'NemesIIS Local | Ready') {
+                    $window=$App.MainWindowHandle
                     $class=[Text.StringBuilder]::new(128)
-                    $length=[NemesWindow]::GetClassName($App.MainWindowHandle,$class,$class.Capacity)
+                    $length=[NemesWindow]::GetClassName($window,$class,$class.Capacity)
                     Assert-Test ($length -gt 0 -and $class.ToString() -cin 'Zed::Window','NemesIISLocalCompat') 'recognized GPUI or Win32 main window'
                     Write-Host "GUI window / 窗口类型 $class"
+                    # Previous scenarios leave their own report folders beside this same EXE.
+                    # 保留前序场景报告。等待两秒，确认界面保持待命且未生成新文件或目录。
+                    for ($i=0; $i -lt 5; $i++) {
+                        Start-Sleep -Milliseconds 400
+                        $App.Refresh()
+                        Assert-Test (!$App.HasExited -and $App.MainWindowHandle -eq $window -and
+                            $App.MainWindowTitle -ceq 'NemesIIS Local | Ready') 'GUI remains ready before user input'
+                        Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq (1 + $ExistingReports) -and
+                            [IO.Directory]::GetFileSystemEntries($working).Count -eq 0) 'no reports created before Start scan'
+                    }
+                    Write-Host 'PASS  GUI waits for Start scan / 图形窗口等待开始扫描，未生成报告'
+                    $requestedUtc=[datetimeoffset]::UtcNow
+                    Assert-Test ([NemesWindow]::PressEnter($window,$App.Id)) 'send Enter to the Start scan window'
+                } elseif ($requestedUtc -and $title -ceq 'NemesIIS Local | Ready' -and
+                        [datetimeoffset]::UtcNow -gt $requestedUtc.AddSeconds(30)) {
+                    throw 'GUI remained idle after Enter'
+                } elseif (!$requestedUtc -and $title -clike 'NemesIIS Local | Scanning*') {
+                    throw 'GUI started scanning before user input'
+                } elseif ($title -cmatch '^NemesIIS Local \| Result ([012456])$') {
+                    $code=[int]$Matches[1]
+                    Assert-Test ($requestedUtc -and $App.MainWindowHandle -eq $window) 'same GUI window displays a result after Start scan'
                     Assert-Test ($App.CloseMainWindow()) 'GUI accepted a normal close request'
                     Assert-Test ($App.WaitForExit(20000)) 'GUI exited after closing the main window'
                     Assert-Test ($App.ExitCode -eq $code) 'GUI result agrees with process exit code'
-                    Write-Host "PASS  GUI automatic scan, result=$code, normal close / 图形窗口自动自查并正常关闭"
-                    return
+                    Write-Host "PASS  GUI started via Enter, result=$code, normal close / 回车开始扫描并正常关闭"
+                    return $requestedUtc
                 }
             }
             Start-Sleep -Milliseconds 400
@@ -367,7 +404,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
             $launch.NoNewWindow=$true
         }
         $run=Start-Process @launch
-        if ($gui) { Wait-GuiResult $run }
+        if ($gui) { $requestedUtc=Wait-GuiResult $run $prior.Count }
     } finally {
         $env:PATH=$savedPath
         $env:PSModulePath=$savedModules
@@ -424,6 +461,9 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     if ($gui) {
         Assert-Test ($report.EngineVersion -ceq $env:NEMESIIS_PACKAGE_VERSION) 'GUI report version matches standalone Cargo.toml'
+        # Allow a small difference in system clock resolution between .NET and Rust.
+        # 校验采集时间，防止窗口在待命时已扫描、仅在点击后写入报告。
+        Assert-Test ($report.StartUtc -and ([datetimeoffset]$report.StartUtc) -ge $requestedUtc.AddMilliseconds(-100)) 'GUI scan starts only after user input'
     }
     if ($Standalone) {
         Assert-Test ($report.Days -eq 30 -and $report.SummaryEn.LookbackDays -eq 30) 'GUI and PS1 default to 30 days'

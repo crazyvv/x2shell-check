@@ -295,5 +295,18 @@
   "文件哈希命中已知恶意样本。请立即保全证据，核对文件来源、隔离状态及执行记录。": "Known malicious file hash matched. Preserve evidence immediately. Verify file origin, quarantine status and execution history.",
   "核对应用程序日志的 ASP.NET 事件和留存时间，并与站点请求记录交叉验证。": "Check ASP.NET events and Application log retention against the request history.",
   "仅发现可疑请求，尚无关联执行证据。请核对请求时段的站点日志和主机活动。": "Suspicious requests only. No correlated execution evidence. Review site logs and host activity during the requests.",
-  "已安装 CBS 包时间与 QFE 日期一致": "Installed CBS package time corroborated by QFE date"
+  "已安装 CBS 包时间与 QFE 日期一致": "Installed CBS package time corroborated by QFE date",
+  "仅有启动日之后的安装日期，缺少开始时间": "Only a date after the boot day is available. Installation start time is missing.",
+  "当前安装日期未核实，无法关联历史成功事件": "Current installation date unverified. A previous success cannot be linked to it.",
+  "只有总包事件，无法确定子包安装顺序": "Only bundle events are available. Child package timing is uncertain.",
+  "部分模块加载事件缺少进程映像": "Some module load records lack a process image.",
+  "HTTP 子状态码": "HTTP substatus",
+  "W3C 未记录查询字段，部分请求特征无法核实": "W3C query logging is unavailable. Some request indicators cannot be verified.",
+  "部分近期程序超过 8 MiB，未核对其哈希": "Some recent programs exceed 8 MiB. Their hashes were not checked.",
+  "W3C 仅输出到 ETW": "W3C logs sent to ETW only",
+  "W3C 仅输出到 ETW，未采集事件跟踪数据": "W3C logs go only to ETW. Event traces were not collected.",
+  "无法确认 W3C 日志输出目标": "Could not verify the W3C logging target.",
+  "文件哈希范围": "File hash scope",
+  "请求字段范围": "Request field coverage",
+  "补丁与整机重启已核实。部分内容超出检查范围，请查看缺口并用终端或集中日志补证。": "Updates and reboot verified. Review the scope limits and consult endpoint or centralized logs for missing evidence."
 }

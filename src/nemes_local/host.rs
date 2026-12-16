@@ -3,6 +3,7 @@
 use super::{Scan, events::Event, reg_dword, reg_exists, reg_string, safe_path};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, Utc};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -620,9 +621,9 @@ fn update_events<'a>(
         .max_by_key(|e| e.record);
     let crosses_boot = |e: &Event| {
         boot.zip(boot_record).is_some_and(|(t, b)| {
-            // A retained old boot event can be stale. Only use an event that
-            // was logged at/after the WMI-reported start of this session.
-            b.at >= t && (e.record == b.record || (e.record < b.record) != (e.at < t))
+            // If the two boot sources disagree about an update's ordering,
+            // neither endpoint alone is enough to close the case.
+            e.record == b.record || (e.record < b.record) != (e.at < t)
         })
     };
     let mut relevant: Vec<_> = events
@@ -652,7 +653,19 @@ fn update_events<'a>(
     result.success = Some(last);
     let guid = last.get("updateGuid").trim();
     let revision = last.get("updateRevisionNumber").trim();
-    if guid.is_empty() || revision.is_empty() {
+    // A placeholder shared by two events cannot identify an installation.
+    static GUID: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$").unwrap()
+    });
+    let id = guid
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(guid);
+    if !GUID.is_match(id)
+        || id == "00000000-0000-0000-0000-000000000000"
+        || !revision.bytes().all(|c| c.is_ascii_digit())
+        || revision.parse::<u32>().is_err()
+    {
         return result;
     }
     let previous = relevant
@@ -699,7 +712,7 @@ fn boot_relation(
             None => "TIME_UNKNOWN",
             Some(d) if d == boot_day => "SAME_DAY",
             Some(d) if d < boot_day => "BEFORE_BOOT",
-            Some(_) => "AFTER_BOOT",
+            Some(_) => "DATE_AFTER_BOOT",
         };
     };
     if end > now || end == boot {
@@ -790,10 +803,22 @@ fn update_row(
                 at < b && b <= now && day == Some(b.with_timezone(&Local).date_naive())
             })
     });
+    // A bundle title identifies the rollup only. Its exact time cannot
+    // establish when this child package was installed on the boot date.
+    let bundle_only = event_kb.is_some() && event_kb != Some(actual);
     let relation = if conflict || timeline.conflict || invalid_time {
         "CONFLICT"
     } else if !found || !complete {
         "TIME_UNKNOWN"
+    } else if day.is_none() && ended.is_some() {
+        "REGISTRATION_UNDATED"
+    } else if bundle_only
+        && !boot.zip(day).is_some_and(|(b, d)| {
+            d < b.with_timezone(&Local).date_naive()
+                || (qfe_day == cbs_day && cbs_at.is_some_and(|at| at < b))
+        })
+    {
+        "BUNDLE_ONLY"
     } else {
         boot_relation(now, boot, day, started, ended.or(corroborated))
     };
@@ -962,7 +987,7 @@ mod tests {
         let relation = |d, start, end| boot_relation(now, Some(boot), d, start, end);
         assert_eq!(relation(Some(day), None, None), "SAME_DAY");
         assert_eq!(relation(day.pred_opt(), None, None), "BEFORE_BOOT");
-        assert_eq!(relation(day.succ_opt(), None, None), "AFTER_BOOT");
+        assert_eq!(relation(day.succ_opt(), None, None), "DATE_AFTER_BOOT");
         assert_eq!(relation(None, None, before), "BEFORE_BOOT");
         assert_eq!(relation(None, None, Some(boot)), "TIME_UNKNOWN");
         assert_eq!(relation(None, None, after), "UNPAIRED");
@@ -1028,6 +1053,32 @@ mod tests {
         let mut reg = Registration::default();
         let events = std::slice::from_ref(&parent);
         assert_eq!(row(reg, events, true)["Found"], false);
+        let mut inventory = Registration::default();
+        inventory.add(false, true, None);
+        let direct = Event {
+            channel: parent.channel.clone(),
+            id: 19,
+            record: 2,
+            at: parent.at,
+            fields: HashMap::from([("updateTitle".into(), ".NET (KB5137289)".into())]),
+        };
+        assert_eq!(
+            row(inventory, std::slice::from_ref(&direct), true)["BootRelation"],
+            "REGISTRATION_UNDATED"
+        );
+        inventory.add(false, true, Some(day));
+        assert_eq!(row(inventory, events, true)["BootRelation"], "BUNDLE_ONLY");
+        let early_boot = Event {
+            channel: "Boot".into(),
+            id: 12,
+            record: 1,
+            at: boot - Duration::minutes(2),
+            fields: HashMap::new(),
+        };
+        assert_eq!(
+            row(inventory, &[early_boot, direct], true)["BootRelation"],
+            "CONFLICT"
+        );
         reg.add_cbs(true, Some(at));
         assert_eq!(row(reg, &[], true)["BootRelation"], "SAME_DAY");
         reg.add(false, true, Some(day));
@@ -1079,12 +1130,29 @@ mod tests {
             ]),
         };
         let kb = "KB5137289";
+        let a = "{8987c398-8469-4c62-95ce-064463543165}";
+        let b = "{81a725a8-5b2d-43fb-8d16-a2588306a6fb}";
+        for (guid, revision) in [
+            ("-", "3"),
+            ("00000000-0000-0000-0000-000000000000", "3"),
+            (a, "-"),
+        ] {
+            let unpaired = [
+                record(43, 1, kb, guid, revision),
+                record(19, 2, kb, guid, revision),
+            ];
+            assert!(
+                update_events(&unpaired, kb, None, None, None)
+                    .start
+                    .is_none()
+            );
+        }
         let mut events = vec![
-            record(43, 7, kb, "a", "3"),
-            record(19, 6, kb, "a", "3"),
-            record(43, 5, kb, "b", "3"),
-            record(43, 4, kb, "a", "2"),
-            record(43, 3, "KB51372890", "a", "3"),
+            record(43, 7, kb, a, "3"),
+            record(19, 6, kb, a, "3"),
+            record(43, 5, kb, b, "3"),
+            record(43, 4, kb, a, "2"),
+            record(43, 3, "KB51372890", a, "3"),
         ];
         let timeline = |events: &[Event]| update_events(events, kb, None, None, None).conflict;
         assert!(timeline(&events));
@@ -1095,8 +1163,8 @@ mod tests {
         events[0].record = 8;
         assert!(timeline(&events));
         events.remove(0);
-        events.push(record(43, 2, kb, "A", "3"));
-        events.push(record(43, 1, kb, "A", "3"));
+        events.push(record(43, 2, kb, &a.to_ascii_uppercase(), "3"));
+        events.push(record(43, 1, kb, &a.to_ascii_uppercase(), "3"));
         let timeline = update_events(&events, kb, None, None, None);
         assert_eq!(timeline.start.unwrap().record, 2);
         assert_eq!(timeline.success.unwrap().record, 6);

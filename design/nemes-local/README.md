@@ -1,12 +1,20 @@
 # NemesIIS Local · Windows 桌面版 / Desktop edition
 
-[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.0) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.1) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
 以下截图使用发布版的 [GPUI 视图](../../release/nemes-local/ui.rs) 和虚构的 WEB-LAB-01 检查数据在测试环境中渲染。Windows 上的字体、窗口边框和缩放可能不同。
 
 These images show the release's GPUI view rendered with synthetic WEB-LAB-01 data in a test harness. Fonts, borders and scaling may differ on Windows.
 
-## 先读结论 / Read the result
+## 开始扫描 / Start scan
+
+确认管理员权限后，窗口等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
+
+Approve elevation and choose a lookback of 7, 14, 30 or 90 days. Click **Start scan** or press Enter in the ready window. Closing before a scan creates no report or pass result.
+
+![开始前选择回溯天数 / Select the lookback before scanning](start.png)
+
+## 查看结果 / Read the result
 
 ![未安装 IIS、已更新且已重启的通过示例 / Sample pass with IIS absent and reboot verified](overview.png)
 
@@ -23,9 +31,9 @@ Separate fields show on-disk and loaded versions, incident assessment and covera
 
 ## 启动与复查 / Launch and rescan
 
-双击 EXE 并确认管理员权限，程序自动检查最近 30 天。窗口逐步显示当前阶段和耗时。写完全部三个报告文件后才显示结果。检查期间可以最小化，结束后可关闭。
+默认回溯 30 天。开始后按钮停用，避免重复扫描。窗口逐步显示当前阶段和耗时。写完全部三个报告文件后才显示结果。检查期间可以最小化，结束后可关闭。
 
-Double-click the EXE and approve the Windows elevation prompt. The first check covers 30 days. The window shows the active stage and elapsed time. It displays the result once all three files are written. Minimize during collection and close after it finishes.
+The default lookback is 30 days. Scan controls are unavailable during a check. The window shows the active stage and elapsed time. It displays the result once all three files are written. Minimize during collection and close after it finishes.
 
 ![四个检查阶段 / Four stages](progress.png)
 
@@ -37,6 +45,6 @@ Cycle through **Days** to select 7, 14, 30 or 90 days. **Rescan** applies the se
 
 ## 运行环境 / Desktop requirements
 
-独立版使用 [Zed GPUI 0.3.0](https://github.com/zed-industries/gpui) 和 Direct3D 11。Rust 在后台线程读取本机数据，窗口与报告读取同一份判定。检查无需 PowerShell 或网络。图形设备初始化失败时将尝试使用 Windows 兼容窗口，固定回溯 30 天，提供摘要、复查和打开报告功能。请在有桌面的 Windows x64 系统上运行。
+独立版使用 [Zed GPUI 0.3.0](https://github.com/zed-industries/gpui) 和 Direct3D 11。Rust 在后台线程读取本机数据，窗口与报告读取同一份判定。检查无需 PowerShell 或网络。图形设备初始化失败时将尝试使用 Windows 兼容窗口，固定回溯 30 天，同样等待点击开始，提供摘要、复查和打开报告功能。请在有桌面的 Windows x64 系统上运行。
 
-The standalone edition uses GPUI 0.3.0 and Direct3D 11. A Rust worker reads local data. The window and reports share one assessment. The check requires neither PowerShell nor network access. If graphics initialization fails, the app attempts to open a standard Windows window with a 30-day summary, rescan and report controls. Run it in a Windows x64 desktop session.
+The standalone edition uses GPUI 0.3.0 and Direct3D 11. A Rust worker reads local data. The window and reports share one assessment. The check requires neither PowerShell nor network access. If graphics initialization fails, the app attempts to open a standard Windows window with a fixed 30-day lookback. Start the check manually, review the summary, rescan or open the report. Run it in a Windows x64 desktop session.
