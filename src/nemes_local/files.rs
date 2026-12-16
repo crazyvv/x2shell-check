@@ -216,24 +216,16 @@ fn script_signal(text: &str, extension: &str) -> Option<(&'static str, usize)> {
     });
     static PHP_BLOCK: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"(?s)<\?(?:php\b|=)(.*?)(?:\?>|\z)"));
-    static HTML: LazyLock<Regex> = LazyLock::new(|| pattern(r"<[!/]?[a-z][\w:-]*(?:\s|/?>)"));
-    let mut tagged = false;
     for region in (if php { &PHP_BLOCK } else { &BLOCK }).captures_iter(text) {
-        tagged = true;
         if let Some(part) = region.get(1).or_else(|| region.get(2))
             && let Some(signal) = inspect(part.start(), part.end())
         {
             return Some(signal);
         }
     }
-    if tagged {
-        return None;
-    }
-    if HTML.is_match(text) {
-        // Razor templates also allow server expressions embedded in markup.
-        if !matches!(extension, "cshtml" | "vbhtml") {
-            return None;
-        }
+    // Razor can be entirely server-side. Require a Razor marker even on
+    // pages with no HTML tags, as ordinary .aspx text is still just text.
+    if matches!(extension, "cshtml" | "vbhtml") {
         static RAZOR: LazyLock<Regex> = LazyLock::new(|| {
             pattern(
                 r"(?s)@\*.*?(?:\*@|\z)|(@\{.*?(?:\}|\z)|@code\b.*?(?:\bend\s+code\b|\z)|@[\w(][^<\r\n]*)",
@@ -244,7 +236,7 @@ fn script_signal(text: &str, extension: &str) -> Option<(&'static str, usize)> {
             .filter_map(|r| r.get(1))
             .find_map(|part| inspect(part.start(), part.end()));
     }
-    inspect(0, text.len())
+    None
 }
 
 fn open_local(path: &Path) -> anyhow::Result<File> {
@@ -289,6 +281,13 @@ fn compatibility_link(roots: &[(PathBuf, String)], area: &str, path: &Path, targ
     expected.as_os_str().eq_ignore_ascii_case(target)
 }
 
+#[derive(Default)]
+struct WalkBudget {
+    entries: u32,
+    covered_roots: HashSet<String>,
+    overlapped: bool,
+}
+
 // Stream directory entries. The recursion limit is 24 for sites, 5 elsewhere,
 // and 4 for logs. Count *all* entries towards the budget, even those skipped.
 fn walk(
@@ -296,7 +295,7 @@ fn walk(
     dir: &Path,
     area: &str,
     depth: u8,
-    left: &mut u32,
+    budget: &mut WalkBudget,
     visit: &mut impl FnMut(&mut Scan, PathBuf, Metadata),
 ) {
     let Some(reader) = safe_path(dir, false)
@@ -311,11 +310,11 @@ fn walk(
         if s.expired() {
             return;
         }
-        if *left == 0 {
+        if budget.entries == 0 {
             s.gap(area, "达到目录项数量上限");
             return;
         }
-        *left -= 1;
+        budget.entries -= 1;
         let Ok((entry, md)) = item.and_then(|e| e.metadata().map(|md| (e, md))) else {
             s.gap(area, "读取目录时出错，部分文件未覆盖");
             continue;
@@ -339,10 +338,16 @@ fn walk(
                 s.gap(area, "跳过重解析点");
             }
         } else if md.is_dir() {
-            if depth == 0 {
+            if !budget.covered_roots.is_empty()
+                && budget
+                    .covered_roots
+                    .contains(&entry.path().to_string_lossy().to_lowercase())
+            {
+                budget.overlapped = true;
+            } else if depth == 0 {
                 s.gap(area, "目录超出扫描深度")
             } else {
-                walk(s, &entry.path(), area, depth - 1, left, visit)
+                walk(s, &entry.path(), area, depth - 1, budget, visit)
             }
         } else if md.is_file() {
             visit(s, entry.path(), md)
@@ -378,6 +383,11 @@ fn compiled_signal(xml: &str) -> anyhow::Result<bool> {
     let path = root.attribute("virtualPath").unwrap_or_default();
     anyhow::ensure!(path.len() <= MAX_LINE);
     Ok(request_signal(path, "").is_some())
+}
+
+fn count_coverage(s: &mut Scan, name: &str, amount: u64) {
+    let counter = &mut s.data["FileCoverage"][name];
+    *counter = json!(counter.as_u64().unwrap_or_default() + amount);
 }
 
 fn inspect_file(
@@ -437,8 +447,15 @@ fn inspect_file(
     if page || compiled || program || kind == "File" {
         let n = md.len();
         if n > 8 * MIB && program && kind == "Inventory" {
+            count_coverage(s, "ExcludedBySize", 1);
             rule = "近期程序超过 8 MB，未计算 SHA-256";
         } else if n > 8 * MIB || n > *left {
+            let counter = if n > 8 * MIB {
+                "OversizedContent"
+            } else {
+                "SkippedByBudget"
+            };
+            count_coverage(s, counter, 1);
             s.gap(area, "单文件超过 8 MB 或内容预算不足，未读取内容或哈希");
         } else {
             let mut stream = open_local(path)?;
@@ -449,6 +466,7 @@ fn inspect_file(
             let after = stream.metadata()?;
             anyhow::ensure!(after.len() == n && after.modified()? == md.modified()?);
             let hash = hex::encode_upper(Sha256::digest(&content));
+            count_coverage(s, "Hashed", 1);
             if malicious_hash(&hash) {
                 kind = "MaliciousFile";
                 rule = "文件 SHA-256 与微软公布的 NemesIIS 相关恶意文件完全匹配";
@@ -494,25 +512,41 @@ fn inspect_file(
 
 #[derive(Clone, Copy)]
 struct Columns {
+    width: Option<usize>,
     date: usize,
     time: usize,
     uri: usize,
     query: Option<usize>,
     status: Option<usize>,
+    substatus: Option<usize>,
+    missing_query: bool,
 }
 
 impl Columns {
     fn header(line: &str) -> Option<Self> {
-        let index = |name: &str| {
-            line.split_ascii_whitespace()
-                .position(|x| x.eq_ignore_ascii_case(name))
-        };
+        let mut names = std::collections::HashMap::new();
+        for (i, name) in line.split_ascii_whitespace().enumerate() {
+            if names.insert(name.to_ascii_lowercase(), i).is_some() {
+                return None;
+            }
+        }
+        let index = |name: &str| names.get(name).copied();
+        let stem = index("cs-uri-stem");
+        let query = index("cs-uri-query");
+        let full_uri = index("cs-uri");
         Some(Self {
+            width: Some(names.len()),
             date: index("date")?,
             time: index("time")?,
-            uri: index("cs-uri-stem").or_else(|| index("cs-uri"))?,
-            query: index("cs-uri-query"),
+            uri: if query.is_some() {
+                stem.or(full_uri)?
+            } else {
+                full_uri.or(stem)?
+            },
+            query,
             status: index("sc-status"),
+            substatus: index("sc-substatus"),
+            missing_query: full_uri.is_none() && query.is_none(),
         })
     }
     fn http_err(fields: &[&str]) -> Option<Self> {
@@ -528,11 +562,14 @@ impl Columns {
             7
         };
         Some(Self {
+            width: None,
             date: 0,
             time: 1,
             uri,
             query: None,
             status: Some(uri + 1),
+            substatus: None,
+            missing_query: false,
         })
     }
 }
@@ -540,6 +577,7 @@ impl Columns {
 #[derive(Default)]
 struct LogStats {
     lines: u64,
+    missing_query: u64,
     malformed: u64,
     bytes: u64,
     files: u64,
@@ -553,6 +591,7 @@ struct Record<'a> {
     uri: &'a str,
     query: &'a str,
     status: Option<&'a str>,
+    substatus: Option<&'a str>,
 }
 
 fn record(line: &str, columns: Option<Columns>, http_err: bool) -> Option<Record<'_>> {
@@ -562,21 +601,41 @@ fn record(line: &str, columns: Option<Columns>, http_err: bool) -> Option<Record
         None if http_err => Columns::http_err(&fields)?,
         None => return None,
     };
+    if c.width.is_some_and(|width| width != fields.len()) {
+        return None;
+    }
+    let uri = *fields.get(c.uri)?;
+    // HTTP.sys can record a connection timeout without a request URI.
+    if !http_err && uri == "-" {
+        return None;
+    }
     let date = NaiveDate::parse_from_str(fields.get(c.date)?, "%F").ok()?;
     let time = chrono::NaiveTime::parse_from_str(fields.get(c.time)?, "%T%.f").ok()?;
-    let status = c
-        .status
-        .and_then(|i| fields.get(i))
-        .copied()
-        .filter(|st| st.len() == 3 && st.bytes().all(|b| b.is_ascii_digit()));
+    let status = match c.status {
+        Some(i) => match *fields.get(i)? {
+            "-" if http_err => None,
+            value if value.len() == 3 && value.bytes().all(|b| b.is_ascii_digit()) => Some(value),
+            _ => return None,
+        },
+        None => None,
+    };
+    let substatus = match c.substatus {
+        Some(i) => match *fields.get(i)? {
+            "-" => None,
+            value if value.len() <= 5 && value.bytes().all(|b| b.is_ascii_digit()) => Some(value),
+            _ => return None,
+        },
+        None => None,
+    };
     Some(Record {
         utc: date.and_time(time),
-        uri: fields.get(c.uri)?,
+        uri,
         query: match c.query {
             Some(i) => fields.get(i)?,
             None => "",
         },
         status,
+        substatus,
     })
 }
 
@@ -677,6 +736,9 @@ fn read_log(
             continue;
         }
         stats.lines += 1;
+        if !http && columns.is_some_and(|c| c.missing_query) {
+            stats.missing_query += 1;
+        }
         stats.days.insert(row.utc.date());
         stats.first = Some(stats.first.map_or(row.utc, |v| v.min(row.utc)));
         stats.last = Some(stats.last.map_or(row.utc, |v| v.max(row.utc)));
@@ -691,7 +753,7 @@ fn read_log(
                 rule,
                 &format!("{} ({location})", path.display()),
                 Some(row.utc.and_utc()),
-                json!({"Status":row.status,"Source":area}),
+                json!({"Status":row.status,"SubStatus":row.substatus,"Source":area}),
             );
         }
     }
@@ -703,12 +765,14 @@ fn read_log(
 
 fn log_coverage(s: &mut Scan, area: &str, dir: &Path, stats: &LogStats) {
     let stamp = |dt: NaiveDateTime| dt.format("%F %T").to_string();
+    count_coverage(s, "MissingQueryField", stats.missing_query);
     s.push(
         "Logs",
         json!({
             "Type":area,"Directory":dir.to_string_lossy(),"Files":stats.files,"Bytes":stats.bytes,
             "Lines":stats.lines,"Malformed":stats.malformed,"FirstUtc":stats.first.map(stamp),
-            "LastUtc":stats.last.map(stamp),"DaysSeen":stats.days.len()
+            "LastUtc":stats.last.map(stamp),"DaysSeen":stats.days.len(),
+            "MissingQueryField":stats.missing_query
         }),
     );
     if stats.malformed > 0 {
@@ -740,16 +804,25 @@ fn log_coverage(s: &mut Scan, area: &str, dir: &Path, stats: &LogStats) {
 }
 
 fn logs(s: &mut Scan, area: &str, mut roots: Vec<PathBuf>) {
-    let mut left = s.options.max_files;
+    static SITE_DIR: LazyLock<Regex> = LazyLock::new(|| pattern(r"^W3SVC[0-9]+$"));
+    let mut budget = WalkBudget {
+        entries: s.options.max_files,
+        ..Default::default()
+    };
     let mut remaining = u64::from(s.options.max_log_mb) * MIB;
-    let mut seen = HashSet::new();
     roots.sort_by_key(|dir| std::cmp::Reverse(dir.as_os_str().len()));
     for dir in roots {
         if s.expired() {
             return;
         }
+        let key = dir.to_string_lossy().to_lowercase();
+        if budget.covered_roots.contains(&key) {
+            continue;
+        }
         let mut logs = Vec::new();
-        walk(s, &dir, area, 4, &mut left, &mut |s, path, md| {
+        budget.overlapped = false;
+        let mut own_logs = false;
+        walk(s, &dir, area, 4, &mut budget, &mut |s, path, md| {
             let ext = path
                 .extension()
                 .unwrap_or_default()
@@ -758,13 +831,12 @@ fn logs(s: &mut Scan, area: &str, mut roots: Vec<PathBuf>) {
             if !matches!(ext.as_str(), "log" | "txt" | "gz" | "zip" | "bz2") {
                 return;
             }
+            own_logs = true;
             let Ok(modified) = md.modified() else {
                 s.gap(area, "读取日志失败");
                 return;
             };
-            if DateTime::<Utc>::from(modified) < s.since
-                || !seen.insert(path.to_string_lossy().to_lowercase())
-            {
+            if DateTime::<Utc>::from(modified) < s.since {
                 return;
             }
             if matches!(ext.as_str(), "log" | "txt") {
@@ -773,6 +845,15 @@ fn logs(s: &mut Scan, area: &str, mut roots: Vec<PathBuf>) {
                 s.gap(area, "压缩日志未展开")
             }
         });
+        budget.covered_roots.insert(key);
+        // A containing directory adds no coverage requirement when all
+        // its logs were scanned by child roots. IIS sites remain independent.
+        if budget.overlapped
+            && !own_logs
+            && !SITE_DIR.is_match(&dir.file_name().unwrap_or_default().to_string_lossy())
+        {
+            continue;
+        }
         logs.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
         let mut stats = LogStats::default();
         for (_, path) in logs {
@@ -824,7 +905,10 @@ pub(super) fn collect(s: &mut Scan) {
     if s.web_roots.is_empty() && s.data["IISInstalled"] != false {
         s.gap("Web", "未定位网站目录");
     }
-    let mut entries = s.options.max_files;
+    let mut entries = WalkBudget {
+        entries: s.options.max_files,
+        ..Default::default()
+    };
     let mut remaining = 128 * MIB;
     let mut seen = HashSet::new();
     let mut roots = s
@@ -952,6 +1036,74 @@ mod tests {
     }
 
     #[test]
+    fn log_parent_is_not_an_extra_site_but_empty_siblings_are() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_owned();
+        let site = root.join("W3SVC1");
+        let empty = root.join("W3SVC2");
+        fs::create_dir(&site).unwrap();
+        fs::create_dir(&empty).unwrap();
+        let stamp = (Utc::now() - chrono::Duration::minutes(1)).format("%F %T");
+        fs::write(
+            site.join("requests.log"),
+            format!("#Fields: date time cs-uri-stem cs-uri-query sc-status sc-substatus\n{stamp} /note%22%0Atext private=redact-me 400 3\n#Fields: date time cs-uri-stem\n{stamp} /health\n"),
+        ).unwrap();
+        for (has_empty_site, expected_rows) in [(false, 1), (true, 2)] {
+            let mut scan = Scan::new(Default::default(), PathBuf::from(r"C:\Windows"));
+            scan.since = scan.until - Days::new(1);
+            let mut roots = vec![root.clone(), site.clone()];
+            if has_empty_site {
+                roots.push(empty.clone());
+            }
+            logs(&mut scan, "IISLog", roots);
+            assert_eq!(scan.data["Gaps"] != json!({}), has_empty_site);
+            assert_eq!(scan.data["Logs"].as_array().unwrap().len(), expected_rows);
+            assert_eq!(scan.data["Counts"]["Request"], 1);
+            assert_eq!(scan.data["FileCoverage"]["MissingQueryField"], 1);
+            assert_eq!(scan.data["Findings"][0]["Details"]["SubStatus"], "3");
+            assert!(!scan.data["Findings"].to_string().contains("redact-me"));
+        }
+    }
+
+    #[test]
+    fn distinguish_program_exclusions_from_lost_content_coverage() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut scan = Scan::new(Default::default(), PathBuf::from(r"C:\Windows"));
+        let mut left = 10;
+        let mut seen = HashSet::new();
+        for (name, size) in [
+            ("large.dll", 8 * MIB + 1),
+            ("large.aspx", 8 * MIB + 1),
+            ("small.dll", 5),
+            ("more.dll", 8),
+        ] {
+            let path = temp.path().join(name);
+            File::create(&path).unwrap().set_len(size).unwrap();
+            inspect_file(
+                &mut scan,
+                "Web",
+                &path,
+                &fs::metadata(&path).unwrap(),
+                &mut left,
+                &mut seen,
+            )
+            .unwrap();
+            if name == "large.dll" {
+                assert_eq!(scan.data["Gaps"], json!({}));
+            }
+        }
+        assert_eq!(left, 5);
+        assert_eq!(scan.data["FileCoverage"]["Hashed"], 1);
+        assert_eq!(scan.data["FileCoverage"]["ExcludedBySize"], 1);
+        assert_eq!(scan.data["FileCoverage"]["OversizedContent"], 1);
+        assert_eq!(scan.data["FileCoverage"]["SkippedByBudget"], 1);
+        assert_eq!(
+            scan.data["Gaps"]["Web | 单文件超过 8 MB 或内容预算不足，未读取内容或哈希"],
+            2
+        );
+    }
+
+    #[test]
     fn ordinary_queries_and_session_tokens_are_not_path_signals() {
         for uri in [
             "/images/site.png",
@@ -1004,6 +1156,33 @@ mod tests {
     }
 
     #[test]
+    fn validate_declared_fields_and_preserve_status_without_raw_values() {
+        let columns = Columns::header("date time cs-uri-stem cs-uri-query sc-status sc-substatus");
+        assert!(!columns.unwrap().missing_query);
+        for suffix in [
+            "/normal - 200",
+            "/normal - 200 0 extra",
+            "- - 200 0",
+            "/normal - bad 0",
+            "/normal - 200 bad",
+        ] {
+            assert!(record(&format!("2026-12-12 13:00:00 {suffix}"), columns, false).is_none());
+        }
+        let parsed = record("2026-12-12 13:00:00 /normal - 200 0", columns, false).unwrap();
+        assert_eq!(parsed.status, Some("200"));
+        assert_eq!(parsed.substatus, Some("0"));
+        assert!(Columns::header("date time cs-uri-stem DATE").is_none());
+        assert!(
+            Columns::header("date time cs-uri-stem")
+                .unwrap()
+                .missing_query
+        );
+        assert!(!Columns::header("date time cs-uri").unwrap().missing_query);
+        let idle = "2026-12-12 13:00:00 192.0.2.2 1000 192.0.2.1 80 HTTP/1.1 - - - - Timer_ConnectionIdle -";
+        assert!(record(idle, None, true).is_some());
+    }
+
+    #[test]
     fn exact_hash_and_xml_only_no_path_export() {
         let hash = "3915ffe2f8f9bf922b3c2932bc36567d3502eb3d4ea39c6227ebb178715e5647";
         assert!(malicious_hash(&hash.to_ascii_uppercase()));
@@ -1021,6 +1200,7 @@ mod tests {
     #[test]
     fn require_signals_in_the_same_server_block() {
         for text in [
+            "Manual: Request.Form and Process.Start( are two FAQ terms.",
             "<pre>Request.Form and Process.Start(</pre>",
             "<!-- Request.Form and Process.Start( -->",
             "<%-- Request.Form and Process.Start( --%>",
@@ -1070,14 +1250,12 @@ mod tests {
         );
         assert_eq!(script_signal("$_GET['test']", "php"), None);
         assert_eq!(script_signal("getParameter(\"name\")", "jsp"), None);
-        let distant = format!("Request.Form{}Process.Start(", " ".repeat(500));
+        let distant = format!("<% Request.Form{}Process.Start( %>", " ".repeat(500));
         assert_eq!(script_signal(&distant, "aspx"), None);
-        assert!(
-            script_signal(
-                "Fixture labels only - Request.Form and Process.Start(",
-                "aspx"
-            )
-            .is_some()
-        );
+        let fixture = "Fixture labels only - Request.Form and Process.Start(";
+        assert_eq!(script_signal(fixture, "aspx"), None);
+        assert_eq!(script_signal(fixture, "cshtml"), None);
+        assert!(script_signal(&format!("<% {fixture} %>"), "aspx").is_some());
+        assert!(script_signal(&format!("@{{ {fixture} }}"), "cshtml").is_some());
     }
 }

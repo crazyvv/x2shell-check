@@ -1,4 +1,4 @@
-//! Native controls for sessions where the GPU renderer cannot initialize.
+//! Standard Win32 controls for desktops without a usable hardware renderer.
 use crate::{
     Update,
     nemes_local::{Assessment, Options},
@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use std::{
     io,
     ptr::{null, null_mut},
-    sync::mpsc::TryRecvError,
+    sync::mpsc::{Receiver, TryRecvError},
 };
 use windows_sys::{
     Win32::{
@@ -42,11 +42,21 @@ fn summary(check: &Assessment) -> String {
             d[format!("{field}En")].as_str().unwrap_or("—")
         )
     };
+    let defender = |key: &str| {
+        let code = check.data[key].as_str().unwrap_or_default();
+        check.data["LabelsZh"][key][code]
+            .as_str()
+            .zip(check.data["LabelsEn"][key][code].as_str())
+            .map_or_else(
+                || "未采集 / Not collected".to_owned(),
+                |(zh, en)| format!("{zh} / {en}"),
+            )
+    };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
     format!(
         "结果 / Result    {}      退出码 / Exit code    {}\r\n\
          主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\
-         W3C 日志 / W3C logging    {}\r\n\r\n\
+         回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\r\n\
          补丁 / Patch    {}\r\n\
          磁盘组件 / On-disk components    {}\r\n\
          重启 / Restart    {}\r\n\
@@ -57,11 +67,15 @@ fn summary(check: &Assessment) -> String {
          线索 / Indicators    请求 / Requests {}    进程 / Processes {}    WebShell {}    文件 / Files {}\r\n\
          持久化等 / Persistence and other {}    关联线索 / Correlated {}    采集缺口类型 / Gap types {}\r\n\
          普通清单 / Inventory {}    日志覆盖 / Log coverage    {}\r\n\r\n\
+         Defender 服务 / Defender service    {}\r\n\
+         Defender 配置 / Defender settings    {}\r\n\
+         Defender 历史日志单独检查。 / Defender event history is checked separately.\r\n\r\n\
          报告目录 / Report folder\r\n{}",
         pair("等级", "Risk"),
         check.code,
         en["Host"].as_str().unwrap_or("—"),
         pair("Web服务安装", "WebServiceInstalled"),
+        en["LookbackDays"],
         pair("W3C日志配置", "W3CLogging"),
         pair("补丁状态说明", "PatchDescription"),
         state("ComponentState"),
@@ -80,11 +94,20 @@ fn summary(check: &Assessment) -> String {
         en["GapTypes"],
         n("Inventory"),
         pair("日志覆盖", "LogCoverage"),
+        defender("DefenderService"),
+        defender("DefenderLive"),
         check.folder.display()
     )
 }
 
+enum State {
+    Ready,
+    Scanning(Receiver<Update>),
+    Finished(Result<Assessment>),
+}
+
 const ACTION: u32 = WM_APP + 1;
+const ENTER: u32 = WM_APP + 2;
 
 // Queue actions instead of borrowing mutable Rust state across reentrant Win32 calls.
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -92,6 +115,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         match msg {
             WM_CLOSE => {
                 PostMessageW(hwnd, ACTION, 0, 0);
+            }
+            // A directly sent Enter bypasses the message loop and dialog navigation.
+            WM_KEYDOWN if wp == VK_RETURN as usize && lp & (1 << 30) == 0 => {
+                PostMessageW(hwnd, ENTER, 0, 0);
             }
             WM_COMMAND
                 if wp >> 16 == BN_CLICKED as usize && (lp != 0 || wp == IDCANCEL as usize) =>
@@ -169,7 +196,7 @@ pub(super) fn launch() -> Result<i32> {
         let hwnd = CreateWindowExW(
             0,
             class.lpszClassName,
-            w!("NemesIIS Local | Scanning"),
+            w!("NemesIIS Local | Ready"),
             style,
             (width - w) / 2,
             (height - h) / 2,
@@ -210,7 +237,12 @@ pub(super) fn launch() -> Result<i32> {
                     474,
                 )
             } else {
-                (w!("BUTTON"), 0, BS_PUSHBUTTON as u32, 504, 38)
+                let style = if id == 13 {
+                    BS_DEFPUSHBUTTON
+                } else {
+                    BS_PUSHBUTTON
+                };
+                (w!("BUTTON"), 0, style as u32, 504, 38)
             };
             let child = CreateWindowExW(
                 extra,
@@ -235,109 +267,160 @@ pub(super) fn launch() -> Result<i32> {
             Ok(child)
         };
         let body = control(10, "", 16, 792)?;
-        let report = control(11, "打开报告 / Open report", 16, 204)?;
-        let folder = control(12, "报告目录 / Open folder", 232, 204)?;
-        let rescan = control(13, "重新检查 / Rescan", 486, 174)?;
-        let exit = control(14, "退出 / Exit", 672, 136)?;
-
-        'scan: loop {
-            set_text(hwnd, "NemesIIS Local | Scanning");
-            for button in [report, folder, rescan, exit] {
-                EnableWindow(button, 0);
+        let mut days = Options::default().days;
+        let days_label = |n: u32| format!("回溯 / Days {n}");
+        let scan = control(13, "开始扫描 / Start scan", 16, 174)?;
+        let lookback = control(15, &days_label(days), 198, 132)?;
+        let report = control(11, "报告 / Open report", 338, 175)?;
+        let folder = control(12, "目录 / Open folder", 521, 171)?;
+        let exit = control(14, "退出 / Exit", 700, 108)?;
+        EnableWindow(report, 0);
+        EnableWindow(folder, 0);
+        let ready = |days: u32| {
+            set_text(
+                body,
+                &format!(
+                    "NemesIIS   本机自查 / Local check    ·    尚未扫描 / Not scanned\r\n\r\n\
+                 Windows 原生窗口 / Native Windows UI\r\n\
+                 点击“回溯”切换 7、14、30、90 天，点击“开始扫描”或按 Enter。\r\n\
+                 Select Days to cycle through 7, 14, 30 or 90 days. Click Start scan or press Enter.\r\n\r\n\
+                 检查范围 / Scope\r\n\
+                 核对 IIS、.NET 补丁与整机重启记录，排查近 {days} 天的入侵线索。\r\n\
+                 Check IIS, .NET updates and reboot history, then review the past {days} days\r\n\
+                 for signs of intrusion.\r\n\r\n\
+                 本机报告 / Local reports\r\n\
+                 扫描离线运行，不更改系统配置。每次扫描的报告保存在程序旁的独立子目录中。\r\n\
+                 The scan runs offline and leaves system settings unchanged.\r\n\
+                 Each scan saves reports in a new folder next to the application."
+                ),
+            );
+        };
+        ready(days);
+        let progress = |stage: &str, days: u32| {
+            set_text(
+                body,
+                &format!(
+                    "NemesIIS   本机自查 / Local check    ·    回溯 / Lookback    {days} 天 / days\r\n\r\n\
+                     {stage}\r\n\r\n请等待检查完成后关闭窗口。\r\nPlease wait for the check to finish before closing this window."
+                ),
+            )
+        };
+        let mut state = State::Ready;
+        ShowWindow(hwnd, SW_SHOW);
+        SetFocus(scan);
+        let mut msg = MSG::default();
+        loop {
+            match GetMessageW(&mut msg, hwnd, 0, 0) {
+                -1 => return Err(io::Error::last_os_error().into()),
+                0 => return Ok(3),
+                _ => {}
             }
-            let days = Options::default().days;
-            let progress = |stage: &str| {
-                set_text(
-                    body,
-                    &format!(
-                        "NemesIIS   本机自查 / Local check    ·    回溯 / Lookback    {days} 天 / days\r\n\r\n\
-                 {stage}\r\n\r\n请等待检查完成后关闭窗口。\r\nPlease wait for the check to finish before closing this window."
-                    ),
-                )
-            };
-            progress(stage_name(0));
-            ShowWindow(hwnd, SW_SHOW);
-            SetFocus(body);
-            if SetTimer(hwnd, 1, 120, None) == 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            let updates = start_check(days);
-            let mut finished = None;
-            let mut msg = MSG::default();
-            loop {
-                match GetMessageW(&mut msg, hwnd, 0, 0) {
-                    -1 => return Err(io::Error::last_os_error().into()),
-                    0 => return Ok(3),
-                    _ => {}
-                }
-                if msg.hwnd == hwnd
-                    && msg.message == WM_TIMER
-                    && msg.wParam == 1
-                    && finished.is_none()
-                {
-                    let result = match updates.try_recv() {
-                        Ok(Update::Progress(stage)) => {
-                            progress(stage_name(stage));
-                            continue;
-                        }
-                        Ok(Update::Finished(result)) => result,
-                        Err(TryRecvError::Empty) => continue,
-                        Err(TryRecvError::Disconnected) => Err(anyhow!(
-                            "检查线程意外退出 / Check worker stopped unexpectedly"
-                        )),
-                    };
-                    KillTimer(hwnd, 1);
-                    let title = match &result {
-                        Ok(check) => {
-                            set_text(body, &summary(check));
-                            format!("NemesIIS Local | Result {}", check.code)
-                        }
-                        Err(err) => {
-                            set_text(body, &format!("自查失败 / Check failed\r\n\r\n{err:#}"));
-                            "NemesIIS Local | Error".to_owned()
-                        }
-                    };
-                    // The first visible line is always the verdict, even after a rescan.
-                    SendMessageW(body, EM_SETSEL, 0, 0);
-                    SendMessageW(body, EM_SCROLLCARET, 0, 0);
-                    EnableWindow(report, result.is_ok() as i32);
-                    EnableWindow(folder, result.is_ok() as i32);
-                    EnableWindow(rescan, 1);
-                    EnableWindow(exit, 1);
-                    finished = Some(result);
-                    set_text(hwnd, &title);
-                } else if msg.hwnd == hwnd && msg.message == ACTION {
-                    let Some(result) = &finished else {
+            if msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam == 1 {
+                let State::Scanning(updates) = &state else {
+                    continue;
+                };
+                let result = match updates.try_recv() {
+                    Ok(Update::Progress(stage)) => {
+                        progress(stage_name(stage), days);
                         continue;
-                    };
-                    let source = msg.lParam as HWND;
-                    if source.is_null() || source == exit {
-                        return Ok(result.as_ref().map_or(3, |a| a.code));
                     }
-                    if source == rescan {
-                        continue 'scan;
+                    Ok(Update::Finished(result)) => result,
+                    Err(TryRecvError::Empty) => continue,
+                    Err(TryRecvError::Disconnected) => Err(anyhow!(
+                        "检查线程意外退出 / Check worker stopped unexpectedly"
+                    )),
+                };
+                KillTimer(hwnd, 1);
+                let title = match &result {
+                    Ok(check) => {
+                        set_text(body, &summary(check));
+                        set_text(scan, "重新扫描 / Rescan");
+                        format!("NemesIIS Local | Result {}", check.code)
                     }
-                    if (source == folder || source == report)
-                        && let Ok(check) = result
-                        && let Err(err) = open_report(&check.folder, source == folder)
-                    {
-                        MessageBoxW(
-                            hwnd,
-                            wide(&format!("{err:#}")).as_ptr(),
-                            w!("无法打开 / Could not open"),
-                            MB_ICONERROR,
-                        );
+                    Err(err) => {
+                        set_text(body, &format!("自查失败 / Check failed\r\n\r\n{err:#}"));
+                        set_text(scan, "重试 / Retry");
+                        "NemesIIS Local | Error".to_owned()
                     }
-                } else if msg.hwnd == body
-                    && msg.message == WM_KEYDOWN
-                    && msg.wParam == b'A' as usize
-                    && GetKeyState(VK_CONTROL as i32) < 0
-                {
-                    SendMessageW(body, EM_SETSEL, 0, -1);
-                } else if IsDialogMessageW(hwnd, &msg) == 0 {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                };
+                // The first visible line is always the verdict, even after a rescan.
+                SendMessageW(body, EM_SETSEL, 0, 0);
+                SendMessageW(body, EM_SCROLLCARET, 0, 0);
+                EnableWindow(report, result.is_ok() as i32);
+                EnableWindow(folder, result.is_ok() as i32);
+                EnableWindow(scan, 1);
+                EnableWindow(lookback, 1);
+                EnableWindow(exit, 1);
+                state = State::Finished(result);
+                set_text(hwnd, &title);
+            } else if msg.hwnd == hwnd && matches!(msg.message, ACTION | ENTER) {
+                if matches!(state, State::Scanning(_)) {
+                    continue;
                 }
+                let source = if msg.message == ENTER {
+                    // Enter on the top-level window starts only the initial scan.
+                    if !matches!(state, State::Ready) {
+                        continue;
+                    }
+                    scan
+                } else {
+                    msg.lParam as HWND
+                };
+                if source.is_null() || source == exit {
+                    return Ok(match &state {
+                        State::Finished(Ok(check)) => check.code,
+                        _ => 3, // Closed before starting, or no assessment was produced.
+                    });
+                }
+                if source == lookback {
+                    days = crate::ui::next_lookback(days);
+                    set_text(lookback, &days_label(days));
+                    if matches!(state, State::Ready) {
+                        ready(days);
+                    }
+                    SetFocus(scan);
+                } else if source == scan {
+                    set_text(hwnd, "NemesIIS Local | Scanning");
+                    SetFocus(body);
+                    for button in [report, folder, scan, lookback, exit] {
+                        EnableWindow(button, 0);
+                    }
+                    set_text(scan, "扫描中 / Scanning");
+                    progress(stage_name(0), days);
+                    if SetTimer(hwnd, 1, 120, None) == 0 {
+                        return Err(io::Error::last_os_error().into());
+                    }
+                    state = State::Scanning(start_check(days));
+                } else if (source == folder || source == report)
+                    && let State::Finished(Ok(check)) = &state
+                    && let Err(err) = open_report(&check.folder, source == folder)
+                {
+                    MessageBoxW(
+                        hwnd,
+                        wide(&format!("{err:#}")).as_ptr(),
+                        w!("无法打开 / Could not open"),
+                        MB_ICONERROR,
+                    );
+                }
+            } else if msg.message == WM_KEYDOWN
+                && msg.wParam == VK_RETURN as usize
+                && (msg.hwnd == hwnd || msg.hwnd == scan)
+            {
+                // Route posted Enter to the same action as a sent key or button click.
+                if msg.hwnd == hwnd {
+                    DispatchMessageW(&msg);
+                } else if msg.lParam & (1 << 30) == 0 && IsWindowEnabled(scan) != 0 {
+                    SendMessageW(scan, BM_CLICK, 0, 0);
+                }
+            } else if msg.hwnd == body
+                && msg.message == WM_KEYDOWN
+                && msg.wParam == b'A' as usize
+                && GetKeyState(VK_CONTROL as i32) < 0
+            {
+                SendMessageW(body, EM_SETSEL, 0, -1);
+            } else if IsDialogMessageW(hwnd, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
         }
     }

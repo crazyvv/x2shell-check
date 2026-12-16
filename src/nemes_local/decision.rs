@@ -167,10 +167,27 @@ pub(super) fn decide(data: &Value) -> Value {
                 2,
                 "重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。",
             ),
-            "PATCHED" if !gaps.is_empty() || data["AspNet"] != "有相关配置" => (
-                "待核实",
-                2,
-                "补丁与整机重启已核实。请按下方采集缺口和应用范围补证。",
+            // Size limits and optional query fields or Defender history affect coverage
+            // but do not create an incident or invalidate the patch evidence.
+            "PATCHED"
+                if data["AspNet"] != "有相关配置"
+                    || gaps.iter().any(|g| {
+                        !matches!(
+                            g["Area"].as_str(),
+                            Some("HashScope" | "QueryScope" | "DefenderScope")
+                        )
+                    }) =>
+            {
+                (
+                    "待核实",
+                    2,
+                    "补丁与整机重启已核实。请按下方采集缺口和应用范围补证。",
+                )
+            }
+            "PATCHED" if !gaps.is_empty() => (
+                "已修复",
+                0,
+                "补丁与整机重启已核实。部分内容超出检查范围，请查看缺口并用终端或集中日志补证。",
             ),
             "PATCHED" => (
                 "已修复",

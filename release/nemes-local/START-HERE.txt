@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748  |  Windows x64  |  nemes-local-v2.1.0
+CVE-2026-142748  |  Windows x64  |  nemes-local-v2.1.1
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -9,10 +9,12 @@ Extract the package on the server under review. Use a restricted, writable folde
 on a fixed local drive outside the web roots. The package contains x2shell-check.exe,
 START-HERE.txt and NOTICES.txt.
 
-双击 x2shell-check.exe，确认 Windows 管理员权限提示。窗口自动检查最近 30 天。
+双击 x2shell-check.exe，确认 Windows 管理员权限提示。选择回溯天数后点击“开始扫描”。
+默认 30 天，也可选 7、14、90 天。就绪时按 Enter 也可开始。扫描前不会生成报告。
 独立版仅提供图形界面。无需命令行、脚本、PowerShell、配置文件或网络连接。
 Double-click x2shell-check.exe and approve the Windows administrator prompt.
-The window starts a 30-day check automatically. This desktop-only edition runs
+Choose 7, 14, 30 or 90 days (default 30), then click Start scan or press Enter.
+The app waits for input before collecting evidence or writing reports. It runs
 offline without a command line, scripts, PowerShell or configuration files.
 
 检查期间可最小化窗口。请等写入报告完成后再关闭。程序不安装更新、不修改 IIS、
@@ -27,15 +29,19 @@ restart services or upload results. Windows opens files only at your request.
 回溯按钮在 7、14、30、90 天之间循环切换。点击“重新检查”才会应用选项并另存报告。
 The GPUI overview shows the result, next steps and patch status. Check the IIS
 service, disk versions, reboot, loaded versions, incident assessment and coverage.
- Select Host, Updates, Findings or Gaps to inspect evidence.
+Select Host, Updates, Findings or Gaps to inspect evidence.
 Scroll or use Page Up, Page Down, Home and End. The Days button cycles through 7, 14, 30 and 90 days.
 Rescan applies the new window and creates a separate report folder.
 
-需要带桌面的 Windows x64。图形加速初始化失败时将尝试打开 Windows 兼容窗口。
-此窗口固定回溯 30 天，提供摘要、重新检查和打开报告。详细证据请查看报告。
-Use a Windows x64 desktop session. If graphics initialization fails, the app
-tries a standard Windows window with a fixed 30-day check, summary, Rescan
-and report buttons. Use the report for full evidence.
+需要带桌面的 Windows x64。程序先检查 DXGI 硬件适配器与 Direct3D 11 功能。
+硬件不可用、仅有软件或远程适配器、无法确认时直接使用 Win32 原生窗口。
+GPUI 初始化失败时也会尝试该窗口。点击“回溯”切换 7、14、30、90 天，默认 30 天。
+点击“开始扫描”或按 Enter 开始。原生窗口显示摘要，详细证据请打开报告。
+Use a Windows x64 desktop session. The app checks for a usable hardware adapter and
+Direct3D 11 support before starting GPUI. Software or remote adapters, missing or
+uncertain hardware support and startup errors lead to the native Win32 window.
+Select Days to cycle through 7, 14, 30 or 90 days (default 30). Select Start scan
+or press Enter. Review the summary and open the report for full evidence.
 
 GPUI 的 Windows 库包含一个使用 PowerShell 的应用重启函数。自查程序不调用该函数。
 重新检查在同一进程内执行。请在桌面会话中使用，勿部署为后台服务。
@@ -72,8 +78,8 @@ Decision.Risk to distinguish them. Check the window if the report is missing or 
 0  通过    未安装 IIS Web 服务，满足下文第 4 节的本机整改通过条件。补丁状态为 PATCHED。
    Pass  IIS web service absent. The host meets the conditions in section 4. Patch status is PATCHED.
 
-0  已修复  已安装 IIS Web 服务，补丁、整机重启及审计覆盖均达标，范围内未发现异常。
-   Patched  IIS web service installed. Patch, reboot and coverage checks passed. No findings in scope.
+0  已修复  已安装 IIS Web 服务，补丁与整机重启已核实，范围内未发现异常。另看采集覆盖。
+   Patched  IIS web service installed. Patch and reboot verified. No findings in scope. Review coverage separately.
 
 1  高危    已安装 IIS Web 服务，检出旧组件。核对适用更新并安排修复。
    High  IIS web service installed and an older component detected. Verify and apply the applicable updates.
@@ -81,8 +87,8 @@ Decision.Risk to distinguish them. Check the window if the report is missing or 
 2  待核实  适用范围不明、证据不足或有线索。按报告指引补证，并复核变更记录。
    Review  Check application scope, fill evidence gaps and compare findings with change records.
 
-3  运行失败  核对平台、目录和权限后重试。请勿用不完整的报告确认修复。
-   Failed  Check platform, paths and permissions. Rerun before confirming remediation.
+3  未完成  扫描前关闭窗口或运行失败。核对平台、目录和权限后重试。
+   Incomplete  Closed before scanning or failed. Check platform, paths and permissions before retrying.
 
 4  较高    更新和磁盘版本达标。按补丁状态核对整机重启或工作进程加载记录。
    Elevated  Updates and disk versions meet the baseline. Check reboot or worker load records.
@@ -100,6 +106,18 @@ IIS 组件、万维网发布服务（W3SVC）和 W3C 日志分别检查。服务
 IIS components, the World Wide Web Publishing Service (W3SVC) and W3C logging
 are checked separately. A stopped service is still installed. Disabled W3C logging
 limits coverage. Inventory entries do not affect the rating. Review individual findings.
+
+程序先查询 WinDefend 服务。未安装、未运行、被禁用或无法确认时跳过排除项检查。
+两次确认运行后才读取本机和组策略注册表可见项，仅报告分类数量。工具不会启动或
+重启 Defender，也不更改其配置。READ 仅表示已读取可见项，无法确认全部云管策略。
+Windows 历史事件单独检查。服务缺失或未运行时，缺少历史日志或留存不足只影响覆盖度。
+The checker queries WinDefend first. Missing, inactive, disabled or unverified
+services skip the exclusions check. Only two active readings allow a read of
+visible local and Group Policy registry entries. Reports show category counts.
+The checker never starts, restarts or reconfigures Defender. READ covers visible
+registry entries only. Verify cloud policy separately. Available historical events
+remain in scope. Missing or short history when Defender is absent or inactive
+limits coverage without raising the rating by itself.
 
 未安装 IIS Web 服务时，须以管理员权限运行，确认 W3SVC 和 IIS Web 服务器角色均未安装、
 没有运行中的 w3wp.exe、适用补丁及补丁后的整机重启均已核实，且未发现需复核线索，
@@ -139,6 +157,16 @@ Disk versions alone cannot establish loaded versions.
 Missing image load records leave RuntimeState UNKNOWN. Review loaded versions even
 if installation and reboot are verified. Check each KB when only a same-day date
 is available, the installation spans boot, or records conflict.
+
+只有总包事件、当前安装日期无法核实，或只有晚于启动日的安装日期时，请核对部署平台回执。
+Check deployment records for bundle-only events, an undated current installation or
+a date after the boot day without an installation start record.
+
+“缺口”页展示文件哈希和日志字段的覆盖计数。部分普通程序超过 8 MiB 或 W3C 未记录查询字段
+会标为覆盖有限。它们本身不会触发入侵告警，也不会单独改变已核实的补丁结论。
+Gaps shows file hash and log field coverage. Ordinary programs above 8 MiB and
+missing W3C query logging limit coverage. Neither alone creates an incident alert
+or changes a verified patch decision.
 
 IncidentState 单列入侵排查。仅有可疑请求时显示 ATTEMPT，审计证据不足时显示 INCOMPLETE。
 关联事件或文件哈希命中需要紧急复核，不能单独证明成功执行。检查时间及大小限制见报告。

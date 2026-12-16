@@ -62,7 +62,7 @@ jobs:
           $version = ($metadata.packages | Where-Object name -eq 'nemes-local').version
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid standalone package version' }
           "NEMESIIS_PACKAGE_VERSION=$version" >> $env:GITHUB_ENV
-      - name: Verify GUI startup, automatic checks, report results and normal window close on Windows Server
+      - name: Verify idle GUI, explicit scan start, reports and normal window close on Windows Server
         shell: powershell
         env:
           NEMESIIS_RUNNER: ${{ runner.environment }}

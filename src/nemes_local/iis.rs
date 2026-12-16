@@ -410,6 +410,41 @@ fn module(s: &mut Scan, entry: Node<'_, '_>) {
     }
 }
 
+const ETW_ONLY: &str = "W3C 仅输出到 ETW";
+const FILE_AND_ETW: &str = "W3C (File + ETW)";
+const UNKNOWN_TARGET: &str = "无法确认 W3C 日志输出目标";
+
+fn central_logging(mode: Option<&str>) -> Option<&str> {
+    match mode?.trim() {
+        "" | "0" => None,
+        name if name.eq_ignore_ascii_case("Site") => None,
+        "1" => Some("CentralBinary"),
+        "2" => Some("CentralW3C"),
+        other => Some(other),
+    }
+}
+
+// IIS logTargetW3C is a flags attribute. File (1) is the default, ETW (2)
+// alone cannot supply a W3SVC directory to the offline file reader.
+fn w3c_target(target: &str) -> &'static str {
+    let target = target.trim();
+    if target == "1" || target.eq_ignore_ascii_case("File") {
+        "W3C"
+    } else if target == "2" || target.eq_ignore_ascii_case("ETW") {
+        ETW_ONLY
+    } else if target == "3"
+        || target.split_once(',').is_some_and(|(a, b)| {
+            let (a, b) = (a.trim(), b.trim());
+            (a.eq_ignore_ascii_case("File") && b.eq_ignore_ascii_case("ETW"))
+                || (a.eq_ignore_ascii_case("ETW") && b.eq_ignore_ascii_case("File"))
+        })
+    {
+        FILE_AND_ETW
+    } else {
+        UNKNOWN_TARGET
+    }
+}
+
 fn site_logging<'a>(
     defaults: Option<Node<'a, '_>>,
     site: Node<'a, '_>,
@@ -421,16 +456,19 @@ fn site_logging<'a>(
             .and_then(|n| n.attribute(name))
             .or_else(|| defaults.and_then(|n| n.attribute(name)))
     };
-    let enabled = setting("enabled").unwrap_or("true");
+    let enabled = setting("enabled").unwrap_or("true").trim();
     let format = if let Some(mode) = central {
         mode
     } else if enabled.eq_ignore_ascii_case("false") || enabled == "0" {
         "已关闭"
     } else if enabled.eq_ignore_ascii_case("true") || enabled == "1" {
-        match setting("logFormat").unwrap_or("W3C") {
-            "2" => "W3C",
-            "1" => "NCSA",
+        match setting("logFormat").unwrap_or("W3C").trim() {
             "0" => "IIS",
+            "1" => "NCSA",
+            fmt if fmt == "2" || fmt.eq_ignore_ascii_case("W3C") => {
+                w3c_target(setting("logTargetW3C").unwrap_or("File"))
+            }
+            "3" => "Custom",
             other => other,
         }
     } else {
@@ -445,14 +483,15 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
     let defaults = container
         .and_then(|n| child(n, "siteDefaults"))
         .and_then(|n| child(n, "logFile"));
-    let central = child(host, "log")
-        .and_then(|n| n.attribute("centralLogFileMode"))
-        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("Site") && *m != "0");
+    let central =
+        central_logging(child(host, "log").and_then(|n| n.attribute("centralLogFileMode")));
     if central.is_some() {
         s.gap("IISLog", "集中日志模式，需核对额外日志路径");
     }
     let mut count = 0;
     let mut w3c = 0;
+    let mut etw_only = false;
+    let mut unknown_target = false;
     for site in container
         .into_iter()
         .flat_map(|n| n.children())
@@ -489,9 +528,22 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
         if central.is_some() {
             continue;
         }
-        if !mode.eq_ignore_ascii_case("W3C") {
-            s.gap("IISLog", "站点关闭日志或使用非 W3C 格式");
-            continue;
+        match mode {
+            "W3C" | FILE_AND_ETW => {}
+            ETW_ONLY => {
+                etw_only = true;
+                s.gap("IISLog", "W3C 仅输出到 ETW，未采集事件跟踪数据");
+                continue;
+            }
+            UNKNOWN_TARGET => {
+                unknown_target = true;
+                s.gap("IISLog", UNKNOWN_TARGET);
+                continue;
+            }
+            _ => {
+                s.gap("IISLog", "站点关闭日志或使用非 W3C 格式");
+                continue;
+            }
         }
         w3c += 1;
         if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
@@ -506,6 +558,8 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
     s.data["W3CLogging"] = match central {
         Some(mode) => json!(format!("集中模式 {mode}")),
         None if count == 0 => json!("未配置站点"),
+        None if w3c == 0 && unknown_target => json!(UNKNOWN_TARGET),
+        None if w3c == 0 && etw_only => json!(ETW_ONLY),
         None if w3c == 0 => json!("已关闭或使用其他格式"),
         None => json!(format!("{w3c} / {count} 个站点配置 W3C")),
     };
@@ -667,6 +721,71 @@ mod tests {
             "CentralW3C"
         );
         assert_eq!(site_logging(None, rows[0], None).0, "W3C");
+    }
+
+    #[test]
+    fn numeric_iis_log_settings_match_names_and_preserve_site_overrides() {
+        for (mode, expected) in [
+            ("0", None),
+            ("Site", None),
+            ("1", Some("CentralBinary")),
+            ("2", Some("CentralW3C")),
+        ] {
+            assert_eq!(central_logging(Some(mode)), expected);
+        }
+        for (target, expected) in [
+            ("File", "W3C"),
+            ("1", "W3C"),
+            ("ETW", ETW_ONLY),
+            ("2", ETW_ONLY),
+            ("File,ETW", FILE_AND_ETW),
+            ("etw, File", FILE_AND_ETW),
+            ("3", FILE_AND_ETW),
+            ("0", UNKNOWN_TARGET),
+            ("File,Other", UNKNOWN_TARGET),
+        ] {
+            assert_eq!(w3c_target(target), expected);
+        }
+        let doc = parse_xml(
+            r#"<sites><siteDefaults><logFile directory="D:\logs" logFormat="2" logTargetW3C="ETW"/></siteDefaults>
+            <site id="1"/><site id="2"><logFile logTargetW3C="3"/></site>
+            <site id="3"><logFile enabled="0" logTargetW3C="File"/></site>
+            <site id="4"><logFile logFormat="1"/></site></sites>"#,
+        ).unwrap();
+        let root = doc.root_element();
+        let defaults = child(child(root, "siteDefaults").unwrap(), "logFile");
+        let modes: Vec<_> = root
+            .children()
+            .filter(|n| n.has_tag_name("site"))
+            .map(|site| site_logging(defaults, site, None))
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                (ETW_ONLY, r"D:\logs"),
+                (FILE_AND_ETW, r"D:\logs"),
+                ("已关闭", r"D:\logs"),
+                ("NCSA", r"D:\logs")
+            ]
+        );
+    }
+
+    #[test]
+    fn etw_only_sites_do_not_schedule_local_log_directories() {
+        let doc = parse_xml(
+            r#"<system.applicationHost><log centralLogFileMode="0"/><sites>
+            <site id="1"><logFile logFormat="2" logTargetW3C="2"/></site>
+            </sites></system.applicationHost>"#,
+        )
+        .unwrap();
+        let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+        scan.data["WebServiceInstalled"] = json!(true);
+        sites(&mut scan, doc.root_element());
+        assert_eq!(scan.data["WebServiceInstalled"], true);
+        assert_eq!(scan.data["W3CLogging"], ETW_ONLY);
+        assert_eq!(scan.data["Sites"][0]["LogFormat"], ETW_ONLY);
+        assert_eq!(scan.data["GapGuide"][0]["Area"], "IISLog");
+        assert!(scan.log_roots.is_empty());
     }
 
     #[test]

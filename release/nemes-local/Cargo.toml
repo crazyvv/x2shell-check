@@ -1,6 +1,6 @@
 [package]
 name = "nemes-local"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -33,6 +33,10 @@ gpui_platform_windows = { version = "=0.3.0", default-features = false, features
 roxmltree = "0.21"
 winreg = "0.56"
 wmi = { version = "0.18.4", default-features = false }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp",

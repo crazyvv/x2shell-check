@@ -162,6 +162,12 @@ if ($Help) {
 
 # Keep the original codes for automation. 中文释义仅用于展示，自动化仍可读取原始代码。
 $NemesLabelsZh = [ordered]@{
+    DefenderService = [ordered]@{
+        ABSENT='未安装 WinDefend 服务'; STOPPED='服务未运行或已禁用'; RUNNING='服务运行中'; UNKNOWN='服务状态未知'
+    }
+    DefenderLive = [ordered]@{
+        SKIPPED='已跳过注册表读取'; READ='已读取注册表可见项'; UNAVAILABLE='配置不可读或受策略限制'
+    }
     ComponentState = @{
         FIXED='适用文件均达标'
         OLD='存在旧版组件'
@@ -200,6 +206,9 @@ $NemesLabelsZh = [ordered]@{
         BEFORE_BOOT='安装早于本次启动'; AFTER_BOOT='安装晚于本次启动'
         SAME_DAY='仅有同日安装日期，先后顺序未知'; UNPAIRED='启动后记录成功，缺少匹配的安装开始时间'
         ACROSS_BOOT='安装跨越本次启动，需核实完成时间'; CONFLICT='安装记录时间不一致'
+        DATE_AFTER_BOOT='仅有启动日之后的安装日期，缺少开始时间'
+        REGISTRATION_UNDATED='当前安装日期未核实，无法关联历史成功事件'
+        BUNDLE_ONLY='只有总包事件，无法确定子包安装顺序'
         TIME_UNKNOWN='启动或安装时间缺失或无效'
     }
     Pending = @{ CBS='组件维护服务要求重启'; WU='Windows 更新要求重启' }
@@ -224,7 +233,8 @@ $NemesLabelsZh = [ordered]@{
         Sysmon1='进程创建事件'; Sysmon7='模块加载事件'; Security4688='安全日志中的进程创建事件'
         Account='账户、组和任务审计'; Security='安全日志'; Defender='防病毒记录及策略'; Tasks='计划任务'
         Web='网站目录'; Temp='临时目录'; ProgramData='程序数据目录'; Public='公共用户目录'
-        File='文件检查'; Limit='采集上限'
+        File='文件检查'; Limit='采集上限'; HashScope='文件哈希范围'; QueryScope='请求字段范围'
+        DefenderScope='Defender 历史记录范围'
     }
     Details = @{
         CompilerRecords='编译记录号'
@@ -232,7 +242,7 @@ $NemesLabelsZh = [ordered]@{
         ChildRecord='子进程记录号'
         WindowStartUtc='关联开始时间'
         SignalLine='可疑调用行号'
-        Status='HTTP 状态码'; Source='日志来源'; Area='检查范围'; Size='字节数'; CreatedUtc='创建时间'
+        Status='HTTP 状态码'; SubStatus='HTTP 子状态码'; Source='日志来源'; Area='检查范围'; Size='字节数'; CreatedUtc='创建时间'
         WrittenUtc='修改时间'; SHA256='文件哈希'; EmbeddedSigner='嵌入证书主体'
         Paths='排除路径数'; Processes='排除进程数'; Extensions='排除扩展名数'
     }
@@ -241,6 +251,30 @@ $NemesLabelsZh = [ordered]@{
 # Translate only known messages. Never rewrite a site name, host, path or certificate subject.
 # 仅翻译工具生成的文案，站点名、主机名、路径和证书主体保留原文。
 $NemesEnglish = @{
+    'Defender 历史通道不存在或为空' = 'The Defender event log is absent or empty.'
+    '如使用其他防护产品，请核对其历史告警或集中日志。无需启动 Defender。' = 'Review alerts from your endpoint protection product or central logs. You do not need to start Defender.'
+    '未安装 WinDefend 服务' = 'WinDefend service not installed'
+    '服务未运行或已禁用' = 'Service inactive or disabled'
+    '服务运行中' = 'Service running'
+    '服务状态未知' = 'Service status unknown'
+    '已跳过注册表读取' = 'Registry read skipped'
+    '已读取注册表可见项' = 'Visible registry settings read'
+    '配置不可读或受策略限制' = 'Settings unreadable or restricted by policy'
+    'Defender 历史记录范围' = 'Defender history coverage'
+    '无法核实 WinDefend 服务状态，已跳过实时配置检查' = 'Could not verify the WinDefend service state. The settings check was skipped.'
+    '文件哈希范围' = 'File hash scope'
+    '请求字段范围' = 'Request field coverage'
+    '补丁与整机重启已核实。部分内容超出检查范围，请查看缺口并用终端或集中日志补证。' = 'Updates and reboot verified. Review the scope limits and consult endpoint or centralized logs for missing evidence.'
+    '仅有启动日之后的安装日期，缺少开始时间' = 'Only a date after the boot day is available. Installation start time is missing.'
+    '当前安装日期未核实，无法关联历史成功事件' = 'Current installation date unverified. A previous success cannot be linked to it.'
+    '只有总包事件，无法确定子包安装顺序' = 'Only bundle events are available. Child package timing is uncertain.'
+    '部分模块加载事件缺少进程映像' = 'Some module load records lack a process image.'
+    'HTTP 子状态码' = 'HTTP substatus'
+    'W3C 未记录查询字段，部分请求特征无法核实' = 'W3C query logging is unavailable. Some request indicators cannot be verified.'
+    '部分近期程序超过 8 MiB，未核对其哈希' = 'Some recent programs exceed 8 MiB. Their hashes were not checked.'
+    'W3C 仅输出到 ETW' = 'W3C logs sent to ETW only'
+    'W3C 仅输出到 ETW，未采集事件跟踪数据' = 'W3C logs go only to ETW. Event traces were not collected.'
+    '无法确认 W3C 日志输出目标' = 'Could not verify the W3C logging target.'
     '已安装 CBS 包时间与 QFE 日期一致' = 'Installed CBS package time corroborated by QFE date'
     '仅发现可疑请求，尚无关联执行证据。请核对请求时段的站点日志和主机活动。' = 'Suspicious requests only. No correlated execution evidence. Review site logs and host activity during the requests.'
     '核对应用程序日志的 ASP.NET 事件和留存时间，并与站点请求记录交叉验证。' = 'Check ASP.NET events and Application log retention against the request history.'
@@ -598,7 +632,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.1.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
+        ToolVersion = '2.1.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-15'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
@@ -611,9 +645,11 @@ function New-Check {
         Workers = [Collections.Generic.List[object]]::new()
         Logs = [Collections.Generic.List[object]]::new()
         Channels = [Collections.Generic.List[object]]::new()
+        FileCoverage = [ordered]@{ Hashed=0; ExcludedBySize=0; SkippedByBudget=0; OversizedContent=0; MissingQueryField=0 }
         Counts = [ordered]@{ Request=0; Process=0; WebShell=0; File=0; Persistence=0; Account=0; Defender=0; Incident=0; MaliciousFile=0; Inventory=0 }
         Findings = [Collections.Generic.List[object]]::new()
         Gaps = [ordered]@{}; ScannedFiles = 0; DefenderExclusions = $null; InventoryOmitted = 0
+        DefenderService = 'UNKNOWN'; DefenderLive = 'SKIPPED'
         Limits = [ordered]@{ LogMBPerType=$MaxLogMB; DirectoryEntries=$MaxFiles; EventsPerChannel=$MaxEvents
             Findings=$MaxFindings; Seconds=$TimeLimitSeconds; FileReadMB=128 }
     }
@@ -739,11 +775,18 @@ function Get-KbBootRelation($Update, $BootUtc) {
         if ($Update.Precision -eq 'Day') {
             if (!$day) { return 'TIME_UNKNOWN' }
             if ($bootDay -eq $day) { return 'SAME_DAY' }
-            if ($bootDay -lt $day) { return 'AFTER_BOOT' }
+            if ($bootDay -lt $day) { return 'DATE_AFTER_BOOT' }
             return 'BEFORE_BOOT'
         }
         if ($Update.Precision -ne 'Event19' -or !$Update.InstalledUtc) { return 'TIME_UNKNOWN' }
         $installed=[datetimeoffset]::Parse($Update.InstalledUtc).UtcDateTime
+        if (!$day -and ($Update.QFE -or $Update.CBS)) { return 'REGISTRATION_UNDATED' }
+        # Parent bundle events alone cannot resolve child installation order on the boot date.
+        # 同日总包事件不能独立证明子包的安装顺序。
+        if ($Update.EventKB -and $Update.EventKB -ne $Update.EvidenceKB -and $day -ge $bootDay) {
+            if (!$Update.CbsInstalledUtc -or $Update.QfeDate -ne $Update.CbsDate -or
+                [datetimeoffset]::Parse($Update.CbsInstalledUtc).UtcDateTime -ge $boot) { return 'BUNDLE_ONLY' }
+        }
         if ($installed -gt $now -or $boot -eq $installed) { return 'TIME_UNKNOWN' }
         if ($day -and ($day -gt $installed.ToLocalTime().Date -or ($day -lt $bootDay -and $installed -gt $boot))) { return 'CONFLICT' }
         $started=if ($Update.StartedUtc) { [datetimeoffset]::Parse($Update.StartedUtc).UtcDateTime }
@@ -831,10 +874,13 @@ function Get-Decision($Data) {
         $rank='待核实'; $code=2; $action='无法确认更新和开机的先后顺序。请按更新编号核对安装记录和上次整机启动时间。'
     } elseif ($patch -eq 'PATCHED' -and $runtime -eq 'UNKNOWN') {
         $rank='待核实'; $code=2; $action='重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。'
-    } elseif ($patch -eq 'PATCHED' -and ($Data.Gaps.Count -or $Data.AspNet -ne '有相关配置')) {
+    } elseif ($patch -eq 'PATCHED' -and ($Data.AspNet -ne '有相关配置' -or
+        @($Data.Gaps.Keys | Where-Object { $_ -notmatch '^(HashScope|QueryScope|DefenderScope) \|' }).Count)) {
         $rank='待核实'; $code=2; $action='补丁与整机重启已核实。请按下方采集缺口和应用范围补证。'
     } elseif ($patch -ne 'PATCHED') {
         $rank='待核实'; $code=2; $action='核对适用范围、补丁证据和采集缺口，结合 HIDS、EDR、WAF 与变更记录复核线索。'
+    } elseif ($Data.Gaps.Count) {
+        $rank='已修复'; $code=0; $action='补丁与整机重启已核实。部分内容超出检查范围，请查看缺口并用终端或集中日志补证。'
     } else {
         $rank='已修复'; $code=0; $action='补丁与重启证据符合基线，本次范围内未发现入侵线索。保留报告并复核外部审计记录。'
     }
@@ -1004,7 +1050,10 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
         return $result
     }
     $result.Success=$last
-    if ($last.Guid -and $last.Revision) {
+    $parsedGuid=[guid]::Empty
+    $format=if ($last.Guid -like '{*}') { 'B' } else { 'D' }
+    if ([guid]::TryParseExact($last.Guid,$format,[ref]$parsedGuid) -and $parsedGuid -ne [guid]::Empty -and
+        $last.Revision -cmatch '^[0-9]+$' -and $null -ne ($last.Revision -as [uint32])) {
         for ($i=$history.Count-2; $i -ge 0; $i--) {
             $prior=$history[$i]
             if ($prior.Id -ne 43) { break }
@@ -1018,7 +1067,7 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
     }
     # Event 12 checks the order within this System log. WMI supplies the boot timestamp.
     # 事件 12 交叉核对同一系统日志内的先后顺序，启动时间取自 WMI。
-    if ($BootTime -and $BootRecord -and $BootRecord.At -ge $BootTime) {
+    if ($BootTime -and $BootRecord) {
         foreach ($e in $result.Start,$result.Success) {
             if ($e -and ($e.Record -eq $BootRecord.Record -or (($e.Record -lt $BootRecord.Record) -ne ($e.At -lt $BootTime)))) {
                 $result.Conflict=$true
@@ -1295,6 +1344,27 @@ function Get-IisInstallation {
     }
 }
 
+function Get-IisLogFormat($Options) {
+    $enabled=([string]$Options.enabled).Trim()
+    if ($enabled -in 'false','0') { return '已关闭' }
+    if ($enabled -notin 'true','1') { return '未知' }
+    $format=([string]$Options.logFormat).Trim()
+    switch ($format) {
+        '0' { return 'IIS' }
+        '1' { return 'NCSA' }
+        '3' { return 'Custom' }
+    }
+    if ($format -notin '2','W3C') { return $format }
+    # logTargetW3C is a flag set. Only File (1) and File + ETW (3) produce a log file.
+    # 仅文件或文件与 ETW 双目标会产生可供离线检查的文本日志。
+    switch -Regex (([string]$Options.logTargetW3C).Trim()) {
+        '^(1|File)$' { return 'W3C' }
+        '^(2|ETW)$' { return 'W3C 仅输出到 ETW' }
+        '^(3|File\s*,\s*ETW|ETW\s*,\s*File)$' { return 'W3C (File + ETW)' }
+        default { return '无法确认 W3C 日志输出目标' }
+    }
+}
+
 function Get-IisEvidence {
     Get-IisInstallation
     $config = "$env:windir\System32\inetsrv\config"
@@ -1328,30 +1398,44 @@ function Get-IisEvidence {
     $r.AspNet = if ($asp) { '有相关配置' } else { '未检出全局 ASP.NET 注册，需核对应用配置' }
     $sites = $xml.SelectSingleNode('/configuration/system.applicationHost/sites')
     $central = $xml.SelectSingleNode('/configuration/system.applicationHost/log')
-    $centralMode = $central.centralLogFileMode -and $central.centralLogFileMode -ne 'Site'
+    $centralMode = ([string]$central.centralLogFileMode).Trim()
+    switch ($centralMode) {
+        '0' { $centralMode=$null }
+        'Site' { $centralMode=$null }
+        '1' { $centralMode='CentralBinary' }
+        '2' { $centralMode='CentralW3C' }
+    }
     if ($centralMode) { Add-Gap IISLog '集中日志模式，需核对额外日志路径' }
-    $w3cCount=0
+    $w3cCount=0; $etwOnly=$false; $unknownTarget=$false
     foreach ($site in $xml.SelectNodes('/configuration/system.applicationHost/sites/site')) {
         foreach ($vdir in $site.SelectNodes('application/virtualDirectory')) {
             Add-Root $webDirs $vdir.physicalPath 'Web'
         }
-        $opts=@{directory='%SystemDrive%\inetpub\logs\LogFiles';enabled='true';logFormat='W3C'}
+        $opts=@{directory='%SystemDrive%\inetpub\logs\LogFiles';enabled='true';logFormat='W3C';logTargetW3C='File'}
         foreach ($node in $sites.SelectSingleNode('siteDefaults/logFile'),$site.SelectSingleNode('logFile')) {
             if (!$node) { continue }
-            foreach ($attr in 'directory','enabled','logFormat') {
+            foreach ($attr in 'directory','enabled','logFormat','logTargetW3C') {
                 if ($node.HasAttribute($attr)) { $opts[$attr]=$node.GetAttribute($attr) }
             }
         }
-        $mode=if ($centralMode) { $central.centralLogFileMode } elseif ($opts.enabled -in 'false','0') { '已关闭' } else { $opts.logFormat }
+        $mode=if ($centralMode) { $centralMode } else { Get-IisLogFormat $opts }
         $r.Sites.Add([pscustomobject]@{Name=$site.GetAttribute('name'); Id=$site.id; Apps=$site.SelectNodes('application').Count; LogFormat=$mode})
         if ($centralMode) { continue }
-        if ($mode -ne 'W3C') { Add-Gap IISLog '站点关闭日志或使用非 W3C 格式'; continue }
+        if ($mode -eq 'W3C 仅输出到 ETW') {
+            $etwOnly=$true; Add-Gap IISLog 'W3C 仅输出到 ETW，未采集事件跟踪数据'; continue
+        }
+        if ($mode -eq '无法确认 W3C 日志输出目标') {
+            $unknownTarget=$true; Add-Gap IISLog $mode; continue
+        }
+        if ($mode -notin 'W3C','W3C (File + ETW)') { Add-Gap IISLog '站点关闭日志或使用非 W3C 格式'; continue }
         $w3cCount++
         if ($site.id -notmatch '^\d+$') { Add-Gap IISLog '站点缺少有效 ID'; continue }
         Add-Root $logDirs "$($opts.directory)\W3SVC$($site.id)" 'IISLog'
     }
-    $r.W3CLogging=if ($centralMode) { "集中模式 $($central.centralLogFileMode)" }
+    $r.W3CLogging=if ($centralMode) { "集中模式 $centralMode" }
         elseif (!$r.Sites.Count) { '未配置站点' }
+        elseif (!$w3cCount -and $unknownTarget) { '无法确认 W3C 日志输出目标' }
+        elseif (!$w3cCount -and $etwOnly) { 'W3C 仅输出到 ETW' }
         elseif (!$w3cCount) { '已关闭或使用其他格式' }
         else { "$w3cCount / $($r.Sites.Count) 个站点配置 W3C" }
     if (!$r.Sites.Count) { Add-Gap IIS '没有可核对的站点配置' }
@@ -1373,6 +1457,54 @@ function Test-ChildName([string]$Name) {
     return $Name -match '^(?:cmd|powershell(?:_ise)?|pwsh|cscript|wscript|mshta|rundll32|regsvr32|certutil|bitsadmin|whoami|net1?|nltest|schtasks|wmic|curl|msbuild|netstat|procdump(?:64)?)\.exe$'
 }
 
+function Test-ChildArguments([string]$Name, [string]$CommandLine) {
+    # Inspect one argument at a time. A directory and another file are not one program path.
+    # 逐个解析参数，不能把临时目录与后续无关文件拼成程序路径。
+    $program='^(?:[a-z]:)?(?:[/\\][^/\\"]*)*[/\\](?:temp|users[/\\]public|appdata)[/\\][^"\r\n]{1,240}\.(?:exe|ps1|cmd|bat|vbs|hta|js)$'
+    $tokens=[regex]::Matches($CommandLine,'"[^"\r\n]*"|[^\s"]+')
+    if (!$tokens.Count) { return $false }
+    $launcher=$Name -replace '\.exe$',''
+    $first=($tokens[0].Value.Trim('"') -replace '^.*[\\/]','') -replace '\.exe$',''
+    $i=[int]($first -eq $launcher)
+    if ($launcher -eq 'cmd') {
+        while ($i -lt $tokens.Count -and $tokens[$i].Value.Trim('"') -notin '/c','/k') { $i++ }
+        $i++
+        if ($i -lt $tokens.Count -and $tokens[$i].Value.Trim('"') -eq 'call') { $i++ }
+        if ($i -ge $tokens.Count) { return $false }
+        $target=$tokens[$i].Value.Trim('"')
+        if ($target -match $program) { return $true }
+        $launcher=($target -replace '^.*[\\/]','') -replace '\.exe$',''
+        if ($launcher -notin 'powershell','pwsh','powershell_ise') { return $false }
+        $i++
+    }
+    if ($launcher -in 'powershell','pwsh','powershell_ise') {
+        # Script parameters and command text after -File/-Command are not launcher switches.
+        # 脚本参数和命令正文中的文字不等于解释器的启动选项。
+        while ($i -lt $tokens.Count) {
+            $token=$tokens[$i].Value.Trim('"')
+            $i++
+            $flag,$inline=$token -split ':',2
+            if ($flag -in '-enc','-encodedcommand') {
+                return ($inline -or ($i -lt $tokens.Count -and $tokens[$i].Value.Trim('"')))
+            }
+            if ($flag -in '-file','-f','-command','-c') {
+                if ($inline) { return $inline -match $program }
+                return ($i -lt $tokens.Count -and $tokens[$i].Value.Trim('"') -match $program)
+            }
+            if ($flag -in '-executionpolicy','-ep','-windowstyle','-w','-inputformat','-outputformat','-workingdirectory','-configurationname') {
+                if (!$inline) { $i++ }
+            } elseif (!$token.StartsWith('-')) { return $token -match $program }
+        }
+        return $false
+    }
+    $remote=$launcher -in 'mshta','regsvr32','rundll32','certutil','bitsadmin'
+    for (; $i -lt $tokens.Count; $i++) {
+        $token=$tokens[$i].Value.Trim('"')
+        if ($token -match $program -or ($remote -and $token -match 'https?://')) { return $true }
+    }
+    return $false
+}
+
 function Add-ChildObservation([string]$Image, [string]$CommandLine, $ChildId, [datetime]$At, $Reference, $ParentGuid, $Record) {
     # Do not export command lines. A tool name by itself is inventory, not proof of abuse.
     # 命令行仅在内存中核对。单独的工具名只进入普通清单，保留同一工作进程的关联分析。
@@ -1386,9 +1518,7 @@ function Add-ChildObservation([string]$Image, [string]$CommandLine, $ChildId, [d
     } elseif ($name -eq 'vbc.exe') {
         $reason='VB 编译器，可由正常页面编译触发'
     } elseif (!$tool) { return }
-    elseif ($CommandLine -match '(?:^|\s)-(?:enc|encodedcommand)(?:\s|:)' -or
-            $CommandLine -match '[\\/](?:temp|users[\\/]public|appdata)[\\/][^"\r\n]{0,240}\.(?:exe|ps1|cmd|bat|vbs|hta|js)\b' -or
-            ($name -match '^(?:mshta|regsvr32|rundll32|certutil|bitsadmin)\.exe$' -and $CommandLine -match 'https?://')) {
+    elseif (Test-ChildArguments $name $CommandLine) {
         $kind='Process'; $reason='工具调用同时出现编码命令、临时目录程序或异常远程参数'
     } else { $reason='仅观察到工具启动，未取得其他异常证据' }
 
@@ -1411,14 +1541,30 @@ function Add-ChildObservation([string]$Image, [string]$CommandLine, $ChildId, [d
     Add-Finding $kind "w3wp.exe 启动 $name，$reason" $Reference $At.ToString('o')
 }
 
-function Get-WorkerGuid([string]$Text, $Record, $Channel) {
+function Get-WorkerGuid([string]$Text, $Record, $Channel, $WorkerId) {
     $value=[guid]::Empty
     $valid=[guid]::TryParseExact($Text,'B',[ref]$value) -or [guid]::TryParseExact($Text,'D',[ref]$value)
     if (!$valid -or $value -eq [guid]::Empty -or !$Record) {
         Add-Gap $Channel '工作进程审计记录缺少有效的进程标识或记录号'
         return
     }
-    $value.ToString('B')
+    $guid=$value.ToString('B')
+    # A single GUID cannot describe two known worker PIDs. Preserve standalone findings.
+    # 同一标识对应两个工作进程号时停止关联，保留单项线索。
+    if ($null -ne $processHits) {
+        $key="Worker:$guid"
+        $number=$WorkerId -as [uint32]
+        if ($processHits.ContainsKey($key)) {
+            if (!$processHits[$key]) { return }
+            if ($number -and $number -ne $processHits[$key]) {
+                $processHits[$key]=0
+                $traces.Remove($guid)
+                Add-Gap $Channel '工作进程审计记录缺少有效的进程标识或记录号'
+                return
+            }
+        } elseif ($number) { $processHits[$key]=$number }
+    }
+    $guid
 }
 
 function Add-Trace($Guid, $Type, [datetime]$At, [uint64]$Record, $ChildId) {
@@ -1478,9 +1624,9 @@ function Read-AuditEvent([int]$Id, [datetime]$At, $Fields, $Record, $Channel) {
             if ($processHits.ContainsKey($key)) { return }
             $processHits[$key]=$true
         }
-        $guid=if ($Id -eq 1) { Get-WorkerGuid $Fields.ParentProcessGuid $recordId $Channel }
-            elseif ($Id -eq 7) { Get-WorkerGuid $Fields.ProcessGuid $recordId $Channel }
-        if (!$path -or $path -match '(^|[\\/])\s*-?\s*$') {
+        $guid=if ($Id -eq 1) { Get-WorkerGuid $Fields.ParentProcessGuid $recordId $Channel $Fields.ParentProcessId }
+            elseif ($Id -eq 7) { Get-WorkerGuid $Fields.ProcessGuid $recordId $Channel $Fields.ProcessId }
+        if (!$path -or $path -match '(^|[\\/])\s*[-?]?\s*$') {
             Add-Gap $Channel '工作进程审计记录缺少映像路径'
             return
         }
@@ -1491,7 +1637,10 @@ function Read-AuditEvent([int]$Id, [datetime]$At, $Fields, $Record, $Channel) {
             $ver = [regex]::Match([string]$Fields.FileVersion,'^\s*(\d+\.\d+\.\d+\.\d+)\b').Groups[1].Value
             $procKey = [string]$Fields.ProcessId
             if (!$loads.ContainsKey($procKey)) { $loads[$procKey]=[Collections.Generic.List[object]]::new() }
-            $loads[$procKey].Add([pscustomobject]@{At=$At; Path=$path; Version=$ver; Record=$Record})
+            $loads[$procKey].Add([pscustomobject]@{
+                At=$At; LoadedUtc=ConvertTo-LoadTime $Fields.UtcTime; Path=$path; Version=$ver
+                Record=$recordId; ProcessId=$procKey; Guid=$guid
+            })
         }
     } elseif ($Id -in 4728,4732,4756 -and $Fields.TargetSid -match '^S-1-5-(?:32-544|21-[\d-]+-(?:512|518|519))$') {
         Add-Finding Account "高权限组新增成员，事件 $Id" $ref $stamp
@@ -1554,13 +1703,35 @@ function Get-AuditChannel($Label, $Channel, [int[]]$Ids) {
     $row = [pscustomobject]@{ Name=$Label; Count=0; OldestUtc=$null; WithParent=0; State='未完成' }
     $r.Channels.Add($row)
     if (Test-Expired) { return }
+    # WinEvent history may still exist after the Defender service has stopped or been removed.
+    # Defender 服务停止或已卸载后仍可保留历史事件，先通过事件日志核对。
+    $archiveOnly=$Label -eq 'Defender' -and $r.DefenderService -in 'ABSENT','STOPPED'
+    $retentionArea=if ($archiveOnly) { 'DefenderScope' } else { $Label }
     try {
         $first = Get-WinEvent -LogName $Channel -Oldest -MaxEvents 1 -ErrorAction Stop
+        if ($archiveOnly -and $null -eq $first) {
+            Add-Gap $retentionArea 'Defender 历史通道不存在或为空'
+            return
+        }
         $oldest = $first.TimeCreated.ToUniversalTime()
         $row.OldestUtc=$oldest.ToString('o')
-        if ($oldest -gt $since) { Add-Gap $Label '通道保留时间不足' }
-    } catch { Add-Gap $Label '事件通道未启用、为空或不可读'; return }
+        if ($oldest -gt $since) { Add-Gap $retentionArea '通道保留时间不足' }
+    } catch {
+        if ($archiveOnly) {
+            $id=($_.FullyQualifiedErrorId -split ',',2)[0]
+            $absent=$id -in 'NoMatchingEventsFound','NoMatchingLogsFound'
+            $denied=$_.CategoryInfo.Category -in 'PermissionDenied','SecurityError'
+            for ($errorDetail=$_.Exception; $null -ne $errorDetail; $errorDetail=$errorDetail.InnerException) {
+                if ($errorDetail -is [UnauthorizedAccessException] -or $errorDetail -is [Security.SecurityException]) { $denied=$true }
+                if ($errorDetail.GetType().FullName -eq 'System.Diagnostics.Eventing.Reader.EventLogNotFoundException') { $absent=$true }
+            }
+            if ($absent -and !$denied) { Add-Gap $retentionArea 'Defender 历史通道不存在或为空'; return }
+        }
+        Add-Gap $Label '事件通道未启用、为空或不可读'
+        return
+    }
     $missingParent = $false
+    $missingModuleProcess = $false
     $incomplete = $false
     try {
         $filter = @{LogName=$Channel; Id=$Ids; StartTime=$since; EndTime=$until}
@@ -1578,9 +1749,18 @@ function Get-AuditChannel($Label, $Channel, [int[]]$Ids) {
                         if ($d.Name) { $fields[$d.Name]=$d.InnerText }
                     }
                 }
-                if ($fields.ParentImage -or $fields.ParentProcessName) { $row.WithParent++ }
-                elseif (($_.Id -eq 1 -and ($fields.ParentProcessId -as [long]) -gt 4) -or
-                        ($_.Id -eq 4688 -and ($fields.ProcessId -as [long]) -gt 4)) { $missingParent = $true }
+                # Check coverage before selecting IIS events. A placeholder is not a usable image.
+                # 筛选 IIS 事件前先核对映像字段，占位符不能证明父进程可识别。
+                if ($_.Id -in 1,4688) {
+                    $parentName=if ($_.Id -eq 1) { $fields.ParentImage } else { $fields.ParentProcessName }
+                    if (([string]$parentName).Trim() -notin '','-','?') { $row.WithParent++ }
+                    else {
+                        $parentNumber=if ($_.Id -eq 1) { $fields.ParentProcessId } else { $fields.ProcessId }
+                        if (([string]$parentNumber).Trim() -notmatch '^(?:0x)?0*[04]$') { $missingParent=$true }
+                    }
+                } elseif ($_.Id -eq 7 -and ([string]$fields.Image).Trim() -in '','-','?') {
+                    $missingModuleProcess=$true
+                }
                 Read-AuditEvent $_.Id $_.TimeCreated.ToUniversalTime() $fields $_.RecordId $Label
             } catch {
                 # Keep older records usable if one event has malformed data.
@@ -1598,6 +1778,20 @@ function Get-AuditChannel($Label, $Channel, [int[]]$Ids) {
     if ($Label -in 'Security4688','Sysmon1' -and !$row.WithParent) { Add-Gap $Label '无可用的父进程审计记录' }
     elseif ($missingParent) { Add-Gap $Label '部分进程创建事件缺少父进程名称' }
     if ($Label -eq 'Sysmon7' -and !$row.Count) { Add-Gap $Label '未见模块加载事件' }
+    elseif ($missingModuleProcess) { Add-Gap $Label '部分模块加载事件缺少进程映像' }
+}
+
+function ConvertTo-LoadTime([string]$Text) {
+    # Sysmon UtcTime is the load instant. TimeCreated can be delayed past PID reuse.
+    # 使用 Sysmon 的实际加载时间。日志可能在进程号被重复使用后才写入。
+    $value=$Text.Trim()
+    if ($value -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?Z?$') { return }
+    $formats=[string[]]@('yyyy-MM-dd HH:mm:ss','yyyy-MM-dd HH:mm:ss.FFFFFFF')
+    $styles=[Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    $stamp=[datetime]::MinValue
+    if ([datetime]::TryParseExact($value.TrimEnd('Z').Replace('T',' '),$formats,[cultureinfo]::InvariantCulture,$styles,[ref]$stamp)) {
+        $stamp
+    }
 }
 
 function Get-WorkerRow($ProcessId, [datetime]$Started, $ModulePath, $PathVersion, $Events) {
@@ -1609,10 +1803,38 @@ function Get-WorkerRow($ProcessId, [datetime]$Started, $ModulePath, $PathVersion
         $boot=[datetimeoffset]::Parse($r.BootUtc).UtcDateTime
         if ($boot -gt $since) { $since=$boot }
     }
-    $hits = @($Events | Where-Object { $_ -and $_.At -ge $since -and $_.At -le [datetime]::UtcNow -and $_.Path -eq $ModulePath })
+    # Require consistent CLR generations across the module path, file and load.
+    # 核对路径、磁盘文件和加载版本所属的 CLR 分支是否一致。
+    $clr=([string]$PathVersion).Split('.')[0]
+    $unknown=$Started -lt $since -or $current.State -eq 'UNKNOWN' -or
+        $clr -notin '2','4' -or ($clr -eq '2' -and !$r.Net35)
+    foreach ($hint in [regex]::Matches($ModulePath,'(?i)[\\/](?:NativeImages_v|Framework(?:64)?[\\/]v|System\.Web[\\/]v?)([24])\.0(?:[._\\/])')) {
+        if ($hint.Groups[1].Value -ne $clr) { $unknown=$true }
+    }
+    $now=[datetime]::UtcNow
+    $identity=$null
+    $hits=[Collections.Generic.List[object]]::new()
+    foreach ($item in $Events) {
+        if (!$item -or $item.At -lt $since -or $item.At -gt $now -or $item.ProcessId -ne $ProcessId) { continue }
+        $matching=$item.Path -eq $ModulePath
+        if ($item.LoadedUtc -and $item.LoadedUtc -lt $since) { continue }
+        if (!$item.LoadedUtc -or $item.LoadedUtc -gt $item.At -or !$item.Guid -or !$item.Record) {
+            if ($matching) { $unknown=$true }
+            continue
+        }
+        if ($identity -and $identity -ne $item.Guid) { $unknown=$true }
+        $workerKey="Worker:$($item.Guid)"
+        if ($null -ne $processHits -and $processHits.ContainsKey($workerKey) -and $processHits[$workerKey] -ne $ProcessId) {
+            $unknown=$true
+        }
+        $identity=$item.Guid
+        if (!$matching) { continue }
+        if (([string]$item.Version).Split('.')[0] -ne $clr) { $unknown=$true }
+        $hits.Add($item)
+    }
     $versions = @($hits | ForEach-Object { Get-VersionResult $_.Version $r.Baseline })
     $conflict=($versions.State -contains 'OLD' -and $versions.State -contains 'FIXED')
-    $state = if ($conflict) { 'UNKNOWN' }
+    $state = if ($conflict -or $unknown -or $versions.State -contains 'UNKNOWN') { 'UNKNOWN' }
         elseif ($versions.State -contains 'OLD') { 'OLD' }
         elseif (!$versions.Count -or @($versions | Where-Object State -ne 'FIXED').Count -or $current.State -ne 'FIXED') { 'UNKNOWN' }
         else { 'FIXED' }
@@ -1651,6 +1873,9 @@ function Get-LiveProcesses {
             $proc = Get-Process -Id $procId -ErrorAction Stop
             if ($proc.ProcessName -ne 'w3wp') { throw '进程变更' }
             $start = $proc.StartTime.ToUniversalTime()
+            # CIM creation times have microsecond precision. Reject a recycled PID.
+            # 比较微秒精度的 CIM 创建时间，排除进程号复用。
+            if (!$worker.CreationDate -or [Math]::Abs(($start-$worker.CreationDate.ToUniversalTime()).Ticks) -ge 10) { throw '进程变更' }
             $paths = @($proc.Modules | Where-Object { $_.ModuleName -match '^System\.Web(?:\.ni)?\.dll$' } | ForEach-Object FileName)
             if (!$paths.Count) { throw '未枚举到 System.Web 模块' }
             foreach ($path in $paths) {
@@ -1668,12 +1893,82 @@ function Get-LiveProcesses {
     }
 }
 
-function Get-OtherEvidence {
+function Get-DefenderServiceState {
+    # Query the local service controller only. Never load a Defender provider.
+    # 只查询本机服务管理器，不加载 Defender 提供程序。
     try {
-        $p = Get-MpPreference -ErrorAction Stop
-        $r.DefenderExclusions = [pscustomobject]@{ Paths=@($p.ExclusionPath | Where-Object { $_ }).Count
-            Processes=@($p.ExclusionProcess | Where-Object { $_ }).Count
-            Extensions=@($p.ExclusionExtension | Where-Object { $_ }).Count }
+        $service=Get-Service -Name WinDefend -ErrorAction Stop
+        if ($null -eq $service) { return 'ABSENT' }
+        if ($service.Status -eq 'Running') {
+            $mode=[string]$service.StartType
+            if ($mode -eq 'Disabled') { return 'STOPPED' }
+            if ($mode -notin 'Automatic','Manual','Boot','System') { return 'UNKNOWN' }
+            return 'RUNNING'
+        }
+        if ($service.Status -in 'Stopped','Paused','StartPending','StopPending','PausePending','ContinuePending') { return 'STOPPED' }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { return 'ABSENT' }
+    }
+    return 'UNKNOWN'
+}
+
+function Get-DefenderRegistryExclusions($BaseKey) {
+    # Read value names from the local and Group Policy keys. These are not a
+    # complete effective policy. Hidden settings must stay hidden.
+    # 仅枚举本机和组策略注册表值名，不代表完整的生效策略。尊重排除项隐藏设置。
+    $policy=$null; $local=$null
+    try {
+        $policy=$BaseKey.OpenSubKey('SOFTWARE\Policies\Microsoft\Windows Defender',$false)
+        if ($policy -and $policy.GetValue('HideExclusionsFromLocalAdmins',0) -eq 1) { return }
+        $policyOnly=$policy -and $policy.GetValue('DisableLocalAdminMerge',0) -eq 1
+        if (!$policyOnly) {
+            $local=$BaseKey.OpenSubKey('SOFTWARE\Microsoft\Windows Defender',$false)
+            if (!$local) { throw [IO.IOException]::new() }
+        }
+        $groups=@{Paths=@{}; Processes=@{}; Extensions=@{}}
+        foreach ($root in $local,$policy) {
+            if (!$root) { continue }
+            foreach ($category in $groups.Keys) {
+                $subkey=$root.OpenSubKey("Exclusions\$category",$false)
+                if (!$subkey) { continue }
+                try {
+                    foreach ($name in $subkey.GetValueNames()) {
+                        if (![string]::IsNullOrWhiteSpace($name)) { $groups[$category][$name.Trim()]=$true }
+                    }
+                } finally { $subkey.Dispose() }
+            }
+        }
+        [pscustomobject]@{ExclusionPath=@($groups.Paths.Keys); ExclusionProcess=@($groups.Processes.Keys)
+            ExclusionExtension=@($groups.Extensions.Keys); DisableLocalAdminMerge=$policyOnly}
+    } finally {
+        if ($local) { $local.Dispose() }
+        if ($policy) { $policy.Dispose() }
+    }
+}
+
+function Read-DefenderRegistry {
+    $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+    try { Get-DefenderRegistryExclusions $base } finally { $base.Dispose() }
+}
+
+function Get-DefenderEvidence {
+    $r.DefenderLive='SKIPPED'
+    $r.DefenderExclusions=$null
+    # A service that was not running at the start stays out of scope for the entire scan.
+    # 首次未确认服务运行时，本次检查始终跳过配置采集。
+    if ($r.DefenderService -eq 'RUNNING') { $r.DefenderService=Get-DefenderServiceState }
+    if ($r.DefenderService -in 'STOPPED','ABSENT') { return }
+    if ($r.DefenderService -ne 'RUNNING') {
+        Add-Gap Defender '无法核实 WinDefend 服务状态，已跳过实时配置检查'
+        return
+    }
+    $r.DefenderLive='UNAVAILABLE'
+    try {
+        $p = Read-DefenderRegistry
+        if (!$p) { Add-Gap Defender '需核对集中管理的排除策略'; return }
+        $r.DefenderExclusions = [pscustomobject]@{ Paths=$p.ExclusionPath.Count
+            Processes=$p.ExclusionProcess.Count; Extensions=$p.ExclusionExtension.Count }
+        $r.DefenderLive='READ'
         if ($p.DisableLocalAdminMerge) { Add-Gap Defender '需核对集中管理的排除策略' }
         if ($p.ExclusionPath -or $p.ExclusionProcess -or $p.ExclusionExtension) {
             $sensitive=($p.ExclusionProcess -match '(?:^|[\\/])w3wp\.exe$') -or ($p.ExclusionExtension -match '^\*?\.?(?:aspx?|ashx|asmx)$') -or
@@ -1682,6 +1977,10 @@ function Get-OtherEvidence {
             else { Add-Finding Inventory '已配置 Defender 排除项，供核对策略' '仅记录各类数量' $null $r.DefenderExclusions }
         }
     } catch { Add-Gap Defender '无法读取 Defender 排除项' }
+}
+
+function Get-OtherEvidence {
+    Get-DefenderEvidence
     try {
         Get-ScheduledTask -ErrorAction Stop | ForEach-Object {
             foreach ($a in $_.Actions) {
@@ -1740,6 +2039,10 @@ function Get-TreeFiles([string]$Root, [string]$Area, [int]$Depth, $Budget) {
                     continue
                 }
                 if ($f.Attributes -band [IO.FileAttributes]::Directory) {
+                    if ($Budget.CoveredRoots -and $Budget.CoveredRoots.ContainsKey($f.FullName)) {
+                        $Budget.Overlapped=$true
+                        continue
+                    }
                     if ($node[1] -lt $Depth) { $stack.Push(@($f.FullName,($node[1]+1))) }
                     else { Add-Gap $Area '目录超出扫描深度' }
                 } else { $f }
@@ -1772,7 +2075,28 @@ function Get-RequestSignal([string]$Uri) {
     if (($token -and $dot) -or ($path -match '[/\\]winsxs[/\\]' -and ($dot -or $punct))) { return '异常路径组合特征' }
 }
 
+function Get-RequestColumns([string]$Header) {
+    $names=$Header.Substring(8).Trim() -split '\s+'
+    $idx=@{}
+    for ($j=0;$j -lt $names.Length;$j++) {
+        if ($idx.ContainsKey($names[$j])) { return }
+        $idx[$names[$j]]=$j
+    }
+    if (!$idx.ContainsKey('date') -or !$idx.ContainsKey('time') -or
+        !($idx.ContainsKey('cs-uri-stem') -or $idx.ContainsKey('cs-uri'))) { return }
+    $useStem=$idx.ContainsKey('cs-uri-stem') -and ($idx.ContainsKey('cs-uri-query') -or !$idx.ContainsKey('cs-uri'))
+    return @{
+        Width=$names.Length; Date=$idx['date']; Time=$idx['time']
+        Uri=if ($useStem) { $idx['cs-uri-stem'] } else { $idx['cs-uri'] }
+        Query=$idx['cs-uri-query']; Status=$idx['sc-status']; SubStatus=$idx['sc-substatus']
+        MissingQuery=$useStem -and !$idx.ContainsKey('cs-uri-query')
+    }
+}
+
 function Read-RequestLog($File, $Row, $Budget, $Dates) {
+    if (!$Row.PSObject.Properties['MissingQueryField']) {
+        Add-Member -InputObject $Row -NotePropertyName MissingQueryField -NotePropertyValue 0L
+    }
     $path = Resolve-LocalPath $File.FullName
     $stream = [IO.File]::Open($path,'Open','Read','ReadWrite, Delete')
     try {
@@ -1794,17 +2118,19 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
         $Row.Bytes += $left
         $Row.Files++
         $buf = [byte[]]::new(65536)
-        $idx = $null
+        $layout = $null
+        $isHttpErr=($Row.Type -eq 'HTTPERR')
+        $httpLegacy=@{Date=0;Time=1;Uri=7;Status=8}
+        $httpCurrent=@{Date=0;Time=1;Uri=8;Status=9}
+        $validDay=$null
+        $parsedDate=[datetime]::MinValue
         $carry = ''
         $drop=$tail
         $lineNo=0
         $bad=0
         if ($header) {
-            $idx=@{}
-            $names=$header.Substring(8).Trim() -split '\s+'
-            for ($j=0;$j -lt $names.Length;$j++) { $idx[$names[$j]]=$j }
-            if (!$idx.ContainsKey('date') -or !$idx.ContainsKey('time') -or
-                !($idx.ContainsKey('cs-uri-stem') -or $idx.ContainsKey('cs-uri'))) { $idx=$null; $bad++ }
+            $layout=Get-RequestColumns $header
+            if (!$layout) { $bad++ }
         }
         while ($left -gt 0) {
             if (Test-Expired) { return }
@@ -1824,55 +2150,62 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
                 if ($drop) { $drop=$false; continue }
                 $line=$lines[$i].TrimEnd("`r")
                 if (!$line) { continue }
-                if ($lineNo -eq 1) { $line=$line -replace '^\xEF\xBB\xBF','' }
+                if ($line[0] -eq [char]0xef) { $line=$line -replace '^\xEF\xBB\xBF','' }
                 if ($line.Length -gt 65536) { $bad++; continue }
                 if ($line.StartsWith('#')) {
                     if ($line -like '#Fields:*') {
-                        $names=$line.Substring(8).Trim() -split '\s+'
-                        $idx=@{}
-                        for ($j=0;$j -lt $names.Length;$j++) { $idx[$names[$j]]=$j }
-                        if (!$idx.ContainsKey('date') -or !$idx.ContainsKey('time') -or
-                            !($idx.ContainsKey('cs-uri-stem') -or $idx.ContainsKey('cs-uri'))) {
-                            $idx=$null; $bad++
-                        }
+                        $layout=Get-RequestColumns $line
+                        if (!$layout) { $bad++ }
                     }
                     continue
                 }
-                if (!$idx) {
-                    if ($Row.Type -eq 'HTTPERR') {
-                        # Older HTTPERR formats omit cs-version between s-port and cs-method.
-                        # 旧版 HTTPERR 在 s-port 与 cs-method 之间可能没有 cs-version 列。
-                        $sample=$line -split '\s+',11
-                        $pos=if ($sample[6] -match '^HTTP/' -or ($sample[6] -eq '-' -and $sample[7] -match '^[a-z]+$')) { 8 } else { 7 }
-                        $idx=@{date=0;time=1;'cs-uri'=$pos;'sc-status'=($pos+1)}
-                    }
-                    else { $bad++; continue }
+                $fields=$line.Split([char[]]@(32,9),[StringSplitOptions]::RemoveEmptyEntries)
+                $idx=$layout
+                if ($layout) {
+                    if ($fields.Length -ne $idx.Width) { $bad++; continue }
+                } elseif ($isHttpErr) {
+                    # Older HTTPERR records may omit cs-version. A connection timeout can have no URI.
+                    # 旧版 HTTPERR 可能没有 cs-version，连接超时也可能没有 URI。
+                    $idx=if ($fields[6] -match '^HTTP/' -or ($fields[6] -eq '-' -and $fields[7] -match '^[a-z]+$')) { $httpCurrent } else { $httpLegacy }
+                    if ($fields.Length -le $idx.Status) { $bad++; continue }
+                } else { $bad++; continue }
+                $uri=$fields[$idx.Uri]
+                if (!$isHttpErr -and $uri -eq '-') { $bad++; continue }
+                $status=$null; $subStatus=$null
+                if ($null -ne $idx.Status) {
+                    $status=$fields[$idx.Status]
+                    if ($isHttpErr -and $status -eq '-') { $status=$null }
+                    elseif ($status -notmatch '^[0-9]{3}$') { $bad++; continue }
                 }
-                $fields=$line.Split([char[]]' ',[StringSplitOptions]::RemoveEmptyEntries)
-                $uriIndex=if ($idx.ContainsKey('cs-uri-stem')) { $idx['cs-uri-stem'] } else { $idx['cs-uri'] }
-                if ($fields.Length -le $uriIndex -or $fields.Length -le $idx.date -or $fields.Length -le $idx.time) { $bad++; continue }
+                if ($null -ne $idx.SubStatus) {
+                    $subStatus=$fields[$idx.SubStatus]
+                    if ($subStatus -eq '-') { $subStatus=$null }
+                    elseif ($subStatus -notmatch '^[0-9]{1,5}$') { $bad++; continue }
+                }
                 $day=$fields[$idx.date]
                 $clock=$fields[$idx.time]
-                if ($day -notmatch '^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$' -or
-                    $clock -notmatch '^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?$') { $bad++; continue }
+                if ($validDay -ne $day) {
+                    if (![datetime]::TryParseExact($day,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture,
+                        [Globalization.DateTimeStyles]::None,[ref]$parsedDate)) { $bad++; continue }
+                    $validDay=$day
+                }
+                if ($clock -notmatch '^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?$') { $bad++; continue }
                 $utc="$day $($clock.Substring(0,8))"
                 if ([string]::CompareOrdinal($utc,$fromText) -lt 0 -or [string]::CompareOrdinal($utc,$toText) -gt 0) { continue }
                 $Dates[$day]=$true
                 $Row.Lines++
                 if (!$Row.FirstUtc -or $utc -lt $Row.FirstUtc) { $Row.FirstUtc=$utc }
                 if (!$Row.LastUtc -or $utc -gt $Row.LastUtc) { $Row.LastUtc=$utc }
-                $uri=$fields[$uriIndex]
-                if ($idx.ContainsKey('cs-uri-query')) {
-                    if ($fields.Length -le $idx['cs-uri-query']) { $bad++; continue }
-                    $uri+='?'+$fields[$idx['cs-uri-query']]
+                if (!$isHttpErr -and $idx.MissingQuery) { $Row.MissingQueryField++ }
+                if ($null -ne $idx.Query) {
+                    $uri+='?'+$fields[$idx.Query]
                 }
                 if ($uri -notmatch '%|"|/[(]|\\|\.\.|shared|#end|winsxs|[^\x00-\x7F]') { continue }
                 if ($uri -match '[^\x00-\x7F]') { $uri=[Text.Encoding]::UTF8.GetString([Text.Encoding]::GetEncoding(28591).GetBytes($uri)) }
                 $rule=Get-RequestSignal $uri
                 if (!$rule) { continue }
-                $status = if ($idx.ContainsKey('sc-status') -and $fields[$idx['sc-status']] -match '^\d{3}$') { $fields[$idx['sc-status']] }
                 $location = if ($tail) { '尾部片段' } else { "行 $lineNo" }
-                Add-Finding Request $rule "$path ($location)" $utc @{Status=$status;Source=$Row.Type}
+                Add-Finding Request $rule "$path ($location)" $utc @{Status=$status;SubStatus=$subStatus;Source=$Row.Type}
             }
         }
         $Row.Malformed+=$bad
@@ -1881,8 +2214,8 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
 }
 
 function Get-LogEvidence {
-    $budgets=@{ IISLog=@{Bytes=([long]$MaxLogMB*1MB);Entries=$MaxFiles}; HTTPERR=@{Bytes=([long]$MaxLogMB*1MB);Entries=$MaxFiles} }
-    $seen=@{}
+    $budgets=@{ IISLog=@{Bytes=([long]$MaxLogMB*1MB);Entries=$MaxFiles;CoveredRoots=@{}}
+                HTTPERR=@{Bytes=([long]$MaxLogMB*1MB);Entries=$MaxFiles;CoveredRoots=@{}} }
     $fromText=$since.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
     $toText=$until.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
     if ($logDirs.Values -notcontains 'IISLog' -and $r.IISInstalled -ne $false -and !($r.Gaps.Keys -like 'IISLog | *')) {
@@ -1892,20 +2225,30 @@ function Get-LogEvidence {
     foreach ($dir in ($logDirs.Keys | Sort-Object Length -Descending)) {
         $type=$logDirs[$dir]
         $b=$budgets[$type]
-        $row=[pscustomobject]@{Type=$type; Directory=$dir; Files=0; Bytes=0L; Lines=0; Malformed=0; FirstUtc=$null; LastUtc=$null; DaysSeen=0}
-        $r.Logs.Add($row)
+        $row=[pscustomobject]@{Type=$type; Directory=$dir; Files=0; Bytes=0L; Lines=0; Malformed=0; FirstUtc=$null; LastUtc=$null; DaysSeen=0; MissingQueryField=0L}
         $dates=@{}
-        $logs = @(Get-TreeFiles $dir $type 4 $b | Where-Object { $_.LastWriteTimeUtc -ge $since -and $_.Extension -in '.log','.txt','.gz','.zip','.bz2' } | Sort-Object LastWriteTimeUtc -Descending)
+        $b.Overlapped=$false
+        $b.OwnLogs=$false
+        $logs = @(Get-TreeFiles $dir $type 4 $b | Where-Object {
+            if ($_.Extension -in '.log','.txt','.gz','.zip','.bz2') {
+                $b.OwnLogs=$true
+                $_.LastWriteTimeUtc -ge $since
+            }
+        } | Sort-Object LastWriteTimeUtc -Descending)
+        $b.CoveredRoots[$dir]=$true
+        # An extra parent of an already counted log root is not another site.
+        # 额外提供的上级目录仅包含已检查的日志根时，不重复判缺口。独立站点仍单独核对。
+        if ($b.Overlapped -and !$b.OwnLogs -and [IO.Path]::GetFileName($dir) -notmatch '^W3SVC[0-9]+$') { continue }
+        $r.Logs.Add($row)
         foreach ($f in $logs) {
             if (Test-Expired) { break }
-            if ($seen.ContainsKey($f.FullName)) { continue }
-            $seen[$f.FullName]=$true
             if ($f.Extension -notin '.log','.txt') { Add-Gap $type '压缩日志未展开'; continue }
             if ($b.Bytes -le 0) { Add-Gap $type '已达到日志字节上限'; break }
             try { Read-RequestLog $f $row $b $dates }
             catch { Add-Gap $type '读取日志失败' }
         }
         $row.DaysSeen=$dates.Count
+        $r.FileCoverage.MissingQueryField+=$row.MissingQueryField
         # HTTP.sys only records errors. Quiet days can be normal.
         # HTTP.sys 仅记录错误，连续无错误不代表日志不完整。
         if ($type -eq 'HTTPERR') { continue }
@@ -1946,10 +2289,8 @@ function Get-ScriptSignal([string]$Text, [string]$Extension, [ref]$SignalLine) {
         elseif ($Extension -in '.ashx','.asmx') { '(?s)\A(?:\s*<%@.*?%>)?(?<code>.*)\z' }
         else { '(?s)<%--.*?(?:--%>|\z)|<%@.*?(?:%>|\z)|<%(?<code>.*?)(?:%>|\z)|<script\b[^>]*\brunat\s*=\s*["'']?server\b[^>]*>(?<code>.*?)(?:</script\s*>|\z)' }
     if (![regex]::IsMatch($Text,$block,$options,$timeout)) {
-        if ($Text -match '<[!/]?[a-z][\w:-]*(?:\s|/?>)') {
-            if ($Extension -notin '.cshtml','.vbhtml') { return }
-            $block='(?s)@\*.*?(?:\*@|\z)|(?<code>@\{.*?(?:\}|\z)|@code\b.*?(?:\bend\s+code\b|\z)|@[\w(][^<\r\n]*)'
-        } else { $block='(?s)\A(?<code>.*)\z' }
+        if ($Extension -notin '.cshtml','.vbhtml') { return }
+        $block='(?s)@\*.*?(?:\*@|\z)|(?<code>@\{.*?(?:\}|\z)|@code\b.*?(?:\bend\s+code\b|\z)|@[\w(][^<\r\n]*)'
     }
     $near='[\s\S]{0,384}?'
     $blank=[Text.RegularExpressions.MatchEvaluator]{ param($m) ' ' * $m.Length }
@@ -2025,8 +2366,11 @@ function Get-FileEvidence($File, $Area, $Budget) {
     $digest=$null; $signer=$null; $signalLine=$null
     if ($page -or $compiled -or $program -or $kind -eq 'File') {
         if ($program -and $kind -eq 'Inventory' -and $File.Length -gt 8MB) {
+            $r.FileCoverage.ExcludedBySize++
             $rule='近期程序超过 8 MB，未计算 SHA-256'
         } elseif ($File.Length -gt 8MB -or $File.Length -gt $Budget.Bytes) {
+            if ($File.Length -gt 8MB) { $r.FileCoverage.OversizedContent++ }
+            else { $r.FileCoverage.SkippedByBudget++ }
             Add-Gap $Area '单文件超过 8 MB 或内容预算不足，未读取内容或哈希'
         } else {
             $stream=[IO.File]::Open($path,'Open','Read','ReadWrite, Delete')
@@ -2047,6 +2391,7 @@ function Get-FileEvidence($File, $Area, $Budget) {
             $sha=[Security.Cryptography.SHA256]::Create()
             try { $digest=[BitConverter]::ToString($sha.ComputeHash($buf)).Replace('-','') }
             finally { $sha.Dispose() }
+            $r.FileCoverage.Hashed++
             if (Test-MaliciousFileHash $digest) {
                 $kind='MaliciousFile'; $rule='文件 SHA-256 与微软公布的 NemesIIS 相关恶意文件完全匹配'
             } elseif ($compiled) {
@@ -2119,8 +2464,9 @@ function Get-GapGuide($Data) {
             '^(Worker|Sysmon7)$' { '核对工作进程启动后的 Sysmon 事件 7 或终端模块加载记录。磁盘版本无法证明加载时的版本。' }
             '^IIS$' { '分别核对 Windows 的 IIS 角色、W3SVC 服务及站点配置。权限不足时请用管理员身份复查。' }
             '^Modules$' { '核对站点、应用、模块清单和共享配置。对照已批准的部署记录。' }
-            '^(IISLog|HTTPERR)$' { '检查日志目录、留存天数与归档。可用 -LogPath 补充本机 W3C 日志目录，并对照防火墙记录。' }
+            '^(IISLog|HTTPERR|QueryScope)$' { '检查日志目录、留存天数与归档。可用 -LogPath 补充本机 W3C 日志目录，并对照防火墙记录。' }
             '^(Security|Security4688|Sysmon1|Account)$' { '核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。' }
+            '^DefenderScope$' { '如使用其他防护产品，请核对其历史告警或集中日志。无需启动 Defender。' }
             '^(Tasks|Defender)$' { '对照集中防护策略、任务清单和变更记录，核实最近的调整。' }
             '^Limit$' { '按缺口原因调整 -TimeLimitSeconds 或 -MaxFindings，在业务低峰复查。' }
             default { '检查本地目录、权限和读取上限。可用 -WebRoot 补充站点目录，单独复核跳过的文件。' }
@@ -2132,11 +2478,11 @@ function Get-GapGuide($Data) {
 function New-Summary($Data) {
     $gapAreas=@($Data.Gaps.Keys | ForEach-Object { ($_ -split ' \| ',2)[0] })
     $limit=$gapAreas -contains 'Limit'
-    $logGap=$limit -or ($gapAreas -match '^(IIS|IISLog|HTTPERR|ASPNET1309)$').Count
+    $logGap=$limit -or ($gapAreas -match '^(IIS|IISLog|HTTPERR|ASPNET1309|QueryScope)$').Count
     $procGap=$limit -or ($gapAreas -match '^(Worker|Security4688|Sysmon1|Sysmon7|Security)$').Count
-    $fileGap=$limit -or ($gapAreas -match '^(Web|IIS|Temp|ProgramData|Public|File)$').Count
-    $auditGap=$logGap -or $procGap -or ($gapAreas -match '^(Defender|Account)$').Count
-    $persGap=$limit -or ($gapAreas -match '^(Tasks|IIS|Modules|Account|Defender)$').Count
+    $fileGap=$limit -or ($gapAreas -match '^(Web|IIS|Temp|ProgramData|Public|File|HashScope)$').Count
+    $auditGap=$logGap -or $procGap -or ($gapAreas -match '^(Defender|DefenderScope|Account)$').Count
+    $persGap=$limit -or ($gapAreas -match '^(Tasks|IIS|Modules|Account|Defender|DefenderScope)$').Count
     $c=$Data.Counts
     $total=0
     foreach ($kind in $c.Keys) { if ($kind -ne 'Inventory') { $total+=$c[$kind] } }
@@ -2334,6 +2680,18 @@ function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
     [void]$Builder.Append('</tbody></table></div>')
 }
 
+function Format-DefenderStatus($Data, [string]$Field, [switch]$Html) {
+    $code=$Data.$Field
+    $zh='未采集'
+    $en='Not collected'
+    if ($code -and $Data.LabelsZh.$Field.$code -and $Data.LabelsEn.$Field.$code) {
+        $zh=$Data.LabelsZh.$Field.$code
+        $en=$Data.LabelsEn.$Field.$code
+    }
+    if ($Html) { return Format-Pair $zh $en }
+    "$zh / $en"
+}
+
 function New-ReportHtml($Data) {
     $h=[Text.StringBuilder]::new()
     $s=$Data.Summary
@@ -2456,6 +2814,22 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
         [void]$h.Append('</details>')
     }
     [void]$h.Append('</section><section id="gaps">')
+    [void]$h.Append('<h2>文件与日志采集统计 / File and log coverage</h2><dl>')
+    $coverageFields=[ordered]@{
+        Hashed='已计算 SHA-256 的文件|Files hashed with SHA-256'
+        ExcludedBySize='超 8 MiB 未计算哈希的普通程序|Unhashed program files over 8 MiB'
+        SkippedByBudget='因读取预算不足跳过的文件|Files skipped due to the read limit'
+        OversizedContent='超出大小限制的页面或可疑文件|Pages or suspicious files over the size limit'
+        MissingQueryField='未启用 cs-uri-query 的 W3C 日志行|W3C rows without the cs-uri-query field'
+    }
+    foreach ($field in $coverageFields.Keys) {
+        $zh,$english=$coverageFields[$field] -split '\|',2
+        $label=Format-Pair $zh $english
+        $count=$Data.FileCoverage.$field
+        $value=if ([string]$count -match '^[0-9]+$') { ConvertTo-SafeText $count } else { Format-Pair '未采集' 'Not collected' }
+        [void]$h.Append("<div><dt>$label</dt><dd>$value</dd></div>")
+    }
+    [void]$h.Append('</dl>')
     if ($Data.Gaps.Count) {
         Add-Table $h '采集缺口 / Coverage gaps' $Data.GapGuide ([ordered]@{Area='检查项|Check';Reason='缺口原因|Reason';Count='次数|Count';NextStepZh='建议如何补证|How to verify'}) @{Area='Area'}
     } else { [void]$h.Append('<h2>采集缺口 / Coverage gaps</h2><p class="empty">本次检查未记录采集缺口。<span lang="en">No coverage gaps were recorded during this check.</span></p>') }
@@ -2475,7 +2849,15 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
         $value=Format-Pair $s.$field $en.($SummaryNames[$field])
         [void]$h.Append("<div><dt>$label</dt><dd>$value</dd></div>")
     }
-    [void]$h.Append('</dl></section><section id="patch">')
+    [void]$h.Append(@"
+</dl>
+<h2>Microsoft Defender</h2>
+<dl>
+<div><dt>Defender 服务 / Defender service</dt><dd>$(Format-DefenderStatus $Data DefenderService -Html)</dd></div>
+<div><dt>Defender 配置 / Defender settings</dt><dd>$(Format-DefenderStatus $Data DefenderLive -Html)</dd></div>
+<div><dt>历史事件日志 / Event history</dt><dd>单独检查，详见<a href="#logs">审计通道</a>。<span lang="en">Checked separately. See <a href="#logs">Audit channels</a>.</span></dd></div>
+</dl></section><section id="patch">
+"@)
     Add-Table $h '更新与重启依据 / Update and reboot evidence' $Data.Updates ([ordered]@{
         KB='基线 KB|Baseline KB';EvidenceKB='检出 KB|Observed KB';CurrentState='当前安装状态|Current installation'
         Found='有记录|Found';QFE='本机补丁清单|QFE inventory';CBS='组件维护包清单|CBS inventory'
@@ -2587,12 +2969,15 @@ function Invoke-NemesIISCheck {
     Invoke-Collection Sysmon7 { Find-Correlations }
     Invoke-Collection Account { Get-AuditChannel Account Security @(4720,4728,4732,4756,4698,4702,1102) }
     Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
+    Invoke-Collection Defender { $r.DefenderService=Get-DefenderServiceState }
     Invoke-Collection Defender { Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117,1118,1119,5007) }
     Invoke-Collection ASPNET1309 { Get-AuditChannel ASPNET1309 Application @(1309) }
     Invoke-Collection Tasks { Get-OtherEvidence }
     Write-Host "[3/3] Checking request logs, site folders and recent file changes / 正在检查请求日志、网站目录和近期文件变更"
     Invoke-Collection IISLog { Get-LogEvidence }
     Invoke-Collection File { Get-FileScan }
+    if ($r.FileCoverage.MissingQueryField -gt 0) { Add-Gap QueryScope 'W3C 未记录查询字段，部分请求特征无法核实' }
+    if ($r.FileCoverage.ExcludedBySize -gt 0) { Add-Gap HashScope '部分近期程序超过 8 MiB，未核对其哈希' }
     $r.FinishedUtc=[datetime]::UtcNow.ToString('o')
     $r.Decision=Get-Decision $r
     $r.Summary=New-Summary $r
@@ -2613,6 +2998,9 @@ function Invoke-NemesIISCheck {
     $iisText=if ($zh.IIS -eq $en.IISVersion) { $zh.IIS } else { "$($zh.IIS) / $($en.IISVersion)" }
     $w3cText=if ($zh.W3C日志配置 -eq $en.W3CLogging) { $zh.W3C日志配置 } else { "$($zh.W3C日志配置) / $($en.W3CLogging)" }
     Write-Host "IIS  $iisText    W3C  $w3cText"
+    Write-Host "Defender 服务 / Defender service  $(Format-DefenderStatus $r DefenderService)"
+    Write-Host "Defender 配置 / Defender settings  $(Format-DefenderStatus $r DefenderLive)"
+    Write-Host 'Defender 历史日志单独检查。 / Defender event history is checked separately.'
     Write-Host "Report folder / 报告目录  $folder"
     Write-Host 'report.html (Report / 查看报告)  summary.csv (Fleet summary / 集团汇总)  result.json (Evidence / 核查证据)'
     return $r.Decision.ExitCode

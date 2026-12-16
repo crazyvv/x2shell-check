@@ -124,7 +124,7 @@ $r.Updates=@([pscustomobject]@{KB='KB5137289';Found=$true;InstalledUtc=$installD
     QfeDate='2026-12-10';StartedUtc=$null;BootRelation=$null})
 $r.BootUtc=$installDay.AddHours(12).ToUniversalTime().ToString('o')
 Assert-Result (Get-RestartState $r.Updates $r.BootUtc @()) UNKNOWN 'same day, unknown time'
-Assert-Result (Get-RestartState $r.Updates $installDay.AddMinutes(-5).ToUniversalTime().ToString('o') @()) PENDING 'boot just before local QFE day'
+Assert-Result (Get-RestartState $r.Updates $installDay.AddMinutes(-5).ToUniversalTime().ToString('o') @()) UNKNOWN 'later QFE day alone cannot establish installation start'
 Assert-Result (Get-RestartState $r.Updates $installDay.AddDays(1).ToUniversalTime().ToString('o') @()) VERIFIED 'boot at midnight following local QFE day'
 $r.Updates[0].Precision='Event19'
 $r.Updates[0].InstalledUtc=$r.BootUtc
@@ -215,11 +215,14 @@ $r.Baseline=Get-Baseline 14393 3 '4.8' $true
 Assert-Result (Get-Decision $r).PatchState UNKNOWN 'KB for another product is insufficient'
 $r.Baseline=$base
 $start=$installDay.AddHours(14).ToUniversalTime()
-$ev=[pscustomobject]@{At=$start.AddSeconds(-1);Path='path';Version='4.8.4812.0';Record=111}
+$workerGuid='{92216abd-0e16-405f-a829-977e181d9934}'
+$ev=[pscustomobject]@{At=$start.AddSeconds(-1);LoadedUtc=$start.AddSeconds(-1);Path='path';Version='4.8.4812.0';Record=111;ProcessId=123;Guid=$workerGuid}
 $row=Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($ev)
 Assert-Result $row.State UNKNOWN 'old event before PID start is irrelevant'
 $ev.At=$start.AddSeconds(1)
-$fixedLoad=[pscustomobject]@{At=$start.AddSeconds(2);Path='path';Version='4.8.4813.0';Record=112}
+Assert-Result (Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($ev)).State UNKNOWN 'late write cannot transfer a load to a reused PID'
+$ev.LoadedUtc=$ev.At
+$fixedLoad=[pscustomobject]@{At=$start.AddSeconds(2);LoadedUtc=$start.AddSeconds(2);Path='path';Version='4.8.4813.0';Record=112;ProcessId=123;Guid=$workerGuid}
 Assert-Result (Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($ev,$fixedLoad)).State UNKNOWN 'mixed versions for one module are inconclusive'
 $r.Workers.Add($row)
 Assert-Result (Get-Decision $r).PatchState PATCHED 'missing load records do not invalidate verified updates and reboot'
@@ -261,8 +264,56 @@ Find-Correlations
 Assert-Result (Get-Decision $r).ExitCode 5 'incident overrides unpatched'
 Assert-Result (Get-Decision $r).Risk '紧急' 'current absence of IIS does not dismiss incident evidence'
 Assert-Result (Get-Decision $r).PatchState VULNERABLE_UNPATCHED 'keep patch severity'
-Read-AuditEvent 7 $start.AddSeconds(7) @{Image='C:\w3wp.exe';ImageLoaded='C:\System.Web.ni.dll';ProcessId='50';ProcessGuid=$workerGuid;FileVersion='4.8.4813.0 built'} 7 Sysmon7
+$loadStamp=$start.AddSeconds(6).ToString('yyyy-MM-dd HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
+Read-AuditEvent 7 $start.AddSeconds(7) @{Image='C:\w3wp.exe';ImageLoaded='C:\System.Web.ni.dll';ProcessId='50';ProcessGuid=$workerGuid;UtcTime=$loadStamp;FileVersion='4.8.4813.0 built'} 7 Sysmon7
 Assert-Result (Get-WorkerRow 50 $start 'C:\System.Web.ni.dll' '4.8.4813.0' $loads['50']).State FIXED 'Sysmon version'
+& {
+    $r=New-Check
+    $r.Baseline=Get-Baseline 17763 3 '4.8' $false
+    $r.BootUtc=$start.AddMinutes(-1).ToString('o')
+    $path='C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll'
+    $oldPath='C:\Windows\assembly\NativeImages_v2.0.50727_64\System.Web\hash\System.Web.ni.dll'
+    function Test-WorkerLoad($stamp,$module=$path,$version='4.8.4813.0',$disk='4.8.4813.0',$guid=$workerGuid,$number=31) {
+        $loads=@{}; $processHits=@{}
+        $payload=@{Image='C:\w3wp.exe';ImageLoaded=$module;ProcessId='51';ProcessGuid=$guid;UtcTime=$stamp;FileVersion=$version}
+        Read-AuditEvent 7 $start.AddSeconds(7) $payload $number Sysmon7
+        (Get-WorkerRow 51 $start $module $disk $loads['51']).State
+    }
+    Assert-Result (Test-WorkerLoad $loadStamp) FIXED 'real load preceding log write'
+    Assert-Result (Test-WorkerLoad $null) UNKNOWN 'missing Sysmon UtcTime'
+    Assert-Result (Test-WorkerLoad 'bad timestamp') UNKNOWN 'malformed Sysmon UtcTime'
+    Assert-Result (Test-WorkerLoad $start.AddSeconds(9).ToString('o')) UNKNOWN 'load cannot follow record write'
+    Assert-Result (Test-WorkerLoad $start.AddSeconds(-2).ToString('o') -version '4.8.4812.0') UNKNOWN 'stale load from previous PID'
+    Assert-Result (Test-WorkerLoad $loadStamp -guid '-') UNKNOWN 'unidentified load'
+    Assert-Result (Test-WorkerLoad $loadStamp -number 0) UNKNOWN 'missing load record ID'
+    Assert-Result (Test-WorkerLoad $loadStamp -version '2.0.50727.9077') UNKNOWN 'CLR2 load in CLR4 module'
+    Assert-Result (Test-WorkerLoad $loadStamp $oldPath '2.0.50727.9077' '2.0.50727.9077') UNKNOWN 'CLR2 activation unconfirmed'
+    $r.Net35=$true
+    Assert-Result (Test-WorkerLoad $loadStamp $oldPath '2.0.50727.9077' '2.0.50727.9077') FIXED 'confirmed CLR2 branch'
+    Assert-Result (Test-WorkerLoad $loadStamp $path '2.0.50727.9077' '2.0.50727.9077') UNKNOWN 'CLR4 path with CLR2 file and load'
+    Assert-Result (Get-WorkerRow 124 $start 'path' '4.8.4813.0' @($fixedLoad)).State UNKNOWN 'other worker PID'
+    $other=$fixedLoad.PSObject.Copy()
+    $other.Record=113; $other.Guid='{92216abd-0e16-405f-a829-977e181d9935}'
+    $processHits=@{}
+    Assert-Result (Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($other,$fixedLoad)).State UNKNOWN 'conflicting process GUIDs'
+    $processHits["Worker:$workerGuid"]=0
+    Assert-Result (Get-WorkerRow 123 $start 'path' '4.8.4813.0' @($fixedLoad)).State UNKNOWN 'one GUID reported for conflicting PIDs'
+    function Get-CimInstance($ClassName,$Property,$OperationTimeoutSec,$ErrorAction) {
+        [pscustomobject]@{Name='w3wp.exe';ProcessId=123;ParentProcessId=5;CreationDate=$start}
+    }
+    function Get-Process($Id,$ErrorAction) {
+        [pscustomobject]@{ProcessName='w3wp';StartTime=$observed;Modules=@([pscustomobject]@{ModuleName='System.Web.dll';FileName='path'})}
+    }
+    function Get-DllVersion($Path) { '4.8.4813.0' }
+    $loads=@{'123'=@($fixedLoad)}
+    $processHits=@{}
+    $observed=$start.AddTicks(7)
+    Get-LiveProcesses
+    Assert-Result $r.Workers[0].State FIXED 'CIM timestamps truncate fractional microseconds'
+    $observed=$start.AddSeconds(1)
+    Get-LiveProcesses
+    Assert-Result $r.Workers[1].State UNKNOWN 'PID changed owners between process enumeration and module inspection'
+}
 Assert-Result (Get-RequestSignal '/images/site.png') $null 'benign path'
 Assert-Result (Get-RequestSignal '/(S(example))/page.aspx') $null 'plain session token'
 Assert-Result (Get-RequestSignal '/search?q=%22Sample%22%0Atext') $null 'quoted multiline search'
@@ -304,8 +355,9 @@ Assert-Result (Get-ScriptSignal ('Request.Form'+(' '*500)+'Process.Start(') '.as
     Assert-Result $r.Counts.Persistence 1 'audit log clearing still requires review'
 }
 & {
-    $r=New-Check
-    function Get-MpPreference($ErrorAction) { @{ExclusionPath=@('D:\Vendor\cache')} }
+    function Get-Service($Name,$ErrorAction) { @{Status='Running';StartType='Automatic'} }
+    $r=New-Check; $r.DefenderService=Get-DefenderServiceState
+    function Read-DefenderRegistry { @{ExclusionPath=@('D:\Vendor\cache')} }
     function Get-ScheduledTask($ErrorAction) {
         [pscustomobject]@{TaskName='Updater'; Actions=@(@{Execute='D:\Vendor\update.exe'; Arguments='https://example.invalid/version'})}
     }
@@ -313,13 +365,99 @@ Assert-Result (Get-ScriptSignal ('Request.Form'+(' '*500)+'Process.Start(') '.as
     Assert-Result $r.Counts.Defender 0 'ordinary vendor exclusion is not an alert'
     Assert-Result $r.Counts.Inventory 1 'vendor exclusion remains visible'
     Assert-Result $r.Counts.Persistence 0 'an updater URL alone is not suspicious'
-    function Get-MpPreference($ErrorAction) { @{ExclusionProcess=@('C:\Windows\System32\inetsrv\w3wp.exe')} }
+    function Read-DefenderRegistry { @{ExclusionProcess=@('C:\Windows\System32\inetsrv\w3wp.exe')} }
     function Get-ScheduledTask($ErrorAction) {
         [pscustomobject]@{TaskName='Review'; Actions=@(@{Execute='C:\Windows\Temp\fixture.exe'})}
     }
     Get-OtherEvidence
     Assert-Result $r.Counts.Defender 1 'worker exclusion still reviewed'
     Assert-Result $r.Counts.Persistence 1 'task executing a temporary file still reviewed'
+    Assert-Result $r.DefenderLive READ 'read visible Defender configuration while running'
+    Assert-Result (($r | ConvertTo-Json -Depth 6) -match 'Vendor\\+cache|inetsrv\\+w3wp') $false 'exclusion paths not exported'
+}
+& {
+    $calls=@{Service=0; Registry=0; Tasks=0}
+    function Get-Service($Name,$ErrorAction) {
+        $calls.Service++
+        if ($Name -ne 'WinDefend') { throw 'unexpected service' }
+        if ($state -eq 'absent') { return }
+        if ($state -eq 'unreadable') { throw 'access denied' }
+        if ($state -eq 'Disabled') { return @{Status='Running';StartType='Disabled'} }
+        if ($state -eq 'unknownMode') { return @{Status='Running'} }
+        return @{Status=$state;StartType='Manual'}
+    }
+    function Get-ScheduledTask($ErrorAction) { $calls.Tasks++ }
+    function Read-DefenderRegistry { $calls.Registry++; throw 'access denied' }
+    foreach ($case in @(
+        @('absent','ABSENT'), @('Stopped','STOPPED'), @('Disabled','STOPPED'),
+        @('Paused','STOPPED'), @('StartPending','STOPPED'), @('StopPending','STOPPED'),
+        @('unreadable','UNKNOWN'), @('unexpected','UNKNOWN'), @('unknownMode','UNKNOWN')
+    )) {
+        $state=$case[0]
+        $r=New-Check; $r.DefenderService=Get-DefenderServiceState
+        $state='Running'
+        $calls.Service=0; $calls.Tasks=0
+        Get-OtherEvidence
+        Assert-Result $r.DefenderService $case[1] "initial state retained for $($case[0])"
+        Assert-Result $r.DefenderLive SKIPPED 'skip Defender configuration'
+        Assert-Result $calls.Service 0 'no second check for an initially inactive or unknown service'
+        Assert-Result $calls.Registry 0 'inactive and unknown services never trigger a configuration read'
+        Assert-Result $calls.Tasks 1 'scheduled task checks are independent'
+        Assert-Result $r.Counts.Defender 0 'service state never creates a suspicious finding'
+        Assert-Result $r.Gaps.Count ([int]($case[1] -eq 'UNKNOWN')) 'only indeterminate service state needs verification'
+    }
+    $r=New-Check; $r.DefenderService='RUNNING'; $state='Stopped'
+    Get-DefenderEvidence
+    Assert-Result $r.DefenderService STOPPED 'service stopped during scan'
+    Assert-Result $r.DefenderLive SKIPPED 'configuration skipped after service stopped'
+    Assert-Result $calls.Registry 0 'confirm running state immediately before reading'
+    $r=New-Check; $r.DefenderService='RUNNING'; $state='Running'
+    Get-DefenderEvidence
+    Assert-Result $calls.Registry 1 'read only when both checks show running'
+    Assert-Result $r.DefenderLive UNAVAILABLE 'access denied is not an empty exclusion list'
+    Assert-Result $r.DefenderExclusions $null 'no misleading zero counts on failure'
+    Assert-Result $r.Gaps.Count 1 'unreadable configuration is a gap'
+    Assert-Result $r.Counts.Defender 0 'access denied is not an intrusion indicator'
+}
+& {
+    # Exercise the real registry traversal using read-only fixtures, including
+    # policy hiding, disabled local merge and case-insensitive deduplication.
+    # 只读模拟注册表，核对策略隐藏、禁止本地合并和不区分大小写的去重。
+    function New-RegistryFixture($Children,$Values) {
+        $node=[pscustomobject]@{Children=$Children; Values=$Values}
+        $node | Add-Member ScriptMethod OpenSubKey {
+            param($path,$writable)
+            if ($writable -ne $false) { throw 'A writable key was requested' }
+            $this.Children[$path]
+        }
+        $node | Add-Member ScriptMethod GetValue {
+            param($name,$fallback)
+            if ($this.Values.ContainsKey($name)) { return $this.Values[$name] }
+            return $fallback
+        }
+        $node | Add-Member ScriptMethod GetValueNames { $this.Values.Keys }
+        $node | Add-Member ScriptMethod Dispose {}
+        return $node
+    }
+    $local=New-RegistryFixture @{
+        'Exclusions\Paths'=(New-RegistryFixture @{} @{'D:\private'=0; 'D:\local'=0; ''=0})
+    } @{}
+    $policy=New-RegistryFixture @{
+        'Exclusions\Paths'=(New-RegistryFixture @{} @{'d:\PRIVATE'=0})
+        'Exclusions\Extensions'=(New-RegistryFixture @{} @{'log'=0})
+    } @{}
+    $baseKey=New-RegistryFixture @{
+        'SOFTWARE\Microsoft\Windows Defender'=$local
+        'SOFTWARE\Policies\Microsoft\Windows Defender'=$policy
+    } @{}
+    $visible=Get-DefenderRegistryExclusions $baseKey
+    Assert-Result $visible.ExclusionPath.Count 2 'deduplicate local and policy exclusions'
+    Assert-Result $visible.ExclusionExtension.Count 1 'policy exclusions read'
+    Assert-Result $visible.ExclusionProcess.Count 0 'optional category may be empty'
+    $policy.Values.DisableLocalAdminMerge=1
+    Assert-Result (Get-DefenderRegistryExclusions $baseKey).ExclusionPath.Count 1 'local merge disabled'
+    $policy.Values.HideExclusionsFromLocalAdmins=1
+    Assert-Result (Get-DefenderRegistryExclusions $baseKey) $null 'hidden policy remains hidden'
 }
 & {
     $r=New-Check; $r.IISInstalled=$false; $r.WebServiceInstalled=$false
@@ -391,6 +529,39 @@ try {
         Assert-Result $r.Sites[0].Name 'NoLogging' 'no W3C does not hide site'
         Assert-Result $r.W3CLogging '已关闭或使用其他格式' 'disabled logging is independent'
         Assert-Result ($r.Gaps.Keys -like 'IISLog | *').Count 1 'logging gap only'
+        & {
+            # Record selected directories without checking the file system.
+            # 仅记录选择的日志目录，不访问真实站点。
+            $xmlPath=Join-Path $dir 'logging.config'
+            function Add-Root($Map,$Path,$Area) { $Map[$Path]=$Area }
+            foreach ($case in @(
+                @('0','2','File','W3C','1 / 1 个站点配置 W3C',1),
+                @('Site','W3C','1','W3C','1 / 1 个站点配置 W3C',1),
+                @('0','2','ETW','W3C 仅输出到 ETW','W3C 仅输出到 ETW',0),
+                @('Site','W3C','2','W3C 仅输出到 ETW','W3C 仅输出到 ETW',0),
+                @('0','2','3','W3C (File + ETW)','1 / 1 个站点配置 W3C',1),
+                @('Site','W3C','ETW, File','W3C (File + ETW)','1 / 1 个站点配置 W3C',1),
+                @('0','2','0','无法确认 W3C 日志输出目标','无法确认 W3C 日志输出目标',0),
+                @('0','1','File','NCSA','已关闭或使用其他格式',0),
+                @('1','2','File','CentralBinary','集中模式 CentralBinary',0),
+                @('2','2','File','CentralW3C','集中模式 CentralW3C',0)
+            )) {
+                $r=New-Check; $r.Elevated=$true; $logDirs=@{}
+                $config='<configuration><system.applicationHost><log centralLogFileMode="{0}"/><sites><siteDefaults><logFile logFormat="{1}" logTargetW3C="{2}"/></siteDefaults><site id="6"/></sites></system.applicationHost></configuration>' -f $case[0],$case[1],$case[2]
+                [IO.File]::WriteAllText($xmlPath,$config)
+                Get-IisEvidence
+                Assert-Result $r.Sites[0].LogFormat $case[3] 'site format and target'
+                Assert-Result $r.W3CLogging $case[4] 'file logging summary'
+                Assert-Result $logDirs.Count $case[5] 'only W3C file targets enter the scanner'
+                Assert-Result ($r.Gaps.Keys -like 'IISLog | *').Count (1-$case[5]) 'non-file targets flag a gap'
+                Assert-Result $r.WebServiceInstalled $true 'log settings never change W3SVC presence'
+            }
+            $r=New-Check; $r.Elevated=$true; $logDirs=@{}
+            [IO.File]::WriteAllText($xmlPath,'<configuration><system.applicationHost><sites><siteDefaults><logFile directory="D:\logs" logTargetW3C="ETW"/></siteDefaults><site id="1"/><site id="2"><logFile logTargetW3C="File,ETW"/></site></sites></system.applicationHost></configuration>')
+            Get-IisEvidence
+            Assert-Result $r.W3CLogging '1 / 2 个站点配置 W3C' 'ETW-only site does not inflate file coverage'
+            Assert-Result ($logDirs.Keys -join ',') 'D:\logs\W3SVC2' 'site override preserves inherited directory'
+        }
         $r=New-Check; $r.Elevated=$true
         function Get-Service($Name,$ErrorAction) {}
         function Read-Registry($Key) { if ($Key -like '*InetStp') { @{MajorVersion=10;MinorVersion=0} } }
@@ -498,7 +669,7 @@ try {
         $siteDir=Join-Path $dir 'testsite'
         [void][IO.Directory]::CreateDirectory($siteDir)
         $page=Join-Path $siteDir 'test.aspx'
-        [IO.File]::WriteAllText($page,'Fixture labels only - Request.Form and Process.Start(')
+        [IO.File]::WriteAllText($page,'<% Fixture labels only - Request.Form and Process.Start( %>')
         $webDirs=@{$siteDir='Web'}; $otherDirs=@{}
         Get-FileScan
         Assert-Result $r.Counts.WebShell 1 'two script indicators'
@@ -589,7 +760,7 @@ try {
         }
         $now=[datetime]::UtcNow.AddMinutes(-1)
         $day=$now.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
-        [IO.File]::WriteAllText((Join-Path $fixture 'IISLog/site.log'),"#Fields: date time cs-uri-stem sc-status`n$day /ok 200`n")
+        [IO.File]::WriteAllText((Join-Path $fixture 'IISLog/site.log'),"#Fields: date time cs-uri-stem cs-uri-query sc-status`n$day /ok - 200`n")
         [IO.File]::WriteAllText((Join-Path $fixture 'HTTPERR/err.log'),"$day 192.0.2.1 1000 192.0.2.2 443 HTTP/1.1 GET /test 400 1 reason -")
         $app=Join-Path $fixture 'applicationHost.config'
         [IO.File]::WriteAllText($app,'<configuration><system.applicationHost><sites><site id="1" name="Demo"><application path="/"><virtualDirectory physicalPath="C:\www"/></application></site><siteDefaults><logFile directory="C:\Logs"/></siteDefaults></sites></system.applicationHost><system.webServer><handlers><add type="System.Web.Demo"/></handlers></system.webServer></configuration>')
@@ -607,7 +778,7 @@ try {
             if ($LiteralPath -like 'HKLM:*') { return $true }
             return [IO.File]::Exists($LiteralPath)
         }
-        function Get-Service($Name,$ErrorAction) { @{Status='Running'} }
+        function Get-Service($Name,$ErrorAction) { @{Status='Running';StartType='Automatic'} }
         function Get-HostEvidence {
             $r.OS='Test Server'; $r.Build=17763; $r.ProductType=3; $r.Net4='4.8'
             $r.Elevated=$true; $r.Baseline=Get-Baseline 17763 3 '4.8' $false
@@ -623,12 +794,18 @@ try {
             $t=if ($id -eq 19) { [datetime]'2026-12-09T15:00:00Z' } else { $now }
             $e=[pscustomobject]@{Id=$id;TimeCreated=$t; RecordId=7}
             $e | Add-Member ScriptMethod ToXml {
-                '<Event><EventData><Data Name="ParentImage">C:\test.exe</Data><Data Name="Title">KB5137289</Data></EventData></Event>'
+                $fields=switch ($this.Id) {
+                    1 { '<Data Name="ParentImage">C:\test.exe</Data><Data Name="Image">C:\sample.exe</Data>' }
+                    7 { '<Data Name="Image">C:\test.exe</Data><Data Name="ImageLoaded">C:\sample.dll</Data>' }
+                    4688 { '<Data Name="ParentProcessName">C:\test.exe</Data><Data Name="NewProcessName">C:\sample.exe</Data>' }
+                    19 { '<Data Name="Title">KB5137289</Data>' }
+                }
+                "<Event><EventData>$fields</EventData></Event>"
             }
             return $e
         }
         function Get-CimInstance($ClassName,$Property,$OperationTimeoutSec,$ErrorAction) { [pscustomobject]@{Name='test.exe'} }
-        function Get-MpPreference($ErrorAction) { @{} }
+        function Read-DefenderRegistry { @{ExclusionPath=@();ExclusionProcess=@();ExclusionExtension=@()} }
         function Get-ScheduledTask($ErrorAction) {}
         [IO.File]::WriteAllText((Join-Path $fixture 'Temp\updater.dll'),'ordinary update')
         $status=Invoke-NemesIISCheck
@@ -702,6 +879,10 @@ try {
     $null=Test-UpdateRecords @((New-UpdateEvent 20 15),$successAfter) UNKNOWN CONFLICT
     $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 10 -RecordId 1005)) UNKNOWN CONFLICT
     $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 5 -RecordId 1011)) UNKNOWN CONFLICT
+    foreach ($badGuid in '-','00000000-0000-0000-0000-000000000000') {
+        $null=Test-UpdateRecords @((New-UpdateEvent 19 10 -Guid $badGuid),(New-UpdateEvent 43 5 -Guid $badGuid)) UNKNOWN UNPAIRED
+    }
+    $null=Test-UpdateRecords @((New-UpdateEvent 19 10 -Revision '-'),(New-UpdateEvent 43 5 -Revision '-')) UNKNOWN UNPAIRED
     $unrelated=@(
         $successAfter
         New-UpdateEvent 43 8 -KB 'KB5137290'
@@ -767,7 +948,13 @@ try {
     Assert-Result (Test-Registration $q $null @((New-UpdateEvent 19 -5),(New-UpdateEvent 20 -15))).Restart VERIFIED 'successful retry'
     Assert-Result (Test-Registration $q $null @($successAfter,(New-UpdateEvent 19 -5),(New-UpdateEvent 43 -20))).Restart UNKNOWN 'earlier success consumes its start'
     Assert-Result (Test-Registration $null $null @((New-UpdateEvent 19 -5))).Restart UNKNOWN 'historical success alone'
-    Assert-Result (Test-Registration $q $null @($parent)).Restart VERIFIED 'current child plus parent event'
+    Assert-Result (Test-Registration $q $null @($parent)).Updates[0].BootRelation BUNDLE_ONLY 'bundle time cannot establish child timing on the boot date'
+    Assert-Result (Test-Registration $q $null @((New-UpdateEvent 19 5 -KB 'KB5139772'),(New-UpdateEvent 43 1 -KB 'KB5139772'))).Restart UNKNOWN 'bundle after boot cannot require another reboot by itself'
+    foreach ($day in $null,'12/09/2026') {
+        $undated=[pscustomobject]@{HotFixID=$q.HotFixID;InstalledOn=$day}
+        Assert-Result (Test-Registration $undated $null @((New-UpdateEvent 19 -60))).Updates[0].BootRelation REGISTRATION_UNDATED 'no link between current registration and old success'
+    }
+    Assert-Result (Test-Registration $q $null @((New-UpdateEvent 12 -2 -RecordId 930),(New-UpdateEvent 19 -1))).Restart UNKNOWN 'boot sources disagree about installation order'
     Assert-Result (Test-Registration $null $c @()).Restart UNKNOWN 'CBS without same-day QFE'
     $confirmed=Test-Registration $q $c @()
     Assert-Result $confirmed.Restart VERIFIED 'exact CBS and corroborated local QFE date'

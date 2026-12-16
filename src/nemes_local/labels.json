@@ -1,4 +1,15 @@
 {
+  "DefenderService": {
+    "ABSENT": "未安装 WinDefend 服务",
+    "STOPPED": "服务未运行或已禁用",
+    "RUNNING": "服务运行中",
+    "UNKNOWN": "服务状态未知"
+  },
+  "DefenderLive": {
+    "SKIPPED": "已跳过注册表读取",
+    "READ": "已读取注册表可见项",
+    "UNAVAILABLE": "配置不可读或受策略限制"
+  },
   "PatchState": {
     "PATCHED": "补丁与整机重启已核实",
     "VULNERABLE_UNPATCHED": "组件版本低于修复基线",
@@ -18,7 +29,10 @@
     "UNPAIRED": "启动后记录成功，缺少匹配的安装开始时间",
     "ACROSS_BOOT": "安装跨越本次启动，需核实完成时间",
     "CONFLICT": "安装记录时间不一致",
-    "TIME_UNKNOWN": "启动或安装时间缺失或无效"
+    "TIME_UNKNOWN": "启动或安装时间缺失或无效",
+    "DATE_AFTER_BOOT": "仅有启动日之后的安装日期，缺少开始时间",
+    "REGISTRATION_UNDATED": "当前安装日期未核实，无法关联历史成功事件",
+    "BUNDLE_ONLY": "只有总包事件，无法确定子包安装顺序"
   },
   "Pending": {
     "CBS": "组件维护服务要求重启",
@@ -83,7 +97,10 @@
     "File": "文件检查",
     "Limit": "采集上限",
     "ASPNET1309": "ASP.NET 应用程序事件",
-    "Boot": "系统启动事件"
+    "Boot": "系统启动事件",
+    "HashScope": "文件哈希范围",
+    "QueryScope": "请求字段范围",
+    "DefenderScope": "Defender 历史记录范围"
   },
   "Details": {
     "Status": "HTTP 状态码",
@@ -101,7 +118,8 @@
     "ImageRecord": "加载记录号",
     "ChildRecord": "子进程记录号",
     "WindowStartUtc": "关联开始时间",
-    "SignalLine": "可疑调用行号"
+    "SignalLine": "可疑调用行号",
+    "SubStatus": "HTTP 子状态码"
   },
   "ComponentState": {
     "FIXED": "适用文件均达标",

@@ -61,7 +61,8 @@ if ($Standalone) {
         Assert-Test ($pe.ReadUInt16() -eq 2) 'IMAGE_SUBSYSTEM_WINDOWS_GUI'
     } finally { $pe.Dispose() }
     Write-Host 'PASS  Windows x64 GUI subsystem / 已确认 Windows x64 图形子系统'
-    # Read only the application window's class. A loaded DLL alone cannot identify the active renderer.
+    # Address Enter only to the launched process's window, even on a noninteractive runner.
+    # 仅向本次启动的窗口发送回车，不依赖桌面焦点或系统级键盘输入。
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -69,36 +70,176 @@ using System.Text;
 public static class NemesWindow {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hwnd, StringBuilder buffer, int capacity);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wParam,
+        [Out] StringBuilder text, uint flags, uint timeoutMs, out UIntPtr result);
+    private static bool OwnedBy(IntPtr hwnd, uint expectedPid) {
+        uint pid;
+        return GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == expectedPid;
+    }
+    public static bool CheckDaysButton(IntPtr hwnd, uint expectedPid, bool click, string caption) {
+        const uint BM_CLICK = 0x00F5, WM_GETTEXT = 0x000D, SMTO_ABORTIFHUNG = 2;
+        IntPtr button = GetDlgItem(hwnd, 15);
+        var kind = new StringBuilder(32);
+        if (button == IntPtr.Zero || !OwnedBy(button, expectedPid) || !IsWindowVisible(button) ||
+            !IsWindowEnabled(button) || GetClassName(button, kind, kind.Capacity) == 0 ||
+            !kind.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase)) return false;
+        // The real button sends its own click notification. Allow the UI thread to update its label.
+        if (click && !PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero)) return false;
+        for (int i = 0; i < 40; i++) {
+            var text = new StringBuilder(64);
+            UIntPtr result;
+            if (SendMessageTimeout(button, WM_GETTEXT, new IntPtr(text.Capacity), text,
+                SMTO_ABORTIFHUNG, 1000, out result) == IntPtr.Zero) return false;
+            if (text.ToString() == caption) return true;
+            System.Threading.Thread.Sleep(50);
+        }
+        return false;
+    }
+    public static bool PressEnter(IntPtr hwnd, uint expectedPid) {
+        if (!OwnedBy(hwnd, expectedPid)) return false;
+        const uint WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101;
+        var enter = new IntPtr(0x0D);
+        // Repeat once with scan code 0x1C. Key-up also sets the previous and transition bits.
+        return PostMessage(hwnd, WM_KEYDOWN, enter, new IntPtr(0x001C0001)) &&
+               PostMessage(hwnd, WM_KEYUP, enter, new IntPtr(0xC01C0001L));
+    }
+}
+
+// Independent DXGI probe. Unused base methods reserve their COM slots only.
+// 独立枚举本地显卡，不请求软件渲染，不输出设备信息。
+public static class NemesGraphics {
+    [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDXGIFactory1 {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        void EnumAdapters(); void MakeWindowAssociation(); void GetWindowAssociation();
+        void CreateSwapChain(); void CreateSoftwareAdapter();
+        [PreserveSig] int EnumAdapters1(uint index, out IDXGIAdapter1 adapter);
+    }
+    [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDXGIAdapter1 {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        void EnumOutputs(); void GetDesc(); void CheckInterfaceSupport();
+        [PreserveSig] int GetDesc1(out AdapterDescription description);
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct AdapterDescription {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Name;
+        public uint Vendor, Device, Subsystem, Revision;
+        public UIntPtr VideoMemory, SystemMemory, SharedMemory;
+        public long Luid;
+        public uint Flags;
+    }
+    [DllImport("dxgi.dll", ExactSpelling = true)]
+    private static extern int CreateDXGIFactory1(ref Guid iid, out IDXGIFactory1 factory);
+    [DllImport("d3d11.dll", ExactSpelling = true)]
+    private static extern int D3D11CreateDevice(IDXGIAdapter1 adapter, uint driverType,
+        IntPtr software, uint flags, [In] uint[] levels, uint count, uint sdkVersion,
+        IntPtr device, out uint selectedLevel, IntPtr context);
+    public static bool HasHardwareDevice() {
+        Guid iid = typeof(IDXGIFactory1).GUID;
+        IDXGIFactory1 factory;
+        // A noninteractive session may not have access to DXGI at all.
+        if (CreateDXGIFactory1(ref iid, out factory) < 0) return false;
+        try {
+            uint[] levels = { 0xB100, 0xB000, 0xA100 }; // 11.1, 11.0, 10.1
+            const uint Remote = 1, Software = 2, BgraSupport = 0x20, SdkVersion = 7;
+            for (uint i = 0; ; i++) {
+                IDXGIAdapter1 adapter;
+                if (factory.EnumAdapters1(i, out adapter) < 0) return false;
+                try {
+                    AdapterDescription desc;
+                    if (adapter.GetDesc1(out desc) < 0) return false;
+                    // Stop before GPUI could select a remote or software adapter (including Basic Render).
+                    if ((desc.Flags & (Remote | Software)) != 0 ||
+                        (desc.Vendor == 0x1414 && desc.Device == 0x008C)) return false;
+                    // An explicit adapter requires D3D_DRIVER_TYPE_UNKNOWN. Query capabilities only.
+                    uint level;
+                    int hr = D3D11CreateDevice(adapter, 0, IntPtr.Zero, BgraSupport, levels, (uint)levels.Length,
+                        SdkVersion, IntPtr.Zero, out level, IntPtr.Zero);
+                    if (hr >= 0 && level >= 0xA100) return true;
+                } finally { Marshal.ReleaseComObject(adapter); }
+            }
+        } finally { Marshal.ReleaseComObject(factory); }
+    }
 }
 '@
+    $hasHardwareDevice=[NemesGraphics]::HasHardwareDevice()
+    Write-Host "Local D3D11 hardware (10.1+) / 本地硬件图形支持 $hasHardwareDevice"
     Write-Host "Interactive desktop / 交互桌面 $([Environment]::UserInteractive)"
 }
 
-function Wait-GuiResult([Diagnostics.Process]$App) {
+function Wait-GuiResult([Diagnostics.Process]$App, [int]$ExistingReports) {
     # Keep the process handle open to retain ExitCode on Windows PowerShell 5.1.
     # 等待本次启动的窗口显示结果，再发出正常关闭请求并核对退出码。
     $null=$App.Handle
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $seenWindow=$false
+    $requestedUtc=$null
     try {
         while ($timer.Elapsed.TotalSeconds -lt 420) {
             $App.Refresh()
             if ($App.HasExited) { throw "GUI exited before displaying a result (exit=$($App.ExitCode))" }
+            if (!$requestedUtc -and $timer.Elapsed.TotalSeconds -gt 60) { throw 'GUI did not reach Ready' }
             if ($App.MainWindowHandle -ne [IntPtr]::Zero) {
                 $seenWindow=$true
                 $title=$App.MainWindowTitle
                 if ($title -clike 'NemesIIS Local | Error*') { throw $title }
-                if ($title -cmatch '^NemesIIS Local \| Result ([012456])$') {
-                    $code=[int]$Matches[1]
+                if (!$requestedUtc -and $title -ceq 'NemesIIS Local | Ready') {
+                    $window=$App.MainWindowHandle
                     $class=[Text.StringBuilder]::new(128)
-                    $length=[NemesWindow]::GetClassName($App.MainWindowHandle,$class,$class.Capacity)
+                    $length=[NemesWindow]::GetClassName($window,$class,$class.Capacity)
                     Assert-Test ($length -gt 0 -and $class.ToString() -cin 'Zed::Window','NemesIISLocalCompat') 'recognized GPUI or Win32 main window'
                     Write-Host "GUI window / 窗口类型 $class"
+                    # GPUI initialization can still fail on a hardware-capable desktop.
+                    # 无硬件时必须直接进入兼容窗口。有硬件但界面初始化失败时允许回退。
+                    if (!$hasHardwareDevice) {
+                        Assert-Test ($class.ToString() -ceq 'NemesIISLocalCompat') 'without a local hardware adapter the GUI must use the Win32 window'
+                    }
+                    if ($class.ToString() -ceq 'NemesIISLocalCompat') {
+                        $click=$false
+                        foreach ($days in 30,90,7,14,30) {
+                            Assert-Test ([NemesWindow]::CheckDaysButton($window,$App.Id,$click,"回溯 / Days $days")) "Win32 lookback button shows $days days"
+                            $click=$true
+                        }
+                        Write-Host 'PASS  Win32 Days button / 兼容窗口回溯按钮 30 -> 90 -> 7 -> 14 -> 30'
+                    }
+                    # Previous scenarios leave their own report folders beside this same EXE.
+                    # 保留前序场景报告。等待两秒，确认界面保持待命且未生成新文件或目录。
+                    for ($i=0; $i -lt 5; $i++) {
+                        Start-Sleep -Milliseconds 400
+                        $App.Refresh()
+                        Assert-Test (!$App.HasExited -and $App.MainWindowHandle -eq $window -and
+                            $App.MainWindowTitle -ceq 'NemesIIS Local | Ready') 'GUI remains ready before user input'
+                        Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq (1 + $ExistingReports) -and
+                            [IO.Directory]::GetFileSystemEntries($working).Count -eq 0) 'no reports created before Start scan'
+                    }
+                    Write-Host 'PASS  GUI waits for Start scan / 图形窗口等待开始扫描，未生成报告'
+                    $requestedUtc=[datetimeoffset]::UtcNow
+                    Assert-Test ([NemesWindow]::PressEnter($window,$App.Id)) 'send Enter to the Start scan window'
+                } elseif ($requestedUtc -and $title -ceq 'NemesIIS Local | Ready' -and
+                        [datetimeoffset]::UtcNow -gt $requestedUtc.AddSeconds(30)) {
+                    throw 'GUI remained idle after Enter'
+                } elseif (!$requestedUtc -and $title -clike 'NemesIIS Local | Scanning*') {
+                    throw 'GUI started scanning before user input'
+                } elseif ($title -cmatch '^NemesIIS Local \| Result ([012456])$') {
+                    $code=[int]$Matches[1]
+                    Assert-Test ($requestedUtc -and $App.MainWindowHandle -eq $window) 'same GUI window displays a result after Start scan'
                     Assert-Test ($App.CloseMainWindow()) 'GUI accepted a normal close request'
                     Assert-Test ($App.WaitForExit(20000)) 'GUI exited after closing the main window'
                     Assert-Test ($App.ExitCode -eq $code) 'GUI result agrees with process exit code'
-                    Write-Host "PASS  GUI automatic scan, result=$code, normal close / 图形窗口自动自查并正常关闭"
-                    return
+                    Write-Host "PASS  GUI started via Enter, result=$code, normal close / 回车开始扫描并正常关闭"
+                    return $requestedUtc
                 }
             }
             Start-Sleep -Milliseconds 400
@@ -230,6 +371,15 @@ function Test-BilingualReport($Report, [string]$Folder) {
     catch { throw 'Unable to parse report CSV' }
     Assert-Test ($csv.EN_Risk -eq $en.Risk -and $csv.EN_Advice -eq $en.Advice) 'English CSV agrees with JSON'
     $html=[IO.File]::ReadAllText((Join-Path $Folder 'report.html'))
+    Assert-Test ($html.Contains('Defender 服务 / Defender service') -and $html.Contains('Defender 配置 / Defender settings')) 'bilingual Defender headings'
+    foreach ($key in 'DefenderService','DefenderLive') {
+        $code=$Report.$key
+        $zh=$Report.LabelsZh.$key.$code
+        $english=$Report.LabelsEn.$key.$code
+        Assert-English $english $key
+        Assert-Test ($zh -match '[\u3400-\u9fff]' -and $html.Contains([Net.WebUtility]::HtmlEncode($zh)) -and
+            $html.Contains([Net.WebUtility]::HtmlEncode($english))) "$key bilingual descriptions agree with JSON"
+    }
     $start=$html.IndexOf('id="result"')
     Assert-Test ($start -ge 0) 'HTML results overview exists'
     $end=$html.IndexOf('</section>', $start)
@@ -314,6 +464,29 @@ function Test-PatchedReplay([string]$JsonPath) {
     }
 }
 
+function Get-TestDefenderService {
+    # Query only the service controller. The wildcard makes an absent service a valid result.
+    # 只读服务管理器，不调用实时配置接口。允许系统未安装该服务。
+    $service=Get-Service -Name 'WinDefen[d]' -ErrorAction Stop
+    if ($null -eq $service) { return [pscustomobject]@{Status='Absent'; StartType=''} }
+    return [pscustomobject]@{Status=[string]$service.Status; StartType=[string]$service.StartType}
+}
+
+function Test-DefenderReport($Report, $Service) {
+    $expected=if ($Service.Status -eq 'Absent') { 'ABSENT' }
+        elseif ($Service.Status -eq 'Running' -and $Service.StartType -ne 'Disabled') { 'RUNNING' }
+        elseif ($Service.Status -in 'Running','Stopped','Paused' -or $Service.Status -like '*Pending') { 'STOPPED' }
+        else { 'UNKNOWN' }
+    Assert-Test ($Report.DefenderService -ceq $expected) 'DefenderService agrees with the independent service query'
+    if ($expected -eq 'RUNNING') {
+        Assert-Test ($Report.DefenderLive -cin 'READ','UNAVAILABLE') 'running Defender reports the outcome of the registry check'
+    } else {
+        Assert-Test ($Report.DefenderLive -ceq 'SKIPPED') 'skip settings unless Defender is running'
+    }
+    Assert-Test (($Report.DefenderLive -eq 'READ') -eq ($null -ne $Report.DefenderExclusions)) 'only successful registry checks supply exclusion counts'
+    Write-Host "PASS  Defender service unchanged / 服务状态未改变  service=$expected live=$($Report.DefenderLive)"
+}
+
 function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     # Keep reports and console diagnostics private. Emit only fixed assertions and aggregate measurements.
     # 主机明细和标准输出仅留在虚拟机临时目录，日志只记录断言与统计结果。
@@ -352,6 +525,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     $savedPath=$env:PATH
     $savedModules=$env:PSModulePath
+    $defenderBefore=Get-TestDefenderService
     try {
         if ($Entry -eq 'EXE') {
             $env:PATH=$working
@@ -367,10 +541,13 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
             $launch.NoNewWindow=$true
         }
         $run=Start-Process @launch
-        if ($gui) { Wait-GuiResult $run }
+        if ($gui) { $requestedUtc=Wait-GuiResult $run $prior.Count }
     } finally {
         $env:PATH=$savedPath
         $env:PSModulePath=$savedModules
+        $defenderAfter=Get-TestDefenderService
+        Assert-Test ($defenderBefore.Status -ceq $defenderAfter.Status -and
+            $defenderBefore.StartType -ceq $defenderAfter.StartType) "$Entry left Defender service state and startup type unchanged"
     }
     if ($auditNative) {
         # Wait for the audit provider to flush and correlate by PID. The image
@@ -415,6 +592,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     $jsonPath=Join-Path $folder 'result.json'
     try { $report=[IO.File]::ReadAllText($jsonPath) | ConvertFrom-Json }
     catch { throw 'Unable to parse report JSON' }
+    Test-DefenderReport $report $defenderBefore
     Assert-Test ($report.Build -eq [int]$os.BuildNumber -and $report.Elevated -eq $true) 'native OS collection succeeded'
     if ($Entry -eq 'EXE') {
         Assert-Test ($report.Engine -eq 'Rust') 'native Rust report'
@@ -424,6 +602,9 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     if ($gui) {
         Assert-Test ($report.EngineVersion -ceq $env:NEMESIIS_PACKAGE_VERSION) 'GUI report version matches standalone Cargo.toml'
+        # Allow a small difference in system clock resolution between .NET and Rust.
+        # 校验采集时间，防止窗口在待命时已扫描、仅在点击后写入报告。
+        Assert-Test ($report.StartUtc -and ([datetimeoffset]$report.StartUtc) -ge $requestedUtc.AddMilliseconds(-100)) 'GUI scan starts only after user input'
     }
     if ($Standalone) {
         Assert-Test ($report.Days -eq 30 -and $report.SummaryEn.LookbackDays -eq 30) 'GUI and PS1 default to 30 days'

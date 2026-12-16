@@ -14,6 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+const LOOKBACKS: [u32; 4] = [7, 14, 30, 90];
+
+pub(super) fn next_lookback(days: u32) -> u32 {
+    LOOKBACKS
+        .iter()
+        .copied()
+        .find(|d| *d > days)
+        .unwrap_or(LOOKBACKS[0])
+}
 const NAVY: u32 = 0x142d43;
 const INK: u32 = 0x193047;
 const MUTED: u32 = 0x526b7f;
@@ -36,14 +45,16 @@ enum Tab {
 enum Action {
     View(Tab),
     Days,
-    Rescan,
+    Lookback(u32),
+    Scan,
     Open(bool),
     Copy,
 }
 
 enum Phase {
+    Idle,
     Running(u8),
-    Ready(Assessment),
+    Complete(Assessment),
     Failed(String),
 }
 
@@ -194,8 +205,11 @@ impl Dashboard {
                 .upgrade()
                 .is_none_or(|view| !matches!(view.read(cx).phase, Phase::Running(_)))
         });
-        let mut this = Self {
-            phase: Phase::Running(0),
+        // Opening the window must not collect evidence or create a report.
+        window.focus(&focus, cx);
+        window.set_window_title("NemesIIS Local | Ready");
+        Self {
+            phase: Phase::Idle,
             tab: Tab::Host,
             days: Options::default().days,
             started: Instant::now(),
@@ -203,9 +217,7 @@ impl Dashboard {
             notice: String::new(),
             focus,
             scroll: ScrollHandle::new(),
-        };
-        this.begin(window, cx);
-        this
+        }
     }
 
     fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,7 +257,7 @@ impl Dashboard {
                                 "NemesIIS Local | Result {}",
                                 check.code
                             ));
-                            this.phase = Phase::Ready(check);
+                            this.phase = Phase::Complete(check);
                         }
                         Update::Finished(Err(err)) => {
                             window.set_window_title("NemesIIS Local | Error");
@@ -273,21 +285,20 @@ impl Dashboard {
                 self.tab = tab;
                 window.focus(&self.focus, cx);
             }
+            Action::Lookback(days) => {
+                self.days = days;
+                window.focus(&self.focus, cx);
+            }
             Action::Days => {
-                self.days = match self.days {
-                    7 => 14,
-                    14 => 30,
-                    30 => 90,
-                    _ => 7,
-                };
+                self.days = next_lookback(self.days);
                 self.notice = format!(
                     "下次检查回溯 {} 天 / Next scan covers {} days",
                     self.days, self.days
                 );
             }
-            Action::Rescan => self.begin(window, cx),
+            Action::Scan => self.begin(window, cx),
             Action::Open(folder) => {
-                if let Phase::Ready(check) = &self.phase {
+                if let Phase::Complete(check) = &self.phase {
                     // Shell handlers may pump Windows messages. Release the view borrow first.
                     let path = check.folder.clone();
                     cx.spawn(async move |this, cx| {
@@ -302,7 +313,7 @@ impl Dashboard {
                 }
             }
             Action::Copy => {
-                if let Phase::Ready(check) = &self.phase {
+                if let Phase::Complete(check) = &self.phase {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         check.folder.display().to_string(),
                     ));
@@ -320,9 +331,12 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let name = name.into();
-        let primary = matches!(action, Action::Open(false))
-            || (matches!(action, Action::Rescan) && matches!(self.phase, Phase::Failed(_)));
-        let selected = matches!(action, Action::View(tab) if self.tab == tab);
+        let start = matches!(action, Action::Scan) && matches!(self.phase, Phase::Idle);
+        let primary = start
+            || matches!(action, Action::Open(false))
+            || (matches!(action, Action::Scan) && matches!(self.phase, Phase::Failed(_)));
+        let selected = matches!(action, Action::View(tab) if self.tab == tab)
+            || matches!(action, Action::Lookback(days) if self.days == days);
         let (fg, bg, edge, hover) = if primary {
             (PAPER, TEAL, TEAL, 0x005b59)
         } else if selected {
@@ -330,25 +344,29 @@ impl Dashboard {
         } else {
             (INK, PAPER, LINE, 0xeff5f8)
         };
+        let id: gpui::ElementId = match action {
+            Action::Lookback(days) => ("lookback", days).into(),
+            Action::View(Tab::Host) => "host".into(),
+            Action::View(Tab::Updates) => "updates".into(),
+            Action::View(Tab::Findings) => "findings".into(),
+            Action::View(Tab::Gaps) => "gaps".into(),
+            Action::Days => "days".into(),
+            Action::Scan => "scan".into(),
+            Action::Open(false) => "report".into(),
+            Action::Open(true) => "folder".into(),
+            Action::Copy => "copy".into(),
+        };
         row()
-            .id(match action {
-                Action::View(Tab::Host) => "host",
-                Action::View(Tab::Updates) => "updates",
-                Action::View(Tab::Findings) => "findings",
-                Action::View(Tab::Gaps) => "gaps",
-                Action::Days => "days",
-                Action::Rescan => "rescan",
-                Action::Open(false) => "report",
-                Action::Open(true) => "folder",
-                Action::Copy => "copy",
-            })
+            .id(id)
             .focusable()
             .tab_stop(true)
             .role(Role::Button)
             .aria_label(name.clone())
             .justify_center()
-            .h(px(36.))
+            .h(px(if start { 46. } else { 36. }))
             .px_2()
+            .when(start, |v| v.w(px(205.)).flex_shrink_0())
+            .when(matches!(action, Action::Lookback(_)), |v| v.flex_1())
             .rounded_md()
             .cursor_pointer()
             .bg(rgb(bg))
@@ -359,11 +377,64 @@ impl Dashboard {
             .on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.act(action, window, cx);
+                    if !event.is_held {
+                        this.act(action, window, cx);
+                    }
                     cx.stop_propagation();
                 }
             }))
-            .child(bold(name, 13., fg))
+            .child(bold(name, if start { 16. } else { 13. }, fg))
+    }
+
+    fn welcome(&self, cx: &mut Context<Self>) -> Div {
+        let mut choices = row().gap_2();
+        for days in LOOKBACKS {
+            choices = choices.child(self.button(
+                format!(
+                    "{}{} 天 / {} days",
+                    if self.days == days { "✓  " } else { "" },
+                    days,
+                    days
+                ),
+                Action::Lookback(days),
+                cx,
+            ));
+        }
+        let intro = col().p_6().gap_2()
+            .child(row().justify_between()
+                .child(bold("本机安全自查 / Local security check", 23., INK))
+                .child(row().rounded_full().px_3().py_1().gap_2().bg(rgb(ICE))
+                    .child(div().size(px(7.)).bg(rgb(TEAL)).rounded_full())
+                    .child(bold("就绪 / Ready", 13., TEAL))))
+            .child(label("检查 IIS、.NET 补丁和整机重启记录，排查可疑请求、进程与文件。", 15., INK))
+            .child(label("Check IIS, .NET updates, reboot history and suspicious requests, processes and files.", 14., MUTED));
+        let scope = col().px_6().pb_6().gap_3()
+            .child(bold("日志与文件回溯范围 / Log and file lookback", 14., INK))
+            .child(choices)
+            .child(label("每次扫描在程序旁新建报告目录，保存 HTML、CSV 和 JSON。\nEach scan saves HTML, CSV and JSON in a new folder beside the EXE.", 13., MUTED));
+        let actions = row()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(0xf8fafc))
+            .px_6()
+            .py_4()
+            .justify_between()
+            .child(
+                col()
+                    .gap_1()
+                    .child(bold("离线只读，不上传数据", 14., INK))
+                    .child(label("Offline and read-only. No uploads.", 13., MUTED)),
+            )
+            .child(self.button("开始扫描 / Start scan", Action::Scan, cx));
+        col().items_center().child(
+            panel()
+                .w_full()
+                .max_w(px(740.))
+                .overflow_hidden()
+                .child(intro)
+                .child(scope)
+                .child(actions),
+        )
     }
 
     fn progress(&self, current: u8) -> Div {
@@ -560,10 +631,40 @@ impl Dashboard {
                 ),
                 ("普通清单 / Inventory", "普通清单条数", "Inventory"),
             ],
-            Tab::Gaps => &[("日志覆盖 / Log coverage", "日志覆盖", "LogCoverage")],
+            Tab::Gaps => &[],
         };
         for (title, zh, en) in fields {
             cards = cards.child(item(*title, summary(data, zh, en)));
+        }
+        if self.tab == Tab::Host {
+            let defender = |key: &str| {
+                let code = data[key].as_str().unwrap_or_default();
+                let zh = &data["LabelsZh"][key][code];
+                let en = &data["LabelsEn"][key][code];
+                if zh.is_string() && en.is_string() {
+                    pair(zh, en)
+                } else {
+                    "未采集 / Not collected".to_owned()
+                }
+            };
+            cards = cards.child(
+                metric_row()
+                    .child(metric(
+                        "Defender 服务 / Defender service",
+                        defender("DefenderService"),
+                        INK,
+                    ))
+                    .child(metric(
+                        "Defender 配置 / Defender settings",
+                        defender("DefenderLive"),
+                        INK,
+                    ))
+                    .child(metric(
+                        "Defender 历史日志 / Defender event history",
+                        "单独检查 / Checked separately".to_owned(),
+                        INK,
+                    )),
+            );
         }
         if self.tab == Tab::Updates {
             for update in data["Updates"].as_array().into_iter().flatten() {
@@ -586,6 +687,41 @@ impl Dashboard {
             }
         }
         if self.tab == Tab::Gaps {
+            let coverage = |key: &str, title: &str| {
+                let count = data["FileCoverage"][key]
+                    .as_u64()
+                    .map_or_else(|| "未采集 / Not collected".to_owned(), |n| n.to_string());
+                metric(title, count, INK)
+            };
+            cards = cards
+                .child(
+                    metric_row()
+                        .child(coverage("Hashed", "已计算 SHA-256 的文件\nFiles hashed with SHA-256"))
+                        .child(coverage(
+                            "ExcludedBySize",
+                            "超 8 MiB 未计算哈希的普通程序\nUnhashed program files over 8 MiB",
+                        ))
+                        .child(coverage(
+                            "SkippedByBudget",
+                            "因读取预算不足跳过的文件\nFiles skipped due to the read limit",
+                        )),
+                )
+                .child(
+                    metric_row()
+                        .child(coverage(
+                            "OversizedContent",
+                            "超出大小限制的页面或可疑文件\nPages or suspicious files over the size limit",
+                        ))
+                        .child(coverage(
+                            "MissingQueryField",
+                            "未启用 cs-uri-query 的 W3C 日志行\nW3C rows without the cs-uri-query field",
+                        ))
+                        .child(metric(
+                            "日志覆盖\nLog coverage",
+                            summary(data, "日志覆盖", "LogCoverage"),
+                            INK,
+                        )),
+                );
             for gap in data["GapGuide"].as_array().into_iter().flatten() {
                 cards = cards.child(item(
                     pair(&gap["AreaZh"], &gap["AreaEn"]),
@@ -631,7 +767,7 @@ impl Dashboard {
 }
 
 impl Render for Dashboard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = row()
             .w_full()
             .bg(rgb(NAVY))
@@ -666,17 +802,21 @@ impl Render for Dashboard {
             .border_t_1()
             .border_color(rgb(LINE));
         let mut content = col().gap_3().p_4();
-        if !matches!(self.phase, Phase::Running(_)) {
+        if matches!(self.phase, Phase::Complete(_) | Phase::Failed(_)) {
             footer = footer
                 .child(self.button(
                     format!("回溯 / Days    {}    ↻", self.days),
                     Action::Days,
                     cx,
                 ))
-                .child(self.button("重新检查 / Rescan", Action::Rescan, cx))
+                .child(self.button("重新检查 / Rescan", Action::Scan, cx))
                 .child(div().flex_1());
         }
         match &self.phase {
+            Phase::Idle => {
+                let top = ((window.viewport_size().height - px(480.)) * 0.35).max(px(16.));
+                content = content.pt(top).child(self.welcome(cx));
+            }
             Phase::Running(stage) => {
                 content = content.child(self.progress(*stage));
                 footer = footer.child(label(
@@ -694,7 +834,7 @@ impl Render for Dashboard {
                     .child(label(error, 15., INK))
                     .child(label("请检查管理员权限，并将程序解压到可写的本机固定盘目录后重试。\nCheck administrator access and retry from a writable folder on a fixed local drive.", 14., MUTED)));
             }
-            Phase::Ready(check) => {
+            Phase::Complete(check) => {
                 let data = &check.data;
                 content = content
                     .child(
@@ -730,6 +870,15 @@ impl Render for Dashboard {
                 let mut offset = this.scroll.offset();
                 let page = this.scroll.bounds().size.height * 0.88;
                 match event.keystroke.key.as_str() {
+                    "enter"
+                        if matches!(this.phase, Phase::Idle)
+                            && !event.is_held
+                            && event.keystroke.modifiers == Default::default() =>
+                    {
+                        this.act(Action::Scan, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     "tab" if event.keystroke.modifiers.shift => return window.focus_prev(cx),
                     "tab" => return window.focus_next(cx),
                     "pageup" => offset.y += page,
@@ -757,7 +906,7 @@ impl Render for Dashboard {
             .when(!self.notice.is_empty(), |view| {
                 view.child(label(&self.notice, 13., INK).bg(rgb(ICE)).px_4().py_2())
             })
-            .child(footer)
+            .when(!matches!(self.phase, Phase::Idle), |v| v.child(footer))
     }
 }
 

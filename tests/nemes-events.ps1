@@ -65,4 +65,68 @@ $records=@(
 )
 Get-AuditChannel Security4688 Security @(4688)
 Assert-Event ($r.Gaps['Security4688 | 部分进程创建事件缺少父进程名称'] -eq 1) 'partial audit coverage'
+
+# Read historical records solely through the local event log, regardless of live service state.
+# 历史记录只通过本机事件日志读取，服务停止或已卸载也应保留历史证据。
+& {
+    function Get-WinEvent($LogName,[switch]$Oldest,$MaxEvents,$FilterHashtable,$ErrorAction) {
+        if ($Oldest) {
+            $calls.First++
+            switch ($scenario) {
+                'EmptyResult' { return }
+                'Empty' {
+                    throw [Management.Automation.ErrorRecord]::new([InvalidOperationException]::new(),
+                        'NoMatchingEventsFound,Microsoft.PowerShell.Commands.GetWinEventCommand',
+                        [Management.Automation.ErrorCategory]::ObjectNotFound,$LogName)
+                }
+                'Missing' {
+                    throw [Management.Automation.ErrorRecord]::new([InvalidOperationException]::new(),
+                        'NoMatchingLogsFound,Microsoft.PowerShell.Commands.GetWinEventCommand',
+                        [Management.Automation.ErrorCategory]::ObjectNotFound,$LogName)
+                }
+                'Denied' { throw [UnauthorizedAccessException]::new() }
+                'WrappedDenied' {
+                    throw [Management.Automation.ErrorRecord]::new(
+                        [InvalidOperationException]::new('log access',[UnauthorizedAccessException]::new()),
+                        'NoMatchingLogsFound,Microsoft.PowerShell.Commands.GetWinEventCommand',
+                        [Management.Automation.ErrorCategory]::ObjectNotFound,$LogName)
+                }
+                'BadTimestamp' { return [pscustomobject]@{TimeCreated=$null} }
+                'Short' { return [pscustomobject]@{TimeCreated=$at.AddDays(-1)} }
+                default { return [pscustomobject]@{TimeCreated=$at.AddDays(-60)} }
+            }
+        }
+        $calls.Query++
+        if ($scenario -eq 'QueryDenied') { throw [UnauthorizedAccessException]::new() }
+        if ($scenario -eq 'BadXml') { New-Record 1116 '<invalid' }
+        New-Record 1116 '<Event><EventData><Data Name="Threat Name">WebShell.Test</Data></EventData></Event>'
+    }
+    function Get-MpPreference { $calls.Provider++; throw 'Unexpected live preference query' }
+    foreach ($service in 'ABSENT','STOPPED','RUNNING','UNKNOWN') {
+        foreach ($scenario in 'Empty','EmptyResult','Missing','Denied','WrappedDenied','BadTimestamp','QueryDenied','BadXml','Short','Present') {
+            $r=New-Check
+            $r.DefenderService=$service
+            $calls=@{First=0;Query=0;Provider=0}
+            Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117,1118,1119,5007)
+            $test="$service / $scenario"
+            $query=$scenario -in 'Short','Present','QueryDenied','BadXml'
+            Assert-Event ($calls.First -eq 1 -and $calls.Query -eq [int]$query -and !$calls.Provider) "$test event-log queries"
+            Assert-Event ($r.Channels.Count -eq 1 -and $r.Channels[0].Name -eq 'Defender') "$test channel"
+            $retained=$scenario -in 'Short','Present','BadXml'
+            Assert-Event ($r.Counts.Defender -eq [int]$retained) "$test historical findings"
+            if ($scenario -eq 'Present') {
+                Assert-Event (!$r.Gaps.Count) "$test complete history"
+            } else {
+                $limited=$service -in 'ABSENT','STOPPED' -and $scenario -in 'Short','Empty','EmptyResult','Missing'
+                $area=if ($limited) { 'DefenderScope' } else { 'Defender' }
+                Assert-Event ($r.Gaps.Count -eq 1 -and @($r.Gaps.Keys)[0].StartsWith("$area | ")) "$test gap area"
+            }
+        }
+    }
+    $scenario='Missing'
+    $r=New-Check
+    $r.DefenderService='ABSENT'
+    Get-AuditChannel Security4688 Security @(4688)
+    Assert-Event ($r.Gaps['Security4688 | 事件通道未启用、为空或不可读'] -eq 1) 'unrelated channels retain their own gaps'
+}
 Write-Output 'PASS  Offline event checks / 离线事件检查通过'
