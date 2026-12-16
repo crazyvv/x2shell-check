@@ -940,7 +940,7 @@ try {
         Assert-Result $server25.Restart VERIFIED "2025 mixed framework date $day"
     }
     $projected.HotFixID='KB5137299'
-    foreach ($day in '12/9/2026','09/12/2026') {
+    foreach ($day in '12/9/2026','09/12/2026','2026年12月9日','2026年12月09日') {
         $projected.CimInstanceProperties.InstalledOn.Value=$day
         $client=Test-Registration $projected $null @() 26300 $false '4.8.1' 1
         Assert-Result $client.Updates[0].QfeDate '2026-12-09' "localized KB5137299 registration $day"
@@ -952,7 +952,7 @@ try {
     }
     $projected.CimInstanceProperties.InstalledOn.Value='12/10/2026'
     Assert-Result (Test-Registration $projected $null @() 26300 $false '4.8.1' 1).Updates[0].BootRelation SAME_DAY 'resolving month does not establish time'
-    foreach ($day in '11/10/2026','01/02/2027') {
+    foreach ($day in '11/10/2026','01/02/2027','2026年11月10日') {
         $projected.CimInstanceProperties.InstalledOn.Value=$day
         $sequence=@((New-UpdateEvent 43 -35 -KB 'KB5137299'),(New-UpdateEvent 19 -25 -KB 'KB5137299'))
         $invalid=(Test-Registration $projected $null $sequence 26300 $false '4.8.1' 1).Updates[0]
@@ -967,7 +967,7 @@ try {
     $jan=[datetime]::new(2027,1,15,12,0,0,[DateTimeKind]::Utc)
     $mar=$jan.AddMonths(2)
     Assert-Result (ConvertTo-QfeDay '01/02/2027' KB5137299 $jan) ([datetime]'2027-01-02') 'capture time rules out February'
-    foreach ($raw in '0','-','01/02/2027') {
+    foreach ($raw in '0','-','01/02/2027','2026年2月30日') {
         $outside=$true
         Assert-Result (ConvertTo-QfeDay $raw KB5137299 $mar ([ref]$outside)) $null "unresolved value $raw"
         Assert-Result $outside $false "unresolved is not a contradiction $raw"

@@ -1007,7 +1007,7 @@ function ConvertTo-QfeDay($Value,[string]$KB,$CapturedUtc,[ref]$OutsideWindow) {
     }
     $p=[cultureinfo]::InvariantCulture
     $date=[datetime]::MinValue
-    if ([datetime]::TryParseExact($text,[string[]]@('yyyy-M-d','yyyy/M/d','yyyyMMdd'),$p,0,[ref]$date)) { return $date }
+    if ([datetime]::TryParseExact($text,[string[]]@('yyyy-M-d','yyyy/M/d','yyyyMMdd','yyyy年M月d日'),$p,0,[ref]$date)) { return $date }
     $other=[datetime]::MinValue
     $mdy=[datetime]::TryParseExact($text,'M/d/yyyy',$p,0,[ref]$date)
     $dmy=[datetime]::TryParseExact($text,'d/M/yyyy',$p,0,[ref]$other)

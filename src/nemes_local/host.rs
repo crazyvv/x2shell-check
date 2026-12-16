@@ -409,7 +409,7 @@ fn qfe_day(input: &str, window: Option<(DateTime<Utc>, DateTime<Utc>)>) -> QfeDa
                 QfeDate::Day(t.with_timezone(&Local).date_naive())
             });
     }
-    for fmt in ["%Y-%m-%d", "%Y/%m/%d", "%Y%m%d"] {
+    for fmt in ["%Y-%m-%d", "%Y/%m/%d", "%Y%m%d", "%Y年%m月%d日"] {
         if let Ok(date) = NaiveDate::parse_from_str(text, fmt) {
             return QfeDate::Day(date);
         }
@@ -1097,7 +1097,7 @@ mod tests {
         let release_day = release_utc(kb).with_timezone(&Local).date_naive();
         let stamp = release_day.format("%m/%d/%Y").to_string();
         assert_eq!(qfe_day(&stamp, window), QfeDate::Day(release_day));
-        for raw in ["12/9/2026", "09/12/2026"] {
+        for raw in ["12/9/2026", "09/12/2026", "2026年12月9日", "2026年12月09日"] {
             let mut entry = Registration::default();
             entry.add_qfe(kb, raw, captured);
             let items = HashMap::from([(kb.to_owned(), entry)]);
@@ -1105,7 +1105,7 @@ mod tests {
             assert_eq!(row["QfeDate"], "2026-12-09");
             assert_eq!(row["BootRelation"], "BEFORE_BOOT");
         }
-        for raw in ["11/10/2026", "01/02/2027"] {
+        for raw in ["11/10/2026", "01/02/2027", "2026年11月10日"] {
             let mut entry = Registration::default();
             entry.add_qfe(kb, raw, captured);
             let items = HashMap::from([(kb.to_owned(), entry)]);
@@ -1121,7 +1121,7 @@ mod tests {
             qfe_day("01/02/2027", Some((release_utc(kb), jan))),
             QfeDate::Day(NaiveDate::from_ymd_opt(2027, 1, 2).unwrap())
         );
-        for raw in ["", "0", "-", "01/02/2027"] {
+        for raw in ["", "0", "-", "01/02/2027", "2026年2月30日"] {
             assert_eq!(qfe_day(raw, Some((release_utc(kb), mar))), QfeDate::Unknown);
         }
     }
