@@ -1,0 +1,120 @@
+name: Publish the verified NemesIIS Local 2.1.2 package
+on:
+  push:
+    branches: ['release/nemes-local-v2.1.2']
+    paths: ['.github/workflows/publish-local-2.1.2.yml']
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'crazyvv/x2shell-check' && github.event.before == 'ccb1087f1fab1ca367917271d932d091eff4b0c2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MAIN: 7dede6ee54a060821294285504f715dcfb055db4
+      SOURCE: ccb1087f1fab1ca367917271d932d091eff4b0c2
+      TREE: 18382936794a1ea57944e59fc272af5e93c5a03d
+      TAG: nemes-local-v2.1.2
+      PACKAGE: '49763419355'
+      SERVER: '49763419515'
+      ARCHIVE: nemes-local-v2.1.2-windows-x86_64.zip
+      ZIP_SHA: ec2bb86590029697803685b756fb96a6c4e5344a49fba7f66e5a0911bdcea171
+      EXE_SHA: 0b01a869cc669ae73d6ae985e0cfd1005ac6324bd5c6ad2f8d86142bcf164d1f
+      PS_SHA: 942168d276c5f1e2df609cf55f8142d560ec06021673e215c07eb64d3dd05370
+    steps:
+      - name: Verify source and both successful main runs
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GH_REPO"
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$MAIN"
+          test "$(gh api "$repo/git/commits/$SOURCE" --jq .tree.sha)" = "$TREE"
+          test "$(gh api "$repo/git/commits/$GITHUB_SHA" --jq '.parents[0].sha')" = "$SOURCE"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = v0.8.18
+          for run in "$PACKAGE" "$SERVER"; do
+            test "$(gh api "$repo/actions/runs/$run" --jq '[.head_sha,.event,.head_branch,.conclusion] | join(" ")')" = "$MAIN push main success"
+          done
+          test "$(gh api "$repo/actions/runs/$PACKAGE" --jq .path)" = .github/workflows/nemes-local-package.yml
+          test "$(gh api "$repo/actions/runs/$SERVER" --jq .path)" = .github/workflows/nemesiis-windows.yml
+          test -z "$(gh api "$repo/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          gh api "$repo/contents/scripts/check-nemesiis.ps1?ref=$MAIN" --jq .content | base64 -d > tested.ps1
+
+      - name: Verify artifact, EXE, standalone script, and checksum file
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$PACKAGE" --name nemes-local-windows-x86_64 --dir dist
+          cd dist
+          cmp check-nemesiis.ps1 ../tested.ps1
+          printf '%s  %s\n%s *check-nemesiis.ps1\n' "$ZIP_SHA" "$ARCHIVE" "$PS_SHA" > ../expected
+          tr -d '\r' < SHA256SUMS | cmp - ../expected
+          sha256sum --check ../expected
+          unzip -Z1 "$ARCHIVE" | LC_ALL=C sort | diff -u <(printf '%s\n' NOTICES.txt START-HERE.txt x2shell-check.exe) -
+          unzip -p "$ARCHIVE" x2shell-check.exe | sha256sum | grep -F "$EXE_SHA  -"
+
+      - name: Create the annotated source tag, verify the three draft downloads, and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## NemesIIS Local 2.1.2 · Windows x64
+
+          **修复补丁已安装、整机已重启仍显示“待核实”的问题。** Rust 和 PowerShell 都能用配对的安装记录核实补丁后重启。回归测试包括 [KB5137299](https://support.microsoft.com/help/5137299) 和 .NET Framework 4.8.1 的模拟场景。
+
+          **Fixes a false “Needs review” result after an update and a full reboot.** Both editions now use matching installation records to verify reboot order. Regression tests include simulated KB5137299 and .NET Framework 4.8.1 evidence.
+
+          ### 变更与边界 / Changes and limits
+
+          - 当前 QFE 清单已登记更新但缺少可用日期时，核对最新的安装开始事件 43 和成功事件 19。两者须直接匹配同一 KB、更新标识及修订号，记录顺序正确，安装完成早于启动。仅有历史成功事件、后续失败或重试、采集不全或证据冲突均不能据此通过。
+            When a currently registered QFE update has no usable date, the latest direct 43/19 pair must match the KB, update ID and revision in increasing record and time order before boot. A lone success, later failure or retry, incomplete collection or conflicting evidence prevents this fallback.
+          - 支持中文年月日格式。日期存在月日歧义时，只在补丁发布至采集期间有唯一合理读法时采用。未取得的日期仍然留空。
+            Both editions accept dates written in Chinese. Numeric dates are disambiguated only if one interpretation falls within the release-to-collection window. Missing dates stay blank.
+          - 确认无 IIS Web 角色、W3SVC 和工作进程，适用补丁、组件和重启均达标且无告警时，显示“通过 / Pass”，退出码 0。历史审计覆盖单列。证据不足时，处置建议会指出待核实的项目。
+            An elevated check with confirmed IIS Web Server and W3SVC absence, no workers, verified updates, fixed components, a subsequent reboot and no alerts returns Pass (exit 0). Historical coverage remains separate. Guidance identifies what is missing when a check is inconclusive.
+
+          ### 下载与验证 / Download and verification
+
+          在网站目录之外的本机固定盘上解压 ZIP，双击 `x2shell-check.exe`，确认提权后点击“开始扫描”。有可用硬件图形支持时使用 GPUI，否则使用 Win32 原生窗口。Rust 版无需 PowerShell。单文件脚本另行下载，以管理员身份运行 `.\check-nemesiis.ps1`。请用新版重新扫描，旧报告原样保留。
+
+          Extract the ZIP on a local fixed drive outside web roots. Open `x2shell-check.exe`, approve elevation and click Start scan. The Rust app uses GPUI with capable graphics hardware and native Win32 controls otherwise. It runs without PowerShell. Alternatively, download the standalone script and run `.\check-nemesiis.ps1` as administrator. A new scan leaves previous reports unchanged.
+
+          Windows Server 2022、2025 工作流检验本机采集。KB5137299 属于 Windows 11 26H2，使用模拟数据验证。未在该系统上安装补丁或执行重启。基线日期为 2026-12-15。
+          Windows Server 2022 and 2025 workflows verify local collection. The Windows 11 26H2 update scenario used synthetic evidence. No live update installation or reboot was performed for this test. Baseline dated 2026-12-15.
+
+          [Windows Server](https://github.com/crazyvv/x2shell-check/actions/runs/49763419515) · [Windows GUI](https://github.com/crazyvv/x2shell-check/actions/runs/49763419355) · [判定复核 / Review](https://github.com/crazyvv/x2shell-check/blob/7dede6ee54a060821294285504f715dcfb055db4/design/nemes-local/REVIEW.md) · [操作说明 / Guide](https://github.com/crazyvv/x2shell-check/blob/7dede6ee54a060821294285504f715dcfb055db4/release/nemes-local/START-HERE.txt) · [源码提交 / Source commit](https://github.com/crazyvv/x2shell-check/commit/7dede6ee54a060821294285504f715dcfb055db4)
+
+          ### SHA-256
+
+          ```text
+          ec2bb86590029697803685b756fb96a6c4e5344a49fba7f66e5a0911bdcea171  nemes-local-v2.1.2-windows-x86_64.zip
+          0b01a869cc669ae73d6ae985e0cfd1005ac6324bd5c6ad2f8d86142bcf164d1f  x2shell-check.exe
+          942168d276c5f1e2df609cf55f8142d560ec06021673e215c07eb64d3dd05370  check-nemesiis.ps1
+          ```
+          NOTES
+          repo="repos/$GH_REPO"
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$MAIN"
+          obj=$(gh api "$repo/git/tags" --method POST -f tag="$TAG" -f object="$SOURCE" -f type=commit \
+            -f message="NemesIIS Local Windows x64 desktop and PowerShell 2.1.2. Source $MAIN, Windows run $PACKAGE, ZIP SHA-256 $ZIP_SHA." --jq .sha)
+          gh api "$repo/git/refs" --method POST -f ref="refs/tags/$TAG" -f sha="$obj" --silent
+          test "$(gh api "$repo/git/ref/tags/$TAG" --jq .object.sha)" = "$obj"
+          test "$(gh api "$repo/git/tags/$obj" --jq .object.sha)" = "$SOURCE"
+          gh release create "$TAG" --draft --verify-tag --latest=false --notes-file notes.md \
+            --title "NemesIIS Local 2.1.2 · 修正补丁后重启判定 / Reboot verification" \
+            "dist/$ARCHIVE" dist/check-nemesiis.ps1 dist/SHA256SUMS
+          gh release view "$TAG" --json isDraft,assets | jq -e '.isDraft and (.assets | length == 3)'
+          for file in "$ARCHIVE" check-nemesiis.ps1 SHA256SUMS; do
+            id=$(gh release view "$TAG" --json assets | jq -er --arg name "$file" '.assets[] | select(.name == $name) | .apiUrl | split("/")[-1]')
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api -H "Accept: application/octet-stream" "$repo/releases/assets/$id" > downloaded
+            cmp "dist/$file" downloaded
+          done
+          gh release edit "$TAG" --draft=false --latest=false
+          gh release download "$TAG" --dir public
+          diff -rq dist public
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = v0.8.18
+          gh release view "$TAG" --json url,isDraft,assets --jq '[.url, .isDraft, [.assets[] | .name]]'
