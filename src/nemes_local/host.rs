@@ -976,6 +976,32 @@ mod tests {
     }
 
     #[test]
+    fn server_2025_mixed_framework_registration_uses_raw_wmi_date() {
+        let base = baseline(26100, 3, "4.8.1", true).unwrap();
+        assert_eq!(base.kbs, &["KB5137282"]);
+        let boot = dmtf_time("20261211120000.000000+000").unwrap();
+        for (raw, expected) in [
+            ("12/09/2026", "TIME_UNKNOWN"),
+            ("2026-12-09", "BEFORE_BOOT"),
+        ] {
+            let mut entry = Registration::default();
+            entry.add(false, true, qfe_day(raw));
+            let items = HashMap::from([("KB5137282".to_owned(), entry)]);
+            let row = update_row(
+                base.kbs[0],
+                26100,
+                &items,
+                &[],
+                Some(boot),
+                boot + Duration::hours(1),
+                true,
+            );
+            assert_eq!(row["Found"], true);
+            assert_eq!(row["BootRelation"], expected);
+        }
+    }
+
+    #[test]
     fn current_inventory_precedes_history_and_cbs_requires_corroboration() {
         let boot = dmtf_time("20261211123700.000000+000").unwrap();
         let day = boot.with_timezone(&Local).date_naive();

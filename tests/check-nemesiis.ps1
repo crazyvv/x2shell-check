@@ -727,15 +727,19 @@ try {
     # 旧成功事件与上级总包均不能代替当前子包的安装记录。
     function Get-CbsInventory($Inventory) { $mockCbs }
     function Get-QfeInventory { $mockQfe }
-    function Test-Registration($mockQfe,$mockCbs,$fixtureRecords,$build=17763,$v2=$false) {
+    function Test-Registration($mockQfe,$mockCbs,$fixtureRecords,$build=17763,$v2=$false,$line='4.8') {
         $r=New-Check
         $r.Build=$build
-        $r.Baseline=Get-Baseline $build 3 '4.8' $v2
+        $r.Baseline=Get-Baseline $build 3 $line $v2
         $r.BootUtc=$boot
         Get-UpdateEvidence
         $r
     }
     $q=[pscustomobject]@{HotFixID='KB5137289';InstalledOn=$fixtureBoot.Date}
+    $absent=(Test-Registration $null $null @()).Updates[0] | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    foreach ($key in 'EvidenceKB','EventKB','QfeDate','CbsDate','CbsInstalledUtc','StartedUtc','InstalledUtc','Event19','Event43') {
+        Assert-Result ($null -ne $absent.PSObject.Properties[$key] -and $null -eq $absent.$key) $true "missing update evidence is JSON null after round-trip ($key)"
+    }
     $projected=[pscustomobject]@{
         HotFixID=$q.HotFixID;InstalledOn=$fixtureBoot.Date.AddDays(-1)
         CimInstanceProperties=@{ InstalledOn=@{ Value='12/09/2026' } }
@@ -745,6 +749,14 @@ try {
     Assert-Result (Test-Registration $projected $null @()).Restart UNKNOWN 'missing raw date cannot be inferred from a display property'
     $projected.CimInstanceProperties.InstalledOn.Value='2026-12-10'
     Assert-Result (Test-Registration $projected $null @()).Updates[0].BootRelation SAME_DAY 'raw CIM date takes precedence over display date'
+    $projected.HotFixID='KB5137282'
+    foreach ($day in '12/09/2026','2026-12-09') {
+        $projected.CimInstanceProperties.InstalledOn.Value=$day
+        $server25=Test-Registration $projected $null @() 26100 $true '4.8.1'
+        $expected=if ($day -eq '2026-12-09') { 'VERIFIED' } else { 'UNKNOWN' }
+        Assert-Result $server25.Updates[0].Found $true '2025 mixed framework registration'
+        Assert-Result $server25.Restart $expected "2025 mixed framework date $day"
+    }
     $c=[pscustomobject]@{KB='KB5137289';Installed=$true;Day=$fixtureBoot.Date;At=$fixtureBoot.AddMinutes(-30).ToUniversalTime()}
     $parent=New-UpdateEvent 19 -15 -KB 'KB5139772'
     Assert-Result (Test-Registration $null $null @($parent)).Updates[0].Found $false 'parent event alone'

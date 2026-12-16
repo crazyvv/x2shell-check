@@ -183,6 +183,10 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
     Write-Host "Update status / 更新状态  patch=$($d.PatchState)  reboot=$($Report.Restart)"
     foreach ($row in $Report.Updates) {
         Assert-Test ($row.KB -match '^KB[0-9]{7,8}$') 'numeric KB identity'
+        foreach ($source in 'Qfe','Cbs') {
+            $date=$row.($source+'Date')
+            Assert-Test ($null -eq $date -or ($row.$source -and $date -is [string] -and $date -cmatch '^\d{4}-\d{2}-\d{2}$')) "$source date is a calendar date or JSON null"
+        }
         Write-Host "$($row.KB)  current=$($row.CurrentState)  qfe=$($row.QFE)  qfeDate=$([bool]$row.QfeDate)  cbs=$($row.CBS)  cbsDate=$([bool]$row.CbsDate)  precision=$($row.Precision)  bootRelation=$($row.BootRelation)  incomplete=$($row.Incomplete)"
     }
     Write-Host "PASS  component=$($d.ComponentState)  runtime=$($d.RuntimeState)  incident=$($d.IncidentState)  coverage=$($d.CoverageState)"

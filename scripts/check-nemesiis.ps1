@@ -1121,19 +1121,22 @@ function Get-UpdateEvidence {
         $corroborated=$at -and $found -and $complete -and $item.CBS -and $item.QFE -and
             $item.QfeDay -and $item.QfeDay -eq $item.CbsDay -and !$invalid -and !$timeline.Conflict -and
             !$end -and $bootTime -and $bootTime -le $now -and $at -lt $bootTime -and $day -eq $bootTime.ToLocalTime().Date
+        # Windows PowerShell 5.1 may serialize a subexpression with no output as {}.
+        # 显式写入空值，避免 5.1 将缺少的日期或 KB 导出为空对象。
         [pscustomobject]@{
-            KB=$kb; Found=$found; EvidenceKB=$(if ($found) { $actual })
+            KB=$kb; Found=$found; EvidenceKB=$(if ($found) { $actual } else { $null })
             CurrentState=$(if ($item.Conflict) { 'CONFLICT' } elseif ($found) { 'INSTALLED' } else { 'UNKNOWN' })
-            EventKB=$(if ($end) { if ($end.KBs -contains $actual) { $actual } else { $parent } })
+            EventKB=$(if ($end) { if ($end.KBs -contains $actual) { $actual } else { $parent } } else { $null })
             EvidenceConflict=($item.Conflict -or $timeline.Conflict -or $invalid); Incomplete=(!$complete)
             QFE=[bool]$item.QFE; CBS=[bool]$item.CBS
-            QfeDate=$(if ($item.QfeDay) { $item.QfeDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) })
-            CbsDate=$(if ($item.CbsDay) { $item.CbsDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) })
-            StartedUtc=$(if ($begin) { $begin.At.ToString('o') })
-            CbsInstalledUtc=$(if ($at) { $at.ToString('o') })
-            InstalledUtc=$(if ($end) { $end.At.ToString('o') } elseif ($corroborated) { $at.ToString('o') })
+            QfeDate=$(if ($item.QfeDay) { $item.QfeDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) } else { $null })
+            CbsDate=$(if ($item.CbsDay) { $item.CbsDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) } else { $null })
+            StartedUtc=$(if ($begin) { $begin.At.ToString('o') } else { $null })
+            CbsInstalledUtc=$(if ($at) { $at.ToString('o') } else { $null })
+            InstalledUtc=$(if ($end) { $end.At.ToString('o') } elseif ($corroborated) { $at.ToString('o') } else { $null })
             Precision=$(if ($end) { 'Event19' } elseif ($corroborated) { 'CBS' } elseif ($day) { 'Day' } else { 'Unknown' })
-            Event19=$end.Record; Event43=$begin.Record
+            Event19=$(if ($end) { $end.Record } else { $null })
+            Event43=$(if ($begin) { $begin.Record } else { $null })
         }
     })
     $r.Restart=Get-RestartState $r.Updates $r.BootUtc $r.Pending
