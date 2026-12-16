@@ -1042,7 +1042,13 @@ function Get-UpdateEvidence {
         foreach ($fix in (Get-QfeInventory)) {
             $id=[string]$fix.HotFixID
             if ($inventory.ContainsKey($id)) {
-                Add-UpdateRegistration $inventory[$id] $false $true (ConvertTo-QfeDay $fix.InstalledOn)
+                # PowerShell can project InstalledOn as a DateTime using a guessed culture.
+                # Match native WMI by parsing the original CIM value, even if blank.
+                # PowerShell 可能按预设地区格式转换日期。与原生端一致，优先解析 CIM 原值，空值仍保留未知。
+                $raw=if ($null -ne $fix.CimInstanceProperties) {
+                    $fix.CimInstanceProperties['InstalledOn'].Value
+                } else { $fix.InstalledOn }
+                Add-UpdateRegistration $inventory[$id] $false $true (ConvertTo-QfeDay $raw)
             }
         }
     } catch { $complete=$false; Add-Gap Update '无法读取本机 QFE 补丁清单' }

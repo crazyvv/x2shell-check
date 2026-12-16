@@ -736,6 +736,15 @@ try {
         $r
     }
     $q=[pscustomobject]@{HotFixID='KB5137289';InstalledOn=$fixtureBoot.Date}
+    $projected=[pscustomobject]@{
+        HotFixID=$q.HotFixID;InstalledOn=$fixtureBoot.Date.AddDays(-1)
+        CimInstanceProperties=@{ InstalledOn=@{ Value='12/09/2026' } }
+    }
+    Assert-Result (Test-Registration $projected $null @()).Restart UNKNOWN 'ambiguous raw date overrides formatted property'
+    $projected.CimInstanceProperties.InstalledOn.Value=$null
+    Assert-Result (Test-Registration $projected $null @()).Restart UNKNOWN 'missing raw date cannot be inferred from a display property'
+    $projected.CimInstanceProperties.InstalledOn.Value='2026-12-10'
+    Assert-Result (Test-Registration $projected $null @()).Updates[0].BootRelation SAME_DAY 'raw CIM date takes precedence over display date'
     $c=[pscustomobject]@{KB='KB5137289';Installed=$true;Day=$fixtureBoot.Date;At=$fixtureBoot.AddMinutes(-30).ToUniversalTime()}
     $parent=New-UpdateEvent 19 -15 -KB 'KB5139772'
     Assert-Result (Test-Registration $null $null @($parent)).Updates[0].Found $false 'parent event alone'

@@ -164,6 +164,27 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
     if ($d.RuntimeState -eq 'FIXED') {
         Assert-Test ($Report.Workers.Count -gt 0 -and !@($Report.Workers | Where-Object State -ne 'FIXED').Count) 'fixed runtime requires worker evidence'
     }
+    # Print aggregate counters only. Hosted images may have pre-existing audit events.
+    # 只输出汇总数量。测试镜像可能已有审计事件，不在公开日志中记录主机证据。
+    $summary=foreach ($kind in 'Account','Persistence','Defender','Request','Process','File','WebShell','MaliciousFile','Incident') {
+        $n=$Report.Counts.$kind
+        Assert-Test ($null -ne $n -and $n -ge 0) "$kind counter is present"
+        if ($n -gt 0) { "$kind=$([long]$n)" }
+    }
+    if ($findings -gt 0) {
+        $groupAdds=@($Report.Findings | Where-Object { $_.Kind -eq 'Account' -and $_.Rule -match '事件 (4728|4732|4756)$' }).Count
+        $clears=@($Report.Findings | Where-Object { $_.Kind -eq 'Persistence' -and $_.Rule -match '事件 1102$' }).Count
+        Write-Host "Review counts / 复核计数  $($summary -join ' ')  privilegedGroupAdds=$groupAdds  logClears=$clears"
+    }
+    if ($findings -gt 0 -and !$Report.Counts.Incident -and !$Report.Counts.MaliciousFile) {
+        $expected=if ($findings -eq $Report.Counts.Request) { 'ATTEMPT' } else { 'REVIEW' }
+        Assert-Test ($d.IncidentState -ceq $expected) 'request-only and host findings are distinct'
+    }
+    Write-Host "Update status / 更新状态  patch=$($d.PatchState)  reboot=$($Report.Restart)"
+    foreach ($row in $Report.Updates) {
+        Assert-Test ($row.KB -match '^KB[0-9]{7,8}$') 'numeric KB identity'
+        Write-Host "$($row.KB)  current=$($row.CurrentState)  qfe=$($row.QFE)  qfeDate=$([bool]$row.QfeDate)  cbs=$($row.CBS)  cbsDate=$([bool]$row.CbsDate)  precision=$($row.Precision)  bootRelation=$($row.BootRelation)  incomplete=$($row.Incomplete)"
+    }
     Write-Host "PASS  component=$($d.ComponentState)  runtime=$($d.RuntimeState)  incident=$($d.IncidentState)  coverage=$($d.CoverageState)"
 }
 
@@ -242,6 +263,20 @@ function Test-PatchedReplay([string]$JsonPath) {
     . $scanner
     try { $sample=[IO.File]::ReadAllText($JsonPath) | ConvertFrom-Json }
     catch { throw 'Unable to read an independent decision replay copy' }
+
+    # Independently check the raw CIM date before replay, without printing it.
+    # 回放前用 CIM 原值核对日期，仅记录两种取值方式是否存在差异。
+    foreach ($fix in (Get-CimInstance -ClassName Win32_QuickFixEngineering -Property HotFixID,InstalledOn)) {
+        $row=$sample.Updates | Where-Object EvidenceKB -eq $fix.HotFixID
+        if (!$row -or !$row.QFE) { continue }
+        $rawDay=ConvertTo-QfeDay $fix.CimInstanceProperties['InstalledOn'].Value
+        $displayDay=ConvertTo-QfeDay $fix.InstalledOn
+        Write-Host "QFE  $($row.KB)  displayDiffersFromRaw=$($rawDay -ne $displayDay)"
+        Assert-Test ([bool]$rawDay -eq [bool]$row.QfeDate) 'QFE date availability matches raw CIM evidence'
+        if ($rawDay) {
+            Assert-Test ($rawDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) -ceq $row.QfeDate) 'QFE date matches raw CIM evidence'
+        }
+    }
 
     # Simulate fixed versions, each update installed before boot and zero alerts.
     # 仅在内存副本中模拟 DLL 达标、更新后整机重启、无告警。保留其他采集缺口和普通清单。
@@ -420,6 +455,14 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     return $report
 }
 
+function Assert-BenignSiteFiles($Report, [string]$Root, $Samples) {
+    foreach ($filename in $Samples.Keys) {
+        $file=Join-Path $Root $filename
+        $records=@($Report.Findings | Where-Object Evidence -eq $file)
+        Assert-Test ($records.Count -eq 1 -and $records[0].Kind -eq 'Inventory') "ordinary file $filename detected as inventory only"
+    }
+}
+
 function Invoke-HostChecks([string]$Scenario) {
     $direct=Invoke-HostCheck $Scenario 'PS1'
     $native=Invoke-HostCheck $Scenario 'EXE'
@@ -429,10 +472,11 @@ function Invoke-HostChecks([string]$Scenario) {
     foreach ($key in 'ComponentState','RuntimeState','CoverageState') {
         Assert-Test ($direct.Decision.$key -ceq $native.Decision.$key) "PS1 and EXE agree on $key"
     }
-    Assert-Test ($direct.ToolVersion -eq $native.ToolVersion -and
-        $direct.Decision.ExitCode -eq $native.Decision.ExitCode -and
-        $direct.Decision.Risk -eq $native.Decision.Risk -and
-        $direct.Decision.PatchState -eq $native.Decision.PatchState) 'PS1 and EXE versions, decisions and exit codes agree'
+    Assert-Test ($direct.ToolVersion -ceq $native.ToolVersion) 'PS1 and EXE tool versions agree'
+    Assert-Test ($direct.Restart -ceq $native.Restart) 'PS1 and EXE reboot evidence agrees'
+    foreach ($key in 'ExitCode','Risk','PatchState') {
+        Assert-Test ($direct.Decision.$key -ceq $native.Decision.$key) "PS1 and EXE agree on $key"
+    }
     Write-Host "PASS  $Scenario PS1 and EXE agree / 两种入口结论与退出码一致"
     return $direct,$native
 }
@@ -535,11 +579,7 @@ foreach ($active in (Invoke-HostChecks 'logging-disabled')) {
     Write-Host 'PASS  idle IIS worker observed, zero process alerts / 真实空闲 IIS 进程未误报'
     Assert-Test ($active.WebRoots -contains $www) 'isolated web root discovered through IIS'
     Assert-Test ($active.Counts.MaliciousFile -eq 0) 'no known malicious file hashes in the benign fixture scan'
-    foreach ($filename in $fixtures.Keys) {
-        $file=Join-Path $www $filename
-        $records=@($active.Findings | Where-Object Evidence -eq $file)
-        Assert-Test ($records.Count -eq 1 -and $records[0].Kind -eq 'Inventory') "ordinary file $filename detected as inventory only"
-    }
+    Assert-BenignSiteFiles $active $www $fixtures
 }
 Write-Host "PASS  benign site files=$($fixtures.Count), zero fixture alerts / 正常文件仅计入清单"
 
@@ -570,6 +610,7 @@ for ($attempt=0;$attempt -lt 10 -and !$compiler;$attempt++) {
 }
 Assert-Test ($null -ne $compiler) 'real ASP.NET compiler started by the test worker'
 foreach ($compiled in (Invoke-HostChecks 'page-compiled')) {
+    Assert-BenignSiteFiles $compiled $www $fixtures
     Assert-Test ($compiled.Counts.Process -eq 0 -and $compiled.Counts.Incident -eq 0) 'ordinary compilation did not trigger alerts'
     Assert-Test ($compiled.Counts.MaliciousFile -eq 0 -and $compiled.Decision.IncidentState -notin 'CORRELATED','MALICIOUS_FILE') 'ordinary compilation did not raise incident or malicious file verdicts'
     $observations=@($compiled.Findings | Where-Object { $_.Kind -eq 'Inventory' -and $_.RuleEn -match 'vbc\.exe' })
