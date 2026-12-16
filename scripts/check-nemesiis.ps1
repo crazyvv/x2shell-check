@@ -1116,17 +1116,17 @@ function Get-UpdateEvidence {
             $item.QfeDay -and $item.QfeDay -eq $item.CbsDay -and !$invalid -and !$timeline.Conflict -and
             !$end -and $bootTime -and $bootTime -le $now -and $at -lt $bootTime -and $day -eq $bootTime.ToLocalTime().Date
         [pscustomobject]@{
-            KB=$kb; Found=$found; EvidenceKB=if ($found) { $actual }
-            CurrentState=if ($item.Conflict) { 'CONFLICT' } elseif ($found) { 'INSTALLED' } else { 'UNKNOWN' }
-            EventKB=if ($end) { if ($end.KBs -contains $actual) { $actual } else { $parent } }
+            KB=$kb; Found=$found; EvidenceKB=$(if ($found) { $actual })
+            CurrentState=$(if ($item.Conflict) { 'CONFLICT' } elseif ($found) { 'INSTALLED' } else { 'UNKNOWN' })
+            EventKB=$(if ($end) { if ($end.KBs -contains $actual) { $actual } else { $parent } })
             EvidenceConflict=($item.Conflict -or $timeline.Conflict -or $invalid); Incomplete=(!$complete)
             QFE=[bool]$item.QFE; CBS=[bool]$item.CBS
-            QfeDate=if ($item.QfeDay) { $item.QfeDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) }
-            CbsDate=if ($item.CbsDay) { $item.CbsDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) }
-            StartedUtc=if ($begin) { $begin.At.ToString('o') }
-            CbsInstalledUtc=if ($at) { $at.ToString('o') }
-            InstalledUtc=if ($end) { $end.At.ToString('o') } elseif ($corroborated) { $at.ToString('o') }
-            Precision=if ($end) { 'Event19' } elseif ($corroborated) { 'CBS' } elseif ($day) { 'Day' } else { 'Unknown' }
+            QfeDate=$(if ($item.QfeDay) { $item.QfeDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) })
+            CbsDate=$(if ($item.CbsDay) { $item.CbsDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) })
+            StartedUtc=$(if ($begin) { $begin.At.ToString('o') })
+            CbsInstalledUtc=$(if ($at) { $at.ToString('o') })
+            InstalledUtc=$(if ($end) { $end.At.ToString('o') } elseif ($corroborated) { $at.ToString('o') })
+            Precision=$(if ($end) { 'Event19' } elseif ($corroborated) { 'CBS' } elseif ($day) { 'Day' } else { 'Unknown' })
             Event19=$end.Record; Event43=$begin.Record
         }
     })
