@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.0
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.1
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -11,11 +11,11 @@ START-HERE.txt and NOTICES.txt.
 
 双击 x2shell-check.exe，确认 Windows 管理员权限提示。选择回溯天数后点击“开始扫描”。
 默认 30 天，也可选 7、14、90 天。就绪时按 Enter 也可开始。扫描前不会生成报告。
-独立版仅提供图形界面。默认离线自查，无需命令行、脚本、PowerShell 或配置文件。
+独立版仅提供图形界面。扫描全程离线，无需命令行、脚本、PowerShell 或配置文件。
 Double-click x2shell-check.exe and approve the Windows administrator prompt.
 Choose 7, 14, 30 or 90 days (default 30), then click Start scan or press Enter.
-The app waits for input before collecting evidence or writing reports. It runs
-offline by default without a command line, scripts, PowerShell or configuration files.
+The app waits for input before collecting evidence or writing reports. Scans run
+offline without a command line, scripts, PowerShell or configuration files.
 
 检查期间可最小化窗口。扫描完成后，结果仅在内存中显示。需要保留结果时，按第 2 节导出。
 程序不安装更新、不修改 IIS、不重启服务或服务器，也不上传结果。
@@ -51,27 +51,36 @@ Use a desktop session and do not deploy this app as a background service.
 
 可选的内网 WSUS 补丁下载 / Optional intranet WSUS downloads
 -----------------------------------------------------------------
-如需下载，请在扫描前点击“WSUS 地址”。GPUI 和 Win32 均会弹出输入框。
-填入可信服务器的 HTTPS 地址，例如 https://wsus.corp.example:8531，点击“应用”，
-再点“开始扫描”。不要附加路径、账号或密码。“取消”保留原设置，“清空”恢复离线。
-地址设置仅本次运行有效。WSUS 可能记录主机名和客户端 ID，导出的报告中也可能包含内网地址。
-To enable downloads, select WSUS before scanning in GPUI or Win32.
-In the dialog, enter a trusted server such as https://wsus.corp.example:8531.
-Omit paths and credentials. Select Apply, then Start scan. Cancel keeps the
-previous setting. Clear restores offline mode. The setting lasts for this
-session. WSUS may log the hostname and client ID. Exported reports may include
-the internal server address.
+GPUI 和 Win32 的扫描、复查均在本机列出确认缺失的 KB 和必要前置包。
+即使已设置地址，扫描和复查也不会连接 WSUS。
+GPUI and Win32 list confirmed missing KBs and required prerequisites locally.
+Scans and rescans always run offline, even when a WSUS address is set.
 
-客户端无需部署清单。程序先列出确认缺失的 KB 及必要前置包，再通过 MS-WUSP 按内置
-文件摘要查询位置。仅下载支持的完整 x64 MSU，校验 SHA-256 及微软签名。包保存在 EXE
-旁的 Packages 子目录中。程序不调用 Windows 更新代理（WUA），不修改更新策略，
+1. 扫描前后均可点击“WSUS 地址”，输入可信的内网地址，例如
+   https://wsus.corp.example:8531，再点“应用”。不要附加路径、账号或密码。
+   “取消”保留原地址，“清空”删除地址。设置地址不会联网，仅本次运行有效。
+   Before or after scanning, select WSUS, enter a trusted HTTPS address such as
+   https://wsus.corp.example:8531 and select Apply. Omit paths and credentials.
+   Cancel keeps the previous address. Clear removes it. These actions make no
+   network requests. The setting lasts for this session.
+
+2. 扫描完成、有可下载项且已设置地址时，“下载补丁”按钮才可用。
+   点击后程序在后台查询 WSUS 并下载。WSUS 可能记录主机名和客户端 ID。
+   导出的报告可能包含内网地址。
+   Download patches becomes available once the scan has found eligible packages
+   and you have set a server address. Select it to query WSUS and download in
+   the background. WSUS may log the hostname and client ID. Exported reports
+   may include the internal server address.
+
+下载时，程序按内置文件摘要通过 MS-WUSP 查询位置，无需另行部署清单。
+仅下载支持的完整 x64 MSU，校验大小、SHA-256 和微软签名后保存在 EXE 旁的
+Packages 子目录中。程序不调用 Windows 更新代理（WUA），不修改更新源或策略，
 不安装或重启。请预留磁盘空间并限制目录写入权限。
-No client manifest is required. The checker lists confirmed missing KBs and
-required prerequisites, then uses MS-WUSP to find files by their built-in
-digests. It downloads supported full x64 MSUs, checks SHA-256 and the Microsoft
-signature, and keeps verified files in the Packages folder beside the EXE.
-It never calls Windows Update Agent (WUA), changes policy, installs updates
-or reboots. Allow space for the files and restrict write access to the folder.
+The checker locates files by their built-in digests using MS-WUSP. No separate
+manifest is required. It downloads supported full x64 MSUs, verifies file size,
+SHA-256 and the Microsoft signature, and saves them in Packages beside the EXE.
+It never calls Windows Update Agent (WUA), changes the update source or policy,
+installs updates or reboots. Allow space and restrict write access to the folder.
 
 只支持 RFC 1918 私网 IPv4。使用域名时，所有 IPv4 解析结果都须为私网地址。
 Rust 版会固定本次连接的 IP。旧版 WinHTTP 若无法固定地址，域名连接会失败。
@@ -86,14 +95,17 @@ Files must use HTTPS on the same host and port. Use your enterprise update
 process if WSUS offers only HTTP, another port, CAB files or deltas.
 
 下载结果见 result.json 的 Downloads.State 和 Downloads.Items，汇总字段为
-SummaryEn.DownloadState。READY 表示所选项已满足或补丁包已备好。INCOMPLETE
-时逐项检查前置包和文件校验。WSUS_ERROR 时核对解析、证书和 WSUS 服务。
+SummaryEn.DownloadState。PLANNED 表示已列入本机计划、尚未下载。
+READY 表示所选项已满足或补丁包已备好。INCOMPLETE 时逐项检查前置包和文件校验。
+WSUS_ERROR 时核对解析、证书和 WSUS 服务。
 MISSING 表示 WSUS 缺包，UNSUPPORTED 表示内置目录缺少可核验的包，
 SOURCE_REJECTED 表示文件地址不符合上述限制。下载不改变安全结论或退出码。
 请按变更流程安装，按需整机重启并复查。
 In result.json, see Downloads.State and Downloads.Items. The summary field is
-SummaryEn.DownloadState. READY means the selected requirements are satisfied or
-the files are available. For INCOMPLETE, check prerequisites and file validation.
+SummaryEn.DownloadState. PLANNED means the local plan includes packages that
+the checker has yet to download. READY means the selected requirements are
+satisfied or the files are available. For INCOMPLETE, check prerequisites and
+file validation.
 For WSUS_ERROR, check DNS, certificates and WSUS services. MISSING means WSUS
 lacks the package. UNSUPPORTED means the built-in catalog lacks a verifiable
 package. SOURCE_REJECTED means the file URL violates the restrictions above.
@@ -118,11 +130,15 @@ from the results in memory, then opens the HTML report.
         summary.csv    多台主机汇总，英文列以 EN_ 开头 / Fleet summary with EN_ columns
         report.html    综合结论、证据和处置建议 / Verdict, evidence and next steps
 
-导出成功后可打开目录，GPUI 界面还可复制路径。再次点击生成按钮或按 F8 会重新打开
-本次报告，无需重扫。回收时打包整个子目录。结果包含主机名和路径，请限制访问。
-After export, open the folder or copy its path in GPUI. Selecting the button
-again or pressing F8 reopens the report without another scan. Collect the entire
-folder as one archive. Restrict access because results include hostnames and paths.
+导出成功后可打开目录，GPUI 界面还可复制路径。结果未变化时再次按 F8 可重开报告。
+下载不会自动更新已导出的报告。如需保存下载结果，请再次点击“生成并查看报告”或
+按 F8。程序将新报告写入另一子目录，原报告保留。回收时打包整个子目录。
+结果包含主机名和路径，请限制访问。
+After export, open the folder or copy its path in GPUI. F8 reopens the report
+if results are unchanged. Downloading leaves existing reports intact. To save
+the download results, select Generate and view report or press F8 again. The
+app writes a new report in a separate folder. Collect the entire folder as one
+archive. Restrict access because results include hostnames and paths.
 
 3. 退出码与处置 / Exit codes and actions
 -----------------------------------------

@@ -87,8 +87,8 @@ fn template() -> Vec<u32> {
         -1,
         [12, 65, 310, 69],
         0,
-        "仅填写可信的 WSUS 地址。扫描时会向该地址发送计算机名和客户端 ID。程序只下载更新，不安装。\r\n\r\n\
-         Use a trusted WSUS server. Scanning sends the computer name and client ID to this address. Updates are downloaded only and never installed.",
+        "仅填写可信的 WSUS 地址。扫描时不联网。点击“下载补丁”才发送计算机名和客户端 ID。不会自动安装。\r\n\r\n\
+         Use a trusted WSUS server. Scans stay offline. Only Download patches sends the computer name and client ID. No updates are installed.",
     );
     item(BUTTON, CLEAR, [12, 143, 74, 18], WS_TABSTOP, "清空 / Clear");
     item(

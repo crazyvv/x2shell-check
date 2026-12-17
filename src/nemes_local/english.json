@@ -1,4 +1,6 @@
 {
+  "已列出所需补丁，尚未下载": "Required packages listed. Download has not started.",
+  "待下载": "Awaiting download",
   "离线自查，未配置下载": "Offline check. No download configuration.",
   "请检查 WSUS HTTPS 地址或本地补丁目录": "Check the WSUS HTTPS address or local package folder.",
   "无需下载补丁包": "No downloads needed.",

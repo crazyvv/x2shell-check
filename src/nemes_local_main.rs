@@ -52,7 +52,7 @@ fn stage_name(stage: u8) -> &'static str {
         1 => "系统、事件与 .NET / Host, events and .NET",
         2 => "IIS、工作进程与适用更新 / IIS, workers and applicable updates",
         3 => "访问日志与文件 / Request logs and files",
-        4 => "补丁清单与可选下载 / Package plan and optional downloads",
+        4 => "本机补丁与前置包清单 / Local update and prerequisite plan",
         _ => "准备检查 / Preparing",
     }
 }
@@ -64,8 +64,40 @@ fn choose_wsus(current: &str) -> Result<Option<String>> {
         .transpose()
 }
 
-// Downloads run on the worker. Reports stay in memory until export.
-fn start_check(days: u32, wsus_url: String) -> Receiver<Update> {
+enum DownloadUpdate {
+    Progress(String),
+    Finished(Result<serde_json::Value>),
+}
+
+// Only the two Download buttons reach this worker. Never give a scan a server URL.
+fn start_download(check: &Assessment, wsus_url: &str) -> Result<Receiver<DownloadUpdate>> {
+    ensure!(
+        check.can_download(),
+        "没有可下载的补丁 / No packages available to download"
+    );
+    let origin = nemes_local::wsus_origin(wsus_url)?;
+    ensure!(
+        !origin.is_empty(),
+        "请先填写 WSUS 地址 / Enter a WSUS address first"
+    );
+    let input = check.download_input();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("wsus-download".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(|| {
+                nemes_local::download_packages(&input, &origin, |progress| {
+                    let _ = sender.send(DownloadUpdate::Progress(progress));
+                })
+            })
+            .map_err(|_| anyhow!("下载意外中止 / Download interrupted unexpectedly"));
+            let _ = sender.send(DownloadUpdate::Finished(result));
+        })
+        .context("无法启动下载 / Cannot start download")?;
+    Ok(receiver)
+}
+
+fn start_check(days: u32) -> Receiver<Update> {
     let (sender, receiver) = mpsc::channel();
     let worker = sender.clone();
     let started = std::thread::Builder::new()
@@ -75,7 +107,6 @@ fn start_check(days: u32, wsus_url: String) -> Receiver<Update> {
                 nemes_local::assess(
                     Options {
                         days,
-                        wsus_url,
                         ..Options::default()
                     },
                     |step| {

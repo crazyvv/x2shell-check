@@ -1,9 +1,12 @@
 //! Standard Win32 controls for desktops without a usable hardware renderer.
 use crate::{
-    Update,
+    DownloadUpdate, Update,
     nemes_local::{Assessment, Options, download_lines, package_lines},
-    open_report, stage_name, start_check,
-    ui::{GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, WSUS_BUTTON, WSUS_NOTE, cve_views, wsus_status},
+    open_report, stage_name, start_check, start_download,
+    ui::{
+        DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, WSUS_BUTTON, WSUS_NOTE, cve_views,
+        wsus_status,
+    },
 };
 use anyhow::{Result, anyhow};
 use std::{
@@ -56,6 +59,16 @@ fn summary(check: &Assessment) -> String {
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
     let [framework, iis] = cve_views(&check.data);
     let downloads = download_lines(&check.data).replace('\n', "\r\n");
+    // After a download, show its outcome immediately after the security verdict.
+    let (outcome, details) = if check.data["Downloads"]["Server"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
+        let (status, rest) = downloads.split_once("\r\n").unwrap_or((&downloads, ""));
+        (format!("{status}\r\n"), rest)
+    } else {
+        (String::new(), downloads.as_str())
+    };
     let packages = package_lines(en)
         .map(|(title, value)| format!("{title}    {value}"))
         .join("\r\n");
@@ -71,9 +84,9 @@ fn summary(check: &Assessment) -> String {
     };
     format!(
         "综合结论 / Overall    {}      退出码 / Exit code    {}\r\n\
-         主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\r\n\
+         {outcome}主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\r\n\
          {}\r\n\r\n{}\r\n\r\n\
-         {packages}\r\n{downloads}\r\n\r\n\
+         {packages}\r\n{details}\r\n\r\n\
          建议 / Advice\r\n{}\r\n{}\r\n\r\n\
          {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
          入侵线索 / Incident assessment    {}\r\n\
@@ -133,6 +146,37 @@ enum State {
     Ready,
     Scanning(Receiver<Update>),
     Finished(Result<Assessment>),
+    Downloading(Assessment, Receiver<DownloadUpdate>),
+}
+
+fn download_status(state: &State, url: &str) -> (bool, &'static str) {
+    match state {
+        State::Finished(Ok(check)) if check.data["Downloads"]["State"] == "READY" => (
+            false,
+            "补丁已就绪，未安装 / Packages ready. No updates installed.",
+        ),
+        State::Finished(Ok(check)) if !check.can_download() => (
+            false,
+            "没有确认可下载的补丁 / No eligible updates to download.",
+        ),
+        State::Finished(Ok(_)) if url.is_empty() => (
+            false,
+            "请填写 WSUS 地址以启用下载 / Set a WSUS address to enable downloads.",
+        ),
+        State::Finished(Ok(check)) if check.data["Downloads"]["State"] != "PLANNED" => (
+            true,
+            "请核对下载结果，再点击“下载补丁”重试 / Review the results, then select Download patches to retry.",
+        ),
+        State::Finished(Ok(_)) => (true, WSUS_NOTE),
+        State::Downloading(..) => (
+            false,
+            "正在下载并校验补丁 / Downloading and verifying updates…",
+        ),
+        _ => (
+            false,
+            "扫描不连接 WSUS，请在扫描后单独下载 / Scans are offline. Download separately after scanning.",
+        ),
+    }
 }
 
 const ACTION: u32 = WM_APP + 1;
@@ -282,9 +326,9 @@ pub(super) fn launch() -> Result<i32> {
                     WS_EX_CLIENTEDGE,
                     WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
                     16,
-                    420,
+                    416,
                 ),
-                16 => (w!("BUTTON"), 0, WS_TABSTOP, 450, 38),
+                16 | 19 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
                 // The address is selectable even when it is wider than the window.
                 17 => (
                     w!("EDIT"),
@@ -293,7 +337,7 @@ pub(super) fn launch() -> Result<i32> {
                     445,
                     24,
                 ),
-                18 => (w!("STATIC"), 0, 0, 471, 24),
+                18 => (w!("STATIC"), 0, 0, 478, 23),
                 _ => {
                     let style = if id == 13 {
                         BS_DEFPUSHBUTTON
@@ -340,9 +384,20 @@ pub(super) fn launch() -> Result<i32> {
         let exit = control(14, "退出 / Exit", 734, 74)?;
         let mut wsus_url = String::new();
         let wsus = control(16, WSUS_BUTTON, 16, 169)?;
-        let source_label = control(17, wsus_status(&wsus_url), 190, 618)?;
-        let next_scan = format!("下次扫描 / Next scan    ·    {WSUS_NOTE}");
-        let source_note = control(18, &next_scan, 190, 618)?;
+        let source_label = control(17, wsus_status(&wsus_url), 190, 396)?;
+        let download = control(19, DOWNLOAD_BUTTON, 591, 217)?;
+        let source_note = control(18, "", 16, 792)?;
+        let refresh_download = |state: &State, url: &str| {
+            let (enabled, hint) = download_status(state, url);
+            EnableWindow(download, enabled as i32);
+            set_text(source_note, hint);
+        };
+        let lock_controls = || {
+            SetFocus(body);
+            for button in [report, folder, scan, lookback, wsus, download, exit] {
+                EnableWindow(button, 0);
+            }
+        };
         EnableWindow(report, 0);
         EnableWindow(folder, 0);
         let ready = |days: u32| {
@@ -358,8 +413,8 @@ pub(super) fn launch() -> Result<i32> {
                  CVE-2026-105519   ·   Windows IIS\r\n\
                  分别核对补丁和整机重启记录，排查近 {days} 天的入侵线索。\r\n\
                  Verify each update and reboot. Review the past {days} days for signs of intrusion.\r\n\r\n\
-                 如需下载缺失的补丁，请先填写可信的 WSUS 地址。清空地址可恢复离线扫描。\r\n\
-                 Enter a trusted WSUS address to download missing updates. Clear it to scan offline.\r\n\r\n\
+                 扫描不会连接 WSUS。扫描后填写可信的 WSUS 地址，点击“下载补丁”获取缺失的补丁。\r\n\
+                 Scans are offline. Set a trusted WSUS address and select Download patches after scanning.\r\n\r\n\
                  本机报告 / Local reports\r\n\
                  扫描结果仅保留在内存。点击“生成并查看报告”或按 F8 后才会保存 HTML、JSON 和 CSV。\r\n\
                  Results stay in memory until you choose to export them.\r\n\
@@ -378,6 +433,7 @@ pub(super) fn launch() -> Result<i32> {
             )
         };
         let mut state = State::Ready;
+        refresh_download(&state, &wsus_url);
         ShowWindow(hwnd, SW_SHOW);
         SetFocus(scan);
         let mut msg = MSG::default();
@@ -388,28 +444,54 @@ pub(super) fn launch() -> Result<i32> {
                 _ => {}
             }
             if msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam == 1 {
-                let State::Scanning(updates) = &state else {
-                    continue;
-                };
-                let result = match updates.try_recv() {
-                    Ok(Update::Progress(stage)) => {
-                        progress(stage_name(stage), days);
-                        continue;
+                let mut notice = String::new();
+                let result = match state {
+                    State::Scanning(ref updates) => match updates.try_recv() {
+                        Ok(Update::Progress(stage)) => {
+                            progress(stage_name(stage), days);
+                            continue;
+                        }
+                        Ok(Update::Packages(plan)) => {
+                            progress(&plan.replace('\n', "\r\n"), days);
+                            continue;
+                        }
+                        Ok(Update::Finished(result)) => result,
+                        Err(TryRecvError::Empty) => continue,
+                        Err(TryRecvError::Disconnected) => Err(anyhow!(
+                            "检查线程意外退出 / Check worker stopped unexpectedly"
+                        )),
+                    },
+                    State::Downloading(mut check, updates) => {
+                        let completed = match updates.try_recv() {
+                            Ok(DownloadUpdate::Progress(line)) => {
+                                set_text(body, &line.replace('\n', "\r\n"));
+                                state = State::Downloading(check, updates);
+                                continue;
+                            }
+                            Err(TryRecvError::Empty) => {
+                                state = State::Downloading(check, updates);
+                                continue;
+                            }
+                            Ok(DownloadUpdate::Finished(value)) => value,
+                            Err(TryRecvError::Disconnected) => Err(anyhow!(
+                                "下载线程意外退出 / Download worker stopped unexpectedly"
+                            )),
+                        };
+                        match completed {
+                            Ok(value) => check.apply_downloads(value),
+                            Err(err) => {
+                                notice = format!("下载失败 / Download failed\r\n{err:#}\r\n\r\n")
+                            }
+                        }
+                        Ok(check)
                     }
-                    Ok(Update::Packages(plan)) => {
-                        progress(&plan.replace('\n', "\r\n"), days);
-                        continue;
-                    }
-                    Ok(Update::Finished(result)) => result,
-                    Err(TryRecvError::Empty) => continue,
-                    Err(TryRecvError::Disconnected) => Err(anyhow!(
-                        "检查线程意外退出 / Check worker stopped unexpectedly"
-                    )),
+                    _ => continue,
                 };
                 KillTimer(hwnd, 1);
                 let title = match &result {
                     Ok(check) => {
-                        set_text(body, &summary(check));
+                        notice.push_str(&summary(check));
+                        set_text(body, &notice);
                         set_text(scan, "重新扫描 / Rescan");
                         format!("NemesIIS Local | Result {}", check.code)
                     }
@@ -423,16 +505,19 @@ pub(super) fn launch() -> Result<i32> {
                 SendMessageW(body, EM_SETSEL, 0, 0);
                 SendMessageW(body, EM_SCROLLCARET, 0, 0);
                 EnableWindow(report, result.is_ok() as i32);
-                EnableWindow(folder, 0);
+                EnableWindow(
+                    folder,
+                    result.as_ref().is_ok_and(|c| c.folder.is_some()) as i32,
+                );
                 EnableWindow(scan, 1);
                 EnableWindow(lookback, 1);
                 EnableWindow(wsus, 1);
-                set_text(source_note, &next_scan);
                 EnableWindow(exit, 1);
                 state = State::Finished(result);
+                refresh_download(&state, &wsus_url);
                 set_text(hwnd, &title);
             } else if msg.hwnd == hwnd && matches!(msg.message, ACTION | ENTER) {
-                if matches!(state, State::Scanning(_)) {
+                if matches!(state, State::Scanning(_) | State::Downloading(..)) {
                     continue;
                 }
                 let source = if msg.message == ENTER {
@@ -458,14 +543,19 @@ pub(super) fn launch() -> Result<i32> {
                     }
                     SetFocus(scan);
                 } else if source == wsus {
-                    set_text(source_note, &next_scan);
+                    refresh_download(&state, &wsus_url);
                     match crate::choose_wsus(&wsus_url) {
                         Ok(Some(url)) => {
                             wsus_url = url;
                             set_text(source_label, wsus_status(&wsus_url));
                             SendMessageW(source_label, EM_SETSEL, 0, 0);
                             SendMessageW(source_label, EM_SCROLLCARET, 0, 0);
-                            SetFocus(scan);
+                            refresh_download(&state, &wsus_url);
+                            SetFocus(if IsWindowEnabled(download) != 0 {
+                                download
+                            } else {
+                                scan
+                            });
                         }
                         Ok(None) => {
                             SetFocus(wsus);
@@ -475,19 +565,50 @@ pub(super) fn launch() -> Result<i32> {
                             SetFocus(wsus);
                         }
                     }
+                } else if source == download
+                    && download_status(&state, &wsus_url).0
+                    && let State::Finished(Ok(check)) = state
+                {
+                    // Set the timer before starting the worker so a timer failure never
+                    // leaves an active transfer without a receiver or a visible result.
+                    let started = if SetTimer(hwnd, 1, 120, None) == 0 {
+                        Err(io::Error::last_os_error().into())
+                    } else {
+                        start_download(&check, &wsus_url)
+                    };
+                    match started {
+                        Ok(updates) => {
+                            state = State::Downloading(check, updates);
+                            lock_controls();
+                            refresh_download(&state, &wsus_url);
+                            set_text(hwnd, "NemesIIS Local | Downloading");
+                            set_text(
+                                body,
+                                "正在核对缺失补丁和前置包 / Checking missing updates and prerequisites…",
+                            );
+                        }
+                        Err(err) => {
+                            KillTimer(hwnd, 1);
+                            set_text(
+                                body,
+                                &format!(
+                                    "无法开始下载 / Cannot start download\r\n{err:#}\r\n\r\n{}",
+                                    summary(&check)
+                                ),
+                            );
+                            state = State::Finished(Ok(check));
+                        }
+                    }
                 } else if source == scan {
                     set_text(hwnd, "NemesIIS Local | Scanning");
-                    set_text(source_note, WSUS_NOTE);
-                    SetFocus(body);
-                    for button in [report, folder, scan, lookback, wsus, exit] {
-                        EnableWindow(button, 0);
-                    }
+                    lock_controls();
                     set_text(scan, "扫描中 / Scanning");
                     progress(stage_name(0), days);
                     if SetTimer(hwnd, 1, 120, None) == 0 {
                         return Err(io::Error::last_os_error().into());
                     }
-                    state = State::Scanning(start_check(days, wsus_url.clone()));
+                    state = State::Scanning(start_check(days));
+                    refresh_download(&state, &wsus_url);
                 } else if (source == folder || source == report)
                     && let State::Finished(Ok(check)) = &mut state
                 {
@@ -536,6 +657,30 @@ pub(super) fn launch() -> Result<i32> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn download_action_needs_a_completed_plan_and_an_address() {
+        let url = "https://wsus.example.test:8531";
+        let finished = |status: &str, item: &str| {
+            State::Finished(Ok(Assessment {
+                code: 1,
+                folder: None,
+                data: json!({"Downloads":{"State":status,"Items":[{"State":item}]}}),
+            }))
+        };
+        assert!(!download_status(&State::Ready, url).0);
+        let plan = finished("PLANNED", "PLANNED");
+        assert!(!download_status(&plan, "").0);
+        assert!(download_status(&plan, url).0);
+        assert!(!download_status(&finished("READY", "VERIFIED"), url).0);
+        assert!(!download_status(&finished("INCOMPLETE", "PENDING"), url).0);
+        assert!(download_status(&finished("INCOMPLETE", "MISSING"), url).0);
+        let State::Finished(Ok(check)) = plan else {
+            unreachable!()
+        };
+        let active = State::Downloading(check, std::sync::mpsc::channel().1);
+        assert!(!download_status(&active, url).0);
+    }
 
     #[test]
     fn both_verdicts_precede_advice_and_keep_separate_evidence() {

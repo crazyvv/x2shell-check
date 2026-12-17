@@ -14,7 +14,7 @@ mod transfer;
 mod wsus;
 
 #[cfg(feature = "desktop")]
-pub(super) use downloads::wsus_origin;
+pub(super) use downloads::{run as download_packages, wsus_origin};
 
 #[cfg(feature = "desktop")]
 pub(super) use report::{download_lines, package_lines};
@@ -56,7 +56,8 @@ pub(super) struct Options {
     #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().days, value_parser = clap::value_parser!(u32).range(1..=365)))]
     pub(super) days: u32,
     /// 可选内网 WSUS HTTPS 地址。查询会发送主机名和客户端标识 / Optional WSUS HTTPS origin. Queries send host name and client ID.
-    #[cfg_attr(not(feature = "desktop"), arg(long, default_value = ""))]
+    #[cfg(not(feature = "desktop"))]
+    #[arg(long, default_value = "")]
     pub(super) wsus_url: String,
     /// 报告父目录，默认 EXE 所在目录 / Report parent, defaults to the EXE directory
     #[cfg(not(feature = "desktop"))]
@@ -89,6 +90,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             days: 30,
+            #[cfg(not(feature = "desktop"))]
             wsus_url: String::new(),
             #[cfg(not(feature = "desktop"))]
             output_directory: None,
@@ -112,6 +114,28 @@ pub(super) struct Assessment {
 
 #[cfg(feature = "desktop")]
 impl Assessment {
+    pub(super) fn can_download(&self) -> bool {
+        downloads::actionable(&self.data["Downloads"])
+    }
+
+    // Keep logs and host findings out of the worker. Only the fields needed
+    // for a fresh local KB inventory and the WSUS query cross this boundary.
+    pub(super) fn download_input(&self) -> Value {
+        let mut input = json!({"Decision": {"Plan": self.data["Decision"]["Plan"]}});
+        for key in ["Host", "Elevated", "Build", "ProductType", "UBR"] {
+            input[key] = self.data[key].clone();
+        }
+        input
+    }
+
+    pub(super) fn apply_downloads(&mut self, downloads: Value) {
+        self.data["Downloads"] = downloads;
+        report::add_summary(&mut self.data);
+        // An earlier export is a snapshot. Do not mutate it or silently
+        // reopen it as if it contained the new package results.
+        self.folder = None;
+    }
+
     pub(super) fn report_path(&mut self, folder_only: bool) -> Result<PathBuf> {
         if folder_only {
             let path = self.folder.as_deref().context("尚未导出 / Not exported")?;
@@ -285,7 +309,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.4.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.4.1","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -579,7 +603,11 @@ pub(super) fn assess(
     scan.collect(&mut progress);
     progress(4);
     let mut data = scan.data;
-    data["Downloads"] = downloads::run(&data, &scan.options.wsus_url, announce);
+    #[cfg(feature = "desktop")]
+    let packages = downloads::preview(&data, announce);
+    #[cfg(not(feature = "desktop"))]
+    let packages = downloads::run(&data, &scan.options.wsus_url, announce);
+    data["Downloads"] = packages;
     report::add_summary(&mut data);
     let code = data["Decision"]["ExitCode"]
         .as_i64()
@@ -797,6 +825,58 @@ mod tests {
         assert!(overview.contains("通过") && overview.contains("Pass"));
         let csv = fs::read_to_string(folder.path().join("summary.csv")).unwrap();
         assert!(csv.contains("\"通过\"") && csv.contains("\"Pass\""));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn desktop_download_keeps_the_scan_and_previous_export_intact() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut check = Assessment {
+            code: 1,
+            folder: None,
+            data: json!({"Host":"example","Elevated":false,"Build":20348,"ProductType":3,
+                "UBR":5800,"Findings":[],
+                "Decision":{"Risk":"高危","RiskEn":"High risk","ExitCode":1,
+                "Plan":{"MissingKBs":"KB5143584","MissingCount":1}}}),
+        };
+        check.apply_downloads(
+            json!({"State":"PLANNED","Items":[{"KB":"KB5143584","State":"PLANNED"}]}),
+        );
+        assert!(check.can_download());
+        let input = check.download_input();
+        assert_eq!(input["Decision"]["Plan"], check.data["Decision"]["Plan"]);
+        assert!(input.get("Findings").is_none());
+        assert!(crate::start_download(&check, "").is_err());
+        assert!(crate::start_download(&check, "http://wsus.example.test").is_err());
+
+        // The worker must recheck eligibility before attempting any network I/O.
+        let server = "https://wsus.example.test";
+        let receiver = crate::start_download(&check, server)?;
+        let crate::DownloadUpdate::Finished(outcome) =
+            receiver.recv_timeout(std::time::Duration::from_secs(5))?
+        else {
+            panic!("ineligible worker attempted a download")
+        };
+        assert_eq!(outcome?["State"], "REVIEW");
+        check.data["Elevated"] = json!(true);
+        let decision = check.data["Decision"].clone();
+        let first = check.export(root.path())?;
+        let snapshot = fs::read(&first)?;
+        assert!(String::from_utf8_lossy(&snapshot).contains("Awaiting download"));
+        check.apply_downloads(json!({"State":"READY","Server":server,
+            "Items":[{"KB":"KB5143584","State":"VERIFIED","File":"package.msu"}]}));
+        assert!(check.folder.is_none());
+        assert!(!check.can_download());
+        assert!(crate::start_download(&check, server).is_err());
+        assert_eq!(check.code, 1);
+        assert_eq!(check.data["Decision"], decision);
+        assert_eq!(check.data["SummaryEn"]["DownloadState"], "READY");
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        let second = check.export(root.path())?;
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first)?, snapshot);
+        assert!(fs::read_to_string(second)?.contains("package.msu"));
+        Ok(())
     }
 
     #[cfg(feature = "desktop")]

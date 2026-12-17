@@ -1,5 +1,6 @@
 {
   "Download": {
+    "PLANNED": "已列出所需补丁，尚未下载",
     "OFFLINE": "离线自查，未配置下载",
     "CONFIG_ERROR": "请检查 WSUS HTTPS 地址或本地补丁目录",
     "NOT_NEEDED": "无需下载补丁包",
@@ -9,6 +10,7 @@
     "WSUS_ERROR": "WSUS 查询失败，请核对内网地址、证书和服务权限"
   },
   "DownloadItem": {
+    "PLANNED": "待下载",
     "VERIFIED": "已下载，摘要和微软签名均通过",
     "CACHED": "缓存包已重新核验",
     "INSTALLED": "当前安装记录已覆盖，无需下载",
