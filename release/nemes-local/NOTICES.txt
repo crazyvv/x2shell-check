@@ -1,11 +1,11 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748  |  Windows x64  |  nemes-local-v2.0.0
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.2.0
 
 基线来源 / Baseline source
 --------------------------
-本版本的修复基线取自微软 MSRC 2026 年 12 月 CVRF 数据的 2026-12-15 快照。
+本版本的修复基线取自微软 MSRC 2026 年 12 月 CVRF 数据的 2026-12-16 快照。
 该数据内置于程序中。请另行核实后续替代更新。
-The built-in baseline uses the 2026-12-15 snapshot of Microsoft's December 2026
+The built-in baseline uses the 2026-12-16 snapshot of Microsoft's December 2026
 MSRC CVRF data. Verify any later superseding updates separately.
 
 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec

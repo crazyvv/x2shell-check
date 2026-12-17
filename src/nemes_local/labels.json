@@ -11,6 +11,7 @@
     "UNAVAILABLE": "配置不可读或受策略限制"
   },
   "PatchState": {
+    "NOT_APPLICABLE": "不适用（未安装 Windows IIS Web 服务）",
     "PATCHED": "补丁与整机重启已核实",
     "VULNERABLE_UNPATCHED": "组件版本低于修复基线",
     "PATCHED_PENDING_RESTART": "已检出补丁，待整机重启",
@@ -18,6 +19,8 @@
     "PATCHED_STALE_WORKER": "磁盘已达标，工作进程加载了旧版本"
   },
   "Restart": {
+    "NOT_APPLICABLE": "不适用",
+    "NOT_REQUIRED": "热补丁无需整机重启",
     "VERIFIED": "已确认补丁后整机重启",
     "PENDING": "适用更新安装后尚未整机重启",
     "UNKNOWN": "无法确认重启顺序"

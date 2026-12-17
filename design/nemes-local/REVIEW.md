@@ -1,8 +1,38 @@
 # 本机自查复核 / Local check review
 
-对照 [2.1.0 专项源码](https://github.com/crazyvv/x2shell-check/tree/nemes-local-v2.1.0) 和 2.1.1 的实现及回归样例。**补丁是否达标、是否有入侵线索、能否归因于特定漏洞是三个问题。** 本机报告能提供前两项证据。即使命中紧急规则，也要独立核实执行与入侵途径。
+**补丁是否达标、是否有入侵线索、能否归因于特定漏洞是三个问题。** 本机报告提供前两项证据。即使命中紧急规则，也要独立核实执行与入侵途径。
 
-This review compares the 2.1.0 source with the 2.1.1 implementation and regression cases. Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
+Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
+
+## 2.2.0 补丁关系与独立判定 / Update relationships and independent checks
+
+基线采用 [MSRC 2026 年 12 月 CVRF](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) 的 12 月 16 日快照。完整对照表及处置步骤见[双语指南第 5、6 节](../../release/nemes-local/START-HERE.txt)。
+
+The baseline uses the 16 December 2026 MSRC snapshot. Sections 5 and 6 of the [operator guide](../../release/nemes-local/START-HERE.txt) list the packages and remediation steps.
+
+| 核查项 / Check | CVE-2026-142748 | CVE-2026-105519 |
+| --- | --- | --- |
+| 更新来源 / Servicing | [12 月 8 日 .NET Framework 更新 / December 8 .NET updates](https://learn.microsoft.com/en-us/dotnet/framework/release-notes/2026/12-08-december-cumulative-update) | [12 月 10 日 IIS 带外更新 / December 10 Windows updates](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519) |
+| 版本证据 / Version | 已安装分支的 System.Web.dll 和工作进程加载记录。System.Web.dll per branch and worker load records. | Windows 产品、Build 和 UBR。Windows product, OS build and update revision. |
+| 安装与启动 / Timing | `Updates[]`、`Restart` | `IISUpdates[]`、`IISRestart` |
+| 独立判定 / Verdict | `Decision.Framework` | `Decision.IIS` |
+
+`Decision.Plan.KBs` 和 `Decision.Plan.Count` 给出标准补丁组合与数量，具体缺项取决于已有更新和有效替代包。两项分别核对当前安装和更新时序。常规修复可以在所有更新安装完成后整机重启一次。使用 `Decision.Risk`、`Decision.RiskEn` 和 `Decision.ExitCode` 汇总。旧字段 `Decision.PatchState` 仅表示 .NET 状态。无 IIS Web 服务时仍需核实 .NET，且不能忽略告警。
+
+Compare the standard package list and count in `Decision.Plan` with installed updates and verified replacements to identify missing items. Each check verifies current registration and installation order. One full reboot after both standard updates is sufficient. Aggregate using `Decision.RiskEn` and `Decision.ExitCode`. Legacy `Decision.PatchState` reflects .NET alone. Even without Windows IIS, verify .NET and review any alerts.
+
+### 如何核对替代记录 / How to check supersedence
+
+1. **Build 14393.** [KB5134786 文件清单](https://go.microsoft.com/fwlink/?LinkId=2391715) 与 [KB5143581 文件清单](https://go.microsoft.com/fwlink/?LinkId=2392239) 中 System.Web.dll 的 2.0.50727.8990 和 4.7.4152.0 版本及 SHA-256 相同。MSRC 列明 KB5143581 替代 KB5134786。对 .NET 4.8，仍须核对 [KB5137295](https://support.microsoft.com/help/5137295) 和 4.8.4813.0。
+   The two Microsoft file lists contain identical hashes for the fixed CLR 2 and earlier CLR 4 files. KB5143581 covers the old system package on this build. .NET 4.8 still requires its own package and file check.
+2. **Windows 11.** 更新目录的“程序包详细信息”列出 [KB5143899](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=81212b30-5f54-4b3f-8131-49f1625db979) 替代 KB5143579（24H2、25H2、26H2），[KB5143901](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=8832a53e-2f6a-4f7b-9694-c8d33ad14e5f) 替代 KB5143578（26H1）。这些关系仅用于 Windows 更新。
+   Microsoft Update Catalog package details show the superseded Windows KBs. Check the corresponding .NET package separately.
+3. **热补丁 / Hotpatch.** [KB5143587](https://support.microsoft.com/help/5143587) 和 [KB5143588](https://support.microsoft.com/help/5143588) 可免重启生效。按适用系统、当前登记和精确的 Build.UBR 识别。缺信息时核对部署回执。普通累积更新和 .NET 的重启要求保持独立。
+   Use hotpatch status only with matching current registration and exact OS revision. Check deployment records when uncertain. Verify ordinary Windows and .NET reboot requirements separately.
+
+[阿里云修复指引](https://help.aliyun.com/zh/security-center/use-cases/asp-net-vulnerability-cve-2026-142748-remediation-best-practices#title-fix-sas) 涵盖 CVE-2026-142748 的云端检查、手动修复和临时缓解。程序提供操作说明，不调用云平台。常规更新后的重启按[微软联合公告](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/)核实。WAF、云防火墙、目标框架和应用池回收均不能直接作为修复证据。
+
+Alibaba Cloud guidance covers cloud assessment, manual remediation and temporary protection for CVE-2026-142748. These are operator steps. The local checker follows Microsoft reboot guidance. WAF rules, perimeter controls, a runtime target change or pool recycling alone cannot establish remediation.
 
 ## 2.1.2 补丁后重启 / Verifying a reboot after installation
 
@@ -34,7 +64,7 @@ Version 2.1.1 discarded paired installation evidence when the QFE date was missi
   **Attribution.** Defender records are individual observations. Linking detection IDs and resources through remediation, and linking sites, pools, writers and loaded modules, remain open.
 - **数据完整性。** 缺少可靠进程标识时不拼接紧急结论。不同记录号的重复活动仍可能重复计数。内置哈希仅涵盖已登记的样本。报告不导出完整命令行、请求查询值或密钥。
   **Completeness.** Missing identities limit correlation. Duplicate activities with distinct record IDs may still be counted. The local hash list covers only registered samples.
-- **更新来源。** 使用本地 QFE、CBS、Windows Update 事件和启动记录。尚未串联完整 WUA 历史、Setup 事务或经过验证的补丁平台回执。证据不全时请逐项核查 `Updates[].BootRelation`。不要因证据不足反复重启。
+- **更新来源。** 使用本地 QFE、CBS、Windows Update 事件和启动记录。尚未串联完整 WUA 历史、Setup 事务或经过验证的补丁平台回执。证据不全时请逐项核查 `Updates[].BootRelation` 和 `IISUpdates[].BootRelation`。不要因证据不足反复重启。
   **Update sources.** Full WUA history, Setup transactions and verified deployment receipts are outside the current evidence set. Check unresolved KBs against authoritative deployment records.
 - **验收范围。** Windows Server 2022、2025 的自动化覆盖真实角色、服务、站点、普通文件和编译。GUI 工作流运行于 2022。回放用例没有安装补丁或执行整机重启。2016、2019、混合位数应用池以及真实安装、卸载、重启仍需隔离环境验证。
   **Validation.** The Windows workflows exercise IIS and normal compilation. Update scenarios use replay. Server 2016 and 2019, mixed-bitness pools and actual servicing cycles need separate lab validation.

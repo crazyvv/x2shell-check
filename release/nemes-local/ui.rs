@@ -135,11 +135,112 @@ fn decision_text(data: &Value, field: &str) -> String {
     pair(&d[format!("{field}Zh")], &d[format!("{field}En")])
 }
 
+// The native window and GPUI must use the same per-CVE evidence. In particular,
+// top-level Restart and Updates belong to the Framework check only.
+pub(super) struct CveView<'a> {
+    pub title: &'static str,
+    assessment: &'a Value,
+    updates: &'a Value,
+}
+
+pub(super) fn cve_views(data: &Value) -> [CveView<'_>; 2] {
+    [
+        CveView {
+            title: "CVE-2026-142748   ·   .NET Framework",
+            assessment: &data["Decision"]["Framework"],
+            updates: &data["Updates"],
+        },
+        CveView {
+            title: "CVE-2026-105519   ·   Windows IIS",
+            assessment: &data["Decision"]["IIS"],
+            updates: &data["IISUpdates"],
+        },
+    ]
+}
+
+impl CveView<'_> {
+    pub fn patch(&self) -> String {
+        pair(
+            &self.assessment["PatchStateZh"],
+            &self.assessment["PatchStateEn"],
+        )
+    }
+
+    pub fn reboot(&self) -> String {
+        pair(&self.assessment["RestartZh"], &self.assessment["RestartEn"])
+    }
+
+    pub fn applicable(&self) -> String {
+        format!(
+            "基线 KB / Baseline    {}",
+            text(&self.assessment["ApplicableKBs"])
+        )
+    }
+
+    pub fn evidence(&self) -> String {
+        format!(
+            "已安装 / Installed    {}",
+            text(&self.assessment["EvidenceKBs"])
+        )
+    }
+
+    pub fn versions(&self) -> String {
+        format!(
+            "本机 / Current    {}     ·     基线 / Minimum    {}",
+            text(&self.assessment["Version"]),
+            text(&self.assessment["Minimum"])
+        )
+    }
+
+    pub fn advice(&self) -> String {
+        pair(&self.assessment["Advice"], &self.assessment["AdviceEn"])
+    }
+
+    fn column(&self) -> Div {
+        let tone = status_tone(&self.assessment["PatchState"]);
+        col()
+            .flex_1()
+            .min_w_0()
+            .p_3()
+            .gap_1()
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(bold(self.title, 13., INK))
+            .child(bold(text(&self.assessment["PatchStateZh"]), 16., tone))
+            .child(bold(text(&self.assessment["PatchStateEn"]), 14., tone))
+            .child(label(self.applicable(), 13., MUTED))
+            .child(label(self.evidence(), 13., INK))
+            .child(label(
+                format!(
+                    "重启    {}\nReboot    {}",
+                    text(&self.assessment["RestartZh"]),
+                    text(&self.assessment["RestartEn"])
+                ),
+                13.,
+                status_tone(&self.assessment["Restart"]),
+            ))
+    }
+}
+
+pub(super) const GUIDE_ZH: &str = "打开报告查看阿里云安全中心、手动修复和临时缓解指引。";
+pub(super) const GUIDE_EN: &str = "Open the report for Alibaba Cloud Security Center, manual patching and temporary mitigation guidance.";
+pub(super) const PLAN_TITLE: &str = "双漏洞常规补丁组合（含 IIS，非缺失清单） / Standard packages for both CVEs including IIS, for reference only";
+
+pub(super) fn plan_text(data: &Value) -> String {
+    let plan = &data["Decision"]["Plan"];
+    match (plan["Count"].as_u64(), plan["KBs"].as_str()) {
+        (Some(count), Some(kbs)) if !kbs.is_empty() => {
+            format!("补丁包数量 / Package count    {count}     ·     {kbs}")
+        }
+        _ => "基线待核实 / Baseline unverified".to_owned(),
+    }
+}
+
 fn status_tone(code: &Value) -> u32 {
     match code.as_str() {
         Some("MALICIOUS_FILE" | "CORRELATED" | "OLD" | "VULNERABLE_UNPATCHED") => RED,
         Some("FIXED" | "VERIFIED" | "NO_INDICATORS" | "COMPLETE" | "PATCHED") => TEAL,
-        Some("NO_WORKER") | None => INK,
+        Some("NO_WORKER" | "NOT_APPLICABLE" | "NOT_REQUIRED") | None => INK,
         _ => OCHRE,
     }
 }
@@ -406,8 +507,8 @@ impl Dashboard {
                 .child(row().rounded_full().px_3().py_1().gap_2().bg(rgb(ICE))
                     .child(div().size(px(7.)).bg(rgb(TEAL)).rounded_full())
                     .child(bold("就绪 / Ready", 13., TEAL))))
-            .child(label("检查 IIS、.NET 补丁和整机重启记录，排查可疑请求、进程与文件。", 15., INK))
-            .child(label("Check IIS, .NET updates, reboot history and suspicious requests, processes and files.", 14., MUTED));
+            .child(label("分别核对 .NET Framework 和 Windows IIS 的补丁与重启记录，排查可疑请求、进程和文件。", 15., INK))
+            .child(label("Check .NET Framework and Windows IIS updates and reboots separately. Review suspicious requests, processes and files.", 14., MUTED));
         let scope = col().px_6().pb_6().gap_3()
             .child(bold("日志与文件回溯范围 / Log and file lookback", 14., INK))
             .child(choices)
@@ -493,44 +594,29 @@ impl Dashboard {
             .overflow_hidden()
             .child(
                 row()
-                    .items_start()
-                    .px_5()
-                    .py_4()
-                    .gap_5()
+                    .items_stretch()
                     .child(
                         col()
-                            .w(px(156.))
+                            .w(px(162.))
+                            .p_3()
                             .flex_shrink_0()
                             .gap_1()
-                            .child(label("综合结论 / Result", 13., MUTED))
+                            .child(label("综合结论 / Overall", 13., MUTED))
                             .child(bold(text(&decision["Risk"]), 30., tone))
                             .child(bold(text(&decision["RiskEn"]), 17., tone)),
                     )
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(bold("处置建议 / Next steps", 13., MUTED))
-                            .child(label(text(&decision["Advice"]), 15., INK))
-                            .child(label(text(&decision["AdviceEn"]), 14., MUTED)),
-                    ),
+                    .children(cve_views(data).map(|view| view.column())),
             )
             .child(
-                row()
-                    .px_5()
-                    .pb_3()
-                    .gap_3()
-                    .child(label("补丁 / Patch", 13., MUTED))
-                    .child(
-                        bold(
-                            decision_text(data, "PatchState"),
-                            14.,
-                            status_tone(&decision["PatchState"]),
-                        )
-                        .flex_1()
-                        .min_w_0(),
-                    ),
+                col()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .gap_1()
+                    .child(bold("处置建议 / Next steps", 13., MUTED))
+                    .child(label(text(&decision["Advice"]), 15., INK))
+                    .child(label(text(&decision["AdviceEn"]), 14., MUTED)),
             )
             .child(
                 metric_row()
@@ -542,24 +628,6 @@ impl Dashboard {
                         } else {
                             OCHRE
                         },
-                    ))
-                    .child(metric(
-                        "磁盘组件 / On-disk components",
-                        decision_text(data, "ComponentState"),
-                        status_tone(&decision["ComponentState"]),
-                    ))
-                    .child(metric(
-                        "整机重启 / Server reboot",
-                        summary(data, "重启验证说明", "RestartDescription"),
-                        status_tone(&data["Restart"]),
-                    )),
-            )
-            .child(
-                metric_row()
-                    .child(metric(
-                        "加载版本 / Loaded version",
-                        decision_text(data, "RuntimeState"),
-                        status_tone(&decision["RuntimeState"]),
                     ))
                     .child(metric(
                         "入侵线索 / Incident assessment",
@@ -591,6 +659,9 @@ impl Dashboard {
             tabs = tabs.child(self.button(title, Action::View(tab), cx));
         }
         let mut cards = panel().child(tabs);
+        if self.tab == Tab::Updates {
+            cards = cards.child(metric_row().child(metric(PLAN_TITLE, plan_text(data), INK)));
+        }
         let fields: &[(&str, &str, &str)] = match self.tab {
             Tab::Host => &[
                 ("系统 / OS", "操作系统", "OperatingSystem"),
@@ -604,8 +675,6 @@ impl Dashboard {
             Tab::Updates => &[
                 (".NET 3.5", "Net35说明", "Net35Description"),
                 (".NET 4.x", "Net4", "Net4"),
-                ("已检出 / Detected KBs", "检出KB", "DetectedKBs"),
-                ("未检出 / Missing KBs", "未检出KB", "UndetectedKBs"),
                 ("整机启动 / Boot UTC", "整机启动UTC", "BootUTC"),
                 (
                     "系统标志 / System flags",
@@ -667,9 +736,37 @@ impl Dashboard {
             );
         }
         if self.tab == Tab::Updates {
-            for update in data["Updates"].as_array().into_iter().flatten() {
-                cards = cards.child(item(text(&update["KB"]), update_text(data, update)));
+            for view in cve_views(data) {
+                cards = cards
+                    .child(metric_row().child(metric(
+                        view.title,
+                        view.patch(),
+                        status_tone(&view.assessment["PatchState"]),
+                    )))
+                    .child(item("版本 / Versions", view.versions()))
+                    .child(item(
+                        "补丁 / Updates",
+                        format!("{}\n{}", view.applicable(), view.evidence()),
+                    ))
+                    .child(item("整机重启 / Reboot", view.reboot()))
+                    .child(item("处置建议 / Next steps", view.advice()));
+                for update in view.updates.as_array().into_iter().flatten() {
+                    cards = cards.child(item(text(&update["KB"]), update_text(data, update)));
+                }
             }
+            cards = cards.child(
+                metric_row()
+                    .child(metric(
+                        ".NET 磁盘组件 / On-disk components",
+                        decision_text(data, "ComponentState"),
+                        status_tone(&data["Decision"]["ComponentState"]),
+                    ))
+                    .child(metric(
+                        ".NET 加载版本 / Loaded version",
+                        decision_text(data, "RuntimeState"),
+                        status_tone(&data["Decision"]["RuntimeState"]),
+                    )),
+            );
             for dll in data["Disk"].as_array().into_iter().flatten() {
                 let key = dll["State"].as_str().unwrap_or("UNKNOWN");
                 cards = cards.child(item(
@@ -784,7 +881,11 @@ impl Render for Dashboard {
                     .child(bold("N", 23., NAVY)),
             )
             .child(bold("NemesIIS Local", 19., PAPER))
-            .child(label("CVE-2026-142748", 13., 0xb6cbd9))
+            .child(label(
+                "CVE-2026-142748   ·   CVE-2026-105519",
+                13.,
+                0xb6cbd9,
+            ))
             .child(div().flex_1())
             .child(label("本机离线自查 / Offline check", 13., 0xb8ede9))
             .child(label(
@@ -792,9 +893,10 @@ impl Render for Dashboard {
                 12.,
                 0xb6cbd9,
             ));
+        let compact = window.viewport_size().width < px(820.);
         let mut footer = row()
             .flex_wrap()
-            .gap_2()
+            .gap(px(if compact { 4. } else { 8. }))
             .px_4()
             .py_3()
             .flex_shrink_0()
@@ -851,6 +953,7 @@ impl Render for Dashboard {
                             )),
                     )
                     .child(self.overview(check))
+                    .child(label(format!("{GUIDE_ZH}  {GUIDE_EN}"), 13., MUTED))
                     .child(self.evidence(data, cx))
                     .child(label(
                         format!("报告目录 / Report folder    {}", check.folder.display()),
@@ -859,7 +962,7 @@ impl Render for Dashboard {
                     ));
                 footer = footer
                     .child(self.button("复制路径 / Copy path", Action::Copy, cx))
-                    .child(self.button("报告目录 / Folder", Action::Open(true), cx))
+                    .child(self.button("目录 / Folder", Action::Open(true), cx))
                     .child(self.button("打开报告 / Open report", Action::Open(false), cx));
             }
         }

@@ -110,6 +110,15 @@ Assert-Result (Get-NetLine 533325) '4.8.1' 'release'
     Test-MixedHost $modern $null '4.8.4813.0' '4.8' UNKNOWN
     Test-MixedHost $modern '2.0.50727.9077' $null '4.8' UNKNOWN
 }
+function Set-VerifiedIisUpdate($Data) {
+    $Data.Build=17763; $Data.ProductType=3; $Data.UBR=9625
+    $Data.IISBaseline=Get-IisBaseline $Data.Build $Data.ProductType
+    $Data.IISRestart='VERIFIED'
+    $Data.IISUpdates=@([pscustomobject]@{
+        KB='KB5143582'; EvidenceKB='KB5143582'; CurrentState='INSTALLED'
+        Found=$true; Incomplete=$false; EvidenceConflict=$false; Hotpatch=$false; BootRelation='BEFORE_BOOT'
+    })
+}
 $base=Get-Baseline 17763 3 '4.8' $false
 Assert-Result (Get-VersionResult '4.8.4812.99' $base).State OLD 'below minimum'
 Assert-Result (Get-VersionResult '4.8.9366.0' $base).State UNKNOWN 'mismatched branch'
@@ -117,6 +126,7 @@ Assert-Result (Get-VersionResult '2.0.50727.9076' $base).State OLD 'old CLR2'
 Assert-Result (Get-VersionResult '4.8.4813' $base).State UNKNOWN 'incomplete version'
 Assert-Result (Get-VersionResult 'unknown' $base).State UNKNOWN 'unreadable version'
 $r=New-Check
+Set-VerifiedIisUpdate $r
 $r.Baseline=$base; $r.Elevated=$true; $r.AspNet='有相关配置'
 $r.IISInstalled=$true; $r.WebServiceInstalled=$true; $r.W3SVC='Running'
 $installDay=[datetime]::new(2026,12,10,0,0,0,[DateTimeKind]::Local)
@@ -782,10 +792,13 @@ try {
         function Get-HostEvidence {
             $r.OS='Test Server'; $r.Build=17763; $r.ProductType=3; $r.Net4='4.8'
             $r.Elevated=$true; $r.Baseline=Get-Baseline 17763 3 '4.8' $false
-            $r.BootUtc='2026-12-11T00:00:00Z'
+            $r.UBR=9625; $r.BootUtc='2026-12-12T12:00:00Z'
         }
         function Get-DiskEvidence { $r.Disk.Add((Get-VersionResult '4.8.4813.0' $r.Baseline)) }
-        function Get-QfeInventory { [pscustomobject]@{HotFixID='KB5137289';InstalledOn=[datetime]'2026-12-09'} }
+        function Get-QfeInventory {
+            [pscustomobject]@{HotFixID='KB5137289';InstalledOn=[datetime]'2026-12-09'}
+            [pscustomobject]@{HotFixID='KB5143582';InstalledOn=[datetime]'2026-12-10'}
+        }
         function Get-CbsInventory($Inventory) {}
         function Get-WinEvent($FilterHashtable,$LogName,[switch]$Oldest,$MaxEvents,$ErrorAction) {
             if ($Oldest) { return [pscustomobject]@{TimeCreated=$now.AddDays(-2)} }
@@ -1060,6 +1073,7 @@ try {
         $r.Elevated=$true
         $r.WebRoleInstalled=$r.WebServiceInstalled=$r.IISInstalled=(!$case.noIis)
         $r.AspNet=if ($case.noIis) { '未检出 IIS 配置' } else { '有相关配置' }
+        Set-VerifiedIisUpdate $r
         $r.Baseline=@{KBs=@('one','two')}
         $r.Updates=@([pscustomobject]@{KB='one';Found=$true},[pscustomobject]@{KB='two';Found=$true})
         $r.Restart=if ($case.restart) { $case.restart } else { 'VERIFIED' }
@@ -1081,6 +1095,7 @@ try {
         }
     }
 }
+& (Join-Path $PSScriptRoot 'nemes-iis-updates.ps1')
 & (Join-Path $PSScriptRoot 'nemes-events.ps1')
 & (Join-Path $PSScriptRoot 'nemes-files.ps1')
 Write-Output "NemesIIS offline tests passed / 离线测试通过（$script:checks 项断言）。"

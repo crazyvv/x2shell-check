@@ -1,10 +1,14 @@
 # NemesIIS Local · Windows 桌面版 / Desktop edition
 
-[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.2) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.2.0) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-以下截图使用发布版的 [GPUI 视图](../../release/nemes-local/ui.rs) 和虚构的 WEB-LAB-01 检查数据在测试环境中渲染。Windows 上的字体、窗口边框和缩放可能不同。
+2.2.0 的首屏同时显示综合结论、CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）。先看两项补丁与重启，再核对线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-These images show the release's GPUI view rendered with synthetic WEB-LAB-01 data in a test harness. Fonts, borders and scaling may differ on Windows.
+Version 2.2.0 shows the overall verdict and both CVEs together. Check each update and its reboot status before reviewing incident indicators and coverage.
+
+下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，Win32 兼容窗口的布局也有差异。
+
+The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LAB-01 data. The current version adds the second CVE. The native Win32 window has a different layout.
 
 ## 开始扫描 / Start scan
 
@@ -18,14 +22,14 @@ Approve elevation and choose a lookback of 7, 14, 30 or 90 days. Click **Start s
 
 ![未安装 IIS、已更新且已重启的通过示例 / Sample pass with IIS absent and reboot verified](overview.png)
 
-首屏将磁盘版本与实际加载版本、入侵线索与采集覆盖分别展示。示例主机没有安装 IIS Web 服务器或 W3SVC，适用的 .NET 补丁和整机重启均已核实，也没有需复核线索。**通过 / Pass** 表示本机整改条件已满足。历史审计缺口仍保留在“缺口”页，供运维人员继续核实。
+在新版中，此类主机的 IIS 判定为“不适用 / NOT_APPLICABLE”。首屏将磁盘版本与实际加载版本、入侵线索与采集覆盖分别展示。示例主机没有安装 IIS Web 服务器或 W3SVC，适用的 .NET 补丁和整机重启均已核实，也没有需复核线索。**通过 / Pass** 表示本机整改条件已满足。历史审计缺口仍保留在“缺口”页，供运维人员继续核实。
 
-Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
+The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
 | 标签 / Tab | 用途 / What to review |
 | --- | --- |
 | 本机 / Host | 分别核对 IIS 组件、W3SVC 和 W3C 日志。Check components, the web service and logging separately. |
-| 修复证据 / Updates | 核对 .NET 分支、KB、启动时间、加载状态和 DLL 版本。Check .NET branches, KBs, boot time, worker state and DLL versions. |
+| 修复证据 / Updates | 核对两项更新、启动顺序、系统与 DLL 版本。Check both update records, reboot order, OS and DLL versions. |
 | 线索 / Findings | 普通清单单列，预览最多 20 条留存线索。Inventory is separate. Preview up to 20 retained findings. |
 | 缺口 / Gaps | 查看采集不全的原因及补证方法。Review missing evidence and how to obtain it. |
 

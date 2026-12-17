@@ -4,26 +4,31 @@
 <style>
 {css}</style></head>
 <body style="--risk:{color}">
-<header><h1><b>NemesIIS</b>本机自查 / Local security check</h1><small>内部资料 / Internal use　·　{cve}</small></header>
+<header><h1><b>NemesIIS</b>本机自查 / Local security check</h1><small>内部资料 / Internal use</small></header>
 <section class="overview" id="result" aria-label="检查结果 / Results">
 <div class="bar"><strong>{host}</strong><time>{time} UTC　·　回溯 / Lookback　{days} 天 / days</time></div>
 <div class="results">
 <div class="grade"><small>综合等级 / Overall risk</small><strong>{risk}</strong><code>退出码 / Exit {exit}</code></div>
-<div><small>补丁状态 / Patch status</small><strong>{patch}</strong><code>{patch_code}</code></div>
+<a class="cve" href="#patch" data-state="{patch_code}"><small>CVE-2026-142748 · .NET Framework</small><strong>{patch}</strong><code>{patch_code}</code>
+<div data-state="{restart_code}"><small>整机重启 / Server reboot</small>{restart}<code>{restart_code}</code></div></a>
+<a class="cve" href="#patch" data-state="{iis_patch_code}"><small>CVE-2026-105519 · Windows IIS</small><strong>{iis_patch}</strong><code>{iis_patch_code}</code>
+<div data-state="{iis_restart_code}"><small>整机重启 / Server reboot</small>{iis_restart}<code>{iis_restart_code}</code></div></a>
+<div class="counts">
 <a href="#signals"><small>需复核线索 / Findings</small><strong class="metric">{count}</strong></a>
-<a href="#gaps"><small>采集缺口 / Coverage gaps</small><strong class="metric">{gaps}</strong></a>
+<a href="#gaps"><small>采集缺口 / Coverage gaps</small><strong class="metric">{gaps}</strong></a></div>
 </div>
 <div class="action"><b>处置建议 / Next steps</b>{advice}</div>
+<div class="plan"><small>{plan_title}</small><strong>{plan}</strong></div>
 <div class="checks">
 <div><small>IIS Web 服务 / IIS web service</small><strong>{web}</strong><code>W3SVC　{service}</code></div>
 <div data-state="{component_code}"><small>磁盘组件 / On-disk component</small><strong>{component}</strong><code>System.Web.dll</code></div>
-<div data-state="{restart_code}"><small>整机重启 / Server reboot</small><strong>{restart}</strong><code>{restart_code}</code></div>
+<div><small>系统版本 / Windows build</small><strong>{os_version}</strong><code>Build + UBR</code></div>
 <div data-state="{runtime_code}"><small>加载版本 / Loaded version</small><strong>{runtime}</strong></div>
 <div data-state="{incident_code}"><small>入侵线索 / Indicators of compromise</small><strong>{incident}</strong></div>
 <div data-state="{coverage_code}"><small>采集覆盖 / Coverage</small><strong>{coverage}</strong></div>
 </div>
 </section>
-<nav aria-label="报告目录 / Report sections"><a href="#signals">线索 / Findings</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#guide">说明 / Guide</a></nav>
+<nav aria-label="报告目录 / Report sections"><a href="#signals">线索 / Findings</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#remediation">修复方案 / Remediation</a><a href="#guide">说明 / Guide</a></nav>
 <section id="signals"><h2>检查结果 / Check results</h2>
 <dl>{signals}</dl>
 {findings}
@@ -44,8 +49,9 @@
 </dl>
 </section>
 <section id="patch">
+{check_details}
 {updates}
-{update_events}
+{iis_updates}
 <div class="note"><p><b>上次整机启动 / Last boot (UTC)　{boot}</b></p><p>按基线 KB 核对本机安装记录和更新事件。捆绑更新的事件 KB 可能与检出的 KB 不同。事件记录号可用于定位本机 Windows 更新日志。<span lang="en">Compare each baseline KB with the local installation and update events. A bundled update may use a different KB in the event log. Use record IDs to locate the original Windows Update events.</span></p><p>系统标志 CBS 和 WU 也可能由其他更新触发，仅供参考。仅有本地安装日期时，同日重启的先后顺序无法确认。<span lang="en">CBS and WU are system-wide flags and may relate to other updates. A local installation date alone cannot establish the order of events on the same day.</span></p><p>已确认当前安装但 QFE 日期缺失时，可用本次启动前同一 KB、更新标识和修订号的配对事件 43 和 19 核实安装顺序。更新成功事件可能在启动时补记。若事件 19 晚于开机，需核对同一更新的安装开始事件 43。<span lang="en">If the current QFE registration has no usable date, matching events 43 and 19 for the same KB, update ID and revision before boot can verify the order. Windows may log installation success during startup. If event 19 follows boot, check the matching installation start event 43.</span></p></div>
 {disk}
 <p class="note">.NET Framework 3.5 使用 CLR 2，4.x 使用 CLR 4。仅凭 IIS 应用池的 v4.0 或目录名 v4.0.30319 无法确定具体的 4.x 版本。<span lang="en">.NET Framework 3.5 uses CLR 2 and 4.x uses CLR 4. Neither the IIS pool setting v4.0 nor the v4.0.30319 folder identifies the exact 4.x release.</span></p>
@@ -59,8 +65,28 @@
 <section id="sites">
 {sites}
 {modules}
+</section><section id="remediation">
+<h2>云安全中心漏洞修复 / Alibaba Cloud Security Center · CVE-2026-142748</h2>
+<div class="note">
+<p>本工具只读、离线运行。以下操作供管理员按需执行，未连接云端、发起探测或修改系统。<span lang="en">This offline check is read-only. The following steps are for administrators. The checker makes no cloud connections, sends no probes and changes no settings.</span></p>
+<p>在云安全中心选择资产地域，进入“风险治理 → 漏洞管理”。一键扫描时勾选应用漏洞，在任务管理中核对成功和失败的主机，再在应用漏洞中搜索 CVE-2026-142748。此项需手动修复。修复后复扫并设置周期扫描。<span lang="en">Select the asset region. In Risk Management → Vulnerability Management, include application vulnerabilities in the scan. Review successful and failed hosts in Task Management, then search for CVE-2026-142748 under Application Vulnerabilities. Apply the fix manually, rescan and schedule periodic checks.</span></p>
+</div>
+<h2>手动修复方案 / Manual remediation</h2>
+<div class="note">
+<p>先保全可疑主机证据，优先处理公网服务、Exchange 和 SharePoint。备份应用和数据，按系统版本与每个 .NET 分支核对上方 KB，再通过 Windows Update 或微软离线安装包安装缺失更新。同步更新部署镜像和模板。<span lang="en">Preserve evidence on suspicious hosts first. Prioritize internet-facing services, Exchange and SharePoint. Back up applications and data. Match KBs to the OS and each .NET branch, install missing updates through Windows Update or Microsoft offline packages, and refresh deployment images and templates.</span></p>
+<p>分别核对 12 月 8 日 .NET 更新和 12 月 10 日 Windows 带外更新或已确认的替代包。14393 上 KB5143581 可覆盖 KB5134786，但 .NET 4.8 仍需 KB5137295 或其适用替代更新。<span lang="en">Check the December 8 .NET update and December 10 Windows out-of-band update separately, including verified replacements. On build 14393, KB5143581 covers KB5134786. .NET 4.8 still requires KB5137295 or an applicable superseding update.</span></p>
+<p>常规补丁组合按安装 IIS 的场景列出，已由经核实的替代更新或适用热补丁覆盖的 KB 无需重复安装。<span lang="en">The standard package set assumes IIS is installed. Skip any KB already covered by a verified superseding update or applicable hotpatch.</span></p>
+<p>常规更新可一并安装后整机重启一次。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Install all applicable regular updates, then perform a full reboot. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
+</div>
+<h2>临时缓解措施（无法立即升级时） / Temporary mitigations · CVE-2026-142748</h2>
+<div class="note">
+<p>以下措施仅降低部分 ASP.NET 风险，无法替代补丁。先在测试环境验证 URL 处理和请求校验的兼容性，再考虑在 web.config 中显式设置 httpRuntime 的 targetFramework 为 4.6.2 或以上，以关闭旧版路径处理。<span lang="en">These measures reduce some ASP.NET risks. Updates are still required. Test URL handling and request validation for compatibility before setting httpRuntime targetFramework to 4.6.2 or later in web.config to disable legacy path handling.</span></p>
+<p>为公网资产开启云防火墙互联网边界防护，在 IPS 虚拟补丁中核实规则 41000616。WAF 防护模板应覆盖所有对外站点及默认站点，按规则名称检索虚拟补丁，确认已启用拦截。<span lang="en">Enable internet firewall protection for public assets. Verify virtual patch rule 41000616 under Cloud Firewall IPS. Apply the WAF template to every public site including the default site. Search by rule name and verify that blocking is enabled.</span></p>
+<p>在入口过滤异常路径穿越、编码引号和行分隔符，启用并保留 IIS 访问日志，核对 WAF 拦截记录。<span lang="en">Filter path traversal, encoded quotes and line separators at the edge. Enable and retain IIS access logs and review WAF blocks.</span></p>
+</div>
 </section><section id="guide"><h2>判读说明 / Interpretation guide</h2>
 <div class="note">
+<p>CVE-2026-105519 按 Windows IIS 适用性和系统更新基线判定。本机检查不测试表单身份验证、URL 授权或实际可利用性。CVE-2026-142748 的临时缓解措施不能证明 IIS 漏洞已修复。<span lang="en">CVE-2026-105519 is assessed against Windows IIS applicability and the OS update baseline. The check does not test Forms Authentication, URL Authorization or exploitability. Temporary mitigations for CVE-2026-142748 cannot establish whether the IIS fix is in place.</span></p>
 <p>综合等级考虑组件、采集缺口和入侵线索。PATCHED 表示补丁证据达标，不能排除历史入侵。请求命中或单项异常需要结合变更记录、终端和防火墙日志复核。<span lang="en">The overall rating considers component versions, coverage gaps and indicators of compromise. PATCHED confirms patch evidence only. Review request matches and individual findings against change records, endpoint telemetry and firewall logs.</span></p>
 <p>PATCHED_STALE_WORKER 表示磁盘文件达到修复基线，但发现工作进程加载了旧版本。请核对进程号、模块路径和加载记录。<span lang="en">PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker loaded an older version. Verify the process ID, module path and load records.</span></p>
 <p>W3SVC 是 IIS 万维网发布服务。W3C 是日志格式，关闭日志不影响 IIS 安装状态。未安装 W3SVC 时，仍需核对使用 ASP.NET 运行时编译的其他应用。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Disabling logging does not uninstall IIS. Even without W3SVC, check other applications that use ASP.NET runtime compilation.</span></p>

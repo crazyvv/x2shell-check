@@ -8,7 +8,18 @@ small,dt,.muted{font-size:13px;color:var(--muted)}span[lang=en]{display:block;fo
 .overview{box-shadow:0 3px 12px #1932480a}.bar{padding:10px 20px;background:var(--navy);color:white}
 .bar strong{font-size:17px}.bar time{color:#d8e9f4;font-variant-numeric:tabular-nums}
 .results,.checks,dl{display:grid;gap:1px;background:var(--line)}
-.results{grid-template-columns:1.45fr 2.1fr 1fr 1fr}
+.results{grid-template-columns:1.25fr 1.65fr 1.65fr .9fr}
+.results .counts{display:grid;gap:1px;padding:0;background:var(--line)}
+.counts a{padding:10px 12px;background:white}
+.results .cve{font-weight:500;color:var(--ink)}
+.cve>small{color:var(--ink);font-weight:700}
+.cve>strong,.cve>strong span[lang=en]{color:var(--tone,var(--muted))}
+.cve[data-state=PATCHED]{--tone:var(--teal)}
+.cve[data-state=VULNERABLE_UNPATCHED],.cve[data-state=PATCHED_STALE_WORKER]{--tone:var(--red)}
+.cve[data-state=UNKNOWN],.cve[data-state=PATCHED_PENDING_RESTART]{--tone:var(--ochre)}
+.cve>div{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:13px}
+.cve>div small{display:block;margin-bottom:2px}
+.comparison>div:last-child{grid-column:1/-1}
 .results>*,.checks>div,dl>div{min-width:0;background:white;padding:13px 18px}
 .results strong,.checks strong{display:block;margin-top:5px;font-size:16px;line-height:1.35}
 .results .grade{border-left:5px solid var(--risk);padding-left:15px}
@@ -18,6 +29,8 @@ code{font-family:Consolas,monospace;font-size:12px;color:#426071;display:block;m
 .results a{text-decoration:none}.results a:hover,.results a:focus-visible{background:#edf8f7;text-decoration:underline}
 .action{padding:12px 20px;background:#e9f6f4;border-block:1px solid #cbdfdd;font-size:15px}
 .action b{display:block;color:#005a58;font-size:13px;margin-bottom:3px}
+.plan{display:flex;align-items:center;flex-wrap:wrap;gap:4px 15px;padding:9px 18px;border-bottom:1px solid var(--line)}
+.plan strong{font-variant-numeric:tabular-nums}
 .checks{grid-template-columns:repeat(3,minmax(0,1fr))}
 .checks>div{position:relative;padding:12px 18px 12px 36px}
 .checks>div:before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;border-radius:50%;background:var(--tone,#8296a7)}
@@ -43,15 +56,17 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
 }
 @media(max-width:700px){
   body{padding:8px;font-size:13px}header{margin-bottom:8px;gap:2px}h1{font-size:15px}h1 b{font-size:18px;margin-right:8px}
-  small,dt,.bar,.action b{font-size:12px}.bar,.action{padding:8px 10px}.action{font-size:14px}
+  small,dt,.bar,.action b{font-size:12px}.bar,.action,.plan{padding:8px 10px}.action{font-size:14px}
   .bar strong{font-size:15px}.results,.checks{grid-template-columns:repeat(2,minmax(0,1fr))}
   .results strong,.checks strong{font-size:14px;margin-top:2px}.grade strong{font-size:20px}.grade span[lang=en]{margin-left:6px}
   .results>*,.results .grade,.checks>div{padding:7px 9px}.checks>div:before{display:none}
+  .grade,.results .counts{grid-column:1/-1}.results .counts{grid-template-columns:1fr 1fr}.counts a{padding:6px 8px}
+  .grade strong,.grade code{display:inline;margin-left:8px}
   .results .metric{font-size:19px;margin-left:5px;display:inline}nav a{padding:5px 8px}
-  code{font-size:11px}dl{grid-template-columns:1fr 1fr}
+  code{font-size:11px}dl{grid-template-columns:1fr 1fr}.cve>div{font-size:12px}
 }
 @media(max-width:410px){
-  .bar,.action{padding:6px 8px;line-height:1.3}.bar{gap:3px}.action{font-size:13px}
+  .bar,.action,.plan{padding:6px 8px;line-height:1.3}.bar{gap:3px}.action{font-size:13px}
   .results strong,.checks strong{font-size:13px;margin-top:1px;line-height:1.28}
   .results>*,.results .grade,.checks>div{padding:5px 7px}
   .overview span[lang=en]{line-height:1.25}.grade strong,.results .metric{font-size:18px}

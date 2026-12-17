@@ -289,23 +289,23 @@ x2shell-check collect > host-report.json
 
 默认读取可见进程名称、可执行文件路径和 PHP 包信息，**不执行 PHP 命令**，不自动上传。通过 Web 界面关联业务 URL 并导入报告。采集与命令查询有数量、时间和输出上限；权限不足时保留未知。报告按网页上传限制控制体积，过大时优先省略原始命令输出等条目，在 `report_limits` 记录省略数量，页面提示结果不完整。
 
-### Windows 本机自查 NemesIIS（CVE-2026-142748）
+### Windows 本机自查 NemesIIS（CVE-2026-142748 与 CVE-2026-105519）
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
-下载 [NemesIIS Local v2.1.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.2) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
+下载 [NemesIIS Local v2.2.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.2.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版移除了命令行入口，原生 Rust 检查无需 PowerShell、脚本或网络。请将独立版与同名的完整版分开存放。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.1.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.1.2). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
+Download the Windows x64 ZIP from [NemesIIS Local v2.2.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.2.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust check runs offline without PowerShell.
 
-扫描完成后，首屏显示结论、处置建议和补丁状态，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。每次检查在 EXE 旁新建 `NemesIIS-主机名-UTC时间-随机值` 子目录，保留 `report.html`、`summary.csv` 和 `result.json`。检查不修改系统配置或上传结果。仅在点击打开报告或目录时调用系统关联程序。
+扫描完成后，首屏显示综合结论、处置建议及两个 CVE 各自的补丁状态，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。每次检查在 EXE 旁新建 `NemesIIS-主机名-UTC时间-随机值` 子目录，保留 `report.html`、`summary.csv` 和 `result.json`。检查不修改系统配置或上传结果。仅在点击打开报告或目录时调用系统关联程序。
 
-After the scan, the overview shows the verdict, next steps and patch status. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window. Each run saves three new files beside the EXE in a separate `NemesIIS-*` directory. The check leaves settings unchanged and does not upload data. Only explicit clicks open reports or folders with Windows.
+After the scan, the overview shows the overall verdict, next steps and a separate patch assessment for each CVE. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window. Each run saves three new files beside the EXE in a separate `NemesIIS-*` directory. The check leaves settings unchanged and does not upload data. Only explicit clicks open reports or folders with Windows.
 
 需要 Windows 桌面会话。启动时先用 DXGI 和 Direct3D 11 检查可用硬件。通过后初始化 [GPUI 0.3.0](https://github.com/zed-industries/gpui)。无可用硬件、仅有软件或远程适配器、无法核实或初始化失败时，使用 Win32 原生窗口。点击“回溯”切换相同的四档天数。原生窗口显示摘要，完整证据见报告。详见[中英双语指南](release/nemes-local/START-HERE.txt)。
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
-[启动与结果截图 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.1.2 变更 / Review and changes](design/nemes-local/REVIEW.md)
+[最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.2.0 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -351,14 +351,93 @@ scripts/
 
 打开 `report.html` 看结论和采集缺口，回收 `summary.csv` 汇总每台主机，按需保留 `result.json` 核查证据。报告含主机名、路径、任务名称等内部信息，请限制目录权限。若脚本位于网站目录或只读目录，请用 `-OutputDirectory` 指定可写的非公开目录。JSON 使用本专项结构，独立于 Web 台的 Linux 采集导入格式。
 
-**Read the results / 如何判读**
+#### 两个漏洞最少需要安装哪些补丁 / Minimum updates for both CVEs
 
-v2.1.2 的 Windows GUI、PowerShell 控制台和 HTML 首屏使用相同的判定。**补丁检查通过仍可能需要复核**。例如，安装更新和整机重启均已确认，但缺少 Sysmon 7 加载证据时，`PatchState=PATCHED` 与 `RuntimeState=UNKNOWN` 可同时出现。此时核对加载记录，无需仅因缺少记录重复重启。
+两项漏洞通常需要分别更新。.NET Framework 更新修复 CVE-2026-142748。Windows 带外更新修复 IIS 的 CVE-2026-105519。常规更新可在同一维护窗口安装，全部完成后整机重启一次。仅重启 IIS 或回收应用池无法代替整机重启。
 
-The Windows GUI, PowerShell console and HTML overview use the same decisions in v2.1.2. **A patched server may still need review.** If update and reboot evidence is verified but Sysmon 7 records are missing, `PatchState=PATCHED` can coexist with `RuntimeState=UNKNOWN`. Check the image load history. Missing records alone do not warrant another reboot.
+Most systems need two updates. The .NET Framework update addresses CVE-2026-142748. The out-of-band Windows update addresses CVE-2026-105519 in IIS. Install all applicable standard updates in one maintenance window and reboot the host once after installation. Restarting IIS or recycling application pools is insufficient.
+
+按产品、Build 和已安装的 .NET 分支选行。3.5 共存时，除单列组合外沿用同一行。表中最少 KB 和数量假设两项漏洞均适用，按未安装相关更新的主机计算，合并了重复项与已验证的替代关系。`Decision.Plan.KBs` 和 `Decision.Plan.Count` 列出覆盖两项的常规补丁及数量，即使本机 IIS 显示“不适用”，仍可用作 Windows 更新参考。缺少基线时数量为 null。实际缺项须比较当前安装证据，已有有效替代包或热补丁时无需重复安装。UBR 是完整系统版本最后一段，例如 Server 2022 的常规修复基线为 10.0.20348.6019。Build 26100 要区分服务器和客户端。
+
+Select the product, build and installed .NET branches. If 3.5 is also installed, use the same row unless a mixed row is shown. The minimum counts assume both CVEs apply and start from an unpatched host. `Decision.Plan.KBs` and `Decision.Plan.Count` list the combined standard packages and their count. These remain a Windows servicing reference when the IIS verdict is NOT_APPLICABLE. A null count means a baseline is missing. Compare this plan to current evidence and install only missing items. Count verified replacements and eligible hotpatches once. UBR is the last part of the OS version. For example, the standard Server 2022 baseline is 10.0.20348.6019. Build 26100 has different server and client updates.
+
+| Windows | Build | .NET Framework | CVE-2026-142748 · .NET | CVE-2026-105519 · IIS | 合并后最少 KB / Minimum KBs | 数量 / Count | IIS UBR |
+| --- | --- | --- | --- | --- | --- | ---: | ---: |
+| Server 2016 / Win 10 1607 | 14393 | 4.6.2–4.7.2 | KB5134786 | KB5143581 | **KB5143581** | 1 | 9784 |
+| Server 2016 / Win 10 1607 | 14393 | 4.8 | KB5137295 | KB5143581 | **KB5137295 + KB5143581** | 2 | 9784 |
+| Server 2016 / Win 10 1607 | 14393 | 3.5 + 4.8 | KB5137295 + KB5134786 | KB5143581 | **KB5137295 + KB5143581** | 2 | 9784 |
+| Server 2019 / Win 10 1809 | 17763 | 4.7.2 | KB5137290 | KB5143582 | **KB5137290 + KB5143582** | 2 | 9625 |
+| Server 2019 / Win 10 1809 | 17763 | 4.8 | KB5137289 | KB5143582 | **KB5137289 + KB5143582** | 2 | 9625 |
+| Server 2022 | 20348 | 4.8 | KB5137287 | KB5143584 | **KB5137287 + KB5143584** | 2 | 6019 |
+| Server 2022 | 20348 | 4.8.1 | KB5137284 | KB5143584 | **KB5137284 + KB5143584** | 2 | 6019 |
+| Server 2025 | 26100 | 4.8.1 | KB5137282 | KB5143580 | **KB5137282 + KB5143580** | 2 | 34034 |
+| Win 10 21H2 / 22H2 | 19044 / 19045 | 4.8 | KB5137288 | KB5143583 | **KB5137288 + KB5143583** | 2 | 7943 |
+| Win 10 21H2 / 22H2 | 19044 / 19045 | 4.8.1 | KB5137285 | KB5143583 | **KB5137285 + KB5143583** | 2 | 7943 |
+| Win 11 24H2 / 25H2 | 26100 / 26200 | 4.8.1 | KB5137282 | KB5143579 | **KB5137282 + KB5143579** | 2 | 10251 |
+| Win 11 26H1 | 28000 | 4.8.1 | KB5137297 | KB5143578 | **KB5137297 + KB5143578** | 2 | 3782 |
+| Win 11 26H1 | 28000 | 3.5 + 4.8.1 | KB5137297 + KB5138063 | KB5143578 | **KB5137297 + KB5138063 + KB5143578** | 3 | 3782 |
+| Win 11 26H2 | 26300 | 4.8.1 | KB5137299 | KB5143579 | **KB5137299 + KB5143579** | 2 | 10251 |
+
+- **一个补丁可覆盖两项的特例。** 在 Build 14393 上，[KB5143581](https://support.microsoft.com/help/5143581) 替代 [KB5134786](https://support.microsoft.com/help/5134786)，覆盖 IIS、.NET 3.5 和 4.6.2 至 4.7.2。仅使用这些分支时（含 3.5 与 4.6.2 至 4.7.2 共存）可安装 [KB5143581](https://support.microsoft.com/help/5143581) 一项，再核实文件和重启。安装了 .NET 4.8 时还需 [KB5137295](https://support.microsoft.com/help/5137295)，包括 3.5 与 4.8 共存的主机。[KB5134786](https://support.microsoft.com/help/5134786) 本身没有 IIS 修复。
+  **One-package exception.** On build 14393, [KB5143581](https://support.microsoft.com/help/5143581) supersedes [KB5134786](https://support.microsoft.com/help/5134786) and covers IIS, .NET 3.5 and 4.6.2 through 4.7.2. For any combination of those branches alone, install [KB5143581](https://support.microsoft.com/help/5143581) and verify files and reboot. Systems with 4.8 also need [KB5137295](https://support.microsoft.com/help/5137295), including when 3.5 is present. [KB5134786](https://support.microsoft.com/help/5134786) alone lacks the IIS fix.
+- **多版本共存。** 在 Windows 11 26H1 上，3.5 单独使用 [KB5138063](https://support.microsoft.com/help/5138063)，4.8.1 使用 [KB5137297](https://support.microsoft.com/help/5137297)。除 14393 和 28000 的分包外，表内各行的 .NET 更新同时覆盖对应的 3.5 组件。逐一核对已安装分支的 System.Web.dll。
+  **Multiple runtimes.** Windows 11 26H1 uses [KB5138063](https://support.microsoft.com/help/5138063) for 3.5 and [KB5137297](https://support.microsoft.com/help/5137297) for 4.8.1. Outside the split packages on 14393 and 28000, each listed .NET update covers the corresponding 3.5 components as well. Check System.Web.dll for every installed branch.
+- **已核实的 Windows 替代包。** Windows 11 24H2、25H2、26H2 可用 [KB5143899](https://support.microsoft.com/help/5143899)（UBR 10253）替代 [KB5143579](https://support.microsoft.com/help/5143579)。26H1 可用 [KB5143901](https://support.microsoft.com/help/5143901)（UBR 3784）替代 [KB5143578](https://support.microsoft.com/help/5143578)。其他后续版本需查更新目录和部署回执。
+  **Verified Windows replacements.** On Windows 11 24H2, 25H2 and 26H2, [KB5143899](https://support.microsoft.com/help/5143899) (UBR 10253) supersedes [KB5143579](https://support.microsoft.com/help/5143579). On 26H1, [KB5143901](https://support.microsoft.com/help/5143901) (UBR 3784) supersedes [KB5143578](https://support.microsoft.com/help/5143578). Check the catalog and deployment records for later updates.
+- **热补丁。** 符合条件的 Server 2025 可用 [KB5143588](https://support.microsoft.com/help/5143588)（UBR 33922），Windows 11 24H2、25H2、26H2 可用 [KB5143587](https://support.microsoft.com/help/5143587)（UBR 10187）。仅在相应热补丁已登记、版本精确匹配且证据一致时，IIS 重启项为 NOT_REQUIRED。.NET 重启要求独立判断。
+  **Hotpatch.** Eligible Server 2025 devices can use [KB5143588](https://support.microsoft.com/help/5143588) (UBR 33922). Eligible Windows 11 24H2, 25H2 and 26H2 devices can use [KB5143587](https://support.microsoft.com/help/5143587) (UBR 10187). An exact build match, current hotpatch registration and consistent evidence allow NOT_REQUIRED for the IIS reboot. Check the .NET reboot independently.
+
+未列出的系统（含 Server 2008 R2、2012、2012 R2）没有已核实的最少 KB 清单。请查微软支持周期与 ESU 资格，必要时安排迁移。
+
+For unlisted systems, including Server 2008 R2, 2012 and 2012 R2, no minimum set is verified. Check support and ESU eligibility and plan migration as needed.
+
+本机检查覆盖 Windows IIS。使用 ASP.NET Forms 身份验证或基于 URL 授权的应用需要优先复核。另行清点 Visual Studio、IIS Express 及第三方 ASP.NET 宿主并核对厂商更新。仅凭本机补丁状态无法确认可利用性或入侵途径。
+
+The IIS check covers Windows IIS. Prioritize applications using ASP.NET Forms authentication or URL-based authorization. Inventory Visual Studio, IIS Express and third-party ASP.NET hosts separately and verify vendor updates. Local patch status cannot establish exploitability or the entry point of an incident.
+
+[微软联合指导 / Microsoft joint guidance](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/) · [.NET 更新表 / .NET release table](https://learn.microsoft.com/en-us/dotnet/framework/release-notes/2026/12-08-december-cumulative-update) · [IIS 公告 / IIS advisory](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519) · [替代依据 / Supersedence evidence](design/nemes-local/REVIEW.md)
+
+#### 修复与缓解 / Remediation and mitigation
+
+以下均为运维人员操作指引。自查程序只读取本机证据，不连接云平台、不发起远程探测、不修改站点或防火墙配置。云端或临时措施未经过本机程序验证。
+
+These steps are for operators. The checker reads local evidence only. It makes no cloud connections, sends no probes and changes no site or firewall settings. Verify cloud and temporary controls separately.
+
+[阿里云 ASP.NET 修复最佳实践 / Alibaba Cloud guidance for CVE-2026-142748](https://help.aliyun.com/zh/security-center/use-cases/asp-net-vulnerability-cve-2026-142748-remediation-best-practices#title-fix-sas) 专门针对 .NET 漏洞。IIS 更新和重启要求另按微软公告核对。Follow Microsoft guidance for the separate IIS update and reboot requirements.
+
+##### 云安全中心漏洞修复 / Alibaba Cloud Security Center
+
+在有权限的控制台选择资产区域，进入“风险治理 → 漏洞管理”。用“一键扫描”选择应用漏洞，在“任务管理 → 详情”核对成功、失败和覆盖范围。在“应用漏洞”中搜索 CVE-2026-142748，按受影响资产和修复建议逐台处理。该类漏洞暂不支持一键修复。修复后复扫，并在“漏洞管理设置”安排周期扫描。核对版本授权、资产范围和地域限制，新加坡数据中心的全球区域资产暂不支持 Web 扫描器。
+
+In the authorized console, select the asset region and open Risk Governance → Vulnerability Management. Run a scan for application vulnerabilities. In Task Management, check coverage, successes and failures. Search Application Vulnerabilities for CVE-2026-142748 and follow the per-asset guidance. Remediation is manual. Rescan and configure recurring checks in Vulnerability Management Settings. Verify subscription, scope and region. The global region in the Singapore data center currently lacks Web Scanner support.
+
+##### 手动修复方案 / Manual remediation
+
+优先处理公网 IIS、Exchange、SharePoint 等服务。备份系统、配置和数据盘，准备回滚。按上表通过 Windows Update、企业更新平台或微软离线包安装适用更新，同步修订镜像、模板和发布流水线。常规更新完成后整机重启，再次自查，核对安装登记、系统版本、各分支 DLL、工作进程加载记录及重启顺序。验证核心页面、应用池和事件日志。发现异常先保全证据并评估 MachineKey 泄露与轮换。
+
+Prioritize internet-facing IIS, Exchange and SharePoint. Back up system, configuration and data volumes and plan rollback. Apply the relevant packages through Windows Update, enterprise servicing or Microsoft offline media. Refresh images, templates and deployment pipelines. Reboot after all standard updates and rescan. Verify installed KBs, OS revision, DLLs per branch, worker loads and boot order. Check key pages, pools and event logs. Preserve suspicious evidence and assess MachineKey exposure and rotation.
+
+##### 临时缓解措施（无法立即升级时） / Temporary mitigation while updates are delayed
+
+以下措施针对 CVE-2026-142748，不能证明任一漏洞已修复。先在测试环境验证请求校验及 URL 处理兼容性，再考虑在应用 web.config 的 system.web 下将 httpRuntime 的 targetFramework 显式设为 4.6.2 或更高，减少旧版路径处理风险。已使用更高版本时勿降级。
+
+These measures address CVE-2026-142748. Neither CVE can be closed on this basis. Test request validation and URL handling before explicitly setting httpRuntime targetFramework to 4.6.2 or higher under system.web in web.config to reduce legacy path handling risk. Keep higher targets in place.
+
+为所有对外站点（含默认站点）绑定 WAF 模板，按规则名称查找虚拟补丁，确认覆盖、启用并设为拦截。阿里云云防火墙开启互联网边界防护，在“IPS 配置 → 配置防御模块 → 虚拟补丁”核对规则 41000616 的拦截状态。入口层拦截异常路径穿越、异常编码引号及行分隔符，复查拦截日志。启用并留存 IIS 访问日志，限制公网暴露，尽快完成更新。
+
+Apply a WAF template to every exposed site, including the default site. Search for the virtual patch by rule name, verify coverage and enable blocking. In Alibaba Cloud Firewall enable internet perimeter protection and check rule 41000616 under IPS configuration → Defense modules → Virtual patch. Filter path traversal, anomalous encoded quotes and line separators at ingress. Review block logs, enable and retain IIS access logs, restrict exposure and schedule updates promptly.
+
+#### 如何判读 / Read the results
+
+v2.2.0 的两个版本在首屏分列两项判定。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+
+Both editions show two separate results in v2.2.0. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
+| `Risk` / `RiskEn` / `ExitCode` | 综合结论与退出码，包含两项补丁、入侵线索和采集覆盖。Overall assessment across both patches, incident findings and coverage. |
+| `Framework` | CVE-2026-142748。核对所有适用的 .NET 包、System.Web.dll 与重启顺序。Check all applicable .NET packages, System.Web.dll versions and reboot order. |
+| `IIS` | CVE-2026-105519。按 Windows 产品、Build 和 UBR 核对系统更新、重启或热补丁。Verify Windows product, build, UBR, update and reboot or hotpatch evidence. |
 | `ComponentState` | `FIXED`、`OLD`、`UNKNOWN` 分别表示适用文件达标、发现旧文件、证据不足。File versions meet the baseline, an old file was found, or evidence is missing. |
 | `RuntimeState` | 上述三种状态用于进程实际加载的版本，`NO_WORKER` 表示未见运行中的工作进程。The same codes apply to loaded versions. `NO_WORKER` means there was no active worker. |
 | `IncidentState` | `CORRELATED` 关联行为、`MALICIOUS_FILE` 已知哈希、`REVIEW` 主机线索、`ATTEMPT` 仅可疑请求、`INCOMPLETE` 审计证据不足、`NO_INDICATORS` 范围内未发现。These indicate correlated activity, a known hash, host findings, suspicious requests only, insufficient audit data, or no findings in scope. |
@@ -384,42 +463,40 @@ In `result.json`, see `DefenderService` for service status. `DefenderLive` disti
 
 **未安装 IIS Web 服务时的判定 / Hosts without the IIS web service**
 
-从专项版 v1.3.2 起，以管理员权限运行并确认 W3SVC 和 IIS Web 服务器角色均未安装、没有运行中的 `w3wp.exe`、适用补丁及补丁后的整机重启均已核实、未发现需复核线索时，综合等级为 **通过 / Pass**（退出码 `0`，补丁状态 `PATCHED`）。历史审计缺口仍列在报告中，单凭这些缺口不会阻止本机整改通过。请另行复核历史入侵风险。
+以管理员权限确认 W3SVC 和 IIS Web 角色均未安装，且无 `w3wp.exe` 工作进程时，`Decision.IIS.PatchState=NOT_APPLICABLE`。Windows 更新证据仍保留。若 .NET 补丁、文件与重启已核实且没有需复核的线索，综合等级为 **通过 / Pass**（退出码 `0`）。历史审计缺口仍会列出。未提权或关键证据不明时不能判为通过。
 
-Starting with local release v1.3.2, an elevated check returns **Pass** (exit code `0`, patch status `PATCHED`) when it confirms that W3SVC and the IIS Web Server role are absent, no `w3wp.exe` is running, all applicable updates were installed before a full server reboot, and no findings require review. Historical audit gaps remain in the report. These gaps alone do not block a pass for local remediation. Review past activity separately for signs of compromise.
+When an elevated check confirms W3SVC and the IIS Web Server role are absent and no worker is running, the IIS check returns `NOT_APPLICABLE`. Windows update evidence remains available. Verified .NET updates, files and reboot with no alerts yield **Pass** (exit code `0`). Historical coverage gaps remain visible. Missing privileges or unresolved prerequisites prevent a pass.
 
-未提权或关键证据仍待核实时，不能判为通过。已安装 IIS Web 服务的主机沿用原有规则，采集缺口仍会影响综合等级。
+**IIS 组件、万维网发布服务和 W3C 日志独立判断。** 两版均核对服务管理器、服务注册项、IIS 安装信息和配置，必要时查询 Windows 功能。服务停止仍属于已安装。空站点、关闭 W3C 或日志缺失不会单独改变服务判定。仅有残留配置或证据矛盾时请复核。
 
-Checks without administrator privileges or with unverified prerequisites cannot pass. The existing rules still apply to hosts with the IIS web service installed, including the effect of coverage gaps on the overall rating.
+**IIS components, W3SVC and W3C logging are checked separately.** Both editions use the service manager, registry, IIS configuration and, where needed, Windows feature records. A stopped service remains installed. Empty sites and disabled or missing logs do not establish service absence. Review conflicting evidence or residual configuration.
 
-自动汇总时，退出码 `0` 和补丁状态 `PATCHED` 对应两种结果。请读取 `Decision.Risk` 或 `Decision.RiskEn` 区分“通过 / Pass”和“已修复 / Patched”。
+JSON 中的 `IISInstalled`（组件）、`WebServiceInstalled`（W3SVC）和 `WebRoleInstalled`（按需查询的 Web 服务器功能）均以 `null` 表示未核实。`IISEvidence` 列出识别依据，`W3CLogging` 单列日志配置。
 
-For automated reporting, both **Pass** and **Patched** use exit code `0` and patch status `PATCHED`. Read `Decision.RiskEn` or `Decision.Risk` to distinguish the two outcomes.
+In JSON, `IISInstalled` covers components, `WebServiceInstalled` covers W3SVC, and `WebRoleInstalled` records the Web Server feature when queried. A null value indicates uncertainty. See `IISEvidence` for sources and `W3CLogging` for logging configuration.
 
-In JSON, `IISInstalled` covers components, `WebServiceInstalled` covers W3SVC, and `WebRoleInstalled` records the Web Server feature when queried. A null value means the state was not verified.
-
-**IIS 组件、万维网发布服务（W3SVC）和 W3C 日志独立判断。** 两种工具均核对服务管理器、服务注册项、IIS 安装信息和站点配置，必要时查询 Windows 可选功能。服务停止仍属于已安装。没有站点、未启用 W3C、日志缺失或使用其他格式都不会单独导致 IIS 被判为未安装。只有残留配置、权限不足或服务证据矛盾时，报告会提示复核。JSON 中的 `IISInstalled`（组件）、`WebServiceInstalled`（W3SVC）和 `WebRoleInstalled`（按需查询的 Web 服务器子功能）使用 `true`、`false`、`null` 表示检出、未检出、未核实，`IISEvidence` 列出识别依据，`W3CLogging` 单列日志配置。
-
-| 英文标识 | 中文含义 | 复核指引 |
+| 标识 / Code | 中文判读 | English |
 | --- | --- | --- |
-| `PATCHED` | 补丁与整机重启已核实 | 继续核对入侵线索和审计覆盖 |
-| `VULNERABLE_UNPATCHED` | 组件版本低于修复基线 | 查看具体文件路径、版本和适用 KB（更新编号） |
-| `PATCHED_PENDING_RESTART` | 检出适用更新，磁盘达标，安装晚于本次启动 | 核对更新编号，安排整机重启后复查 |
-| `PATCHED_STALE_WORKER` | 检出适用更新，磁盘达标，工作进程有旧版本加载记录 | 按 PID、模块路径、加载版本与 Sysmon 7 记录号复核 |
-| `UNKNOWN` | 证据不足，状态未核实 | 查看缺口原因，按提示补齐证据 |
-| `VERIFIED` / `PENDING` | 所有适用更新安装后已重启 / 至少一项适用更新在启动后安装 | 仅针对适用更新与整机启动的顺序 |
-| `FIXED` / `OLD` | 该版本达到基线 / 低于基线 | 分别核对磁盘文件和实际加载的版本 |
-| `Inventory` / `Incident` | 清单记录 / 关联入侵线索 | 前者供核对，后者需应急复核 |
+| `PATCHED` | 该项更新与生效条件已核实，另查历史入侵 | Update and activation verified. Review prior activity separately. |
+| `NOT_APPLICABLE` | 确认没有 Windows IIS Web 服务，仍需核对 .NET | Windows IIS web service absent. Check .NET independently. |
+| `VULNERABLE_UNPATCHED` | 组件或系统版本低于修复基线，按产品核对适用更新 | A component or OS version is below baseline. Verify applicable updates. |
+| `PATCHED_PENDING_RESTART` | 更新安装晚于本次启动，安排整机重启后复查 | Update installed after boot. Reboot the host and recheck. |
+| `PATCHED_STALE_WORKER` | .NET 磁盘已达标，工作进程有旧版本加载记录，按 PID、路径和 Sysmon 7 复核 | Older .NET code loaded despite fixed files. Check the PID, path and Sysmon 7. |
+| `UNKNOWN` | 证据不足或冲突，按缺口说明补证 | Evidence is missing or inconsistent. Review the gaps. |
+| `VERIFIED` / `PENDING` | 该项所需的整机重启已确认 / 更新在启动后安装 | Required reboot verified / update installed after boot. |
+| `NOT_REQUIRED` | 符合条件的 IIS 热补丁无需重启 | Eligible IIS hotpatch with no reboot required. |
+| `FIXED` / `OLD` | 核对 .NET 磁盘与加载版本是否达到基线 | File or loaded version meets / falls below the .NET baseline. |
+| `Inventory` / `Incident` | 清单记录 / 关联入侵线索 | Inventory item / correlated indicators requiring urgent review. |
 
-CSV 保留原有 84 列及顺序，末尾追加 20 个中英文字段，包含四组判定、说明、线索总数与已知恶意文件数。JSON 的 `Summary` 和 `SummaryEn` 分别给出中英文摘要，`LabelsZh` 和 `LabelsEn` 提供代码释义，`GapGuide` 和 `Findings` 含双语说明。自动汇总仍可读取 `Decision.PatchState` 和 `Decision.ExitCode`，请将新增的 `PATCHED_STALE_WORKER` 纳入退出码 4 的汇总规则。主机名、路径、证书主体和站点名保留原文。
+CSV 中英文列按列名汇总，英文列以 `EN_` 开头。JSON 的 `Decision.Framework` 和 `Decision.IIS` 各自包含 `PatchState`、`Restart`、`ApplicableKBs`、`EvidenceKBs`、`Minimum`、`Version` 及双语建议。兼容字段 `Decision.PatchState`、顶层 `Restart` 和 `Updates` 仅适用于 .NET。综合结论读取 `Decision.Risk`、`Decision.RiskEn` 和 `Decision.ExitCode`。
 
-The CSV preserves the first 84 columns and appends 20 bilingual fields. English columns use the `EN_` prefix. For JSON, use `SummaryEn`, `LabelsEn`, `GapGuide[].NextStepEn` and `Findings[].RuleEn`. Automation can still read `Decision.PatchState` and `Decision.ExitCode`. Both `PATCHED_PENDING_RESTART` and the new `PATCHED_STALE_WORKER` can produce exit code 4. Keep the original identifiers and paths when comparing reports.
+Use CSV column names for aggregation. English columns start with `EN_`. In JSON, read the fields above under `Decision.Framework` and `Decision.IIS` for each vulnerability. Legacy `Decision.PatchState`, root `Restart` and `Updates` cover .NET only. Read `Decision.RiskEn` and `Decision.ExitCode` for the overall result. See `SummaryEn`, `LabelsEn`, `GapGuide[].NextStepEn` and `Findings[].RuleEn` for English details.
 
 **重启核对 / Reboot verification**
 
-打开“更新与重启依据”，按 KB 对照上次启动时间、QFE 本地安装日期和 Windows 更新事件。CBS 和 WU 标志仅供系统维护参考，不能单独证明该补丁待重启。每项更新的判断原因保存在 `Updates[].BootRelation`。
+打开“更新与重启依据”，按 KB 对照上次启动时间、QFE 本地安装日期和 Windows 更新事件。CBS 和 WU 标志仅供系统维护参考，不能单独证明该补丁待重启。安装与启动顺序分别见 `Updates[].BootRelation`（.NET）和 `IISUpdates[].BootRelation`（Windows）。
 
-Compare each KB with the last server boot in **Update and reboot evidence**. CBS and WU flags apply to the whole system. They cannot identify which update needs a reboot. The report records the reason for each KB in `Updates[].BootRelation`.
+Compare each KB with the last server boot in **Update and reboot evidence**. CBS and WU flags apply to the whole system. They cannot identify which update needs a reboot. Check `Updates[].BootRelation` for .NET and `IISUpdates[].BootRelation` for Windows.
 
 每项适用更新都需核实当前安装登记。历史成功事件不能单独证明仍已安装。对 Server 2019、2022 的已知汇总更新，可用总包事件辅助定位，单凭总包事件和子包同日登记无法确定子包与重启的先后顺序。Server 2016 构建 14393 识别 KB5143581 对 KB5134786 的更新关系，.NET 4.8 仍单独检查。检查最新安装、后续失败或重试、系统启动记录顺序及来源冲突。只有日期时，安装时间留空。仅当已安装的 CBS 包时间早于本次启动、与 QFE 登记同日且无事件冲突时，才用它补充同日重启证据。
 
@@ -437,16 +514,16 @@ Check each applicable update against current registration. A historical success 
 | `SAME_DAY`、`UNPAIRED`、`ACROSS_BOOT` | 只有同日日期、启动后补记成功且缺少匹配开始记录，或安装跨越启动。请核实更新历史。 / Check update history if only a same-day date is available, a post-boot success lacks a matching start, or installation spanned the reboot. |
 | `CONFLICT`、`TIME_UNKNOWN` | 记录矛盾或时间缺失，无法确定顺序。 / Conflicting or missing timestamps leave the order unverified. |
 
-| 退出码 | 结果 | 处置 |
+| 退出码 / Code | 结果 / Result | 处置 / Action |
 | --- | --- | --- |
-| 5 | 紧急 | 关联事件达到应急阈值，或文件哈希命中已知恶意样本。保全证据并启动复核，另行确认是否执行和入侵途径 |
-| 1 | 高危 | IIS Web 服务已安装，检出低于修复基线的组件。核对适用更新和实际应用范围 |
-| 6 | 警告 | 确认未安装 W3SVC，但 .NET 组件低于基线。保留原始补丁状态，核对其他使用 ASP.NET 运行时编译的应用并安排更新 |
-| 4 | 较高 | 已检出适用更新和达标文件，整机重启或进程加载状态仍有异常 |
-| 2 | 待核实 | 存在线索、缺少证据或适用范围不明。先查采集缺口，再结合 EDR、WAF 和变更记录复核 |
-| 0 | 通过 / Pass | 已核实无 IIS Web 服务、Web 角色及运行中的工作进程，补丁与整机重启达标，未发现需复核线索。保留历史审计缺口供复查 |
-| 0 | 已修复 / Patched | 已安装 IIS Web 服务，组件、更新、整机重启和采集证据符合规则，范围内未检出异常。仍需核对外部历史记录 |
-| 3 | 运行失败 | 核对 Windows 环境、程序位数、目录和权限，不能作为闭环依据 |
+| 5 | 紧急 / Critical | 关联事件或已知恶意哈希命中，保全证据并应急复核。Preserve evidence and investigate correlations or malicious hashes. |
+| 1 | 高危 / High | IIS Web 服务已安装，存在低版本组件或系统。核对并修复。Verify and update outdated components or Windows on the IIS host. |
+| 6 | 警告 / Warning | 无 W3SVC，.NET 组件低于基线。核对其他宿主。Check other hosts of the outdated ASP.NET runtime. |
+| 4 | 较高 / Elevated | 核对重启顺序或旧版模块加载。Check reboot order or an older module still loaded. |
+| 2 | 待核实 / Needs review | 核对适用范围、采集缺口与告警。Review scope, gaps and findings against EDR, WAF and deployment records. |
+| 0 | 通过 / Pass | 未安装 IIS Web 服务，.NET 已核实，未见需复核线索。Windows IIS absent, .NET verified and no alerts. |
+| 0 | 已修复 / Patched | IIS 主机两项修复及审计证据符合要求，范围内未见异常。Both updates and required audit checks verified on the IIS host. Review external history separately. |
+| 3 | 运行失败 / Incomplete | 核对 Windows 环境、程序位数、目录和权限。Check Windows, architecture, folder and access rights. |
 
 **检查范围 / Coverage**
 
@@ -461,7 +538,7 @@ Check each applicable update against current registration. A historical success 
 - 退出码 6 从 v1.2.0 起用于警告，请同步更新汇总规则。综合等级会优先保留关联入侵线索，即使采集时服务已卸载。单独的组件版本不能证明可从网络利用。
 - **普通清单不计入风险。** 近期文件变更、工具进程名、一般账户或计划任务变更、未读取到嵌入证书等单项信息在 HTML 中折叠展示。清单超出明细上限时，优先保留风险线索。JSON 的 `Counts.Inventory` 和 `InventoryOmitted` 分别记录总数和省略条数。
 - 进程判定结合父进程、执行路径和参数特征，命令行不写入报告。进程名和编号相同且时间相差不超过 2 秒的重复风险记录合并计数。日志区分路径和查询文本，单独的搜索词或引号换行不报警。脚本检查结合文件类型、实际调用特征和附近的输入或解码操作。规则可能漏掉间接调用，仍需结合终端审计复核。
-- 按 [MSRC 2026 年 12 月 CVRF](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) 的 12 月 15 日快照匹配具体产品、KB 和文件版本。支持 Server 2016、2019、2022、2025 等列明组合。Server 2008、2008 R2 等缺基线的组合保留未知。后续替代更新需复核，相应 KB 未检出不能单独证明漏补。
+- 按 [MSRC 2026 年 12 月 CVRF](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) 的 12 月 16 日快照匹配具体产品、KB 和文件版本。支持 Server 2016、2019、2022、2025 等列明组合。Server 2008、2008 R2 等缺基线的组合保留未知。后续替代更新需复核，相应 KB 未检出不能单独证明漏补。
 - 对运行中的 `w3wp.exe`，将磁盘版本和本次开机、进程启动后同 PID、同路径的 Sysmon 7 加载版本分列。同一模块同时有新旧版本、缺失加载记录、进程权限不足或无法枚举时保留未知。没有运行的工作进程会单独注明。
 - 读取 IIS W3C、HTTPERR、Security、Sysmon、Defender 事件，以及近期文件、计划任务、全局模块和排除项。脚本内容特征和日志规则用于筛查，单项命中需复核。嵌入证书仅提取主体，未联网验证信任链。依照[微软应急指导](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/)，整机重启后复查。疑似入侵时评估 MachineKey 泄露与轮换，脚本不提取密钥。
 - 默认 `-Days 30`，每类日志 `-MaxLogMB 256`，每组事件 `-MaxEvents 20000`，文件扫描及每类日志目录各 `-MaxFiles 50000` 个目录项，保留 `-MaxFindings 300` 条明细。内容读取总计 128 MiB、单文件 8 MiB。软时限 `-TimeLimitSeconds 300`，系统查询可能延迟返回。只使用本机固定盘，跳过共享路径、重解析点及压缩日志。达到上限、缺失审计或出现日志空档会在报告中提示。
@@ -470,7 +547,7 @@ Windows 上用 `cargo test --locked --bin x2shell-check nemes_local` 运行原�
 
 Run `cargo test --locked --bin x2shell-check nemes_local` on Windows for native tests. The integration job moves the standalone script out of the source tree before building. It runs the EXE with empty search directories and checks Security event 4688 for child processes. PowerShell manages the disposable test environment and compares results.
 
-离线回归命令为 `.\tests\check-nemesiis.ps1`，使用模拟数据验证重启顺序、旧版本加载、正常进程与文件等情况。[Windows Server 2022 集成测试](.github/workflows/nemesiis-windows.yml) 在一次性 GitHub 托管虚拟机中卸载和安装 IIS 角色，验证未安装 Web 服务、关闭 W3C、空闲进程、普通文件及双语报告。测试还会开启进程创建审计，通过本机回环地址访问普通 ASP.NET 页面，用安全事件 4688 核实正常编译进程。**请勿在业务主机运行集成测试**。批量下发前仍应在代表性环境验证补丁实际安装和重启流程。
+离线回归命令为 `.\tests\check-nemesiis.ps1`，使用模拟数据验证重启顺序、旧版本加载、正常进程与文件等情况。[Windows Server 2022、2025 集成测试](.github/workflows/nemesiis-windows.yml) 在一次性 GitHub 托管虚拟机中卸载和安装 IIS 角色，验证未安装 Web 服务、关闭 W3C、空闲进程、普通文件及双语报告。测试还会开启进程创建审计，通过本机回环地址访问普通 ASP.NET 页面，用安全事件 4688 核实正常编译进程。**请勿在业务主机运行集成测试**。批量下发前仍应在代表性环境验证补丁实际安装和重启流程。
 
 Use `.\tests\check-nemesiis.ps1` for offline tests with simulated update timelines. Only run the integration suite on a disposable GitHub-hosted Windows Server VM. It removes and installs the IIS role, enables process creation auditing and requests a local ASP.NET page over loopback to verify normal compilation against Security event 4688. Validate actual patch installation and reboot procedures in a representative environment before a broad rollout.
 

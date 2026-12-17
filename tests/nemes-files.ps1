@@ -15,6 +15,17 @@
     }
     Assert-FileCase ([bool](Get-RequestSignal '/note%2522%250Atext')) 'combined request indicators / 请求组合线索'
     Assert-FileCase (!(Get-RequestSignal ('x'*65537))) 'oversized path / 超长路径'
+    foreach ($uri in '/assets/WebResource.axd?d=data&t=987','/assets/WebResource.axd?test=/(X(label',
+        '/assets/WebResource.axd?folder=/../','/assets/WebResource.axd?test=/(X(label&folder=/../',
+        '/(X(ordinary))/WebResource.axd?d=data&t=987','/lookup?text=/WebResource.axd/(X(label/../',
+        '/assets/otherWebResource.axd?test=/(X(label/../','/normal.aspx?text=%22Sample%22%0Atext') {
+        Assert-FileCase (!(Get-RequestSignal $uri -LogRecord)) 'ordinary resources and search terms / 常规资源和搜索词'
+    }
+    # Incomplete fixture labels only. No network calls.
+    $example='/assets/WebResource.axd?test=/(x(label/%252E%252E/'
+    Assert-FileCase ((Get-RequestSignal $example -LogRecord) -like 'CVE-2026-105519 *') 'IIS request review / IIS 请求复核'
+    Assert-FileCase (!(Get-RequestSignal $example)) 'log rule excluded from file evidence / 请求规则不影响文件判定'
+    Assert-FileCase ((Get-RequestSignal '/(X(label/..?fixture' -LogRecord) -like 'CVE-2026-105519 *') 'end of stem / 路径末尾'
     foreach ($sample in 'Manual: Request.Form and Process.Start( are two FAQ terms.',
         '<pre>Request.Form and Process.Start(</pre>', '<!-- Request.Form and Process.Start( -->',
         '<%-- Request.Form and Process.Start( --%>', '<% // Request.Form and Process.Start( %>',
@@ -116,6 +127,13 @@
         Get-LogEvidence
         Assert-FileCase ($r.Gaps.Count -gt 0 -and $r.Logs.Count -eq 3 -and $r.Counts.Request -eq 1) 'independent site remains incomplete / 独立站点仍需核对'
         $logDirs.Remove($empty)
+        [IO.File]::WriteAllLines($log,@($header,"$stamp /WebResource.axd d=ordinary 200 0",
+            "$stamp /WebResource.axd test=/(X(redact-me/../ 200 0"))
+        $r=New-Check
+        Get-LogEvidence
+        Assert-FileCase ($r.Counts.Request -eq 1 -and !$r.Counts.Incident -and $r.Findings[0].Rule -like 'CVE-2026-105519 *') 'HTTP 200 is not proof of compromise / HTTP 200 不能证明成功入侵'
+        Assert-FileCase ((Get-CheckEnglish $r.Findings[0].Rule) -match '^Suspicious request.*CVE-2026-105519') 'English guidance / 英文指引'
+        Assert-FileCase ($r.Findings[0].Details.Status -eq '200' -and ($r | ConvertTo-Json -Depth 8) -notmatch 'redact-me') 'redacted request evidence / 请求证据脱敏'
         [IO.File]::WriteAllLines($log,@($header,"$stamp /normal - 200","$stamp /normal - 200 0 extra",
             "$stamp - - 200 0","$stamp /normal - abc 0","$stamp /normal - 200 err","2026-02-30 12:00:00 /normal - 200 0",
             '#Fields: date time cs-uri-stem sc-status',"$stamp /health 200",

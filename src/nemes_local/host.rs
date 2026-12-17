@@ -385,7 +385,12 @@ fn filetime(ticks: u64) -> Option<DateTime<Utc>> {
 
 // Only for KBs selected by the bundled baseline and its verified replacements.
 fn release_utc(kb: &str) -> DateTime<Utc> {
-    let release_day = if kb == "KB5143581" { 10 } else { 8 };
+    let release_day = match kb {
+        "KB5143899" | "KB5143901" => 11,
+        "KB5143578" | "KB5143579" | "KB5143580" | "KB5143581" | "KB5143582" | "KB5143583"
+        | "KB5143584" | "KB5143587" | "KB5143588" => 10,
+        _ => 8,
+    };
     NaiveDate::from_ymd_opt(2026, 12, release_day)
         .and_then(|d| d.and_hms_opt(0, 0, 0))
         .unwrap()
@@ -444,6 +449,94 @@ const CBS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Se
 // and https://support.microsoft.com/help/5143581 .
 fn replacement(build: u32, kb: &str) -> Option<&'static str> {
     (build == 14393 && kb == "KB5134786").then_some("KB5143581")
+}
+
+// MSRC CVRF 2026-Dec, CVE-2026-105519. The Windows 11 and Server 2025
+// servicing branches share build 26100 but have different KBs and revisions.
+// Cumulative successors: https://support.microsoft.com/help/5143899 and /5143901.
+type OsUpdate = (&'static str, u32);
+
+#[derive(Clone, Copy)]
+struct IisBaseline {
+    standard: OsUpdate,
+    hotpatch: Option<OsUpdate>,
+    superseding: Option<OsUpdate>,
+}
+
+fn iis_baseline(build: u32, product: u32) -> Option<IisBaseline> {
+    let (standard, hotpatch, superseding) = match (build, product) {
+        (14393, 1..=3) => (("KB5143581", 9784), None, None),
+        (17763, 1..=3) => (("KB5143582", 9625), None, None),
+        (19044 | 19045, 1) => (("KB5143583", 7943), None, None),
+        (20348, 2 | 3) => (("KB5143584", 6019), None, None),
+        (26100, 2 | 3) => (("KB5143580", 34034), Some(("KB5143588", 33922)), None),
+        (26100 | 26200 | 26300, 1) => (
+            ("KB5143579", 10251),
+            Some(("KB5143587", 10187)),
+            Some(("KB5143899", 10253)),
+        ),
+        (28000, 1) => (("KB5143578", 3782), None, Some(("KB5143901", 3784))),
+        _ => return None,
+    };
+    Some(IisBaseline {
+        standard,
+        hotpatch,
+        superseding,
+    })
+}
+
+impl IisBaseline {
+    fn report(self, build: u32) -> Value {
+        let version = |(_, ubr): OsUpdate| format!("10.0.{build}.{ubr}");
+        json!({
+            "KBs":[self.standard.0], "Minimum":version(self.standard),
+            "HotpatchKB":self.hotpatch.map(|u| u.0), "HotpatchMinimum":self.hotpatch.map(version),
+            "SupersedingKB":self.superseding.map(|u| u.0), "SupersedingMinimum":self.superseding.map(version)
+        })
+    }
+
+    // Select only among applicable, currently registered updates. Neither
+    // a matching revision nor a historical event proves current installation.
+    fn evidence(
+        self,
+        build: u32,
+        inventory: &HashMap<String, Registration>,
+        events: &[Event],
+        boot: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+        complete: bool,
+    ) -> Value {
+        let selected = [self.superseding, Some(self.standard), self.hotpatch]
+            .into_iter()
+            .flatten()
+            .find(|(kb, _)| inventory.get(*kb).is_some_and(|r| r.qfe || r.cbs))
+            .unwrap_or(self.standard);
+        let mut row = update_row(selected.0, build, inventory, events, boot, now, complete);
+        row["KB"] = json!(self.standard.0);
+        row["Hotpatch"] = json!(self.hotpatch == Some(selected));
+        row
+    }
+
+    fn restart(self, row: &Value, ubr: Option<u32>) -> &'static str {
+        if row["Hotpatch"] != true {
+            return restart_state(std::slice::from_ref(row));
+        }
+        // /help/5143587 and /help/5143588 explicitly require no restart.
+        // Verify *this* hotpatch and its active OS revision, never infer hotpatch
+        // enrollment or skip reboot from the build number alone.
+        if self
+            .hotpatch
+            .is_some_and(|(kb, revision)| row["EvidenceKB"] == kb && ubr == Some(revision))
+            && row["Found"] == true
+            && row["Incomplete"] == false
+            && row["EvidenceConflict"] == false
+            && row["BootRelation"] != "CONFLICT"
+        {
+            "NOT_REQUIRED"
+        } else {
+            "UNKNOWN"
+        }
+    }
 }
 
 // A bundle title can identify timing only if the applicable child has a current
@@ -923,6 +1016,7 @@ fn updates(
     wmi: Option<&WMIConnection>,
     events: &[Event],
     kbs: &[&str],
+    iis: Option<IisBaseline>,
     boot: Option<DateTime<Utc>>,
 ) {
     let build = s.data["Build"].as_u64().unwrap_or_default() as u32;
@@ -931,6 +1025,14 @@ fn updates(
         inventory.entry(kb.to_owned()).or_default();
         if let Some(extra) = replacement(build, kb) {
             inventory.entry(extra.to_owned()).or_default();
+        }
+    }
+    if let Some(base) = iis {
+        for (kb, _) in [Some(base.standard), base.superseding, base.hotpatch]
+            .into_iter()
+            .flatten()
+        {
+            inventory.entry(kb.to_owned()).or_default();
         }
     }
     let mut complete = !s.data["GapGuide"]
@@ -960,6 +1062,17 @@ fn updates(
             "The installed CBS package inventory is incomplete.",
         );
     }
+    // Share the raw inventory and System log only. Missing .NET registrations
+    // must not make an independently verified OS update inconclusive, or vice versa.
+    if let Some(base) = iis {
+        let row = base.evidence(build, &inventory, events, boot, s.until, complete);
+        let ubr = s.data["UBR"].as_u64().and_then(|n| u32::try_from(n).ok());
+        s.data["IISRestart"] = json!(base.restart(&row, ubr));
+        s.data["IISUpdates"] = json!([row]);
+    }
+    if kbs.is_empty() {
+        return;
+    }
     for &kb in kbs {
         let row = update_row(kb, build, &inventory, events, boot, s.until, complete);
         if row["Found"] != true {
@@ -976,6 +1089,7 @@ fn updates(
 }
 
 pub(super) fn collect(s: &mut Scan, events: &[Event]) {
+    const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     // Both fixed WQL queries use the local ROOT\CIMV2 namespace.
     let wmi = WMIConnection::new().ok();
     let boot = machine(s, wmi.as_ref());
@@ -984,7 +1098,6 @@ pub(super) fn collect(s: &mut Scan, events: &[Event]) {
         // WMI may be disabled. The registry can still identify the product,
         // but cannot establish the last full boot time.
         if s.data["Build"] == 0 {
-            const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
             const PRODUCT: &str = r"SYSTEM\CurrentControlSet\Control\ProductOptions";
             let product = reg_string(PRODUCT, "ProductType").unwrap_or_default();
             let build = reg_string(NT, "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok());
@@ -998,11 +1111,28 @@ pub(super) fn collect(s: &mut Scan, events: &[Event]) {
             });
         }
     }
-    if let Some(base) = framework(s) {
+    let build = s.data["Build"].as_u64().unwrap_or_default() as u32;
+    let product = s.data["ProductType"].as_u64().unwrap_or_default() as u32;
+    let iis = iis_baseline(build, product);
+    s.data["IISBaseline"] = json!(iis.map(|base| base.report(build)));
+    let ubr = reg_dword(NT, "UBR").filter(|_| {
+        reg_string(NT, "CurrentBuildNumber").and_then(|text| text.parse::<u32>().ok())
+            == Some(build)
+    });
+    s.data["UBR"] = json!(ubr);
+    let net = framework(s);
+    if net.is_some() || iis.is_some() {
         if s.expired() {
             s.gap("Update", "超时未采集");
         } else {
-            updates(s, wmi.as_ref(), events, base.kbs, boot);
+            updates(
+                s,
+                wmi.as_ref(),
+                events,
+                net.map_or(&[][..], |base| base.kbs),
+                iis,
+                boot,
+            );
         }
     }
     if s.expired() {
@@ -1016,6 +1146,89 @@ pub(super) fn collect(s: &mut Scan, events: &[Event]) {
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn windows_update_baselines_follow_product_and_build() {
+        for (build, product, kb, revision) in [
+            (14393, 3, "KB5143581", 9784),
+            (17763, 2, "KB5143582", 9625),
+            (19044, 1, "KB5143583", 7943),
+            (19045, 1, "KB5143583", 7943),
+            (20348, 3, "KB5143584", 6019),
+            (26100, 3, "KB5143580", 34034),
+            (26100, 1, "KB5143579", 10251),
+            (26200, 1, "KB5143579", 10251),
+            (26300, 1, "KB5143579", 10251),
+            (28000, 1, "KB5143578", 3782),
+        ] {
+            let rule = iis_baseline(build, product).unwrap().report(build);
+            assert_eq!(rule["KBs"], json!([kb]));
+            assert_eq!(rule["Minimum"], format!("10.0.{build}.{revision}"));
+            assert_eq!(
+                release_utc(kb),
+                dmtf_time("20261210000000.000000+000").unwrap()
+            );
+        }
+        for (build, product) in [
+            (7601, 3),
+            (9600, 3),
+            (26100, 0),
+            (20348, 1),
+            (26300, 3),
+            (28000, 2),
+        ] {
+            assert!(iis_baseline(build, product).is_none());
+        }
+    }
+
+    #[test]
+    fn windows_registration_cannot_borrow_a_net_reboot_or_a_hotpatch_exemption() {
+        let boot = dmtf_time("20261215090000.000000+000").unwrap();
+        let now = boot + Duration::hours(2);
+        let dated = |kb: &str, raw: &str| {
+            let mut reg = Registration::default();
+            reg.add_qfe(kb, raw, now);
+            (kb.to_owned(), reg)
+        };
+        let client = iis_baseline(26300, 1).unwrap();
+        let mut inventory = HashMap::from([dated("KB5137299", "2026年12月12日")]);
+        let check = |items: &HashMap<String, Registration>, complete: bool| {
+            client.evidence(26300, items, &[], Some(boot), now, complete)
+        };
+        assert_eq!(
+            client.restart(&check(&inventory, true), Some(10251)),
+            "UNKNOWN"
+        );
+        let (kb, reg) = dated("KB5143587", "2026-12-13");
+        inventory.insert(kb, reg);
+        let hot = check(&inventory, true);
+        assert_eq!(hot["KB"], "KB5143579");
+        assert_eq!(hot["EvidenceKB"], "KB5143587");
+        assert_eq!(client.restart(&hot, Some(10187)), "NOT_REQUIRED");
+        assert_eq!(client.restart(&hot, Some(10188)), "UNKNOWN");
+        assert_eq!(client.restart(&hot, None), "UNKNOWN");
+        assert_eq!(
+            client.restart(&check(&inventory, false), Some(10187)),
+            "UNKNOWN"
+        );
+        assert_eq!(
+            iis_baseline(26100, 3).unwrap().restart(&hot, Some(33922)),
+            "UNKNOWN"
+        );
+        let (kb, reg) = dated("KB5143579", "2026-12-12");
+        inventory.insert(kb, reg);
+        let normal = check(&inventory, true);
+        assert_eq!(normal["EvidenceKB"], "KB5143579");
+        assert_eq!(client.restart(&normal, Some(10251)), "VERIFIED");
+        let (kb, reg) = dated("KB5143899", "2026-12-08");
+        inventory.insert(kb, reg);
+        let conflict = check(&inventory, true);
+        assert_eq!(conflict["EvidenceKB"], "KB5143899");
+        assert_eq!(conflict["BootRelation"], "CONFLICT");
+        assert_eq!(client.restart(&conflict, Some(10253)), "UNKNOWN");
+        let net = update_row("KB5137299", 26300, &inventory, &[], Some(boot), now, true);
+        assert_eq!(net["BootRelation"], "BEFORE_BOOT");
+    }
 
     #[test]
     fn clr4_directory_is_not_the_framework_release() {
@@ -1347,5 +1560,69 @@ mod tests {
         let timeline = update_events(&events, kb, None, Some(day), None);
         assert_eq!(timeline.start.unwrap().record, 2);
         assert_eq!(timeline.success.unwrap().record, 8);
+    }
+    #[test]
+    fn shared_dual_cve_decisions_and_package_sets() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/nemes-dual.json")).unwrap();
+        let boot = dmtf_time("20261214130000.000000+000").unwrap();
+        let now = boot + Duration::hours(23);
+        for case in cases {
+            let build = case["build"].as_u64().unwrap() as u32;
+            let product = case["product"].as_u64().unwrap() as u32;
+            let net = baseline(build, product, case["net"].as_str().unwrap(), true).unwrap();
+            let os = iis_baseline(build, product).unwrap();
+            let mut inventory = HashMap::new();
+            for value in case["installed"].as_array().unwrap() {
+                let kb = value.as_str().unwrap();
+                let mut row = Registration::default();
+                row.add_qfe(kb, "2026-12-12", now);
+                inventory.insert(kb.to_owned(), row);
+            }
+            let updates = net
+                .kbs
+                .iter()
+                .map(|kb| update_row(kb, build, &inventory, &[], Some(boot), now, true))
+                .collect::<Vec<_>>();
+            let iis = os.evidence(build, &inventory, &[], Some(boot), now, true);
+            let reboot = os.restart(&iis, case["ubr"].as_u64().map(|v| v as u32));
+            let web = case["noIis"] != true;
+            let mut d = json!({
+                "Elevated":true, "Build":build, "UBR":case["ubr"], "Net35":true, "AspNet":"有相关配置",
+                "WebServiceInstalled":web,"WebRoleInstalled":web,"IISInstalled":web,"Workers":[],
+                "Baseline":{"KBs":net.kbs,"CLR2":net.clr2,"CLR4":net.clr4},
+                "Disk":[{"Version":net.clr2,"State":"FIXED"},{"Version":net.clr4,"State":"FIXED"}],
+                "Updates":updates,"Restart":restart_state(&updates),"IISUpdates":[iis],"IISRestart":reboot,
+                "IISBaseline":os.report(build),"Counts":{"Incident":u8::from(case["incident"]==true)}
+            });
+            if let Some(area) = case["gap"].as_str() {
+                d["GapGuide"] = json!([{"Area":area}]);
+            }
+            let result = super::super::decision::decide(&d);
+            assert_eq!(
+                result["Framework"]["PatchState"], case["netStatus"],
+                "{}",
+                case["name"]
+            );
+            assert_eq!(
+                result["IIS"]["PatchState"], case["iisStatus"],
+                "{}",
+                case["name"]
+            );
+            assert_eq!(result["ExitCode"], case["exit"], "{}", case["name"]);
+            assert_eq!(result["Plan"]["KBs"], case["plan"], "{}", case["name"]);
+            assert_eq!(
+                result["Plan"]["Count"],
+                case["plan"].as_str().unwrap().split(", ").count()
+            );
+            if let Some(state) = case["restart"].as_str() {
+                assert_eq!(result["IIS"]["Restart"], state);
+            }
+            for cve in ["Framework", "IIS"] {
+                assert!(result[cve]["AdviceEn"].as_str().unwrap().is_ascii());
+                assert!(result[cve]["PatchStateEn"].as_str().unwrap().is_ascii());
+                assert!(!result[cve]["Advice"].as_str().unwrap().is_ascii());
+            }
+        }
     }
 }

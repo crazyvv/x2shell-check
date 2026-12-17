@@ -1,0 +1,17 @@
+[
+  {"name":"2016 in-box combined","build":14393,"product":3,"net":"4.7.2","ubr":9784,"installed":["KB5143581"],"plan":"KB5143581","netStatus":"PATCHED","iisStatus":"PATCHED","exit":0},
+  {"name":"2016 older LCU alone","build":14393,"product":3,"net":"4.6.2","ubr":9783,"installed":["KB5134786"],"plan":"KB5143581","netStatus":"PATCHED","iisStatus":"VULNERABLE_UNPATCHED","exit":1},
+  {"name":"2016 mixed missing separate 4.8","build":14393,"product":3,"net":"4.8","ubr":9784,"installed":["KB5143581"],"plan":"KB5137295, KB5143581","netStatus":"UNKNOWN","iisStatus":"PATCHED","exit":2},
+  {"name":"1607 both packages","build":14393,"product":1,"net":"4.8","ubr":9784,"installed":["KB5137295","KB5143581"],"plan":"KB5137295, KB5143581","netStatus":"PATCHED","iisStatus":"PATCHED","exit":0},
+  {"name":"2019 IIS fixed, audit gap","build":17763,"product":3,"net":"4.8","ubr":9625,"installed":["KB5137289","KB5143582"],"plan":"KB5137289, KB5143582","netStatus":"PATCHED","iisStatus":"PATCHED","gap":"IISLog","exit":2},
+  {"name":"2022 missing Windows KB despite version","build":20348,"product":3,"net":"4.8.1","ubr":6019,"installed":["KB5137284"],"plan":"KB5137284, KB5143584","netStatus":"PATCHED","iisStatus":"UNKNOWN","exit":2},
+  {"name":"2025 active hotpatch","build":26100,"product":3,"net":"4.8.1","ubr":33922,"installed":["KB5137282","KB5143588"],"plan":"KB5137282, KB5143580","netStatus":"PATCHED","iisStatus":"PATCHED","restart":"NOT_REQUIRED","exit":0},
+  {"name":"2025 wrong Windows branch","build":26100,"product":3,"net":"4.8.1","ubr":34034,"installed":["KB5137282","KB5143579"],"plan":"KB5137282, KB5143580","netStatus":"PATCHED","iisStatus":"UNKNOWN","exit":2},
+  {"name":"2025 hotpatch UBR alone","build":26100,"product":3,"net":"4.8.1","ubr":33922,"installed":["KB5137282"],"plan":"KB5137282, KB5143580","netStatus":"PATCHED","iisStatus":"UNKNOWN","exit":2},
+  {"name":"Windows 11 pre-fix LCU","build":26300,"product":1,"net":"4.8.1","ubr":10248,"installed":["KB5137299"],"plan":"KB5137299, KB5143579","netStatus":"PATCHED","iisStatus":"VULNERABLE_UNPATCHED","exit":1},
+  {"name":"Windows 11 absent IIS","build":26300,"product":1,"net":"4.8.1","ubr":10251,"installed":["KB5137299","KB5143579"],"plan":"KB5137299, KB5143579","netStatus":"PATCHED","iisStatus":"NOT_APPLICABLE","restart":"NOT_APPLICABLE","noIis":true,"gap":"Sysmon7","exit":0},
+  {"name":"Windows 11 absent IIS with incident","build":26300,"product":1,"net":"4.8.1","ubr":10248,"installed":["KB5137299"],"plan":"KB5137299, KB5143579","netStatus":"PATCHED","iisStatus":"NOT_APPLICABLE","noIis":true,"incident":true,"exit":5},
+  {"name":"Windows 11 superseding cumulative update","build":26300,"product":1,"net":"4.8.1","ubr":10253,"installed":["KB5137299","KB5143899"],"plan":"KB5137299, KB5143579","netStatus":"PATCHED","iisStatus":"PATCHED","restart":"VERIFIED","exit":0},
+  {"name":"Windows 11 missing revision","build":26300,"product":1,"net":"4.8.1","ubr":null,"installed":["KB5137299","KB5143579"],"plan":"KB5137299, KB5143579","netStatus":"PATCHED","iisStatus":"UNKNOWN","exit":2},
+  {"name":"26H1 split Framework servicing","build":28000,"product":1,"net":"4.8.1","ubr":3782,"installed":["KB5137297","KB5138063","KB5143578"],"plan":"KB5137297, KB5138063, KB5143578","netStatus":"PATCHED","iisStatus":"PATCHED","exit":0}
+]
