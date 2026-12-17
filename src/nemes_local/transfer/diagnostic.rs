@@ -134,7 +134,15 @@ impl Issue {
                 "文件摘要不符，请核对本机缓存和 WSUS 内容。请勿安装。",
                 "Digest mismatch. Check the local cache and WSUS content. Do not install.",
             ),
-            ("Verify", "MICROSOFT_SIGNATURE", _) => (
+            ("Verify", "ROOT_POLICY_API" | "MICROSOFT_ROOT", _) => (
+                "微软根证书策略核验失败，请核对离线根证书和本机信任策略。",
+                "Microsoft root policy verification failed. Check offline roots and local trust policy.",
+            ),
+            ("Verify", "ORGANIZATION_READ" | "MICROSOFT_ORGANIZATION", _) => (
+                "无法确认签名组织为微软，请核对更新包来源。",
+                "Cannot confirm Microsoft as the signing organization. Check the package source.",
+            ),
+            ("Verify", _, _) if self.state == "SIGNATURE_ERROR" => (
                 "未能核验微软签名，请核对离线信任链和文件完整性。请勿安装。",
                 "Microsoft signature verification failed. Check the offline trust chain and file integrity. Do not install.",
             ),

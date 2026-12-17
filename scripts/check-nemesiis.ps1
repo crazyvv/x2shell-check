@@ -1662,7 +1662,7 @@ function Get-PackageStates([string[]]$KBs) {
     return $states
 }
 
-function Test-NemesMicrosoftSignature([string]$Path) {
+function Test-NemesMicrosoftSignature([string]$Path,[hashtable]$Detail) {
     # Verify the exact Authenticode signer selected by WinVerifyTrust. Never build a second
     # online chain, or treat an embedded certificate or a publisher string alone as proof.
     try {
@@ -1722,13 +1722,20 @@ namespace NemesIIS {
         static extern IntPtr WTHelperProvDataFromStateData(IntPtr state);
         [DllImport("wintrust.dll", ExactSpelling=true)]
         static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr provider, uint index, bool counter, uint counterIndex);
-        [DllImport("crypt32.dll", ExactSpelling=true)]
+        [DllImport("crypt32.dll", ExactSpelling=true, SetLastError=true)]
         static extern bool CertVerifyCertificateChainPolicy(IntPtr oid, IntPtr chain, ref ChainPolicy policy, ref ChainStatus status);
         [DllImport("crypt32.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
         static extern uint CertGetNameStringW(IntPtr cert, uint type, uint flags,
             [MarshalAs(UnmanagedType.LPStr)] string oid, StringBuilder name, uint count);
 
         public static bool Verify(string path) {
+            string code;
+            uint native;
+            return Verify(path, out code, out native);
+        }
+        public static bool Verify(string path, out string code, out uint native) {
+            code = "WINTRUST";
+            native = 0;
             Guid id = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
             IntPtr noUI = new IntPtr(-1);
             TrustData data = new TrustData();
@@ -1744,26 +1751,60 @@ namespace NemesIIS {
                 data.flags = 0x10 | 0x1000 | 0x2000;
                 data.file = Marshal.AllocCoTaskMem((int)info.size);
                 Marshal.StructureToPtr(info, data.file, false);
-                if (WinVerifyTrust(noUI, ref id, ref data) != 0 || data.state == IntPtr.Zero) return false;
+                native = unchecked((uint)WinVerifyTrust(noUI, ref id, ref data));
+                if (native != 0) return false;
+                code = "TRUST_STATE";
+                if (data.state == IntPtr.Zero) return false;
+                code = "TRUST_PROVIDER";
                 IntPtr provider = WTHelperProvDataFromStateData(data.state);
                 if (provider == IntPtr.Zero) return false;
+                code = "TRUST_SIGNER";
                 IntPtr ptr = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
                 if (ptr == IntPtr.Zero || Marshal.ReadInt32(ptr) < Marshal.SizeOf(typeof(Signer))) return false;
                 Signer signer = (Signer)Marshal.PtrToStructure(ptr, typeof(Signer));
-                if (signer.error != 0 || signer.chain == IntPtr.Zero || signer.certificates == IntPtr.Zero ||
-                    signer.certificateCount == 0 || Marshal.ReadInt32(signer.certificates) < Marshal.SizeOf(typeof(ProviderCertificate))) return false;
+                code = "SIGNER_ERROR";
+                native = signer.error;
+                if (native != 0) return false;
+                code = "SIGNER_CHAIN";
+                if (signer.chain == IntPtr.Zero) return false;
+                code = "SIGNER_CERTIFICATE";
+                if (signer.certificates == IntPtr.Zero || signer.certificateCount == 0 ||
+                    Marshal.ReadInt32(signer.certificates) < Marshal.SizeOf(typeof(ProviderCertificate))) return false;
                 ChainPolicy policy = new ChainPolicy();
                 policy.size = (uint)Marshal.SizeOf(typeof(ChainPolicy));
                 policy.flags = 0x40000; // MICROSOFT_ROOT_CERT_CHAIN_POLICY_DISABLE_FLIGHT_ROOT_FLAG
                 ChainStatus status = new ChainStatus();
                 status.size = (uint)Marshal.SizeOf(typeof(ChainStatus));
                 // CERT_CHAIN_POLICY_MICROSOFT_ROOT, without test or flight roots.
-                if (!CertVerifyCertificateChainPolicy(new IntPtr(7), signer.chain, ref policy, ref status) || status.error != 0) return false;
+                code = "ROOT_POLICY_API";
+                if (!CertVerifyCertificateChainPolicy(new IntPtr(7), signer.chain, ref policy, ref status)) {
+                    native = unchecked((uint)Marshal.GetLastWin32Error());
+                    return false;
+                }
+                // Microsoft Root Certificate Authority 2011 requires CHECK_APPLICATION_ROOT.
+                // https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certverifycertificatechainpolicy
+                if (status.error == 0x800B0109) { // CERT_E_UNTRUSTEDROOT
+                    policy.flags = 0x60000; // CHECK_APPLICATION_ROOT | DISABLE_FLIGHT_ROOT
+                    status = new ChainStatus();
+                    status.size = (uint)Marshal.SizeOf(typeof(ChainStatus));
+                    if (!CertVerifyCertificateChainPolicy(new IntPtr(7), signer.chain, ref policy, ref status)) {
+                        native = unchecked((uint)Marshal.GetLastWin32Error());
+                        return false;
+                    }
+                }
+                code = "MICROSOFT_ROOT";
+                native = status.error;
+                if (native != 0) return false;
+                code = "SIGNER_CERTIFICATE";
                 ProviderCertificate leaf = (ProviderCertificate)Marshal.PtrToStructure(signer.certificates, typeof(ProviderCertificate));
                 StringBuilder org = new StringBuilder(256);
-                return leaf.cert != IntPtr.Zero &&
-                    CertGetNameStringW(leaf.cert, 3, 0, "2.5.4.10", org, (uint)org.Capacity) > 1 &&
-                    String.Equals(org.ToString(), "Microsoft Corporation", StringComparison.OrdinalIgnoreCase);
+                if (leaf.cert == IntPtr.Zero) return false;
+                code = "ORGANIZATION_READ";
+                if (CertGetNameStringW(leaf.cert, 3, 0, "2.5.4.10", org, (uint)org.Capacity) <= 1) return false;
+                code = "MICROSOFT_ORGANIZATION";
+                if (!String.Equals(org.ToString(), "Microsoft Corporation", StringComparison.OrdinalIgnoreCase)) return false;
+                code = "";
+                return true;
             } finally {
                 if (data.state != IntPtr.Zero) {
                     data.action = 2; // WTD_STATEACTION_CLOSE
@@ -1777,8 +1818,18 @@ namespace NemesIIS {
 }
 '@
         }
-        return [NemesIIS.OfflineTrust]::Verify($Path)
-    } catch { return $false }
+        [string]$code=''
+        [uint32]$native=0
+        $ok=[NemesIIS.OfflineTrust]::Verify($Path,[ref]$code,[ref]$native)
+        if (!$ok -and $null -ne $Detail) {
+            $Detail.Code=$code
+            if ($native) { $Detail.NativeCode=$native }
+        }
+        return $ok
+    } catch {
+        if ($null -ne $Detail) { $Detail.Code='TRUST_RUNTIME' }
+        return $false
+    }
 }
 
 function Test-NemesTransferUrl([string]$Url,[string]$PinnedIp,[switch]$Origin,[switch]$Cab) {
@@ -2398,7 +2449,7 @@ function Assert-NemesPackageDirectory([string]$Directory) {
 
 # Return only fixed phase names, allowlisted codes and numbers. Never log a path, URL or OS exception.
 # 诊断只使用预定义阶段、错误码和数字，不导出路径、网址或本机异常文本。
-function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]$State,[long]$ExpectedBytes,$ReceivedBytes) {
+function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]$State,[long]$ExpectedBytes,$ReceivedBytes,[hashtable]$Signature) {
     $native=$null
     $phase=''
     $wire=''
@@ -2425,7 +2476,14 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
     if ($Stage -notin 'Request','Response','Receive','Directory','Cache','Create','Write','Verify','Publish') { $Stage='Request' }
     if ($wire -like 'HTTP_*') { $Stage='Response' }
     if ($wire) { $code=$wire }
-    elseif ($State -eq 'SIGNATURE_ERROR') { $code='SIGNATURE_ERROR' }
+    elseif ($State -eq 'SIGNATURE_ERROR') {
+        $code='SIGNATURE_ERROR'
+        if ($Signature -and $Signature.Code -cin 'WINTRUST','TRUST_STATE','TRUST_PROVIDER','TRUST_SIGNER','SIGNER_ERROR',
+            'SIGNER_CHAIN','SIGNER_CERTIFICATE','ROOT_POLICY_API','MICROSOFT_ROOT','ORGANIZATION_READ','MICROSOFT_ORGANIZATION','TRUST_RUNTIME') {
+            $code=$Signature.Code
+            if ($Signature.NativeCode -is [uint32] -and $Signature.NativeCode) { $native=$Signature.NativeCode }
+        }
+    }
     elseif ($State -eq 'HASH_ERROR') {
         if ($Stage -in 'Receive','Response') { $Stage='Receive'; $code='SIZE_MISMATCH' }
         elseif ($null -ne $ReceivedBytes -and $ReceivedBytes -ne $ExpectedBytes) { $code='SIZE_MISMATCH' }
@@ -2449,7 +2507,9 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
         '^(TIMEOUT|SOCKET)$' { '连接超时或中断，请核对端口、防火墙和 WSUS 文件服务。'; 'Connection timed out or failed. Check the port, firewall and WSUS content service.'; break }
         '^SIZE_MISMATCH$' { '字节数与预期不符，请核对文件缓存、传输中断及网关大小限制。'; 'Size mismatch. Check the cached file, interrupted transfers and gateway size limits.'; break }
         '^HASH_MISMATCH$' { '文件摘要与固定值不符，请核对本地缓存和 WSUS 文件同步。'; 'Digest mismatch. Check the local cache and WSUS content sync.'; break }
-        '^SIGNATURE_ERROR$' { '微软签名未通过，请核对文件完整性、本机时间和离线信任链。'; 'Microsoft signature verification failed. Check file integrity, the system clock and offline trust chain.'; break }
+        '^(ROOT_POLICY_API|MICROSOFT_ROOT)$' { '微软根证书策略核验失败，请核对离线根证书和本机信任策略。'; 'Microsoft root policy verification failed. Check offline roots and local trust policy.'; break }
+        '^(ORGANIZATION_READ|MICROSOFT_ORGANIZATION)$' { '无法确认签名组织为微软，请核对更新包来源。'; 'Cannot confirm Microsoft as the signing organization. Check the package source.'; break }
+        '^(SIGNATURE_ERROR|WINTRUST|TRUST_.*|SIGNER_.*)$' { '微软签名未通过，请核对文件完整性、本机时间和离线信任链。'; 'Microsoft signature verification failed. Check file integrity, the system clock and offline trust chain.'; break }
         '^DISK_FULL$' { '请核对补丁目录所在磁盘的剩余空间和配额。'; 'Check free space and quotas on the package volume.'; break }
         '^FILE_IN_USE$' { '请核对其他下载任务和安全软件是否占用补丁文件。'; 'Check for other downloads or security software holding the file.'; break }
         default {
@@ -2473,6 +2533,7 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
 
 function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1, [switch]$SkipCertificateCheck,[switch]$Cab) {
     $temporary=$null
+    $signature=@{}
     $stage='Request'
     $received=$null
     try {
@@ -2549,7 +2610,7 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
                 $sha.Dispose()
                 if ($identity) { $identity.Dispose() }
             }
-            if (!(Test-NemesMicrosoftSignature $path)) { throw 'SIGNATURE_ERROR' }
+            if (!(Test-NemesMicrosoftSignature $path $signature)) { throw 'SIGNATURE_ERROR' }
             # Microsoft ships MSUs as cabinets and as WIM containers.
             $stream.Position=0
             $magic=[byte[]]::new(8)
@@ -2567,7 +2628,7 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
     } catch {
         $reason=$_.Exception.Message
         if ($reason -cnotin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') { $reason='FAILED' }
-        $result=@{State=$reason;File='';SHA256='';TransferDiagnostic=(Get-NemesTransferDiagnostic $stage $_.Exception $reason $Size $received)}
+        $result=@{State=$reason;File='';SHA256='';TransferDiagnostic=(Get-NemesTransferDiagnostic $stage $_.Exception $reason $Size $received $signature)}
         if ($_.Exception.Data['NemesServerMessage']) { $result.ServerMessage=$_.Exception.Data['NemesServerMessage'] }
         return $result
     } finally {

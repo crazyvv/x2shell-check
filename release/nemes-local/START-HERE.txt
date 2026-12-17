@@ -371,6 +371,15 @@ download, even if this host already has the update.
    Check cached files, size, SHA-256, Microsoft signature and trust chain.
    Do not install a file that fails verification.
 
+   仅在 WinVerifyTrust 通过且常规微软根策略返回 CERT_E_UNTRUSTEDROOT 时，
+   两版才重查同一签名链的应用签名根 Microsoft Root Certificate Authority 2011。
+   测试根和预览版（Flight）根均不接受，仍须核对微软签名组织和 SHA-256。
+   Both editions recheck the same signer chain for
+   Microsoft Root Certificate Authority 2011 only if WinVerifyTrust succeeds
+   and the standard Microsoft root check returns CERT_E_UNTRUSTEDROOT.
+   Test and flight roots remain excluded. The Microsoft signer organization
+   and SHA-256 must still match.
+
    Downloads.Items[] 中的 MsuOffered 和 CabOffered 表示是否返回相应文件地址。
    若仅匹配到 CAB，可通过 MsuCatalogUrl 人工核对微软目录中的完整 MSU 条目。
    PowerShell 仅查询时，两类文件的合规地址都记为 QUERY_ONLY。

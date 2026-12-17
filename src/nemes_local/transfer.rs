@@ -27,7 +27,9 @@ use std::{
 };
 use windows_sys::{
     Win32::{
-        Foundation::{GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE},
+        Foundation::{
+            CERT_E_UNTRUSTEDROOT, GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
+        },
         Networking::WinHttp::*,
         Security::{Cryptography::*, WinTrust::*},
         Storage::FileSystem::*,
@@ -339,11 +341,7 @@ fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<Stri
         .bytes(length)
     })?;
     file.rewind().map_err(read_error)?;
-    microsoft_signature(file, path).map_err(|status| {
-        Issue::verification("SIGNATURE_ERROR", "MICROSOFT_SIGNATURE")
-            .native(status)
-            .bytes(length)
-    })?;
+    microsoft_signature(file, path).map_err(|err| err.bytes(length))?;
     // Reject signed executables renamed to .msu. Legacy packages use a
     // cabinet, whereas recent cumulative updates can use a WIM container.
     file.rewind().map_err(read_error)?;
@@ -437,7 +435,18 @@ impl Drop for Staged {
 fn microsoft_signed(file: &File, path: &Path) -> bool {
     microsoft_signature(file, path).is_ok()
 }
-fn microsoft_signature(file: &File, path: &Path) -> Result<(), u32> {
+
+fn trust_failure(code: &'static str) -> Issue {
+    Issue::verification("SIGNATURE_ERROR", code)
+}
+
+fn microsoft_signature(file: &File, path: &Path) -> Transfer<()> {
+    // Keep Windows trust-provider state transitions serialized, including
+    // when callers validate a signed file and a rejected cache concurrently.
+    static TRUST_CHECK: Mutex<()> = Mutex::new(());
+    let _guard = TRUST_CHECK
+        .lock()
+        .map_err(|_| trust_failure("TRUST_PROVIDER"))?;
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut source = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -463,52 +472,95 @@ fn microsoft_signature(file: &File, path: &Path) -> Result<(), u32> {
     // an independent query that could return another embedded certificate.
     unsafe {
         let status = WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast());
-        let valid = status == 0 && !data.hWVTStateData.is_null() && microsoft_publisher(&data);
-        data.dwStateAction = WTD_STATEACTION_CLOSE;
-        WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast());
-        if valid { Ok(()) } else { Err(status as u32) }
+        let result = if status != 0 {
+            Err(trust_failure("WINTRUST").native(status as u32))
+        } else if data.hWVTStateData.is_null() {
+            Err(trust_failure("TRUST_STATE"))
+        } else {
+            microsoft_publisher(&data)
+        };
+        if !data.hWVTStateData.is_null() {
+            data.dwStateAction = WTD_STATEACTION_CLOSE;
+            WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast());
+        }
+        result
     }
 }
 
+// Authenticode must already have succeeded. The additional Microsoft key
+// check uses separate policies for system and application signing roots.
+// https://learn.microsoft.com/windows/win32/api/wincrypt/nf-wincrypt-certverifycertificatechainpolicy
+fn microsoft_root(mut check: impl FnMut(CERT_CHAIN_POLICY_FLAGS) -> Transfer<u32>) -> Transfer<()> {
+    const SYSTEM: u32 = MICROSOFT_ROOT_CERT_CHAIN_POLICY_DISABLE_FLIGHT_ROOT_FLAG;
+    const APPLICATION: u32 = SYSTEM | MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG;
+    let mut status = check(SYSTEM)?;
+    if status == CERT_E_UNTRUSTEDROOT as u32 {
+        // Microsoft Code Signing PCA 2024 chains to the application root
+        // "Microsoft Root Certificate Authority 2011". Never enable test roots.
+        status = check(APPLICATION)?;
+    }
+    if status != 0 {
+        return Err(trust_failure("MICROSOFT_ROOT").native(status));
+    }
+    Ok(())
+}
+
 // SAFETY: data must hold a successful WinTrust state that has not yet been closed.
-unsafe fn microsoft_publisher(data: &WINTRUST_DATA) -> bool {
+unsafe fn microsoft_publisher(data: &WINTRUST_DATA) -> Transfer<()> {
     // SAFETY: state is valid for this call. Check every optional provider pointer.
     unsafe {
         let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
-        if provider.is_null() {
-            return false;
+        if provider.is_null()
+            || (*provider).cbStruct
+                < (std::mem::offset_of!(CRYPT_PROVIDER_DATA, pasSigners)
+                    + size_of::<*mut CRYPT_PROVIDER_SGNR>()) as u32
+            || (*provider).csSigners == 0
+            || (*provider).pasSigners.is_null()
+        {
+            return Err(trust_failure("TRUST_PROVIDER"));
         }
         let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
-        if signer.is_null()
-            || (*signer).cbStruct < size_of::<CRYPT_PROVIDER_SGNR>() as u32
-            || (*signer).dwError != 0
-            || (*signer).pChainContext.is_null()
-        {
-            return false;
+        if signer.is_null() || (*signer).cbStruct < size_of::<CRYPT_PROVIDER_SGNR>() as u32 {
+            return Err(trust_failure("TRUST_SIGNER"));
         }
-        let policy = CERT_CHAIN_POLICY_PARA {
-            cbSize: size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
-            dwFlags: MICROSOFT_ROOT_CERT_CHAIN_POLICY_DISABLE_FLIGHT_ROOT_FLAG,
-            ..Default::default()
-        };
-        let mut status = CERT_CHAIN_POLICY_STATUS {
-            cbSize: size_of::<CERT_CHAIN_POLICY_STATUS>() as u32,
-            ..Default::default()
-        };
-        if CertVerifyCertificateChainPolicy(
-            CERT_CHAIN_POLICY_MICROSOFT_ROOT,
-            (*signer).pChainContext,
-            &policy,
-            &mut status,
-        ) == 0
-            || status.dwError != 0
-        {
-            return false;
+        if (*signer).dwError != 0 {
+            return Err(trust_failure("SIGNER_ERROR").native((*signer).dwError));
         }
+        if (*signer).pChainContext.is_null()
+            || (*signer).csCertChain == 0
+            || (*signer).pasCertChain.is_null()
+        {
+            return Err(trust_failure("SIGNER_CHAIN"));
+        }
+        microsoft_root(|flags| {
+            let policy = CERT_CHAIN_POLICY_PARA {
+                cbSize: size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
+                dwFlags: flags,
+                ..Default::default()
+            };
+            let mut status = CERT_CHAIN_POLICY_STATUS {
+                cbSize: size_of::<CERT_CHAIN_POLICY_STATUS>() as u32,
+                ..Default::default()
+            };
+            if CertVerifyCertificateChainPolicy(
+                CERT_CHAIN_POLICY_MICROSOFT_ROOT,
+                (*signer).pChainContext,
+                &policy,
+                &mut status,
+            ) == 0
+            {
+                return Err(trust_failure("ROOT_POLICY_API").native(GetLastError()));
+            }
+            Ok(status.dwError)
+        })?;
         // Microsoft also provides signing services for other publishers.
-        let cert = WTHelperGetProvCertFromChain(signer, 0);
-        if cert.is_null() || (*cert).pCert.is_null() {
-            return false;
+        let cert = (*signer).pasCertChain;
+        if (*cert).cbStruct
+            < (std::mem::offset_of!(CRYPT_PROVIDER_CERT, pCert) + size_of::<*const CERT_CONTEXT>())
+                as u32
+            || (*cert).pCert.is_null()
+        {
+            return Err(trust_failure("SIGNER_CERTIFICATE"));
         }
         let mut name = [0u16; 128];
         let count = CertGetNameStringW(
@@ -519,9 +571,15 @@ unsafe fn microsoft_publisher(data: &WINTRUST_DATA) -> bool {
             name.as_mut_ptr(),
             name.len() as u32,
         ) as usize;
-        (2..=name.len()).contains(&count)
-            && String::from_utf16_lossy(&name[..count - 1])
-                .eq_ignore_ascii_case("Microsoft Corporation")
+        if !(2..=name.len()).contains(&count) {
+            return Err(trust_failure("ORGANIZATION_READ"));
+        }
+        if !String::from_utf16_lossy(&name[..count - 1])
+            .eq_ignore_ascii_case("Microsoft Corporation")
+        {
+            return Err(trust_failure("MICROSOFT_ORGANIZATION"));
+        }
+        Ok(())
     }
 }
 
@@ -1667,7 +1725,15 @@ mod tests {
     fn never_publish_bad_bytes_or_reuse_unsigned_cache() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("Packages");
-        let data = b"not an authenticated update";
+        // A valid, unsigned, uncompressed cabinet containing a one-byte a.txt.
+        // Test the trust decision independently of malformed input handling.
+        let cabinet = hex::decode(concat!(
+            "4d534346000000004b000000000000002c000000000000000301010001000000",
+            "00000000420000000100000001000000000000000000215c00002000612e7478",
+            "7400000000000100010061"
+        ))
+        .unwrap();
+        let data = cabinet.as_slice();
         let size = data.len() as u64;
         let digest = hex::encode_upper(Sha256::digest(data));
         let expected = Expected {
@@ -1745,6 +1811,39 @@ mod tests {
         staged.publish(&other).unwrap();
         assert!(!path.exists());
         assert_eq!(fs::read(other).unwrap(), b"other");
+    }
+
+    #[test]
+    fn application_root_is_only_considered_after_a_microsoft_system_root_miss() {
+        for (initial, next, count, accepted) in [
+            (0, 1, 1, true),
+            (CERT_E_UNTRUSTEDROOT as u32, 0, 2, true),
+            (
+                CERT_E_UNTRUSTEDROOT as u32,
+                CERT_E_UNTRUSTEDROOT as u32,
+                2,
+                false,
+            ),
+            (0x800B0101, 0, 1, false),
+        ] {
+            let mut calls = 0;
+            let checked = microsoft_root(|flags| {
+                calls += 1;
+                assert_eq!(flags, if calls == 1 { 0x40000 } else { 0x60000 });
+                Ok(if calls == 1 { initial } else { next })
+            });
+            assert_eq!(calls, count);
+            assert_eq!(checked.is_ok(), accepted);
+        }
+        let mut calls = 0;
+        assert!(
+            microsoft_root(|_| {
+                calls += 1;
+                Err(trust_failure("ROOT_POLICY_API"))
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 1);
     }
 
     #[test]

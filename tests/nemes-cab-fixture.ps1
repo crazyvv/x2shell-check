@@ -98,6 +98,17 @@ try {
         Write-Warning $_.Exception.Message
     }
     if ($psFailure) { throw $psFailure }
+
+    # Repeat native transfer tests in fresh processes. Keep unsigned and signed
+    # cases in the same suite to catch provider startup races under concurrency.
+    for ($pass=1; $pass -le 5; $pass++) {
+        $checks=@(& cargo test --offline --locked --bin x2shell-check nemes_local::transfer::tests -- --test-threads=4)
+        if ($LASTEXITCODE -ne 0 -or !($checks -match '^test result: ok\. [1-9][0-9]* passed;')) {
+            $checks | Write-Host
+            throw "Native transfer regression failed on pass $pass."
+        }
+    }
+    Write-Host 'Native transfer checks passed in five fresh processes.'
 } finally {
     $env:NEMES_TEST_CAB=$null
     [IO.Directory]::Delete($root,$true)

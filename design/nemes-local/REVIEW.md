@@ -21,6 +21,10 @@ A KB5137299 lookup returned a CAB URL, then the download showed `FAILED` without
 | CAB 返回 404/410 / CAB returns 404/410 | 若改取 MSU，查看 `CabTransferDiagnostic` 和可用的 `CabServerMessage` 了解首次失败，再核对最终文件状态。 | When trying an MSU next, review `CabTransferDiagnostic` and any `CabServerMessage` for the initial failure, then check the final file status. |
 | 手动安装 / Manual install | GPUI 和 Win32 在未下载或下载失败时也能打开双语指引，展示 CAB 和 MSU 的手动安装模板。Rust 程序与 PowerShell 脚本均不调用安装程序或重启主机。 | GPUI and Win32 show bilingual CAB and MSU instructions and templates even before downloading or after a failure. Neither the Rust application nor the PowerShell script launches an installer or reboots the host. |
 
+**微软签名根核验。** 仅当 `WinVerifyTrust` 成功且常规 `CERT_CHAIN_POLICY_MICROSOFT_ROOT` 返回 `CERT_E_UNTRUSTEDROOT` 时，Rust 和 PowerShell 才按[微软文档](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certverifycertificatechainpolicy)使用 `MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG`，对同一签名链重查应用签名根 `Microsoft Root Certificate Authority 2011`。两版均排除测试根和预览版（Flight）根，仍须核对微软签名组织及 SHA-256。
+
+**Microsoft signing roots.** Only when `WinVerifyTrust` succeeds and the standard `CERT_CHAIN_POLICY_MICROSOFT_ROOT` check returns `CERT_E_UNTRUSTEDROOT` do Rust and PowerShell recheck the same signer chain for `Microsoft Root Certificate Authority 2011`. They use `MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG` as described in [Microsoft’s documentation](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certverifycertificatechainpolicy). Both exclude test and flight roots and still verify the Microsoft signer organization and SHA-256.
+
 ## 2.6.3 文件选择 / File selection
 
 ### 查询顺序 / Query order

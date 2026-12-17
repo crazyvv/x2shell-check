@@ -18,6 +18,19 @@ foreach ($fn in 'Invoke-NemesTransfer','Receive-NemesPackage','Invoke-NemesReque
     Assert-Download ($code -notmatch 'ServicePointManager\]::\w+\s*=') "$fn leaves process-wide TLS and proxy defaults unchanged"
 }
 
+# The second root policy applies only to a successfully evaluated, untrusted root.
+$trustCode=(Get-Command Test-NemesMicrosoftSignature -CommandType Function).Definition
+Assert-Download ($trustCode -match '(?s)policy.flags = 0x40000;.*?if \(!CertVerifyCertificateChainPolicy.*?return false;\s*\}.*?if \(status.error == 0x800B0109\) \{.*?policy.flags = 0x60000;.*?status = new ChainStatus\(\);.*?if \(!CertVerifyCertificateChainPolicy.*?return false;.*?native = status.error;\s*if \(native != 0\) return false;') 'Microsoft application root policy keeps flight roots disabled and rejects other failures'
+$failure=[Exception]::new('SIGNATURE_ERROR')
+foreach ($trustStage in 'WINTRUST','TRUST_STATE','TRUST_PROVIDER','TRUST_SIGNER','SIGNER_ERROR','SIGNER_CHAIN',
+    'SIGNER_CERTIFICATE','ROOT_POLICY_API','MICROSOFT_ROOT','ORGANIZATION_READ','MICROSOFT_ORGANIZATION','TRUST_RUNTIME') {
+    $detail=Get-NemesTransferDiagnostic Verify $failure SIGNATURE_ERROR 10 10 @{Code=$trustStage;NativeCode=[uint32]0}
+    Assert-Download ($detail.Code -ceq $trustStage -and $null -eq $detail.NativeCode -and $detail.MessageEn) "trust stage $trustStage omits native zero"
+}
+$detail=Get-NemesTransferDiagnostic Verify $failure SIGNATURE_ERROR 10 10 @{Code='MICROSOFT_ROOT';NativeCode=[uint32]2148204809}
+Assert-Download ($detail.NativeCode -eq 2148204809) 'untrusted root HRESULT'
+Assert-Download ((Get-NemesTransferDiagnostic Verify $failure SIGNATURE_ERROR 10 10 @{}).Code -ceq 'SIGNATURE_ERROR') 'mock verifier without details'
+
 # Only bounded packages with an exact expected byte count may use chunked encoding.
 # 更新包仅在有固定预期字节数时允许分块传输。
 function Test-Response([string]$Expected,[string]$Header,[string]$Body='abc',[long]$Size=3,
