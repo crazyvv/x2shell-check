@@ -35,18 +35,12 @@ pub(crate) enum Choice {
     Manual(usize, Vec<usize>),
 }
 
-// This opt-in belongs to exactly one confirmed request, never a saved endpoint.
-pub(crate) struct Confirmed {
-    pub choice: Choice,
-    pub allow_cab: bool,
-}
-
 const SYSTEM: i32 = 201;
 const MISSING: i32 = 202;
 const QUERY: i32 = 203;
 const RESULT: i32 = 204;
 const BASELINE: i32 = 205;
-const ALLOW_CAB: i32 = 207;
+const FORMAT_NOTE: i32 = 208;
 const POLL: usize = 1;
 const SMALLER_DIALOG: isize = 206;
 const MIN_FONT: u16 = 6;
@@ -156,7 +150,7 @@ impl Queries {
 struct Picker {
     groups: Vec<Group>,
     displayed: Cell<usize>,
-    choice: Cell<Option<Confirmed>>,
+    choice: Cell<Option<Choice>>,
     lookup: Lookup,
     queries: RefCell<Queries>,
 }
@@ -189,7 +183,7 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
         0,
         0,
         404,
-        top + 264,
+        top + 288,
         0,
         0,
     ];
@@ -229,7 +223,7 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
         BASELINE,
         [10, top + 39, 384, 12],
         0,
-        "内置离线基线 / Built-in offline baseline   ·   MSU 大小 / MSU size",
+        "内置离线基线 / Built-in offline baseline   ·   首选格式及大小 / Preferred format and size",
     );
     for row in 0..ROWS {
         item(
@@ -241,44 +235,44 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
         );
     }
     item(
+        LABEL,
+        FORMAT_NOTE,
+        [10, top + 126, 384, 39],
+        0,
+        "优先下载完整 CAB，仅有 MSU 时下载 MSU。下载不会安装，安装 CAB 需单独确认。\r\nThe app prefers a full CAB. If unavailable, it downloads a matching MSU.\r\nDownloads never install updates. Confirm CAB installation separately.",
+    );
+    item(
         BUTTON,
         QUERY,
-        [10, top + 125, 137, 20],
+        [10, top + 168, 137, 20],
         WS_TABSTOP,
         QUERY_TEXT,
     );
     item(
         LABEL,
         -1,
-        [153, top + 124, 241, 23],
+        [153, top + 167, 241, 23],
         0,
-        "查询不下载。下载时重新查询，不安装或重启。\r\nCheck only. Download rechecks WSUS. No install or reboot.",
+        "仅查询可用性，不下载。下载前重新查询。\r\nCheck only. Downloads recheck WSUS.",
     );
     item(
         EDIT,
         RESULT,
-        [10, top + 149, 384, 63],
+        [10, top + 192, 384, 60],
         WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
         NOT_QUERIED,
     );
     item(
-        BUTTON,
-        ALLOW_CAB,
-        [10, top + 216, 384, 14],
-        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-        "无 MSU 时允许 CAB 备包 / Allow CAB staging if no MSU   ·   仅本次 / This request only",
-    );
-    item(
         LABEL,
         -1,
-        [10, top + 234, 155, 24],
+        [10, top + 258, 155, 24],
         0,
         "请单独勾选前置包。\r\nSelect prerequisites separately.",
     );
     item(
         BUTTON,
         IDOK,
-        [169, top + 234, 139, 21],
+        [169, top + 258, 139, 21],
         WS_TABSTOP | WS_DISABLED,
         "下载所选 / Download selected",
     );
@@ -302,7 +296,7 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
     item(
         BUTTON,
         IDCANCEL,
-        [314, top + 234, 80, 21],
+        [314, top + 258, 80, 21],
         WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
         "取消 / Cancel",
     );
@@ -388,14 +382,11 @@ impl Picker {
         }
     }
 
-    unsafe fn populate(&self, hwnd: HWND, index: usize) -> bool {
-        let Some(group) = self.groups.get(index) else {
-            return false;
-        };
-        // SAFETY: All controls belong to this live dialog and receive synchronous messages.
+    // A result only describes the target selected at query time.
+    // Invalidate even a pending reply, without triggering a new request.
+    unsafe fn reset_query(&self, hwnd: HWND, group: &Group) {
+        self.queries.borrow_mut().pending = None;
         unsafe {
-            self.displayed.set(usize::MAX);
-            self.queries.borrow_mut().pending = None;
             KillTimer(hwnd, POLL);
             EnableWindow(GetDlgItem(hwnd, QUERY), (!group.items.is_empty()) as i32);
             show_result(
@@ -406,11 +397,18 @@ impl Picker {
                     NOT_QUERIED
                 },
             );
+        }
+    }
+
+    unsafe fn populate(&self, hwnd: HWND, index: usize) -> bool {
+        let Some(group) = self.groups.get(index) else {
+            return false;
+        };
+        // SAFETY: All controls belong to this live dialog and receive synchronous messages.
+        unsafe {
+            self.displayed.set(usize::MAX);
+            self.reset_query(hwnd, group);
             EnableWindow(GetDlgItem(hwnd, IDOK), 0);
-            // Fresh dialog or target switch: downloads default to MSU only.
-            if CheckDlgButton(hwnd, ALLOW_CAB, BST_UNCHECKED) == 0 {
-                return false;
-            }
             for row in 0..ROWS {
                 let id = FIRST + row as i32;
                 if CheckDlgButton(hwnd, id, BST_UNCHECKED) == 0 {
@@ -428,14 +426,6 @@ impl Picker {
         }
         self.displayed.set(index);
         true
-    }
-}
-
-unsafe fn confirmed(hwnd: HWND, choice: Choice) -> Confirmed {
-    Confirmed {
-        choice,
-        // Both manual and missing-package buttons follow the same opt-in.
-        allow_cab: unsafe { IsDlgButtonChecked(hwnd, ALLOW_CAB) == BST_CHECKED },
     }
 }
 
@@ -525,9 +515,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         };
         KillTimer(hwnd, POLL);
         picker.queries.borrow_mut().pending = None;
-        picker
-            .choice
-            .set(choice.map(|choice| confirmed(hwnd, choice)));
+        picker.choice.set(choice);
         EndDialog(hwnd, id as isize);
         1
     }
@@ -538,7 +526,7 @@ pub(crate) fn prompt(
     preferred: Option<usize>,
     plan: Option<&str>,
     lookup: impl Fn(usize) -> String + Send + Sync + 'static,
-) -> Result<Option<Confirmed>> {
+) -> Result<Option<Choice>> {
     ensure!(
         !groups.is_empty() && groups.iter().all(|g| (1..=ROWS).contains(&g.items.len())),
         "补丁目录不可用 / Package catalog unavailable"
@@ -726,7 +714,7 @@ mod tests {
             Some(0),
             Arc::new(move |index| {
                 count.fetch_add(1, Ordering::SeqCst);
-                format!("KB{}\nAvailable", index + 1)
+                format!("KB{}\nCAB available", index + 1)
             }),
         ));
         ACTIVE.set(Some(picker.clone()));
@@ -743,15 +731,17 @@ mod tests {
             );
             let _window = Hidden(hwnd);
             assert!(!hwnd.is_null());
-            let contents = || {
+            let contents = |id| {
                 let mut buf = [0; 256];
-                let len = GetDlgItemTextW(hwnd, RESULT, buf.as_mut_ptr(), buf.len() as i32);
+                let len = GetDlgItemTextW(hwnd, id, buf.as_mut_ptr(), buf.len() as i32);
                 String::from_utf16_lossy(&buf[..len as usize])
             };
-            assert_eq!(contents(), NOT_QUERIED);
+            assert_eq!(contents(RESULT), NOT_QUERIED);
             assert_eq!(calls.load(Ordering::SeqCst), 0);
-            assert!(!confirmed(hwnd, Choice::Plan).allow_cab);
-            assert!(!confirmed(hwnd, Choice::Manual(0, vec![0])).allow_cab);
+            assert!(GetDlgItem(hwnd, 207).is_null());
+            let policy = contents(FORMAT_NOTE);
+            assert!(policy.contains("优先下载完整 CAB，仅有 MSU 时下载 MSU"));
+            assert!(policy.contains("Confirm CAB installation separately"));
             // BM_CLICK relies on activation. Simulate the same checked state
             // and BN_CLICKED notifications without activating a hidden dialog.
             let notify = |id| {
@@ -774,15 +764,9 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            assert_eq!(contents(), "KB1\r\nAvailable");
+            assert_eq!(contents(RESULT), "KB1\r\nCAB available");
             assert_eq!(IsDlgButtonChecked(hwnd, FIRST), BST_CHECKED);
             assert!(picker.choice.take().is_none());
-            assert_eq!(IsDlgButtonChecked(hwnd, ALLOW_CAB), BST_UNCHECKED);
-            assert_ne!(CheckDlgButton(hwnd, ALLOW_CAB, BST_CHECKED), 0);
-            notify(ALLOW_CAB);
-            assert!(picker.choice.take().is_none());
-            assert!(confirmed(hwnd, Choice::Plan).allow_cab);
-            assert!(confirmed(hwnd, Choice::Manual(0, vec![0])).allow_cab);
             SendDlgItemMessageW(hwnd, SYSTEM, CB_SETCURSEL, 1, 0);
             SendMessageW(
                 hwnd,
@@ -790,9 +774,8 @@ mod tests {
                 SYSTEM as usize | ((CBN_SELCHANGE as usize) << 16),
                 GetDlgItem(hwnd, SYSTEM) as LPARAM,
             );
-            assert_eq!(contents(), NOT_QUERIED);
+            assert_eq!(contents(RESULT), NOT_QUERIED);
             assert_eq!(IsDlgButtonChecked(hwnd, FIRST), BST_UNCHECKED);
-            assert_eq!(IsDlgButtonChecked(hwnd, ALLOW_CAB), BST_UNCHECKED);
             assert_eq!(IsWindowEnabled(GetDlgItem(hwnd, IDOK)), 0);
             assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, QUERY)), 0);
             assert_eq!(calls.load(Ordering::SeqCst), 1);

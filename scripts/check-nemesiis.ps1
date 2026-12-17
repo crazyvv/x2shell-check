@@ -11,10 +11,12 @@
   Offline by default / 默认离线自查
   Set -WsusUrl to query WSUS directly for missing updates. This sends the host name and client ID to WSUS.
   指定 -WsusUrl 后，直接向该 WSUS 查询缺失的更新。查询会向 WSUS 发送主机名及客户端标识。
-  Prefer verified HTTPS. Each MSU must pass size, SHA-256 and Microsoft signature checks before use.
-  建议使用已验证的 HTTPS 内网源。每个 MSU 都须通过大小、SHA-256 和微软签名校验。不会更改更新源。
-  It does not install updates, recycle application pools, restart services or reboot the server.
-  脚本不安装更新、不回收应用程序池、不重启服务或服务器。
+  Prefer verified HTTPS. Each package must pass size, SHA-256 and Microsoft signature checks.
+  建议使用已验证的 HTTPS 内网源。每个包都须通过大小、SHA-256 和微软签名校验。
+  Downloads alone never install updates. Only -InstallCab permits local CAB installation.
+  下载不会安装补丁。只有显式指定 -InstallCab 才允许安装本机适用的 CAB。
+  The script does not change update sources or reboot the host.
+  脚本不更改更新源，不自动重启主机。
   The default review period is 30 days. Use absolute paths on local fixed drives. The script skips reparse points.
   默认回溯 30 天。请使用本机固定磁盘上的绝对路径。脚本会跳过重解析点。
 
@@ -110,8 +112,10 @@
   Retain 10 to 5,000 detail records, with a default limit of 300. Totals include records omitted from the report.
   证据明细保留上限可设为 10 至 5,000 条，默认 300 条。汇总仍包含省略的记录。
 .PARAMETER WsusUrl
-  Intranet origin, e.g. https://wsus.corp.example:8531. Verified files go in Packages next to this script. A WSUS CAB is for staging only.
-  内网地址，例如 https://wsus.corp.example:8531。验证通过的文件存入脚本同级的 Packages 子目录。WSUS CAB 仅供备包。
+  Intranet origin, e.g. https://wsus.corp.example:8531. Verified files go in Packages next to this script.
+  A pinned full CAB takes priority. Download a standalone MSU if only an MSU is offered or the CAB returns HTTP 404 or 410.
+  内网地址，例如 https://wsus.corp.example:8531。验证通过的文件存入脚本同级的 Packages 子目录。
+  优先下载已固定摘要的完整 CAB。仅有独立 MSU 或 CAB 文件返回 HTTP 404、410 时，才下载可核验的独立 MSU。
   Explicit http:// uses 8530 unless a port is given. It exposes host identity, session data and packages in transit.
   显式填写 http:// 时默认使用 8530 端口。主机标识、会话及补丁均以明文传输，可能被截取或篡改。
 .PARAMETER AllowWsusRegistration
@@ -124,11 +128,18 @@
   服务端可能保留本机 DNS 名、操作系统、更新代理版本、设备型号和 BIOS 信息。
   不修改 Windows 更新策略、不申请加入计算机组、不上报补丁状态。建议使用已验证的 HTTPS。
 .PARAMETER AllowWsusCab
-  Prefer a standalone MSU. Allow staging an exact, pinned Microsoft WSUS CAB only when no MSU is offered.
-  优先下载独立 MSU。仅在没有 MSU 时，允许另存摘要已固定的微软 WSUS CAB，仅供备包，不执行安装。
+  Compatibility switch. Full CAB packages already take priority. This does not authorize installation.
+  兼容旧命令。默认已优先下载完整 CAB，此开关不会授权安装。
 .PARAMETER WsusQueryOnly
   With -WsusUrl, query metadata and package locations for the missing updates without downloading files.
   与 -WsusUrl 配合，仅实时查询缺失更新的元数据及文件位置，不下载补丁。
+.PARAMETER InstallCab
+  Explicitly authorize local CAB installation after download with -WsusUrl. Incompatible with -WsusQueryOnly.
+  Only pinned, verified CAB packages from this run are eligible. DISM checks applicability before each install.
+  MSUs require manual installation. Stop on a failure or required reboot. Review Downloads.CabInstall and rescan.
+  与 -WsusUrl 配合，明确允许下载后在本机安装 CAB。不能与 -WsusQueryOnly 同用。
+  只处理本轮核验通过且摘要已固定的 CAB，逐包使用 DISM 预检适用性。MSU 需手动安装。
+  出错或需要重启时停止。请查看 Downloads.CabInstall，并在完成维护后复扫。
 .PARAMETER SkipWsusCertificateCheck
   HTTPS only. Skip server identity verification for this WSUS during this run. An impostor may intercept the session.
   仅限 HTTPS。本次运行期间跳过指定 WSUS 的证书验证，无法核实服务器身份，可能遭遇冒充或拦截。
@@ -204,6 +215,7 @@ param(
     [switch]$AllowWsusRegistration,
     [switch]$SkipWsusCertificateCheck,
     [switch]$AllowWsusHttpContent,
+    [switch]$InstallCab,
     [switch]$Help
 )
 
@@ -219,13 +231,12 @@ $NemesLabelsZh = [ordered]@{
         OFFLINE='离线自查，未配置下载'
         CONFIG_ERROR='请检查 WSUS 地址、传输选项或本地补丁目录'
         NOT_NEEDED='无需下载补丁包'
-        READY='所需包均已核验，未执行安装'
+        READY='所需补丁包均已核验'
         INCOMPLETE='部分补丁包未就绪，请按明细复核'
         REVIEW='适用性或安装证据不足，未下载'
         WSUS_ERROR='WSUS 查询失败，请核对内网地址、证书和服务权限'
     }
     DownloadItem = [ordered]@{
-        CAB_ONLY='WSUS 仅返回可核验的 CAB，默认仅下载 MSU。如需备包，请显式允许 CAB'
         QUERY_ONLY='已返回匹配地址，尚未下载或校验文件'
         ACCESS_DENIED='WSUS 文件访问被拒绝。请核对 Content 目录权限及 SSL 要求。'
         NO_LOCATION='WSUS 未返回匹配的 MSU 或已核验 CAB 地址。请核对客户端组、审批和文件同步。'
@@ -459,9 +470,8 @@ $NemesEnglish = @{
     '请检查 WSUS 地址、传输选项或本地补丁目录' = 'Check the WSUS address, transport options or local package folder.'
     '已实时查询 WSUS，未下载文件' = 'WSUS queried. No files downloaded.'
     '已返回匹配地址，尚未下载或校验文件' = 'Matching URL returned. File not downloaded or verified.'
-    'WSUS 仅返回可核验的 CAB，默认仅下载 MSU。如需备包，请显式允许 CAB' = 'WSUS only returned a pinned CAB. Downloads default to MSU. Opt in to stage a CAB.'
     '无需下载补丁包' = 'No downloads needed.'
-    '所需包均已核验，未执行安装' = 'Required packages verified. No installation performed.'
+    '所需补丁包均已核验' = 'Required packages verified.'
     '部分补丁包未就绪，请按明细复核' = 'Some packages are unavailable. Review the details.'
     '适用性或安装证据不足，未下载' = 'Applicability or installation evidence is incomplete. No download.'
     'WSUS 查询失败，请核对内网地址、证书和服务权限' = 'WSUS query failed. Check the internal address, certificate and service permissions.'
@@ -899,7 +909,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.6.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.6.3'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -2625,54 +2635,111 @@ function Get-NemesMetadataIdentity($Root) {
     @{UpdateID=$guid.ToString('D'); RevisionNumber=[int]$rev}
 }
 
+# Only unsupported metadata methods and explicit local limits are recoverable.
+# Authentication, trust, malformed replies and registration failures still stop the request.
+# 仅在接口不支持或达到本机上限时尝试其他查询。认证、证书、注册和协议错误立即终止。
+function Add-NemesMetadataFallback($Trace,[string]$Reason) {
+    $Trace.MetadataFallback+=@($Trace.Stage+':'+$Reason)
+    if ($Reason -ne 'UNSUPPORTED') { $Trace.Trusted=$false }
+    if ($Trace.Stage -in 'SyncUpdates','GetExtendedUpdateInfo' -and $Trace.SyncState -eq 'COMPLETE') {
+        $Trace.SyncState=$Reason
+    }
+}
+
+function Test-NemesMetadataFallback($Trace,[Exception]$Failure) {
+    if ($Trace.Stage -notin 'SyncUpdates','GetExtendedUpdateInfo','GetExtendedUpdateInfo2','GetFileLocations') { return $false }
+    $code=$Failure.Data['NemesQueryCode']
+    if ($code -cin 'HTTP_404','HTTP_405','HTTP_501','SOAP_ActionNotSupported') {
+        Add-NemesMetadataFallback $Trace UNSUPPORTED
+    } elseif ($code -ceq 'SOAP_FileLocationChanged' -and $Trace.Stage -ceq 'GetExtendedUpdateInfo2') {
+        Add-NemesMetadataFallback $Trace LOCATION_CHANGED
+    } elseif ($code -ceq 'METADATA_LIMIT' -and $Trace.Stage -ne 'GetFileLocations') {
+        Add-NemesMetadataFallback $Trace SIZE_LIMIT
+    } else { return $false }
+    return $true
+}
+
+function Test-NemesDeployment($Item) {
+    $deployment=Get-NemesSoapElement $Item Deployment -Optional
+    if (!$deployment) { return $true }
+    (Get-NemesSoapValue $deployment Action) -cin 'Install','OptionalInstall','Bundle'
+}
+
 function Get-NemesSyncUpdates($Post,$Trace,[ref]$Cookie) {
     $Trace.Stage='SyncUpdates'
+    $Trace.SyncState='COMPLETE'
     $cache=[ordered]@{}
-    $count=0
-    for ($page=0;$page -lt 32;$page++) {
-        $known=[Text.StringBuilder]::new()
-        $other=[Text.StringBuilder]::new()
-        foreach ($id in $cache.Keys) {
-            if ($cache[$id].Installed) { [void]$known.Append("<int>$id</int>") }
-            else { [void]$other.Append("<int>$id</int>") }
-        }
-        $fields='<parameters><ExpressQuery>false</ExpressQuery>'+
-            "<InstalledNonLeafUpdateIDs>$known</InstalledNonLeafUpdateIDs><OtherCachedUpdateIDs>$other</OtherCachedUpdateIDs>"+
-            '<SkipSoftwareSync>false</SkipSoftwareSync></parameters>'
-        $reply=Invoke-NemesCookieRequest $Post $Trace SyncUpdates $Cookie.Value $fields
-        $newCookie=Get-NemesSoapElement $reply NewCookie -Optional
-        if ($newCookie) { $Cookie.Value=Get-NemesCookieXml $newCookie }
-        $truncated=[Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $reply Truncated))
-        foreach ($item in (Get-NemesWsusArray $reply OutOfScopeRevisionIDs int)) {
-            $cache.Remove($item.PSBase.InnerText)
-        }
-        foreach ($item in (Get-NemesWsusArray $reply ChangedUpdates UpdateInfo)) {
-            $id=Get-NemesRevisionId $item
-            if ($cache.Contains($id) -and [Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $item IsLeaf))) { $cache[$id].Installed=$false }
-        }
-        $more=$false
-        foreach ($item in (Get-NemesWsusArray $reply NewUpdates UpdateInfo)) {
-            $id=Get-NemesRevisionId $item
-            $count++
-            if ($count -gt 6400) { Stop-NemesQuery 'METADATA_LIMIT' }
-            if ($cache.Contains($id)) { throw 'WSUS duplicate revision' }
-            $root=Read-NemesMetadata $item
-            $entry=Get-NemesMetadataIdentity $root
-            $entry.Installed=$false
-            if (![Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $item IsLeaf))) {
+    $hasher=[Security.Cryptography.SHA256]::Create()
+    try {
+        for ($page=0;$page -lt 32;$page++) {
+            $known=[Text.StringBuilder]::new()
+            $other=[Text.StringBuilder]::new()
+            foreach ($id in $cache.Keys) {
+                if (!$cache[$id].Leaf -and $cache[$id].Installed) { [void]$known.Append("<int>$id</int>") }
+                else { [void]$other.Append("<int>$id</int>") }
+            }
+            $fields='<parameters><ExpressQuery>false</ExpressQuery>'+
+                "<InstalledNonLeafUpdateIDs>$known</InstalledNonLeafUpdateIDs><OtherCachedUpdateIDs>$other</OtherCachedUpdateIDs>"+
+                '<SkipSoftwareSync>false</SkipSoftwareSync></parameters>'
+            $reply=Invoke-NemesCookieRequest $Post $Trace SyncUpdates $Cookie.Value $fields
+            $newCookie=Get-NemesSoapElement $reply NewCookie -Optional
+            if ($newCookie) { $Cookie.Value=Get-NemesCookieXml $newCookie }
+            $truncated=[Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $reply Truncated))
+            $seen=[Collections.Generic.HashSet[string]]::new()
+            foreach ($item in (Get-NemesWsusArray $reply OutOfScopeRevisionIDs int)) {
+                $id=$item.PSBase.InnerText
+                if ($id -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$id -gt [int]::MaxValue) { throw 'WSUS out of scope' }
+                [void]$seen.Add($id)
+                $cache.Remove($id)
+            }
+            foreach ($item in (Get-NemesWsusArray $reply ChangedUpdates UpdateInfo)) {
+                $id=Get-NemesRevisionId $item
+                if (!$seen.Add($id) -or !$cache.Contains($id)) { throw 'WSUS unexpected change' }
+                $cache[$id].Leaf=[Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $item IsLeaf))
+                $cache[$id].Deployed=Test-NemesDeployment $item
+            }
+            $added=$repeated=$false
+            foreach ($item in (Get-NemesWsusArray $reply NewUpdates UpdateInfo)) {
+                $id=Get-NemesRevisionId $item
+                if (!$seen.Add($id)) { throw 'WSUS conflicting page' }
+                $hash=[Convert]::ToBase64String($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($item.PSBase.OuterXml)))
+                if ($cache.Contains($id)) {
+                    if ($cache[$id].Hash -cne $hash) { throw 'WSUS conflicting revision' }
+                    $repeated=$true
+                    continue
+                }
+                if ($cache.Count -ge 6400) {
+                    Add-NemesMetadataFallback $Trace CACHE_LIMIT
+                    return $cache
+                }
+                $root=Read-NemesMetadata $item
+                $entry=Get-NemesMetadataIdentity $root
+                $entry.Hash=$hash
+                $entry.Installed=$false
+                $entry.Leaf=[Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $item IsLeaf))
+                $entry.Deployed=Test-NemesDeployment $item
                 $rules=$root.SelectNodes('ApplicabilityRules/IsInstalled/*')
                 if ($rules.Count -eq 1) { $entry.Installed=(Get-NemesRuleValue $rules.Item(0) $Trace.Machine) -eq $true }
-                $more=$true
+                $entry.Supersedes=@(foreach ($n in $root.SelectNodes('Relationships/SupersededUpdates/UpdateIdentity')) { $n.GetAttribute('UpdateID') })
+                $entry.Children=@(foreach ($n in $root.SelectNodes('Relationships/BundledUpdates/AtLeastOne/UpdateIdentity|Relationships/BundledUpdates/UpdateIdentity')) {
+                    $n.GetAttribute('UpdateID')+'/'+$n.GetAttribute('RevisionNumber')
+                })
+                $cache.Add($id,$entry)
+                $added=$true
             }
-            $entry.Supersedes=@(foreach ($n in $root.SelectNodes('Relationships/SupersededUpdates/UpdateIdentity')) { $n.GetAttribute('UpdateID') })
-            $entry.Children=@(foreach ($n in $root.SelectNodes('Relationships/BundledUpdates/AtLeastOne/UpdateIdentity|Relationships/BundledUpdates/UpdateIdentity')) {
-                $n.GetAttribute('UpdateID')+'/'+$n.GetAttribute('RevisionNumber')
-            })
-            $cache.Add($id,$entry)
+            if (!$added -and ($truncated -or $repeated)) {
+                Add-NemesMetadataFallback $Trace NO_PROGRESS
+                return $cache
+            }
+            # MS-WUSP 3.1.5.7: even a leaf-only page can be followed by revocations.
+            # 即使新页仅含叶节点，也要继续查询，下一页可能撤销先前的部署。
+            if (!$added) { return $cache }
         }
-        if (!$truncated -and !$more) { return $cache }
-    }
-    Stop-NemesQuery 'METADATA_LIMIT'
+        Add-NemesMetadataFallback $Trace PAGE_LIMIT
+    } catch {
+        if (!(Test-NemesMetadataFallback $Trace $_.Exception)) { throw }
+    } finally { $hasher.Dispose() }
+    return $cache
 }
 
 function Get-NemesCookieXml($Cookie) {
@@ -2716,27 +2783,41 @@ function Read-NemesUpdateFiles($Record,$Root,$Locations) {
 
 function Get-NemesExtendedUpdates($Post,$Trace,[string]$Cookie,$Cache,$Config) {
     $targets=@{}
-    foreach ($pkg in $Trace.Packages) {
+    foreach ($pkg in $Trace.SyncPackages) {
         $targets[$pkg.UpdateID]=$true
         if ($pkg.CatalogID) { $targets[$pkg.CatalogID]=$true }
         if ($pkg.ParentID) { $targets[$pkg.ParentID]=$true }
     }
     $selected=[ordered]@{}
     $children=@{}
+    $identities=@{}
     foreach ($id in $Cache.Keys) {
         $entry=$Cache[$id]
+        if (!$entry.Deployed) { continue }
         if ($targets[$entry.UpdateID] -or ($entry.Supersedes | Where-Object { $targets[$_] })) {
+            $key=$entry.UpdateID+'/'+$entry.RevisionNumber
+            if ($identities.ContainsKey($key)) { throw 'WSUS ambiguous revision' }
+            $identities[$key]=$true
             $selected[$id]=$entry
             if ($targets[$entry.UpdateID]) { foreach ($link in $entry.Children) { $children[$link]=$true } }
         }
     }
     foreach ($id in $Cache.Keys) {
         $entry=$Cache[$id]
-        if ($children[$entry.UpdateID+'/'+$entry.RevisionNumber]) { $selected[$id]=$entry }
+        if ($entry.Deployed -and $children[$entry.UpdateID+'/'+$entry.RevisionNumber]) { $selected[$id]=$entry }
     }
-    if ($selected.Count -gt 128) { Stop-NemesQuery 'METADATA_LIMIT' }
+    $Trace.Stage='GetExtendedUpdateInfo'
+    if ($selected.Count -gt 64) {
+        Add-NemesMetadataFallback $Trace TARGET_LIMIT
+        $exact=@($selected.Keys | Where-Object { $targets[$selected[$_].UpdateID] })
+        $other=@($selected.Keys | Where-Object { !$targets[$selected[$_].UpdateID] })
+        $limited=[ordered]@{}
+        foreach ($id in ($exact+$other)[0..63]) { $limited[$id]=$selected[$id] }
+        $selected=$limited
+    }
     $batch=Get-NemesBatchSize $Config
     $types='<infoTypes><XmlUpdateFragmentType>Core</XmlUpdateFragmentType><XmlUpdateFragmentType>Extended</XmlUpdateFragmentType></infoTypes>'
+    $received=[ordered]@{}
     $ids=@($selected.Keys)
     for ($i=0;$i -lt $ids.Count;$i+=$batch) {
         $Trace.Stage='GetExtendedUpdateInfo'
@@ -2745,7 +2826,11 @@ function Get-NemesExtendedUpdates($Post,$Trace,[string]$Cookie,$Cache,$Config) {
             $pending[$id]=$true
             "<int>$id</int>"
         }
-        $reply=Invoke-NemesCookieRequest $Post $Trace GetExtendedUpdateInfo $Cookie ('<revisionIDs>'+($request -join '')+'</revisionIDs>'+$types)
+        try { $reply=Invoke-NemesCookieRequest $Post $Trace GetExtendedUpdateInfo $Cookie ('<revisionIDs>'+($request -join '')+'</revisionIDs>'+$types) }
+        catch {
+            if (!(Test-NemesMetadataFallback $Trace $_.Exception)) { throw }
+            break
+        }
         $urls=Get-NemesLocationsMap $reply
         foreach ($item in (Get-NemesWsusArray $reply OutOfScopeRevisionIDs int)) { $pending.Remove($item.PSBase.InnerText) }
         foreach ($item in (Get-NemesWsusArray $reply Updates Update)) {
@@ -2759,9 +2844,10 @@ function Get-NemesExtendedUpdates($Post,$Trace,[string]$Cookie,$Cache,$Config) {
                 if ($entry.UpdateID -ne $identity.UpdateID -or $entry.RevisionNumber -ne $identity.RevisionNumber) { throw 'WSUS revision mismatch' }
             }
             Read-NemesUpdateFiles $entry $root $urls
+            $received[$id]=$entry
         }
     }
-    $selected
+    $received
 }
 
 function Get-NemesBatchSize($Config) {
@@ -2776,18 +2862,21 @@ function Get-NemesBatchSize($Config) {
     $batch
 }
 
-function Add-NemesExtendedById($Post,$Trace,[string]$Cookie,$Selected,$Config,$Locations) {
+function Add-NemesExtendedById($Post,$Trace,[string]$Cookie,$Selected,$Config,$Locations,$Packages=$Trace.Packages) {
     $batch=Get-NemesBatchSize $Config
-    # Metadata for a catalog-pinned child can be queried without assuming any
-    # server-local revision ID or registration state.
+    # Catalog identities are eligible only with the exact parent revision
+    # from the Microsoft WSUS payload. Never invent a default revision number.
+    # 仅目录 ID 与已核验父包 ID 一致时查询该父包修订，禁止猜测修订号。
     $children=@{}
-    foreach ($pkg in $Trace.Packages) {
-        if ($pkg.RevisionNumber -and !($selected.Values | Where-Object { $_.UpdateID -eq $pkg.UpdateID -and $_.Files.Count })) {
-            # One revision can contain both a checkpoint and a cumulative MSU.
-            if (!$children[$pkg.UpdateID]) { $children[$pkg.UpdateID]=@{RevisionNumber=$pkg.RevisionNumber;Digests=@()} }
-            if ($children[$pkg.UpdateID].RevisionNumber -ne $pkg.RevisionNumber) { throw 'WSUS conflicting package revisions' }
-            $children[$pkg.UpdateID].Digests+=$pkg.Digest
-        }
+    foreach ($pkg in $Packages) {
+        $id=$pkg.UpdateID
+        $revision=$pkg.RevisionNumber
+        if (!$revision -and $pkg.WsusPayload.ParentID -eq $id) { $revision=$pkg.WsusPayload.ParentRevision }
+        if (!$revision) { continue }
+        # A checkpoint and a cumulative MSU can share the same revision.
+        if (!$children[$id]) { $children[$id]=@{RevisionNumber=$revision;Digests=@()} }
+        if ($children[$id].RevisionNumber -ne $revision) { throw 'WSUS conflicting package revisions' }
+        $children[$id].Digests+=$pkg.Digest
     }
     $types='<infoTypes><XmlUpdateFragmentType>Extended</XmlUpdateFragmentType><XmlUpdateFragmentType>FileUrl</XmlUpdateFragmentType></infoTypes>'
     $keys=@($children.Keys)
@@ -2843,8 +2932,8 @@ function Get-NemesRevisedMsu($Package,$File) {
     @{Name=$File.Name; Digest=$File.Digest; SHA256=$File.SHA256; Size=$File.Size; KB=$Package.KB; UpdateID=$Package.UpdateID}
 }
 
-function Set-NemesMetadata($Trace,$Records,$Locations) {
-    foreach ($pkg in $Trace.Packages) {
+function Set-NemesMetadata($Trace,$Records,$Locations,$Packages) {
+    foreach ($pkg in $Packages) {
         $meta=$Trace.Metadata[$pkg.Digest]
         $hints=[Collections.Generic.HashSet[string]]::new()
         $names=@($pkg.UpdateID)
@@ -2891,13 +2980,13 @@ function Set-NemesMetadata($Trace,$Records,$Locations) {
             # Only an authenticated manifest may introduce a new digest.
             # 仅验证过的 HTTPS 元数据可提供同一 UpdateID、同 KB 的单个完整 MSU。
             $catalogId=if ($pkg.CatalogID) { $pkg.CatalogID } else { $pkg.UpdateID }
-            if ($Trace.Trusted -and $target.UpdateID -eq $catalogId -and $target.Files.Count -eq 1 -and
+            if ($Trace.SyncState -eq 'COMPLETE' -and $Trace.Trusted -and $target.UpdateID -eq $catalogId -and $target.Files.Count -eq 1 -and
                 $pkg.Name -match '\.msu\z' -and $target.KBs.Count -eq 1 -and $target.KBs[0] -eq $pkg.KB) {
                 $variant=Get-NemesRevisedMsu $pkg $target.Files[0]
                 if ($variant) {
                     $meta.Live=$variant
                     $meta.State='REVISED'
-                    $file=$files[0]
+                    $file=$target.Files[0]
                 }
             }
         }
@@ -2912,14 +3001,35 @@ function Set-NemesMetadata($Trace,$Records,$Locations) {
 
 function Get-NemesMetadataText($Row,$State) {
     $lines=switch ($State) {
+        'PINNED' { '按微软文件摘要取得 WSUS 地址'; 'WSUS returned a location for the pinned Microsoft digest.' }
         'MATCHED' { 'WSUS 文件与内置摘要一致'; 'The WSUS file matches the pinned digest.' }
         'REVISED' { '已验证 HTTPS 来源，同一更新标识下有新版完整 MSU'; 'Authenticated HTTPS metadata lists a revised full MSU for the same update.' }
         'NON_MSU' { '仅见其他组件或分包，不能作为完整 MSU'; 'Only other components or parts were listed, with no standalone MSU.' }
         'UNVERIFIED' { '无法核实其他 MSU 的来源或适用性'; 'The source or applicability of another MSU could not be verified.' }
         'NO_FILES' { '发现更新记录，但没有可识别的文件清单'; 'Update metadata was found without a usable file list.' }
-        'LIMITED' { '同步超过本地限制，仅查询已固定的摘要'; 'Metadata sync exceeded local limits. Only pinned digests were queried.' }
+        'LIMITED' { '未完成元数据同步，仅接受已固定的摘要'; 'Metadata sync was incomplete. Only pinned digests were accepted.' }
         'UNSUPPORTED' { '远端不支持元数据操作，仅查询已固定的摘要'; 'The server does not support the metadata operation. Only pinned digests were queried.' }
         default { '本次同步未见目标更新，请核对产品同步范围和审批'; 'The update was not visible in this sync. Check the products synchronized and approvals.' }
+    }
+    foreach ($item in $Row.MetadataFallback) {
+        $method,$why=$item -split ':',2
+        $reason=switch ($why) {
+            'SIZE_LIMIT'   { '响应超过 4 MiB 上限'; 'response exceeded 4 MiB' }
+            'PAGE_LIMIT'   { '达到 32 页上限'; '32-page limit reached' }
+            'CACHE_LIMIT'  { '达到 6400 条缓存上限'; '6,400-entry cache limit reached' }
+            'TARGET_LIMIT' { '超过 64 个目标修订上限'; 'more than 64 matching revisions' }
+            'NO_PROGRESS'  { '未返回新修订，已停止翻页'; 'no new revisions, paging stopped' }
+            'LOCATION_CHANGED' { '文件位置已变更，已按摘要重新查询'; 'file location changed, queried by digest' }
+            'UNSUPPORTED'  { '服务端不支持此方法'; 'method unavailable' }
+        }
+        if ($reason) {
+            $lines[0]+=" · $method $($reason[0])"
+            $lines[1]+=" · $method $($reason[1])"
+        }
+    }
+    if ($Row.CabMissing) {
+        $lines[0]+=' · 完整 CAB 返回 HTTP 404 或 410，已检查备用 MSU'
+        $lines[1]+=' · CAB returned HTTP 404 or 410. Checked MSU availability.'
     }
     if ($Row.RevisionNumber) {
         $lines[0]+=" · $($Row.UpdateID) 修订 $($Row.RevisionNumber)"
@@ -2941,10 +3051,10 @@ function Get-NemesMetadataText($Row,$State) {
         $lines[1]+=" · $($Row.PackageType) $size MiB"
     }
     if ($Row.PackageType -eq 'CAB') {
-        $lines[0]+=' · WSUS CAB，仅供备包，不能当作独立 MSU'
-        $lines[1]+=' · WSUS CAB for staging only, not a standalone MSU'
+        $lines[0]+=' · WSUS 完整 CAB，需按 CAB 维护流程处理'
+        $lines[1]+=' · Full WSUS CAB. Use the CAB servicing procedure.'
     }
-    if ($Row.MsuCatalogUrl) {
+    if ($Row.MsuCatalogUrl -and ($Row.PackageType -ne 'MSU' -or $Row.CabMissing)) {
         $lines[0]+=" · 微软 MSU 目录（供管理员查阅，未联网访问） $($Row.MsuCatalogUrl)"
         $lines[1]+=" · MSU Catalog reference for administrators (not accessed) $($Row.MsuCatalogUrl)"
     }
@@ -3209,10 +3319,8 @@ function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptbl
     foreach ($label in $ComputerName.Split('.')) {
         if ($label -cnotmatch '\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z') { throw 'WSUS computer name' }
     }
-    $requested=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $entries=foreach ($digest in $Digests) {
+    foreach ($digest in $Digests) {
         if ($digest -cnotmatch '\A[A-Za-z0-9+/]{27}=\z' -or !$digest.Equals([Convert]::ToBase64String([Convert]::FromBase64String($digest)))) { throw 'WSUS SHA-1' }
-        if ($requested.Add($digest)) { "<base64Binary>$digest</base64Binary>" }
     }
 
     # Only fixed endpoints are called. Never follow a service URL supplied in a response.
@@ -3245,43 +3353,102 @@ function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptbl
     }
     if ($Trace.Packages.Count) {
         $Trace.Metadata=[hashtable]::new([StringComparer]::Ordinal)
-        foreach ($pkg in $Trace.Packages) {
-            $Trace.Metadata[$pkg.Digest]=@{State='NOT_OFFERED';SupersedingKBs=@()}
-        }
-        $records=[ordered]@{}
-        foreach ($phase in 'Sync','Identity') {
-            try {
-                if ($phase -eq 'Sync') {
-                    $cache=Get-NemesSyncUpdates $Post $Trace ([ref]$ticketXml)
-                    $records=Get-NemesExtendedUpdates $Post $Trace $ticketXml $cache $config
-                } else { Add-NemesExtendedById $Post $Trace $ticketXml $records $config $locations }
-            } catch {
-                # Only explicit method unavailability or size limits allow a
-                # digest lookup. Never downgrade authorization or trust errors.
-                $code=$_.Exception.Data['NemesQueryCode']
-                if ($Trace.Stage -eq 'RegisterComputer' -or $code -cnotin 'HTTP_404','HTTP_405','HTTP_501','SOAP_ActionNotSupported','METADATA_LIMIT') { throw }
-                foreach ($meta in $Trace.Metadata.Values) {
-                    if ($code -eq 'METADATA_LIMIT') { $meta.State='LIMITED' }
-                    elseif ($meta.State -ne 'LIMITED') { $meta.State='UNSUPPORTED' }
-                }
-            }
-        }
-        Set-NemesMetadata $Trace $records $locations
-        $requested.Clear()
-        $entries=foreach ($pkg in $Trace.Packages) {
-            $meta=$Trace.Metadata[$pkg.Digest]
-            foreach ($digest in $meta.Live.Digest,$pkg.Digest) {
-                if ($digest -and !$locations.ContainsKey($digest) -and $requested.Add($digest)) { "<base64Binary>$digest</base64Binary>" }
-            }
-        }
-        if (!$requested.Count) { return $locations }
+        $Trace.MetadataFallback=@()
+        Invoke-NemesPackageLookup $Post $Trace ([ref]$ticketXml) $config $locations $Trace.Groups
+        $Trace.CookieXml=$ticketXml
+        $Trace.Config=$config
+    } else { Add-NemesFileLocations $Post $Trace ([ref]$ticketXml) $Digests $locations }
+    return $locations
+}
+
+# Resolve catalog pins first, including distinct WSUS payloads of the same KB.
+# An origin must supply every URL. No URL is constructed from a KB or a digest.
+# 先按固定的 WSUS 标识与文件摘要查真实地址，绝不根据 KB 或文件摘要拼接地址。
+function Add-NemesFileLocations($Post,$Trace,[ref]$Cookie,[string[]]$Digests,$Locations) {
+    $requested=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $entries=foreach ($digest in $Digests) {
+        if ($digest -and !$Locations.ContainsKey($digest) -and $requested.Add($digest)) { "<base64Binary>$digest</base64Binary>" }
     }
+    if (!$requested.Count) { return }
     $Trace.Stage='GetFileLocations'
     $fields='<fileDigests>'+($entries -join '')+'</fileDigests>'
-    $result=Invoke-NemesCookieRequest $Post $Trace GetFileLocations $ticketXml $fields
+    $result=Invoke-NemesCookieRequest $Post $Trace GetFileLocations $Cookie.Value $fields
+    $newCookie=Get-NemesSoapElement $result NewCookie -Optional
+    if ($newCookie) { $Cookie.Value=Get-NemesCookieXml $newCookie }
     $lookup=Get-NemesLocationsMap $result $requested
     foreach ($digest in $lookup.Keys) { $locations.Add($digest,$lookup[$digest]) }
-    return $locations
+}
+
+function Invoke-NemesPackageLookup($Post,$Trace,[ref]$Cookie,$Config,$Locations,$Groups) {
+    $packages=@(foreach ($group in $Groups) { $group.Options })
+    $Trace.SyncState='NOT_NEEDED'
+    foreach ($pkg in $packages) {
+        $Trace.Metadata[$pkg.Digest]=@{State='NOT_OFFERED';SupersedingKBs=@();SyncState='NOT_NEEDED'}
+    }
+    # Only request MSU identities and hashes for targets with no pinned CAB
+    # location. The original cookie remains active for any later file lookup.
+    # 先查固定完整 CAB。仅缺少 CAB 地址的目标继续查询 MSU，不重复授权。
+    foreach ($kind in '.cab','.msu') {
+        $pins=@(foreach ($group in $Groups) {
+            if ($kind -eq '.msu' -and ($group.Options | Where-Object { $Locations.ContainsKey($_.Digest) })) { continue }
+            foreach ($pkg in $group.Options) {
+                if ([IO.Path]::GetExtension($pkg.Name) -eq $kind) {
+                    $Trace.Metadata[$pkg.Digest].Queried=$true
+                    $pkg
+                }
+            }
+        })
+        if (!$pins.Count) { continue }
+        $records=[ordered]@{}
+        if ($Trace.MetadataFallback -notcontains 'GetExtendedUpdateInfo2:UNSUPPORTED') {
+            try { Add-NemesExtendedById $Post $Trace $Cookie.Value $records $Config $Locations $pins }
+            catch { if (!(Test-NemesMetadataFallback $Trace $_.Exception)) { throw } }
+        }
+        Set-NemesMetadata $Trace $records $Locations $pins
+        if ($Trace.MetadataFallback -notcontains 'GetFileLocations:UNSUPPORTED') {
+            try { Add-NemesFileLocations $Post $Trace $Cookie $pins.Digest $Locations }
+            catch { if (!(Test-NemesMetadataFallback $Trace $_.Exception)) { throw } }
+        }
+    }
+
+    # A target and its approved alternatives share one decision. Do not sync
+    # the full catalog for a target already located by a Microsoft pin.
+    # 各目标独立判定。固定包已有地址的目标不再同步整个目录。
+    $Trace.SyncPackages=@(foreach ($group in $Groups) {
+        $located=$false
+        foreach ($pkg in $group.Options) {
+            if ($Locations.ContainsKey($pkg.Digest)) { $located=$true; break }
+        }
+        foreach ($pkg in $group.Options) {
+            $meta=$Trace.Metadata[$pkg.Digest]
+            $meta.MetadataFallback=@($Trace.MetadataFallback)
+            if (!$located) { $pkg }
+        }
+    })
+    if ($Trace.SyncPackages.Count) {
+        $cache=Get-NemesSyncUpdates $Post $Trace $Cookie
+        $records=Get-NemesExtendedUpdates $Post $Trace $Cookie.Value $cache $Config
+        Set-NemesMetadata $Trace $records $Locations $Trace.SyncPackages
+        # A new digest requires complete authenticated metadata for the same update.
+        # 仅完整且由 HTTPS 验证的同一更新元数据可引入新摘要。
+        $live=@(foreach ($pkg in $Trace.SyncPackages) { $Trace.Metadata[$pkg.Digest].Live.Digest })
+        if ($live.Count -and $Trace.MetadataFallback -notcontains 'GetFileLocations:UNSUPPORTED') {
+            try { Add-NemesFileLocations $Post $Trace $Cookie $live $Locations }
+            catch { if (!(Test-NemesMetadataFallback $Trace $_.Exception)) { throw } }
+        }
+        foreach ($pkg in $Trace.SyncPackages) {
+            $meta=$Trace.Metadata[$pkg.Digest]
+            $meta.SyncState=$Trace.SyncState
+            $meta.MetadataFallback=@($Trace.MetadataFallback)
+        }
+    }
+    foreach ($pkg in $packages) {
+        $meta=$Trace.Metadata[$pkg.Digest]
+        if ($Locations.ContainsKey($pkg.Digest) -and $meta.State -ne 'MATCHED') { $meta.State='PINNED' }
+        elseif ($meta.State -eq 'NOT_OFFERED' -and $meta.MetadataFallback.Count) {
+            $meta.State=if ($meta.MetadataFallback -notmatch ':UNSUPPORTED$') { 'LIMITED' } else { 'UNSUPPORTED' }
+        }
+    }
 }
 
 function Test-NemesPrivateIp([string]$Address) {
@@ -3441,7 +3608,8 @@ function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth) {
     $row=[pscustomobject][ordered]@{
         KB=$actual; ForKB=$Target; Prerequisite=($Depth -gt 0); State=$state; File=''; SHA256=''
         LocationSource=''; ContentSHA1=''; ContentProtocol=''; PackageType=''; PackageSize=$null
-        MsuOffered=$false; CabOffered=$false; MsuCatalogUrl=''
+        MsuOffered=$false; CabOffered=$false; MsuCatalogUrl=''; CabMissing=$false; CabServerMessage=''
+        SyncState=''; MetadataFallback=@()
         UpdateID=''; RevisionNumber=$null; MetadataState=''; SupersedingKBs=@(); Metadata=''; MetadataEn=''
     }
     $Context.Steps[$Target]=@{Item=$row; Options=$options; Dependencies=$base.Prerequisites}
@@ -3494,72 +3662,100 @@ function Get-NemesTransportWarnings($Downloads,[switch]$English) {
 # Transfer only a digest-bound URL advertised by this WSUS. A missing URL does
 # not imply either a missing KB or a specific layout of the WSUS content tree.
 # 只访问本次 WSUS 返回的文件地址，不推测内容库路径。
-function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$PinnedIp,[string]$Directory,
-    [switch]$SkipCertificateCheck,[switch]$AllowHttpContent,$Metadata,[switch]$QueryOnly,[switch]$AllowCab) {
-    $row=$Step.Item
-    $pkg=$null
-    $meta=$null
-    $fallback=$Step.Options[0]
-    $cabOption=$null
-    foreach ($candidate in $Step.Options) {
+function Get-NemesPackageChoice($Options,$Metadata,$Locations) {
+    foreach ($candidate in $Options) {
         $info=if ($Metadata) { $Metadata[$candidate.Digest] }
-        if ($info.RevisionNumber) { $fallback=$candidate }
-        $available=if ($info.Live -and $Locations.Contains($info.Live.Digest)) { $info.Live }
-            elseif ($Locations.Contains($candidate.Digest)) { $candidate }
-        if (!$available) { continue }
-        if ($available.Name -match '\.cab\z') {
-            $row.CabOffered=$true
-            if (!$cabOption) { $cabOption=$available }
-        } else {
-            $row.MsuOffered=$true
-            if (!$pkg) { $pkg=$available; $meta=$info }
+        if ($info.Live -and $Locations.Contains($info.Live.Digest)) { return @{Pkg=$info.Live;Meta=$info} }
+        if ($Locations.Contains($candidate.Digest)) { return @{Pkg=$candidate;Meta=$info} }
+    }
+}
+
+function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$PinnedIp,[string]$Directory,
+    [switch]$SkipCertificateCheck,[switch]$AllowHttpContent,$Trace,$Post,[switch]$QueryOnly) {
+    $row=$Step.Item
+    $cabs=@($Step.Options | Where-Object { $_.Name -match '\.cab\z' })
+    $msus=@($Step.Options | Where-Object { $_.Name -match '\.msu\z' })
+    $cab=Get-NemesPackageChoice $cabs $Trace.Metadata $Locations
+    $msu=Get-NemesPackageChoice $msus $Trace.Metadata $Locations
+    $row.MsuOffered=[bool]$msu
+    $row.CabOffered=[bool]$cab
+    $choice=if ($cab) { $cab } elseif ($msu) { $msu }
+    else {
+        $fallback=$Step.Options[-1]
+        foreach ($candidate in $Step.Options) {
+            if ($Trace.Metadata -and $Trace.Metadata[$candidate.Digest].RevisionNumber) { $fallback=$candidate }
         }
+        @{Pkg=$fallback; Meta=if ($Trace.Metadata) { $Trace.Metadata[$fallback.Digest] }}
     }
-    if (!$pkg -and $cabOption) {
-        $pkg=$cabOption
-        if ($Metadata) { $meta=$Metadata[$pkg.Digest] }
-        # Plain text reference only, built from the embedded Update Catalog ID.
-        $row.MsuCatalogUrl='https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$pkg.CatalogID
-    }
-    if (!$pkg) {
-        $pkg=$fallback
-        if ($Metadata) { $meta=$Metadata[$pkg.Digest] }
-    }
-    $row.KB=$pkg.KB
-    $isCab=$pkg.Name -match '\.cab\z'
-    if ($Locations.Contains($pkg.Digest)) {
+
+    # MISSING is emitted only for HTTP 404/410. Invalid sources, trust,
+    # transport, size, digest and signature failures never try another file.
+    # 仅当 CAB 文件明确返回 404/410 时改查 MSU。其余错误不重试其他包。
+    foreach ($attempt in 0,1) {
+        $pkg=$choice.Pkg
+        $meta=$choice.Meta
+        $isCab=$pkg.Name -match '\.cab\z'
+        $row.KB=$pkg.KB
+        $row.UpdateID=if ($meta.UpdateID) { $meta.UpdateID } else { $pkg.UpdateID }
+        $row.RevisionNumber=$meta.RevisionNumber
+        # Always from the embedded catalog. Never visit it automatically.
+        $catalogId=if ($pkg.CatalogID) { $pkg.CatalogID } else { $pkg.UpdateID }
+        $row.MsuCatalogUrl='https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$catalogId
+        if ($meta) {
+            $row.MetadataState=$meta.State
+            $row.SyncState=$meta.SyncState
+            $row.MetadataFallback=@($meta.MetadataFallback)
+        }
+        if (!$Locations.Contains($pkg.Digest)) { $row.State='NO_LOCATION'; break }
         $row.PackageType=if ($isCab) { 'CAB' } else { 'MSU' }
         $row.PackageSize=$pkg.Size
+        $row.LocationSource=if ($meta.SourceDigest -ceq $pkg.Digest) { $meta.Source } else { 'GET_FILE_LOCATIONS' }
+        $row.ContentProtocol=''
+        $sha1=[BitConverter]::ToString([Convert]::FromBase64String($pkg.Digest)).Replace('-','')
+        if ($sha1.Length -ne 40 -or $pkg.SHA256 -cnotmatch '\A[0-9a-fA-F]{64}\z') { $row.State='UNSUPPORTED'; break }
+        $row.ContentSHA1=$sha1
+        $reason='SOURCE_REJECTED'
+        $url=Get-NemesContentUrl -Origin $Origin -Url $Locations[$pkg.Digest] -PinnedIp $PinnedIp -AllowHttpContent:$AllowHttpContent -Reason ([ref]$reason) -Cab:$isCab
+        if (!$url) { $row.State=$reason; break }
+        $row.ContentProtocol=([uri]$url).Scheme
+        if ($QueryOnly) { $row.State='QUERY_ONLY'; break }
+        $download=Invoke-NemesTransfer $Directory $url $pkg.SHA256 $pkg.Size $PinnedIp $sha1 -SkipCertificateCheck:($SkipCertificateCheck -and $url.StartsWith('https://')) -Cab:$isCab
+        if (!$attempt -and $isCab -and $download.State -ceq 'MISSING') {
+            $row.CabMissing=$true
+            if ($download.ServerMessage) { $row.CabServerMessage=$download.ServerMessage }
+            # Query just this target, once, with its latest session cookie. A
+            # prior full sync already considered the MSUs and must not be repeated.
+            # 沿用当前会话，仅补查这一项。已查询过 MSU 的目标不重复同步。
+            if (!$msu -and $Trace.Metadata -and ($msus | Where-Object { !$Trace.Metadata[$_.Digest].Queried })) {
+                $Trace.RequeryActive=$true
+                $ticket=$Trace.CookieXml
+                Invoke-NemesPackageLookup $Post $Trace ([ref]$ticket) $Trace.Config $Locations @(@{Options=$msus})
+                $Trace.CookieXml=$ticket
+                $Trace.RequeryActive=$false
+                $msu=Get-NemesPackageChoice $msus $Trace.Metadata $Locations
+            }
+            if ($msu) {
+                $row.MsuOffered=$true
+                $choice=$msu
+                continue
+            }
+        }
+        if ($download.ServerMessage) { Add-Member -InputObject $row -NotePropertyName ServerMessage -NotePropertyValue $download.ServerMessage }
+        $name=$pkg.SHA256.ToUpperInvariant()+'.'+$row.PackageType.ToLowerInvariant()
+        if ($download.State -cin 'VERIFIED','CACHED' -and $download.File -ceq $name -and $download.SHA256 -ieq $pkg.SHA256) {
+            $row.State=$download.State
+            $row.File=$download.File
+            $row.SHA256=$download.SHA256
+        } elseif ($download.State -cin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') {
+            $row.State=$download.State
+        } else { $row.State='FAILED' }
+        break
     }
-    $row.UpdateID=$pkg.UpdateID
     if ($meta) {
-        $row.MetadataState=$meta.State
-        if ($meta.UpdateID) { $row.UpdateID=$meta.UpdateID; $row.RevisionNumber=$meta.RevisionNumber }
-        $hints=foreach ($item in $Step.Options) { $Metadata[$item.Digest].SupersedingKBs }
+        $hints=foreach ($item in $Step.Options) { $Trace.Metadata[$item.Digest].SupersedingKBs }
         $row.SupersedingKBs=@($hints | Sort-Object -Unique)
         Get-NemesMetadataText $row $meta.State
     }
-    if (!$Locations.Contains($pkg.Digest)) { $row.State='NO_LOCATION'; return }
-    $row.LocationSource=if ($meta.SourceDigest -ceq $pkg.Digest) { $meta.Source } else { 'GET_FILE_LOCATIONS' }
-    $sha1=[BitConverter]::ToString([Convert]::FromBase64String($pkg.Digest)).Replace('-','')
-    if ($sha1.Length -ne 40 -or $pkg.SHA256 -cnotmatch '\A[0-9a-fA-F]{64}\z') { $row.State='UNSUPPORTED'; return }
-    $row.ContentSHA1=$sha1
-    $reason='SOURCE_REJECTED'
-    $url=Get-NemesContentUrl -Origin $Origin -Url $Locations[$pkg.Digest] -PinnedIp $PinnedIp -AllowHttpContent:$AllowHttpContent -Reason ([ref]$reason) -Cab:$isCab
-    if (!$url) { $row.State=$reason; return }
-    $row.ContentProtocol=([uri]$url).Scheme
-    if ($QueryOnly) { $row.State='QUERY_ONLY'; return }
-    if ($isCab -and !$AllowCab) { $row.State='CAB_ONLY'; return }
-    $download=Invoke-NemesTransfer $Directory $url $pkg.SHA256 $pkg.Size $PinnedIp $sha1 -SkipCertificateCheck:($SkipCertificateCheck -and $url.StartsWith('https://')) -Cab:$isCab
-    if ($download.ServerMessage) { Add-Member -InputObject $row -NotePropertyName ServerMessage -NotePropertyValue $download.ServerMessage }
-    $name=$pkg.SHA256.ToUpperInvariant()+'.'+$row.PackageType.ToLowerInvariant()
-    if ($download.State -cin 'VERIFIED','CACHED' -and $download.File -ceq $name -and $download.SHA256 -ieq $pkg.SHA256) {
-        $row.State=$download.State
-        $row.File=$download.File
-        $row.SHA256=$download.SHA256
-    } elseif ($download.State -cin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') {
-        $row.State=$download.State
-    } else { $row.State='FAILED' }
 }
 
 function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$SkipCertificateCheck,[switch]$AllowHttpContent,[switch]$QueryOnly,[switch]$AllowCab,[switch]$AllowRegistration) {
@@ -3573,7 +3769,7 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
     if ($origin.StartsWith('http://') -and ($SkipCertificateCheck -or $AllowHttpContent)) { return $result }
     $result.Server=$origin
     $result.QueryOnly=[bool]$QueryOnly
-    $result.AllowWsusCab=[bool]$AllowCab
+    $result.AllowWsusCab=$true
     $result.AllowWsusRegistration=[bool]$AllowRegistration
     $result.RegistrationAttempted=$false
     $result.Registered=$false
@@ -3613,6 +3809,7 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
     $result.State=if ($QueryOnly) { 'QUERY_ONLY' } else { 'READY' }
     if ($ctx.Needs.Count) {
         $trace=@{Stage='DNS'; Machine=$Data; AllowRegistration=[bool]$AllowRegistration; Trusted=($origin.StartsWith('https://') -and !$SkipCertificateCheck)
+            Groups=@(foreach ($step in $ctx.Steps.Values) { if ($step.Item.State -eq 'PLANNED') { $step } })
             Packages=@(foreach ($step in $ctx.Steps.Values) { if ($step.Item.State -eq 'PLANNED') { $step.Options } })}
         try {
             foreach ($warning in (Get-NemesTransportWarnings $result)) { Write-Warning $warning }
@@ -3620,10 +3817,11 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
             $serverName=([uri]$origin).Host
             if (!(Test-NemesPrivateIp $serverName)) { $pinnedIp=Resolve-NemesPrivateAddress $serverName }
             $trace.Stage='GetConfig'
-            $locations=Get-NemesWsusLocations $Data.Host ([string[]]$ctx.Needs) {
+            $post={
                 param($Path,$Action,$Bytes)
                 Invoke-NemesPost $origin $pinnedIp $Path $Action $Bytes -SkipCertificateCheck:$SkipCertificateCheck
-            } $trace
+            }
+            $locations=Get-NemesWsusLocations $Data.Host ([string[]]$ctx.Needs) $post $trace
             if ($locations -isnot [Collections.IDictionary]) { throw 'WSUS locations' }
         } catch {
             $result.State='WSUS_ERROR'
@@ -3642,9 +3840,17 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
         if ($row.State -eq 'BLOCKED') { continue }
         if ($result.State -eq 'WSUS_ERROR') { $row.State='WSUS_ERROR'; continue }
         try {
-            Save-NemesPlannedPackage $step $locations $origin $pinnedIp $directory -Metadata $trace.Metadata -QueryOnly:$QueryOnly -AllowCab:$AllowCab -SkipCertificateCheck:$SkipCertificateCheck -AllowHttpContent:$AllowHttpContent
+            Save-NemesPlannedPackage $step $locations $origin $pinnedIp $directory -Trace $trace -Post $post -QueryOnly:$QueryOnly -SkipCertificateCheck:$SkipCertificateCheck -AllowHttpContent:$AllowHttpContent
             if ($row.State -in 'VERIFIED','CACHED') { $result.Directory=$directory }
-        } catch { $row.State='FAILED' }
+        } catch {
+            if ($trace.RequeryActive) {
+                $row.State=$result.State='WSUS_ERROR'
+                $result.Diagnostic=Get-NemesQueryDiagnostic $trace.Stage $_.Exception (Test-NemesPrivateIp $serverName) $origin -RegistrationAttempted:([bool]$trace.RegistrationAttempted)
+            } else { $row.State='FAILED' }
+        } finally {
+            $result.RegistrationAttempted=[bool]$trace.RegistrationAttempted
+            $result.Registered=[bool]$trace.Registered
+        }
     }
     if ($result.State -ne 'WSUS_ERROR' -and @($result.Items | Where-Object { $_.State -notin 'VERIFIED','CACHED','INSTALLED','QUERY_ONLY' }).Count) {
         $result.State='INCOMPLETE'
@@ -3652,6 +3858,295 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
     $result
 }
 # END MANAGED DOWNLOADS
+
+function Test-NemesCabOptions([string]$Address,[switch]$QueryOnly) {
+    return (![string]::IsNullOrWhiteSpace($Address) -and !$QueryOnly)
+}
+
+# Commands are display text. Execution uses only the native system binary and fixed argument sets below.
+# 报告中的命令仅供阅读和手动执行。自动安装使用固定参数，绝不解析或执行报告文本。
+function Get-NemesSystemTool([ValidateSet('dism.exe','wusa.exe')][string]$Name) {
+    if (![Environment]::Is64BitProcess -or [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Platform' }
+    Resolve-LocalPath ([IO.Path]::Combine([Environment]::SystemDirectory,$Name))
+}
+
+function Get-NemesPackagePath($Downloads,$Item) {
+    $expected=[IO.Path]::GetFullPath([IO.Path]::Combine($PSScriptRoot,'Packages'))
+    if ($Item.State -cnotin 'VERIFIED','CACHED' -or $Item.PackageType -cnotin 'CAB','MSU' -or
+        $Item.SHA256 -cnotmatch '\A[A-Fa-f0-9]{64}\z' -or
+        $Item.File -cne ($Item.SHA256.ToUpperInvariant()+'.'+$Item.PackageType.ToLowerInvariant()) -or
+        !$expected.Equals([string]$Downloads.Directory,[StringComparison]::OrdinalIgnoreCase)) { throw 'Package' }
+    $path=[IO.Path]::Combine($expected,$Item.File)
+    if ($path -match '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"\u2018-\u201f]' -or (Resolve-LocalPath $path) -cne $path) { throw 'Path' }
+    $path
+}
+
+function Add-NemesPackageCommands($Downloads) {
+    foreach ($row in $Downloads.Items) {
+        if ($row.State -cnotin 'VERIFIED','CACHED') { continue }
+        try {
+            $file=(Get-NemesPackagePath $Downloads $row).Replace("'","''")
+            if ($row.PackageType -ceq 'CAB') {
+                $tool=(Get-NemesSystemTool 'dism.exe').Replace("'","''")
+                $check="& '$tool' /Online /English /Get-PackageInfo '/PackagePath:$file'"
+                $install="& '$tool' /Online /Add-Package '/PackagePath:$file' /Quiet /NoRestart"
+            } else {
+                $tool=(Get-NemesSystemTool 'wusa.exe').Replace("'","''")
+                $check="Get-FileHash -LiteralPath '$file' -Algorithm SHA256"
+                $install="& '$tool' '$file' /quiet /norestart"
+            }
+            Add-Member -InputObject $row -Force -NotePropertyMembers @{PrecheckCommand=$check; InstallCommand=$install}
+        } catch { continue }
+    }
+}
+
+function Test-NemesRebootPending {
+    foreach ($key in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') {
+        if (Test-Path -LiteralPath $key -ErrorAction Stop) { return $true }
+    }
+    $false
+}
+
+function Test-NemesCabHost($Data) {
+    if (!$Data.Elevated -or !$Data.Build -or $Data.ProductType -notin 1,2,3 -or $null -eq $Data.UBR -or
+        ![Environment]::Is64BitProcess -or !(Test-NemesX64)) { return $false }
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if (![Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $false }
+    } finally { $id.Dispose() }
+    $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property BuildNumber,ProductType -OperationTimeoutSec 15 -ErrorAction Stop
+    $nt=Read-Registry 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    return ([int]$os.BuildNumber -eq $Data.Build -and [int]$os.ProductType -eq $Data.ProductType -and
+        [int]$nt.CurrentBuildNumber -eq $Data.Build -and $nt.UBR -is [int] -and $nt.UBR -eq $Data.UBR)
+}
+
+function Initialize-NemesCabLock {
+    if ('NemesIIS.PackageLock' -as [type]) { return }
+    # Keep every parent open without delete sharing. Open the final component itself, never its reparse target.
+    # 逐层持有目录句柄，拒绝共享删除。只打开路径组成项自身，拒绝重解析目标。
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+namespace NemesIIS {
+    public static class PackageLock {
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
+                                                 uint disposition, uint flags, IntPtr templateFile);
+        [StructLayout(LayoutKind.Sequential)]
+        struct AttributeTag { public uint attributes, tag; }
+        [DllImport("kernel32.dll", ExactSpelling=true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int infoClass, out AttributeTag info, int size);
+        public static SafeFileHandle Open(string path, bool directory) {
+            // Include FILE_LIST_DIRECTORY for share checks. Deny delete sharing throughout.
+            // FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY or GENERIC_READ, OPEN_EXISTING,
+            // FILE_FLAG_OPEN_REPARSE_POINT and FILE_FLAG_BACKUP_SEMANTICS.
+            SafeFileHandle h = CreateFileW(path, directory ? 0x81u : 0x80000000u, directory ? 3u : 1u, IntPtr.Zero, 3,
+                                           0x02200000u, IntPtr.Zero);
+            AttributeTag info;
+            if (h.IsInvalid || !GetFileInformationByHandleEx(h, 9, out info, Marshal.SizeOf(typeof(AttributeTag))) ||
+                (info.attributes & 0x410) != (directory ? 0x10u : 0u)) {
+                h.Dispose();
+                throw new IOException("Package lock");
+            }
+            return h;
+        }
+    }
+}
+'@
+}
+
+function Open-NemesCab([string]$Path,$Handles) {
+    Initialize-NemesCabLock
+    $stack=[Collections.Generic.Stack[string]]::new()
+    for ($dir=[IO.Directory]::GetParent($Path); $dir.Parent; $dir=$dir.Parent) { $stack.Push($dir.FullName) }
+    while ($stack.Count) { $Handles.Add([NemesIIS.PackageLock]::Open($stack.Pop(),$true)) }
+    $file=[NemesIIS.PackageLock]::Open($Path,$false)
+    $Handles.Add($file)
+    $stream=[IO.FileStream]::new($file,[IO.FileAccess]::Read)
+    $Handles.Add($stream)
+    $stream
+}
+
+function Test-NemesCabContent($Stream,[string]$Path,$Pin) {
+    if ($Stream.Length -ne $Pin.Size -or $Stream.Length -lt 4) { return $false }
+    $magic=[byte[]]::new(4)
+    if ($Stream.Read($magic,0,4) -ne 4 -or [Text.Encoding]::ASCII.GetString($magic) -cne 'MSCF') { return $false }
+    $Stream.Position=0
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try {
+        if ([BitConverter]::ToString($hash.ComputeHash($Stream)).Replace('-','') -ne $Pin.SHA256) { return $false }
+    } finally { $hash.Dispose() }
+    Test-NemesMicrosoftSignature $Path
+}
+
+function Invoke-NemesDism([string]$Path,[switch]$Install) {
+    if ($Path -cnotmatch '\A[A-Za-z]:\\[^":\p{Cc}]+\\[A-F0-9]{64}\.cab\z' -or
+        (Resolve-LocalPath $Path) -cne $Path) { throw 'Path' }
+    $start=[Diagnostics.ProcessStartInfo]::new()
+    $start.FileName=Get-NemesSystemTool 'dism.exe'
+    $start.WorkingDirectory=[Environment]::SystemDirectory
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardError=$true
+    $package='"/PackagePath:'+$Path+'"'
+    $start.Arguments=if ($Install) { '/Online /Add-Package '+$package+' /Quiet /NoRestart' }
+        else { '/Online /English /Get-PackageInfo '+$package }
+    $process=[Diagnostics.Process]::Start($start)
+    try {
+        $stdout=$process.StandardOutput.ReadToEndAsync()
+        $stderr=$process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        $null=$stderr.GetAwaiter().GetResult()
+        @{ ExitCode=$process.ExitCode; Output=$stdout.GetAwaiter().GetResult() }
+    } finally { $process.Dispose() }
+}
+
+function Get-NemesCabApplicability([string]$Text) {
+    $app=[regex]::Matches($Text,'(?im)^[ \t]*Applicable[ \t]*:([^\r\n]*)')
+    $state=[regex]::Matches($Text,'(?im)^[ \t]*State[ \t]*:([^\r\n]*)')
+    if ($app.Count -gt 1 -or $state.Count -gt 1) { return 'BLOCKED' }
+    if ($state.Count -eq 1 -and $state[0].Groups[1].Value.Trim() -eq 'Installed') { return 'INSTALLED' }
+    if ($app.Count -ne 1 -or $app[0].Groups[1].Value.Trim() -ne 'Yes' -or
+        ($state.Count -eq 1 -and $state[0].Groups[1].Value.Trim() -ne 'Not Present')) { return 'BLOCKED' }
+    'APPLICABLE'
+}
+
+# Rebuild the plan from current QFE/CBS evidence. A server-supplied filename or digest cannot authorize a CAB.
+# 按最新 QFE 和 CBS 状态重建计划。服务端返回的文件名或摘要不能授权安装 CAB。
+function Get-NemesCabPlan($Data) {
+    $d=$Data.Downloads
+    $plan=$Data.Decision.Plan
+    $missing=@(Split-NemesKBs $plan.MissingKBs)
+    if ($d.State -cne 'READY' -or $d.CabInstall.Requested -or $d.QueryOnly -or !$d.Server -or
+        (Get-NemesOrigin $d.Server) -cne $d.Server -or !$missing.Count -or
+        $plan.UnverifiedKBs -or $plan.MissingCount -ne $missing.Count) { throw 'Plan' }
+    $ctx=Get-NemesDownloadPlan -Data $Data -Missing $missing -Covered @() -Unverified @()
+    if ($ctx.Steps.Count -ne $d.Items.Count) { throw 'Plan' }
+    $i=0
+    $entries=@()
+    foreach ($step in $ctx.Steps.Values) {
+        $row=$d.Items[$i++]
+        if ($row.ForKB -cne $step.Item.ForKB -or $row.Prerequisite -ne $step.Item.Prerequisite -or
+            $row.State -cnotin 'INSTALLED','VERIFIED','CACHED') { throw 'Plan' }
+        if ($step.Item.State -ceq 'INSTALLED') { continue }
+        if ($step.Item.State -cne 'PLANNED' -or $row.State -ceq 'INSTALLED') { throw 'Plan' }
+        if ($row.PackageType -ceq 'MSU') {
+            if (!$row.MsuOffered -or ($row.CabOffered -and !$row.CabMissing)) { throw 'Plan' }
+            continue
+        }
+        if ($row.PackageType -cne 'CAB' -or !$row.CabOffered -or $row.CabMissing -or
+            $row.ContentProtocol -cnotin 'https','http') { throw 'Plan' }
+        $pins=@(foreach ($candidate in $step.Options) {
+            if ($candidate.KB -ceq $row.KB -and $candidate.Name -match '\.cab\z' -and
+                $candidate.SHA256 -eq $row.SHA256 -and $candidate.Size -eq $row.PackageSize -and
+                [BitConverter]::ToString([Convert]::FromBase64String($candidate.Digest)).Replace('-','') -ceq $row.ContentSHA1) {
+                $candidate
+            }
+        })
+        if ($pins.Count -ne 1) { throw 'Plan' }
+        $entries+=@{Row=$row; Pin=$pins[0]; Path=(Get-NemesPackagePath $d $row)}
+    }
+    if (!$entries.Count) { throw 'Plan' }
+    $entries
+}
+
+function New-NemesInstallResult([string]$State,$Items,[string]$Reason) {
+    $text=switch ($Reason) {
+        'NOT_REQUESTED' { '未请求自动安装 CAB'; 'Automatic CAB installation was not requested.' }
+        'PLAN' { '请核实下载是否完整、CAB 固定摘要和本机适用清单。MSU 需手动安装。'; 'Check download completeness, pinned CAB digests and the local plan. Install MSUs manually.' }
+        'HOST' { '请核实管理员权限、本机版本、产品类型、x64 架构及重启状态。'; 'Check elevation, Windows build, product type, x64 architecture and pending reboot flags.' }
+        'DEPENDENCY' { '前置更新尚未确认安装，或安装状态发生变化。请核实后复扫。'; 'A prerequisite is unverified or the installation state changed. Check the updates and rescan.' }
+        'PACKAGE' { '无法锁定 CAB 或复核其大小、SHA-256 和微软签名。请重新核验。'; 'Could not lock the CAB or revalidate its size, SHA-256 and Microsoft signature. Verify the package again.' }
+        'APPLICABILITY' { 'DISM 未明确确认 CAB 适用。请核实前置条件或获取完整 MSU。'; 'DISM did not confirm CAB applicability. Check prerequisites or obtain a complete MSU.' }
+        'PENDING' { '存在待重启标志，请先核实重启状态并复扫。'; 'A reboot is pending. Check restart status and rescan.' }
+        'PREFLIGHT' { 'DISM 预检失败，已停止。请核对退出码、前置条件和完整 MSU。'; 'DISM preflight failed. Check the exit code, prerequisites and full MSU.' }
+        'DISM' { 'DISM 执行失败，已停止。请查看退出码和本机 DISM 日志。'; 'DISM failed. Processing stopped. Check the exit code and local DISM log.' }
+        'REBOOT' { '系统需要重启，已停止。请安排整机重启后复扫。'; 'A reboot is required. Processing stopped. Schedule a full reboot and rescan.' }
+        'COMPLETED' { '本轮 CAB 处理完成。MSU 需手动安装，维护后请复扫。'; 'CAB processing completed. Install MSUs manually and rescan after servicing.' }
+    }
+    foreach ($item in $Items) {
+        $line=switch ($item.State) {
+            'ALREADY_INSTALLED' { '已安装或已覆盖，已跳过。'; 'Already installed or covered. Skipped.' }
+            'INSTALLED' { 'DISM 已成功处理。'; 'DISM completed successfully.' }
+            'REBOOT_REQUIRED' { '已安装，请按计划手动重启。'; 'Installed. Schedule a manual reboot.' }
+            default { $text }
+        }
+        $item.Message=$line[0]
+        $item.MessageEn=$line[1]
+    }
+    [ordered]@{Requested=($State -ne 'NOT_REQUESTED'); State=$State; Message=$text[0]; MessageEn=$text[1]; Items=$Items}
+}
+
+function Invoke-NemesCabInstall($Data,[switch]$Requested) {
+    $ErrorActionPreference='Stop'
+    $items=@()
+    if (!$Requested) { return New-NemesInstallResult NOT_REQUESTED $items NOT_REQUESTED }
+    $reason='HOST'
+    $current=$null
+    try {
+        if (!$Data.Elevated -or !(Test-NemesCabHost $Data)) { throw 'Host' }
+        if ($Data.Pending.Count -or $Data.Restart -eq 'PENDING' -or $Data.IISRestart -eq 'PENDING' -or
+            (Test-NemesRebootPending)) { return New-NemesInstallResult BLOCKED $items PENDING }
+        $reason='PLAN'
+        $entries=@(Get-NemesCabPlan $Data)
+        $missing=@(Split-NemesKBs $Data.Decision.Plan.MissingKBs)
+        foreach ($entry in $entries) {
+            $row=$entry.Row
+            $current=[ordered]@{KB=$row.KB; State='BLOCKED'; PrecheckExitCode=$null; ExitCode=$null}
+            $items+=$current
+            $reason='DEPENDENCY'
+            $fresh=Get-NemesDownloadPlan -Data $Data -Missing $missing -Covered @() -Unverified @()
+            $step=$fresh.Steps[$row.ForKB]
+            if ($step.Item.State -ceq 'INSTALLED') { $current.State='ALREADY_INSTALLED'; continue }
+            if ($step.Item.State -cne 'PLANNED') { throw 'State' }
+            foreach ($kb in $step.Dependencies) {
+                if ($fresh.Steps[$kb].Item.State -cne 'INSTALLED') { throw 'Prerequisite' }
+            }
+            $handles=[Collections.Generic.List[IDisposable]]::new()
+            try {
+                $reason='PACKAGE'
+                $stream=Open-NemesCab $entry.Path $handles
+                if (!(Test-NemesCabContent $stream $entry.Path $entry.Pin)) { throw 'Verification' }
+                $reason='HOST'
+                if (!(Test-NemesCabHost $Data)) { throw 'Host' }
+                if (Test-NemesRebootPending) { return New-NemesInstallResult BLOCKED $items PENDING }
+                $reason='PREFLIGHT'
+                $info=Invoke-NemesDism $entry.Path
+                $current.PrecheckExitCode=$info.ExitCode
+                if ($info.ExitCode -ne 0) { $current.ExitCode=$info.ExitCode; throw 'Precheck' }
+                $reason='APPLICABILITY'
+                $state=Get-NemesCabApplicability $info.Output
+                if ($state -eq 'INSTALLED') { $current.State='ALREADY_INSTALLED'; continue }
+                if ($state -ne 'APPLICABLE') { throw 'Applicability' }
+                $reason='HOST'
+                if (Test-NemesRebootPending) { return New-NemesInstallResult BLOCKED $items PENDING }
+                $reason='DISM'
+                $outcome=Invoke-NemesDism $entry.Path -Install
+                $current.ExitCode=$outcome.ExitCode
+                if ($outcome.ExitCode -notin 0,3010) { throw 'Install' }
+                $current.State='INSTALLED'
+                $reason='HOST'
+                if ($outcome.ExitCode -eq 3010 -or (Test-NemesRebootPending)) {
+                    $current.State='REBOOT_REQUIRED'
+                    return New-NemesInstallResult REBOOT_REQUIRED $items REBOOT
+                }
+            } finally {
+                for ($j=$handles.Count-1;$j -ge 0;$j--) { $handles[$j].Dispose() }
+            }
+        }
+        New-NemesInstallResult COMPLETED $items COMPLETED
+    } catch {
+        $state=if ($reason -eq 'DISM') { 'FAILED' } else { 'BLOCKED' }
+        if ($current -and $current.State -eq 'BLOCKED') { $current.State=$state }
+        New-NemesInstallResult $state $items $reason
+    }
+}
 
 function Get-FrameworkEvidence {
     $ndp = 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP'
@@ -5898,6 +6393,8 @@ function Format-NemesServerMessage([string]$ServerMessage,[switch]$English) {
 
 function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
     $deps=[Collections.Generic.List[string]]::new()
+    $cab=$Data.Downloads.CabInstall
+    $shown=$false
     $results=foreach ($item in $Data.Downloads.Items) {
         if ($item.Prerequisite -and !$deps.Contains($item.KB)) { $deps.Add($item.KB) }
         $name=if ($item.ForKB -and $item.ForKB -ne $item.KB) { "$($item.ForKB) -> $($item.KB)" } else { $item.KB }
@@ -5908,9 +6405,40 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
             if ($English) { "Metadata    $($item.MetadataEn)" }
             else { "元数据    $($item.Metadata)" }
         }
+        if ($item.CabMissing -and $item.CabServerMessage -and
+            ($item.PackageType -eq 'MSU' -or $item.CabServerMessage -cne $item.ServerMessage)) {
+            Format-NemesServerMessage ("CAB    "+$item.CabServerMessage) -English:$English
+        }
         if ($item.State -in 'MISSING','ACCESS_DENIED','FAILED') {
             Format-NemesServerMessage $item.ServerMessage -English:$English
         }
+        if (!$item.InstallCommand -or ($item.PackageType -eq 'CAB' -and $cab.Requested)) { continue }
+        if (!$shown) {
+            if ($English) { 'Manual steps in elevated PowerShell. Check the host, prerequisites, SHA-256 and Microsoft signature first. Stop on failure or if a reboot is needed.' }
+            else { '手动操作请使用管理员 PowerShell。先核实本机适用性、前置包、SHA-256 和微软签名。出错或需要重启时停止。' }
+            $shown=$true
+        }
+        if ($English) { "$($item.KB) $($item.PackageType) · Precheck" }
+        else { "$($item.KB) $($item.PackageType) · 预检" }
+        $item.PrecheckCommand
+        if ($item.PackageType -eq 'CAB') {
+            if ($English) { 'Install only if DISM succeeds, Applicable is Yes and the package is neither installed nor pending. If uncertain, obtain a complete MSU.' }
+            else { '仅在 DISM 预检成功、Applicable 为 Yes、尚未安装且无挂起状态时安装。无法核实时请获取完整 MSU。' }
+        } elseif ($English) { 'Verify that the hash matches the filename before installing the MSU.' }
+        else { '核对哈希与文件名一致后再安装 MSU。' }
+        $item.InstallCommand
+    }
+    if ($cab.Requested) {
+        $results=@($results)
+        $results+=@(if ($English) { "CAB installation    $($cab.State)    $($cab.MessageEn)" }
+            else { "CAB 安装    $($cab.State)    $($cab.Message)" })
+        foreach ($item in $cab.Items) {
+            $message=if ($English) { $item.MessageEn } else { $item.Message }
+            $code=if ($null -ne $item.ExitCode) { "    $($item.ExitCode)" }
+            $results+="$($item.KB)    $($item.State)$code    $message"
+        }
+        $results+=@(if ($English) { 'Patch status and scan exit code reflect the scan before installation. Rescan after maintenance.' }
+            else { '补丁状态与扫描退出码来自安装前的检查。请在维护后复扫。' })
     }
     if ($Data.Downloads.Registered) {
         $registration=if ($English) { 'RegisterComputer succeeded. No update status was reported.' } else { '本机注册成功，未上报补丁状态。' }
@@ -5949,7 +6477,7 @@ function Get-DownloadLines($Data) {
                 '服务端原文 / '+$english[$i]
             } else {
                 $chinese[$i]
-                $english[$i]
+                if ($english[$i] -cne $chinese[$i]) { $english[$i] }
             }
         }
     }
@@ -6494,7 +7022,7 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 </section><section id="remediation">
 <h2>云安全中心漏洞修复 / Alibaba Cloud Security Center · CVE-2026-142748</h2>
 <div class="note">
-<p>默认离线。填写 WSUS 地址后可下载缺失的补丁包。下载不会安装补丁、更改更新源或重启。以下操作由管理员执行。<span lang="en">Offline by default. Enter a WSUS address to download missing packages. Downloading does not install patches, change update sources or reboot. The following steps are for administrators.</span></p>
+<p>默认离线。填写 WSUS 地址后优先下载已固定摘要的完整 CAB。仅有独立 MSU 或 CAB 返回 HTTP 404、410 时，可下载独立 MSU。下载不会安装补丁、更改更新源或重启。以下操作由管理员执行。<span lang="en">Offline by default. With a WSUS address, a pinned full CAB takes priority. A standalone MSU can be downloaded if it is the only option or the CAB returns HTTP 404 or 410. Downloading does not install patches, change update sources or reboot. The following steps are for administrators.</span></p>
 <p>在云安全中心选择资产地域，进入“风险治理 → 漏洞管理”。一键扫描时勾选应用漏洞，在任务管理中核对成功和失败的主机，再在应用漏洞中搜索 CVE-2026-142748。此项需手动修复。修复后复扫并设置周期扫描。<span lang="en">Select the asset region. In Risk Management → Vulnerability Management, include application vulnerabilities in the scan. Review successful and failed hosts in Task Management, then search for CVE-2026-142748 under Application Vulnerabilities. Apply the fix manually, rescan and schedule periodic checks.</span></p>
 </div>
 <h2>手动修复方案 / Manual remediation</h2>
@@ -6617,6 +7145,13 @@ function Invoke-NemesIISCheck {
     $r.Remove('_TraceIndex')
     Write-Host "[4/4] 补丁清单与可选下载 / Package plan and optional downloads"
     $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -QueryOnly:$WsusQueryOnly -AllowCab:$AllowWsusCab -AllowRegistration:$AllowWsusRegistration -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
+    Add-NemesPackageCommands $r.Downloads
+    if ($InstallCab) {
+        Write-Host '正在复核本机与 CAB 安装条件 / Checking this host and CAB installation requirements'
+        $r.Downloads.CabInstall=Invoke-NemesCabInstall $r -Requested
+        $install=$r.Downloads.CabInstall
+        Write-Host "CAB    $($install.State)    $($install.Message) / $($install.MessageEn)"
+    }
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
     $zh=$r.Summary
@@ -6659,6 +7194,10 @@ function Invoke-NemesIISCheck {
 # Dot-sourcing exposes the pure checks to the offline regression suite without starting a scan.
 # 通过点源方式加载函数供离线测试调用，不启动自查。
 if ($MyInvocation.InvocationName -eq '.') { return }
+if ($InstallCab -and !(Test-NemesCabOptions $WsusUrl -QueryOnly:$WsusQueryOnly)) {
+    [Console]::Error.WriteLine('-InstallCab 需要 -WsusUrl，不能与 -WsusQueryOnly 同用。 / -InstallCab requires -WsusUrl and excludes -WsusQueryOnly.')
+    exit 3
+}
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     [Console]::Error.WriteLine('Run this check on Windows in Windows PowerShell 5.1 or PowerShell 7. Use -Help for instructions. / 请在待检查的 Windows 主机上使用 Windows PowerShell 5.1 或 PowerShell 7。使用 -Help 查看说明。')
     exit 3

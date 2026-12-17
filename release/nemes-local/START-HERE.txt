@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.2
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.3
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -26,10 +26,12 @@ The app waits for input before collecting evidence or writing reports. Scans run
 offline without a command line, scripts, PowerShell or configuration files.
 
 检查期间可最小化窗口。扫描完成后，结果仅在内存中显示。需要保留结果时，按第 2 节导出。
-程序不安装更新、不修改 IIS、不重启服务或服务器，也不上传结果。
+扫描和下载均不安装更新、不修改 IIS、不重启服务或服务器，也不上传结果。
+安装 CAB 是独立操作，需要用户明确确认。
 You can minimize the window during the scan. The app displays results from memory.
 To keep them, export as described in section 2. The check does not change IIS
-or updates, reboot the host, restart services or upload results.
+or updates, reboot the host, restart services or upload results. Downloading
+alone never installs an update. Installing CABs is a separate confirmed action.
 
 先看综合结论和处置建议，再分别看 .NET Framework 与 IIS 的修复状态和利用迹象。
 GPUI 界面还会显示 IIS 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。
@@ -245,10 +247,10 @@ download, even if this host already has the update.
    If you see Select a system, choose one manually. All KBs start unchecked.
 
    实时查询 WSUS / Query WSUS
-   “内置离线基线”列出完整 MSU 及其参考大小。无需勾选即可点击“实时查询 WSUS”，
+   “内置离线基线”列出首选文件格式及参考大小。无需勾选即可点击“实时查询 WSUS”，
    查看所选系统所有基线 KB 的元数据和位置查询结果。结果区可独立滚动。切换系统后
    清空结果。此次查询不下载补丁，文件访问和完整性仍需在实际下载时验证。
-   Built-in offline baseline lists full MSUs and their reference sizes.
+   Built-in offline baseline lists the preferred package format and reference size.
    Click Query WSUS without checking any boxes to look up metadata and
    locations for all baseline KBs for that target. The results scroll
    separately and clear when you switch systems. No patches are downloaded.
@@ -262,21 +264,26 @@ download, even if this host already has the update.
    have a URL available by known digest. No matching URL means no eligible
    location was returned.
 
-   手动安装默认只下载 MSU / MSU-only downloads by default
-   实时查询同时检查 MSU 和已核验的 WSUS CAB。手动安装时保留默认设置，下载完整
-   x64 MSU。若某项仅有 CAB，会显示 CAB_ONLY 并跳过该项。
-   Live queries check both MSUs and pinned WSUS CABs. For manual installation,
-   keep the default to download full x64 MSUs only. The app displays CAB_ONLY
-   and skips items with only a CAB available.
+   固定优先下载完整 CAB / Full CABs have priority
+   图形版和 PowerShell 对每项更新优先下载清单内已核验的完整 x64 WSUS CAB。
+   若 WSUS 只提供匹配的完整 MSU，则直接下载 MSU。CAB 文件地址返回 HTTP 404/410 时，
+   程序尝试获取同一更新的可用 MSU。CAB 来源被拒、出现其他传输错误或校验失败时
+   停止该项。下载成功不能证明文件适用于本机，下载本身也不会安装补丁。
+   Both editions prefer a verified full x64 WSUS CAB from the built-in list.
+   If WSUS offers only a matching full MSU, the client downloads it directly.
+   If the CAB URL returns HTTP 404/410, the client tries an available MSU
+   for the same update. A rejected CAB source, any other transfer error or
+   failed verification stops that item. A download does not prove local
+   applicability or start installation.
 
-   无 MSU 时允许 CAB 备包 / Allow CAB staging if no MSU
-   只有需要企业备包时才在选包窗口勾选。仍优先下载 MSU，仅本次下载可在无 MSU 时
-   备存预先核验的 CAB。PowerShell 可在本次下载命令中同时指定 -WsusUrl 和
-   -AllowWsusCab。备包不代表可以独立安装。
-   Select this option in the picker only for enterprise staging. It keeps
-   MSUs first and allows a pinned CAB when no MSU is available for this
-   download only. In PowerShell, use -AllowWsusCab with -WsusUrl for this
-   download. Staging does not establish standalone usability.
+   优先按已知 WSUS 更新标识及修订号查询，再按内置文件摘要补查地址。仅当仍有目标
+   缺少已知包地址时，才需要限量同步。同步受限时核对 SyncState 和 MetadataFallback，
+   已有的固定文件信息仍可用于校验。
+   Lookups start with known WSUS identities and revisions, then use
+   built-in digests to request remaining file URLs. A bounded sync is needed
+   only for targets missing a known package location. For a limited sync,
+   check SyncState and MetadataFallback. Pinned file data can still support
+   verification.
 
    两种下载方式都会重新查询。实时发现的直接替代项仅供复核，不会自动改选其他 KB，
    也不计入修复结论。可见范围受客户端组、审批和查询上限影响。
@@ -307,6 +314,12 @@ download, even if this host already has the update.
    EXE. On first use the app checks the path and creates the folder if needed,
    without exporting a report. Allow space and restrict write access.
 
+   若 CAB 返回 HTTP 404/410 后改取 MSU，CabMissing 会记录原 CAB 缺失。查看
+   CabServerMessage（如有）了解原始报错，按 PackageType 和 State 判断最终结果。
+   If the client tries an MSU after a CAB returns HTTP 404/410, CabMissing
+   records the missing CAB. Inspect any CabServerMessage for the original
+   error, then PackageType and State for the final result.
+
    下载失败或部分失败时，窗口自动滚动到错误位置。先查看失败的 KB 和状态。
    WSUS_ERROR 查看查询阶段和错误码，BLOCKED 优先核对前置条件。HASH_ERROR
    或 SIGNATURE_ERROR 表示完整性或微软签名校验失败，该文件未被采用。
@@ -333,7 +346,6 @@ download, even if this host already has the update.
    READY        所选项已满足或包已备好 / Requirements met or files ready
    INCOMPLETE   逐项核对前置包和文件校验 / Check prerequisites and file validation
    QUERY_ONLY   PowerShell 仅查询，未下载文件 / PowerShell lookup only, no downloads
-   CAB_ONLY     仅有 CAB，默认跳过 / Only a CAB available, skipped by default
    NO_LOCATION  未返回匹配的 MSU 或已核验 CAB 地址 / No matching MSU or pinned CAB URL
    ACCESS_DENIED 文件被拒绝访问 / File access denied (401 or 403)
    MISSING      已返回的文件地址无文件 / Advertised file missing (404 or 410)
@@ -350,13 +362,13 @@ download, even if this host already has the update.
    SOURCE_REJECTED means the file URL is outside the allowed scope.
    Check the protocol, host, port and path of the file.
 
-   允许备包时仅接受内置清单中预先核验的 x64 WSUS CAB。其他 CAB、差分文件或
+   只接受内置清单中已核验的完整 x64 WSUS CAB。其他 CAB、差分文件或
    跨主机来源请走企业更新流程。若完整 MSU 修订发生变化，须通过证书验证的 HTTPS
    连接获取元数据，核对相同的 UpdateID、KB 和文件信息。所有文件均须通过大小、
    SHA-256 和微软签名校验。
-   Only preverified x64 WSUS CABs on the built-in list qualify for optional
-   staging. Use your enterprise process for other CABs,
-   deltas or cross-host sources. A revised full MSU requires metadata over
+   Only known full x64 WSUS CABs on the built-in list qualify. Use your
+   enterprise process for other CABs, deltas or cross-host sources.
+   A revised full MSU requires metadata over
    validated HTTPS, a matching UpdateID and KB, and verified file details.
    All files must pass size, SHA-256 and Microsoft signature checks.
 
@@ -385,10 +397,10 @@ download, even if this host already has the update.
    WSUS CAB SHA-1              3713B1ADD8E422F548A8AD47E75862B49760C06A
 
    手动获取 KB5137299 / Getting KB5137299 manually
-   若 WSUS 仅提供 CAB，请在获准访问外网的设备上核对微软目录中的 x64 条目，
+   若 WSUS 仅提供 CAB 且仍需 MSU，请在获准访问外网的设备上核对微软目录中的 x64 条目，
    从下载列表中选择 Windows 11 26H2 x64 对应的完整 MSU。核验 SHA-256 和微软
    签名后按企业流程转入内网。程序仍只联系配置的内网 WSUS。
-   If WSUS offers only a CAB, use an approved internet-connected device to
+   If you still need an MSU, use an approved internet-connected device to
    confirm the x64 Catalog entry. Select the matching Windows 11 26H2 x64
    MSU from the download list. Verify SHA-256 and the Microsoft signature
    before importing it through your enterprise process. The app contacts
@@ -527,12 +539,86 @@ required. All modes block automatic downgrades, cross-host requests and
 redirects.
 
 查询和下载不改变本机适用清单、安全结论或退出码，不自动生成报告。程序不调用 Windows
-更新代理（WUA），不修改更新源或策略，不安装或重启。请按变更流程安装，按需整机
-重启并复查。
-Queries and downloads leave the plan, verdict and exit code unchanged and never trigger
-report export. The app never calls Windows Update Agent (WUA), changes the update
-source or policy, installs updates or reboots. Install through your change process,
-reboot as required and rescan.
+更新代理（WUA），不修改更新源或策略，不自动重启。
+Queries and downloads leave the plan, verdict and exit code unchanged and never
+trigger report export. The app never invokes Windows Update Agent (WUA), changes
+the update source or policy, or reboots automatically.
+
+6. 安装补丁 / Install packages
+
+   默认不安装。GPUI 和无 GPU 的 Win32 窗口均根据下载结果提供以下独立操作。
+   Installation is off by default. Both GPUI and Win32 on systems without a GPU
+   provide the following actions when relevant download results are available.
+
+   复制命令 / Copy commands
+   只对已下载并验证或复核缓存通过的文件（VERIFIED、CACHED）提供命令。复制内容按
+   下载结果排序，每行以 # 注释。请先核对本机、KB、前置条件、文件路径、SHA-256 和
+   微软签名，按维护计划在管理员 PowerShell 中一次只去掉一条命令的 # 执行。先预检，
+   再决定是否安装。剪贴板可能含内部路径。
+   Commands are available for verified downloads or revalidated cached files
+   (VERIFIED, CACHED). Each copied line begins with # and follows download order.
+   Verify the host, KB, prerequisites, path, SHA-256 and Microsoft signature.
+   In an elevated PowerShell session, remove # from one command at a time in the
+   maintenance window. Run the precheck first. The clipboard may contain local paths.
+
+   复制 MSU 地址 / Copy MSU link
+   仅复制去重的微软更新目录链接，每行一个。程序不访问公网。
+   Copy unique Microsoft Update Catalog links, one per line, without contacting
+   the public internet.
+
+   手动安装 / Manual installation
+   导出后在 Downloads.Items[] 中核对 PrecheckCommand 和 InstallCommand。下列为命令格式，
+   请换成核验后的实际路径。先用 DISM 检查 CAB，确认 Applicable : Yes 后再考虑安装。
+   同一更新只选一种安装方式。
+   After export, check PrecheckCommand and InstallCommand in Downloads.Items[].
+   Replace example paths with verified paths. Check CAB applicability with DISM
+   and confirm Applicable : Yes before considering installation. Use one method
+   per update.
+
+   # CAB 适用性检查 / Check CAB applicability
+   & 'C:\Windows\System32\dism.exe' /Online /English /Get-PackageInfo '/PackagePath:D:\NemesIIS\Packages\<SHA256>.cab'
+
+   # 仅当适用且已获准变更时执行 / Run only if applicable and authorized
+   & 'C:\Windows\System32\dism.exe' /Online /Add-Package '/PackagePath:D:\NemesIIS\Packages\<SHA256>.cab' /Quiet /NoRestart
+
+   # MSU 核对摘要 / Compare the MSU digest
+   Get-FileHash -LiteralPath 'D:\NemesIIS\Packages\<SHA256>.msu' -Algorithm SHA256
+
+   # MSU 手动安装 / Manual MSU installation
+   & 'C:\Windows\System32\wusa.exe' 'D:\NemesIIS\Packages\<SHA256>.msu' /quiet /norestart
+
+   自动安装 CAB / Install CAB
+   安装会更改本机 Windows，可能中断服务。请在获批的维护窗口以管理员权限执行。
+   下载须为 READY，且目标产品类型和 Build 与本机一致。核对适用的 KB、前置条件
+   及待重启状态后点击。再次确认才执行，默认选“否”。程序重新核验目录、文件大小、
+   SHA-256、微软签名和 DISM 适用性。按顺序处理 CAB，不能自动安装 MSU。遇到未满足的
+   前置条件、校验失败或需要重启时停止。
+   Installation changes Windows and may interrupt services. Use administrator
+   privileges during an approved maintenance window. A READY download must
+   match the local Windows product type and build. Review applicable KBs,
+   prerequisites and pending reboot status. A separate confirmation is required.
+   No is the default. The app rechecks the directory, size, SHA-256, Microsoft
+   signature and DISM applicability. It processes CABs in order and never installs
+   MSUs automatically. Unmet prerequisites, failed checks or a required reboot
+   stop processing.
+
+   单独分发的 PowerShell 脚本用 -WsusUrl 和 -InstallCab 明确授权，执行时没有二次确认。
+   -InstallCab 不能与 -WsusQueryOnly 同用。完整版 Rust 命令行只下载。
+   For the separate PowerShell script, -InstallCab with -WsusUrl authorizes
+   installation without another confirmation. Do not combine it with
+   -WsusQueryOnly. The full Rust CLI supports downloads only.
+
+   导出后查看 Downloads.CabInstall.State 及 Items。安装不会改写本轮扫描结论。
+   程序不会重启。按需安排整机重启，重新检查并导出新报告。
+   Inspect Downloads.CabInstall.State and Items after export. Installation does
+   not update the current scan verdict. The app never reboots the host. Schedule
+   any required reboot, rescan and export a new report.
+
+   NOT_REQUESTED    未请求安装（如有此字段） / Installation not requested, if shown
+   COMPLETED        本轮 CAB 处理完成 / CAB processing complete
+   REBOOT_REQUIRED  需要整机重启 / Host reboot required
+   BLOCKED          未满足安装条件 / Installation conditions not met
+   FAILED           安装失败，请核对详情 / Installation failed. Check details.
 
 2. 导出和回收报告 / Export and collect reports
 -----------------------------------------------
@@ -932,10 +1018,10 @@ status cannot establish exploitability or the entry point of an incident.
 
 6. 修复与缓解 / Remediation and mitigation
 ------------------------------------------
-以下均为运维人员操作指引。自查程序只读取本机证据，
+以下均为运维人员操作指引。扫描阶段只读取本机证据，
 不连接云平台、不发起远程探测、不修改站点或防火墙配置。云端或临时措施未经过本机程序验证。
 
-These steps are for operators. The checker reads local evidence only. It makes no
+These steps are for operators. The scan reads local evidence only. It makes no
 cloud connections, sends no probes and changes no site or firewall settings.
 Verify cloud and temporary controls separately.
 

@@ -37,7 +37,7 @@ pub(super) fn computer_name() -> Option<String> {
     String::from_utf16(buf.get(..len as usize)?).ok()
 }
 
-fn is_admin() -> bool {
+pub(super) fn is_admin() -> bool {
     let mut sid = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
     let mut len = size_of_val(&sid) as u32;
     let mut member = 0;

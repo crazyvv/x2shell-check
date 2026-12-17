@@ -105,20 +105,17 @@ fn choose_download(
     // checks only this snapshot of the endpoint and the selected OS group.
     // Its observations never replace the fresh query performed by download.
     let origin = wsus_url.clone();
-    let options = WsusOptions {
-        allow_cab: false,
-        ..*settings
-    };
+    let options = *settings;
     let lookup = move |index: usize| {
         nemes_local::catalog_groups().get(index).map_or_else(
             || "请选择系统版本 / Select a Windows version".into(),
             |group| group.query(&origin, options),
         )
     };
-    let Some(confirmed) = picker::prompt(&groups, preferred, missing, lookup)? else {
+    let Some(choice) = picker::prompt(&groups, preferred, missing, lookup)? else {
         return Ok(None);
     };
-    let request = match confirmed.choice {
+    let request = match choice {
         picker::Choice::Plan => {
             DownloadRequest::Missing(input.context("没有扫描结果 / Scan unavailable")?)
         }
@@ -129,12 +126,7 @@ fn choose_download(
             DownloadRequest::Manual(group.select(&indices)?)
         }
     };
-    // Never write this one-time CAB permission back to the session.
-    let transfer_options = WsusOptions {
-        allow_cab: confirmed.allow_cab,
-        ..options
-    };
-    start_download(request, wsus_url, transfer_options).map(Some)
+    start_download(request, wsus_url, options).map(Some)
 }
 
 fn standalone_status(value: &serde_json::Value) -> String {

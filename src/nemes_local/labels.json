@@ -5,13 +5,12 @@
     "OFFLINE": "离线自查，未配置下载",
     "CONFIG_ERROR": "请检查 WSUS 地址、传输选项或本地补丁目录",
     "NOT_NEEDED": "无需下载补丁包",
-    "READY": "所需包均已核验，未执行安装",
+    "READY": "所需补丁包均已核验",
     "INCOMPLETE": "部分补丁包未就绪，请按明细复核",
     "REVIEW": "适用性或安装证据不足，未下载",
     "WSUS_ERROR": "WSUS 查询失败，请核对内网地址、证书和服务权限"
   },
   "DownloadItem": {
-    "CAB_ONLY": "WSUS 仅返回可核验的 CAB，默认仅下载 MSU。如需备包，请显式允许 CAB",
     "QUERY_ONLY": "已返回匹配地址，尚未下载或校验文件",
     "PLANNED": "待下载",
     "VERIFIED": "已下载，摘要和微软签名均通过",

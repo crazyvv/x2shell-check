@@ -248,6 +248,40 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
             "已尝试向 WSUS 登记本机，未确认成功。".into()
         });
     }
+    let install = &download["CabInstall"];
+    if install["Requested"] == true {
+        let title = if english {
+            "CAB installation"
+        } else {
+            "CAB 安装"
+        };
+        let key = if english { "MessageEn" } else { "Message" };
+        results.push(format!(
+            "{title} · {}    {}",
+            text(&install["State"]),
+            text(&install[key])
+        ));
+        for step in rows(&install["Items"]) {
+            let code = step["ExitCode"]
+                .as_u64()
+                .map(|n| format!(" · {n}"))
+                .unwrap_or_default();
+            results.push(format!(
+                "{} · {}{code}    {}",
+                text(&step["KB"]),
+                text(&step["State"]),
+                text(&step[key])
+            ));
+        }
+        results.push(
+            if english {
+                "Any earlier scan reflects the pre-install state. Scan again to verify."
+            } else {
+                "已有扫描结果反映安装前状态，请重新扫描核实。"
+            }
+            .to_owned(),
+        );
+    }
     // Keep the query failure once per request, ahead of the individual KBs.
     let detail = &download["Diagnostic"];
     if let (Some(stage), Some(code)) = (detail["Stage"].as_str(), detail["Code"].as_str()) {
@@ -264,9 +298,9 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
     }
     if download["Mode"] == "MANUAL" {
         let title = if english {
-            "Manual selection only"
+            "Manual selection"
         } else {
-            "手动选包，仅供备包"
+            "手动选包"
         };
         results.push(format!("{title}    {}", text(&download["Target"])));
     }
@@ -286,6 +320,39 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         results.push(format!("{name} {label} {file}").trim_end().to_owned());
         if let Some(detail) = item[if english { "MetadataEn" } else { "Metadata" }].as_str() {
             results.push(detail.to_owned());
+        }
+        if let Some(raw) = item["CabServerMessage"].as_str()
+            && item["ServerMessage"] != raw
+            && let Some(message) = server_response(&json!({"ServerMessage":raw}), false)
+        {
+            results.push(format!("CAB · {message}"));
+        }
+        if let Some(command) = item["InstallCommand"].as_str() {
+            if let Some(precheck) = item["PrecheckCommand"].as_str() {
+                let hint = match (item["PackageType"] == "MSU", english) {
+                    (true, true) => {
+                        "Compare the SHA-256 hash with the filename before installing the MSU."
+                    }
+                    (true, false) => "安装 MSU 前，请核对 SHA-256 是否与文件名一致。",
+                    (false, true) => {
+                        "Run CAB preflight in elevated PowerShell. Install only if DISM succeeds, Applicable is Yes, prerequisites are met and the package is neither installed nor pending. If uncertain, obtain a full MSU."
+                    }
+                    (false, false) => {
+                        "在管理员 PowerShell 中预检 CAB。仅在 DISM 成功、Applicable 为 Yes、前置条件满足、尚未安装且无挂起状态时安装。无法核实时请获取完整 MSU。"
+                    }
+                };
+                results.push(hint.to_owned());
+                results.push(precheck.to_owned());
+            }
+            results.push(
+                if english {
+                    "Manual installation in elevated PowerShell on the target computer"
+                } else {
+                    "手动安装命令，请在目标计算机的管理员 PowerShell 中执行"
+                }
+                .to_owned(),
+            );
+            results.push(command.to_owned());
         }
         if let Some(url) = item["MsuCatalogUrl"].as_str() {
             results.push(format!("MSU 目录参考 / Catalog reference    {url}"));
@@ -1592,7 +1659,7 @@ mod tests {
         assert!(!lines.contains("Check the internal address"));
         assert!(lines.contains("KB5000101 查询失败，未下载"));
         assert!(lines.contains("KB5000102 Query failed. No download."));
-        assert!(lines.contains("Manual selection only    Windows Server 2022"));
+        assert!(lines.contains("Manual selection    Windows Server 2022"));
         let zh = "GetConfig / TLS_CERT_CN_INVALID (12038)    请检查证书名称。";
         let en = "GetConfig / TLS_CERT_CN_INVALID (12038)    Check the certificate name.";
         let mut csv = vec![];
@@ -1601,6 +1668,34 @@ mod tests {
             assert_eq!(output.matches(zh).count(), 1);
             assert_eq!(output.matches(en).count(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cab_commands_and_install_outcome_preserve_the_scan() -> Result<()> {
+        let mut data = json!({"Decision":{"PatchState":"VULNERABLE_UNPATCHED"},
+          "Downloads":{"State":"READY","Items":[{"KB":"KB5137299","State":"VERIFIED","PackageType":"CAB",
+              "CabServerMessage":"HTTP/1.1 404 Not Found", "PrecheckCommand":"& dism /Get-PackageInfo", "InstallCommand":"& dism /Add-Package /NoRestart"}],
+          "CabInstall":{"Requested":true,"State":"REBOOT_REQUIRED","Message":"需要重启","MessageEn":"Restart needed",
+              "Items":[{"KB":"KB5137299","State":"REBOOT_REQUIRED","ExitCode":3010,"Message":"已安装","MessageEn":"Installed"}]}}});
+        add_summary(&mut data);
+        let mut csv = Vec::new();
+        write_csv(&data, &mut csv)?;
+        for s in [download_lines(&data), html(&data), String::from_utf8(csv)?] {
+            for hint in [
+                "/Get-PackageInfo",
+                "/Add-Package",
+                "/NoRestart",
+                "Restart needed",
+                "需要重启",
+                "KB5137299",
+                "3010",
+                "404 Not Found",
+            ] {
+                assert!(s.contains(hint), "missing {hint}");
+            }
+        }
+        assert_eq!(data["Decision"]["PatchState"], "VULNERABLE_UNPATCHED");
         Ok(())
     }
 

@@ -132,6 +132,49 @@ pub(super) fn fetch(
     }
 }
 
+// Keep all path components pinned against renames and hold the verified file
+// read-only across both DISM calls. Reopen only a catalog-derived leaf name.
+#[cfg(feature = "desktop")]
+pub(super) fn lock_cab(path: &Path, sha1: &str, sha256: &str, size: u64) -> Outcome<Vec<File>> {
+    let expected = Expected { sha1, sha256, size };
+    let name = expected.filename(true).ok_or(FAILED)?;
+    if path.file_name().and_then(|n| n.to_str()) != Some(name.as_str()) {
+        return Err(FAILED);
+    }
+    let mut guards = lock_package_path(path)?;
+    verify(guards.last_mut().ok_or(FAILED)?, path, expected)?;
+    Ok(guards)
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn lock_package_path(path: &Path) -> Outcome<Vec<File>> {
+    let path = safe_path(path, false).map_err(|_| FAILED)?;
+    let mut guards = Vec::new();
+    let mut parents = path.ancestors().skip(1).collect::<Vec<_>>();
+    while let Some(dir) = parents.pop() {
+        if dir.parent().is_none() {
+            continue;
+        }
+        let guard = OpenOptions::new()
+            .access_mode(0x81) // FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir)
+            .map_err(|_| FAILED)?;
+        check_handle(&guard, true)?;
+        guards.push(guard);
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)
+        .map_err(|_| FAILED)?;
+    check_handle(&file, false)?;
+    guards.push(file);
+    Ok(guards)
+}
+
 fn acquire(
     dir: &Path,
     name: &str,
@@ -1095,6 +1138,23 @@ mod tests {
     // All fixtures stay local. A transfer on a cache hit would be a test failure.
     const URL: &str =
         "https://10.1.2.3:8531/Content/AB/01020304050607080910111213141516171819AB.msu";
+
+    #[test]
+    fn cab_preflight_locks_allow_readers_but_prevent_substitution() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Packages");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("inert.cab");
+        fs::write(&path, b"inert").unwrap();
+        let handles = lock_package_path(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"inert");
+        assert!(fs::write(&path, b"other").is_err());
+        assert!(fs::rename(&path, dir.join("swap.cab")).is_err());
+        assert!(fs::rename(&dir, root.path().join("swap")).is_err());
+        drop(handles);
+        fs::write(&path, b"released").unwrap();
+        fs::rename(&dir, root.path().join("unlocked")).unwrap();
+    }
 
     #[test]
     fn reject_bad_request_before_creating_packages() {
