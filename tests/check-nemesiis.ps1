@@ -20,6 +20,10 @@ Test-RejectedPath 'C:\path:stream'
 Test-RejectedPath 'D:\folder\con.txt'
 Test-RejectedPath 'relative\file'
 
+$manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../release/nemes-local/Cargo.toml') -Raw -Encoding UTF8
+$version=[regex]::Match($manifest,'(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+Assert-Result (New-Check).ToolVersion $version 'PowerShell report version matches the standalone package'
+
 $usage=& $checkPath -Help | Out-String -Width 180
 Assert-Result ($usage -match 'Lookback days / 回溯') $true 'help includes parallel parameter notes'
 Assert-Result ($usage -match 'Exit codes / 退出码') $true 'help includes exit codes'
