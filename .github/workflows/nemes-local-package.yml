@@ -67,12 +67,12 @@ jobs:
         env:
           NEMESIIS_RUNNER: ${{ runner.environment }}
         run: |
-          $exe = "target\$env:TARGET\release\x2shell-check.exe"
+          $exe = "target\$env:TARGET\release\IIS-check.exe"
           .\tests\windows-nemesiis.ps1 -ExecutablePath $exe -Standalone
       - name: Package the verified EXE and bilingual guides
         shell: pwsh
         run: |
-          $exe = "target\$env:TARGET\release\x2shell-check.exe"
+          $exe = "target\$env:TARGET\release\IIS-check.exe"
           $version = $env:NEMESIIS_PACKAGE_VERSION
           $name = "nemes-local-v$version-windows-x86_64.zip"
           $files = @($exe, 'release/nemes-local/START-HERE.txt', 'release/nemes-local/NOTICES.txt')

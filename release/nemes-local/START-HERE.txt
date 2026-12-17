@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.3
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.4
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -11,27 +11,29 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将发布包解压到待查服务器的本机固定盘，选择网站目录以外、仅授权人员可读写的文件夹。
-包内有 x2shell-check.exe、START-HERE.txt 和 NOTICES.txt。
-Extract the package on the server under review. Use a restricted, writable folder
-on a fixed local drive outside the web roots. The package contains x2shell-check.exe,
-START-HERE.txt and NOTICES.txt.
+将 nemes-local-v2.6.4-windows-x86_64.zip 解压到待查服务器本机固定盘，
+选择网站目录以外、仅授权人员可读写的文件夹。
+包内有 IIS-check.exe、START-HERE.txt 和 NOTICES.txt。
+Extract nemes-local-v2.6.4-windows-x86_64.zip to a restricted, writable
+folder on a fixed local drive outside the web roots. The package contains
+IIS-check.exe, START-HERE.txt and NOTICES.txt.
 
-双击 x2shell-check.exe，确认 Windows 管理员权限提示。选择回溯天数后点击“开始扫描”。
+双击 IIS-check.exe，确认 Windows 管理员权限提示。选择回溯天数后点击“开始扫描”。
 默认 30 天，也可选 7、14、90 天。就绪时按 Enter 也可开始。扫描前不会生成报告。
 独立版仅提供图形界面。扫描全程离线，无需命令行、脚本、PowerShell 或配置文件。
-Double-click x2shell-check.exe and approve the Windows administrator prompt.
+Double-click IIS-check.exe and approve the Windows administrator prompt.
 Choose 7, 14, 30 or 90 days (default 30), then click Start scan or press Enter.
 The app waits for input before collecting evidence or writing reports. Scans run
 offline without a command line, scripts, PowerShell or configuration files.
 
 检查期间可最小化窗口。扫描完成后，结果仅在内存中显示。需要保留结果时，按第 2 节导出。
-扫描和下载均不安装更新、不修改 IIS、不重启服务或服务器，也不上传结果。
-安装 CAB 是独立操作，需要用户明确确认。
-You can minimize the window during the scan. The app displays results from memory.
-To keep them, export as described in section 2. The check does not change IIS
-or updates, reboot the host, restart services or upload results. Downloading
-alone never installs an update. Installing CABs is a separate confirmed action.
+图形版、Rust 命令行和 PowerShell 脚本均不会调用安装程序或重启主机。
+程序不会修改 IIS、重启服务或上传结果。未下载或下载失败时也可点击“手动安装”查看指引。
+You can minimize the window during the scan. Results stay in memory until you
+export them as described in section 2. The GUI, Rust CLI and PowerShell script
+never launch installers or reboot the host. They leave IIS and services unchanged
+and do not upload results. Select Manual install for guidance at any time,
+including before downloading or after a failure.
 
 先看综合结论和处置建议，再分别看 .NET Framework 与 IIS 的修复状态和利用迹象。
 GPUI 界面还会显示 IIS 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。
@@ -267,14 +269,14 @@ download, even if this host already has the update.
    固定优先下载完整 CAB / Full CABs have priority
    图形版和 PowerShell 对每项更新优先下载清单内已核验的完整 x64 WSUS CAB。
    若 WSUS 只提供匹配的完整 MSU，则直接下载 MSU。CAB 文件地址返回 HTTP 404/410 时，
-   程序尝试获取同一更新的可用 MSU。CAB 来源被拒、出现其他传输错误或校验失败时
-   停止该项。下载成功不能证明文件适用于本机，下载本身也不会安装补丁。
+   程序尝试获取同一更新的可用 MSU。来源被拒、其他传输错误或校验失败均不会触发
+   改取 MSU。下载成功不能证明文件适用于本机。
    Both editions prefer a verified full x64 WSUS CAB from the built-in list.
    If WSUS offers only a matching full MSU, the client downloads it directly.
    If the CAB URL returns HTTP 404/410, the client tries an available MSU
-   for the same update. A rejected CAB source, any other transfer error or
-   failed verification stops that item. A download does not prove local
-   applicability or start installation.
+   for the same update. A rejected CAB source, other transfer errors or
+   failed verification never trigger a switch to MSU. A successful download
+   cannot establish local applicability.
 
    优先按已知 WSUS 更新标识及修订号查询，再按内置文件摘要补查地址。仅当仍有目标
    缺少已知包地址时，才需要限量同步。同步受限时核对 SyncState 和 MetadataFallback，
@@ -315,10 +317,12 @@ download, even if this host already has the update.
    without exporting a report. Allow space and restrict write access.
 
    若 CAB 返回 HTTP 404/410 后改取 MSU，CabMissing 会记录原 CAB 缺失。查看
-   CabServerMessage（如有）了解原始报错，按 PackageType 和 State 判断最终结果。
+   CabTransferDiagnostic 和 CabServerMessage（如有）了解首次报错，按 PackageType
+   和 State 判断最终结果。
    If the client tries an MSU after a CAB returns HTTP 404/410, CabMissing
-   records the missing CAB. Inspect any CabServerMessage for the original
-   error, then PackageType and State for the final result.
+   records the missing CAB. Inspect CabTransferDiagnostic and any
+   CabServerMessage for the original error, then PackageType and State
+   for the final result.
 
    下载失败或部分失败时，窗口自动滚动到错误位置。先查看失败的 KB 和状态。
    WSUS_ERROR 查看查询阶段和错误码，BLOCKED 优先核对前置条件。HASH_ERROR
@@ -333,6 +337,48 @@ download, even if this host already has the update.
    Before scanning, review download results in the window. After a scan and
    download, export the report to see Downloads.State, Downloads.Items and
    SummaryEn.DownloadState in result.json.
+
+   已找到 CAB 但显示 FAILED / CAB located, then FAILED
+   例如 KB5137299 已返回文件地址，后续传输、保存或校验仍可能失败。先在对应项
+   Downloads.Items[].TransferDiagnostic 查看 Stage、Code 和 NativeCode（如有）。
+   A file URL for KB5137299 still leaves transfer, storage and verification to
+   complete. In the affected Downloads.Items[].TransferDiagnostic entry, check
+   Stage, Code and any NativeCode.
+
+   补丁文件 GET 等待响应和读取的超时均为 90 秒。仅当连接短暂中断或超时，且尚未
+   写入任何文件数据时，客户端才对同一 URL 最多重试一次。不换源、不降级、不跳过校验。
+   Package GET requests have a 90-second timeout for response waits and reads.
+   Only a transient disconnect or timeout before any file data has been written
+   permits one retry at the same URL. A retry never changes the source, downgrades
+   the protocol or bypasses verification.
+
+   Request / Response / Receive
+   核对文件端口、TLS、HTTP 状态与 IIS 日志。若有 ReceivedBytes 和 ExpectedBytes，
+   对比字节数并排查连接中断。标准 HTTP 分块传输（chunked）解码后须精确匹配预期大小。
+   Check the file port, TLS, HTTP status and IIS logs. Compare ReceivedBytes
+   and ExpectedBytes when available and check for disconnects. Standard HTTP
+   chunked transfers must match the expected size exactly after decoding.
+
+   Directory / Create / Write / Publish
+   检查 Packages 路径、创建和重命名权限、可用空间及文件锁。此处的访问拒绝
+   属于本机文件操作。另见 HTTP 401/403 对应的 WSUS 内容权限。
+   Check the Packages path, create and rename permissions, free space and file
+   locks. Access denied here concerns local file operations. HTTP 401/403
+   concerns WSUS content access.
+
+   Cache / Verify
+   复核缓存文件、大小、SHA-256、微软签名和信任链。不要安装校验失败的文件。
+   Check cached files, size, SHA-256, Microsoft signature and trust chain.
+   Do not install a file that fails verification.
+
+   仅在 WinVerifyTrust 通过且常规微软根策略返回 CERT_E_UNTRUSTEDROOT 时，
+   两版才重查同一签名链的应用签名根 Microsoft Root Certificate Authority 2011。
+   测试根和预览版（Flight）根均不接受，仍须核对微软签名组织和 SHA-256。
+   Both editions recheck the same signer chain for
+   Microsoft Root Certificate Authority 2011 only if WinVerifyTrust succeeds
+   and the standard Microsoft root check returns CERT_E_UNTRUSTEDROOT.
+   Test and flight roots remain excluded. The Microsoft signer organization
+   and SHA-256 must still match.
 
    Downloads.Items[] 中的 MsuOffered 和 CabOffered 表示是否返回相应文件地址。
    若仅匹配到 CAB，可通过 MsuCatalogUrl 人工核对微软目录中的完整 MSU 条目。
@@ -450,11 +496,11 @@ download, even if this host already has the update.
    If WSUS still requires registration, check client records, permissions and
    load balancing.
 
-   “服务端原文 / Server response”   “服务端原文 / Server response”优先显示有长度上限的原语言摘要。可用内容包括 HTTP
-   状态行、SOAP Fault 的 faultstring 和 detail.Message、符合条件的简短纯文本或
-   IIS HTML 页面标题。实际内容取决于服务器返回、编码和过滤结果。
-   The app shows an available Server response excerpt first, in the original
-   language and within a length limit. It may contain the HTTP status line,
+   “服务端原文 / Server response”仅在服务器返回错误且有可用内容时显示原语言摘要。
+   摘要有长度限制，可包括 HTTP 状态行、SOAP Fault 的 faultstring 和 detail.Message、
+   符合条件的简短纯文本或 IIS HTML 页面标题。实际内容取决于服务器返回、编码和过滤结果。
+   The app shows a limited excerpt in the original language only for a server
+   error with displayable content. It may contain the HTTP status line,
    SOAP Fault faultstring and detail.Message, eligible short plain text or
    the title of an IIS HTML page. The server response, encoding and filtering
    determine which details are available.
@@ -467,11 +513,11 @@ download, even if this host already has the update.
    Downloads.Items[].ServerMessage for the affected KB if a file request failed.
 
    无可用原文时，查看本地查询诊断中的 Stage、Code、Message 和 MessageEn，
-   或查看文件状态 State。超时且未收到响应时，显示的是客户端诊断，需结合服务端
+   或查看文件的 State 和 TransferDiagnostic。超时且未收到响应时，请结合服务端
    日志确认原因。
    If no excerpt is available, check the client's Stage, Code, Message and
-   MessageEn for a failed query or State for a failed file. A timeout before
-   a response yields client diagnostics. Check server logs to identify the cause.
+   MessageEn for queries or State and TransferDiagnostic for files. For a
+   timeout without a response, compare client diagnostics with server logs.
 
    仅供内部排障。程序不回显整段响应，会省略识别出的凭据、Cookie 等敏感内容。
    服务端文字不可信，不参与重试、文件校验或安全判定。请勿照其指示执行操作。
@@ -544,11 +590,25 @@ Queries and downloads leave the plan, verdict and exit code unchanged and never
 trigger report export. The app never invokes Windows Update Agent (WUA), changes
 the update source or policy, or reboots automatically.
 
-6. 安装补丁 / Install packages
+6. 手动安装 / Manual install
 
-   默认不安装。GPUI 和无 GPU 的 Win32 窗口均根据下载结果提供以下独立操作。
-   Installation is off by default. Both GPUI and Win32 on systems without a GPU
-   provide the following actions when relevant download results are available.
+   在 GPUI 或无 GPU 的 Win32 主窗口点击“手动安装”，可滚动查看双语步骤与命令模板。
+   无需先选包或下载。此按钮仅显示指引，不启动安装程序，也不访问公网。
+   In GPUI or Win32, select Manual install in the main window for scrollable
+   bilingual instructions and command templates. You can do this before choosing
+   or downloading packages. It never starts an installer or contacts the internet.
+
+   未下载或下载失败 / Before downloading or after a failure
+   有缺失的适用更新时，也可查看报告中的“补丁包结果”。
+   For missing applicable updates, see Package results in the report as well.
+   向安全团队索取适用的完整包，或用获准联网的设备从 Microsoft Update Catalog
+   获取匹配的完整 MSU。核实系统版本、架构、KB、前置包、大小、SHA-256 和微软签名，
+   将模板中的路径换成已核验的实际路径。请勿安装临时文件或校验失败的文件。
+   Ask your security team for a suitable full package or get the matching full
+   MSU from Microsoft Update Catalog on an approved internet-connected device.
+   Verify Windows version, architecture, KB, prerequisites, size, SHA-256 and
+   Microsoft signature. Substitute the verified path in the template. Do not
+   install temporary files or packages that failed verification.
 
    复制命令 / Copy commands
    只对已下载并验证或复核缓存通过的文件（VERIFIED、CACHED）提供命令。复制内容按
@@ -566,59 +626,36 @@ the update source or policy, or reboots automatically.
    Copy unique Microsoft Update Catalog links, one per line, without contacting
    the public internet.
 
-   手动安装 / Manual installation
-   导出后在 Downloads.Items[] 中核对 PrecheckCommand 和 InstallCommand。下列为命令格式，
-   请换成核验后的实际路径。先用 DISM 检查 CAB，确认 Applicable : Yes 后再考虑安装。
-   同一更新只选一种安装方式。
-   After export, check PrecheckCommand and InstallCommand in Downloads.Items[].
-   Replace example paths with verified paths. Check CAB applicability with DISM
-   and confirm Applicable : Yes before considering installation. Use one method
-   per update.
+   命令示例 / Example commands
+   导出后在 Downloads.Items[] 查看可用的 PrecheckCommand 和 InstallCommand。下列为模板，
+   将 <CAB> 或 <MSU> 换成已核验文件的完整路径（含扩展名），保留引号，逐条去掉行首 #。
+   先安装必要前置包。仅当 DISM 预检成功、Applicable 为 Yes、
+   CAB 尚未安装且无挂起状态时，才对同一文件运行 /Add-Package。也可双击已核验的
+   完整 MSU。同一更新只选一种安装方式。
+   Check Downloads.Items[] for any PrecheckCommand and InstallCommand after export.
+   Replace <CAB> or <MSU> with the verified full path including its extension.
+   Keep the quotes. Uncomment one command at a time. Install prerequisites first.
+   Use /Add-Package on the same CAB only if the DISM precheck succeeds,
+   Applicable is Yes, the package is absent and nothing is pending. You can also
+   double-click a verified full MSU. Choose one method per update.
 
    # CAB 适用性检查 / Check CAB applicability
-   & 'C:\Windows\System32\dism.exe' /Online /English /Get-PackageInfo '/PackagePath:D:\NemesIIS\Packages\<SHA256>.cab'
+   # & "$env:SystemRoot\System32\dism.exe" /Online /English /Get-PackageInfo '/PackagePath:<CAB>'
 
    # 仅当适用且已获准变更时执行 / Run only if applicable and authorized
-   & 'C:\Windows\System32\dism.exe' /Online /Add-Package '/PackagePath:D:\NemesIIS\Packages\<SHA256>.cab' /Quiet /NoRestart
+   # & "$env:SystemRoot\System32\dism.exe" /Online /Add-Package '/PackagePath:<CAB>' /Quiet /NoRestart
 
    # MSU 核对摘要 / Compare the MSU digest
-   Get-FileHash -LiteralPath 'D:\NemesIIS\Packages\<SHA256>.msu' -Algorithm SHA256
+   # Get-FileHash -LiteralPath '<MSU>' -Algorithm SHA256
 
    # MSU 手动安装 / Manual MSU installation
-   & 'C:\Windows\System32\wusa.exe' 'D:\NemesIIS\Packages\<SHA256>.msu' /quiet /norestart
+   # & "$env:SystemRoot\System32\wusa.exe" '<MSU>' /quiet /norestart
 
-   自动安装 CAB / Install CAB
-   安装会更改本机 Windows，可能中断服务。请在获批的维护窗口以管理员权限执行。
-   下载须为 READY，且目标产品类型和 Build 与本机一致。核对适用的 KB、前置条件
-   及待重启状态后点击。再次确认才执行，默认选“否”。程序重新核验目录、文件大小、
-   SHA-256、微软签名和 DISM 适用性。按顺序处理 CAB，不能自动安装 MSU。遇到未满足的
-   前置条件、校验失败或需要重启时停止。
-   Installation changes Windows and may interrupt services. Use administrator
-   privileges during an approved maintenance window. A READY download must
-   match the local Windows product type and build. Review applicable KBs,
-   prerequisites and pending reboot status. A separate confirmation is required.
-   No is the default. The app rechecks the directory, size, SHA-256, Microsoft
-   signature and DISM applicability. It processes CABs in order and never installs
-   MSUs automatically. Unmet prerequisites, failed checks or a required reboot
-   stop processing.
-
-   单独分发的 PowerShell 脚本用 -WsusUrl 和 -InstallCab 明确授权，执行时没有二次确认。
-   -InstallCab 不能与 -WsusQueryOnly 同用。完整版 Rust 命令行只下载。
-   For the separate PowerShell script, -InstallCab with -WsusUrl authorizes
-   installation without another confirmation. Do not combine it with
-   -WsusQueryOnly. The full Rust CLI supports downloads only.
-
-   导出后查看 Downloads.CabInstall.State 及 Items。安装不会改写本轮扫描结论。
-   程序不会重启。按需安排整机重启，重新检查并导出新报告。
-   Inspect Downloads.CabInstall.State and Items after export. Installation does
-   not update the current scan verdict. The app never reboots the host. Schedule
-   any required reboot, rescan and export a new report.
-
-   NOT_REQUESTED    未请求安装（如有此字段） / Installation not requested, if shown
-   COMPLETED        本轮 CAB 处理完成 / CAB processing complete
-   REBOOT_REQUIRED  需要整机重启 / Host reboot required
-   BLOCKED          未满足安装条件 / Installation conditions not met
-   FAILED           安装失败，请核对详情 / Installation failed. Check details.
+   安装可能中断服务，请在获批的维护窗口操作。前置包缺失、安装失败或需重启时请暂停。
+   按要求安排整机重启，再重新扫描并导出新报告。
+   Installation may interrupt services. Use an approved maintenance window. Stop
+   if prerequisites are missing, installation fails or a reboot is required.
+   Arrange any required reboot, then rescan and export a fresh report.
 
 2. 导出和回收报告 / Export and collect reports
 -----------------------------------------------

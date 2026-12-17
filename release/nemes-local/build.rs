@@ -8,7 +8,7 @@ fn main() {
             "/MANIFESTUAC:NO".to_string(),
             format!("/MANIFESTINPUT:{}", manifest.display()),
         ] {
-            println!("cargo:rustc-link-arg-bin=x2shell-check={arg}");
+            println!("cargo:rustc-link-arg-bin=IIS-check={arg}");
         }
     }
 }

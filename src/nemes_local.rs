@@ -1,4 +1,4 @@
-//! Windows-native local inventory and pinned intranet packages. Only the confirmed desktop CAB action can run DISM.
+//! Windows-native local inventory and pinned intranet packages. Installation is manual only.
 mod decision;
 mod downloads;
 mod events;
@@ -15,8 +15,6 @@ mod transfer;
 mod wsus;
 
 #[cfg(feature = "desktop")]
-pub(super) use downloads::cab_install::{cab_install_prompt, install_cabs};
-#[cfg(feature = "desktop")]
 pub(super) use downloads::{
     Selection, WsusOptions, catalog_groups, run as download_packages, test_wsus_connection,
     wsus_origin,
@@ -26,7 +24,9 @@ pub(super) use downloads::{
 pub(super) use registration::{RegistrationDraft, RegistrationField};
 
 #[cfg(feature = "desktop")]
-pub(super) use report::{download_lines, package_lines, server_response, summarize_downloads};
+pub(super) use report::{
+    download_lines, package_lines, server_response, summarize_downloads, transfer_lines,
+};
 
 #[cfg(feature = "desktop")]
 pub(super) fn download_label(group: &str, code: &str) -> String {
@@ -376,7 +376,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.6.3","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.6.4","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
