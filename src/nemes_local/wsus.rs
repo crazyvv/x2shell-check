@@ -799,6 +799,19 @@ where
         matches!(self.registration, Registration::Complete)
     }
 
+    // A late MSU lookup can trigger registration after the initial offers
+    // have been returned. Preserve its status even if the transfer layer
+    // handles this particular failure as an item-level error.
+    pub(super) fn with_registration_status<T>(&self, result: Result<T>) -> Result<T> {
+        if self.attempted {
+            result.context(RegistrationAttempt {
+                completed: self.registered(),
+            })
+        } else {
+            result
+        }
+    }
+
     fn connect(&mut self) -> Result<usize> {
         if self.ticket.is_none() {
             let (cookie, max, required) = session(self.hostname, self.client_id, self.post)?;
@@ -967,13 +980,7 @@ where
         {
             continue;
         }
-        return if client.attempted {
-            result.context(RegistrationAttempt {
-                completed: client.registered(),
-            })
-        } else {
-            result
-        };
+        return client.with_registration_status(result);
     }
     unreachable!()
 }

@@ -12,11 +12,14 @@ https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
 
 安装范围 / Installation scope
 -----------------------------
-查询与下载默认不安装补丁。仅在用户明确确认后，图形版才会通过 Windows DISM
+程序优先下载已核验的完整 WSUS CAB。没有匹配的 CAB 地址或该地址返回 HTTP 404/410 时，
+程序可下载对应的完整 MSU。下载不代表适用于本机。只有用户明确确认后，图形版才会用 DISM
 安装通过校验且适用于本机的 CAB。程序不会自动重启，也不会更改更新源。
-Queries and downloads do not install patches by default. The desktop app uses
-Windows DISM to install verified, locally applicable CABs only after explicit
-confirmation. It never reboots automatically or changes the update source.
+The client prefers a verified full WSUS CAB. If no matching CAB location is
+available or its URL returns HTTP 404/410, it may download a full MSU instead.
+A download alone cannot establish local applicability. The desktop app uses
+Windows DISM to install verified, applicable CABs only after confirmation.
+It never reboots automatically or changes the update source.
 
 参考项目与许可 / References and licenses
 ----------------------------------------

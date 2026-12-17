@@ -439,9 +439,9 @@ If WMI lacks OS details, both Rust and PowerShell can use `RtlGetVersion` and `G
 
 The picker suggests a target system using the local Windows product type (server or client) and build, even before a scan. You can switch systems. Choose one manually if there is no match. No KBs are selected automatically.
 
-**内置离线基线** 列出 MSU 和参考大小。要了解内网实际提供的文件，请在选包窗口单击 **实时查询 WSUS**。查询结果单独显示，可滚动查看。切换系统时会清空结果。
+**内置离线基线** 列出首选文件格式及参考大小。要了解内网实际提供的文件，请在选包窗口单击 **实时查询 WSUS**。查询结果单独显示，可滚动查看。切换系统时会清空结果。
 
-The **Built-in offline baseline** lists MSUs and their reference sizes. Select **Query WSUS** in the picker to see what the intranet server offers. Results appear in a separate scrollable area and clear when you switch systems.
+The **Built-in offline baseline** lists the preferred package format and reference size. Select **Query WSUS** in the picker to see what the intranet server offers. Results appear in a separate scrollable area and clear when you switch systems.
 
 | 操作 / Action | 如何选包 | Packages |
 | --- | --- | --- |
@@ -449,9 +449,9 @@ The **Built-in offline baseline** lists MSUs and their reference sizes. Select *
 | **下载所选 / Download selected** | 选择目标系统及内部版本号，勾选需要的 KB。前置包需单独勾选。即使本机已安装或不适用，也可为其他主机备包。 | Choose the target OS and build, then select the exact KBs, including any prerequisites. You can prepare packages for another host regardless of local installation or applicability. |
 | **下载缺项 / Download missing** | 本机扫描有可下载的缺项时可用。重新核对安装记录，跳过已覆盖的更新，按需获取缺失补丁和必要前置包。 | Available when a scan identifies eligible missing updates. The app rechecks local records, skips covered updates and retrieves missing packages and required prerequisites. |
 
-**两版默认优先下载完整 x64 MSU，未返回 MSU 地址或该地址返回 HTTP 404/410 时，再尝试已核验的完整 WSUS CAB。下载本身不会安装补丁。** 若 MSU 来源被拒、出现其他传输错误或校验失败，该项停止，不会改下 CAB。只想获取 MSU 时，请取消勾选 **无 MSU 时自动下载完整 CAB**，或为 PowerShell 指定 `-MsuOnly`、为完整版 Rust 命令行指定 `--msu-only`。仅有 CAB 时，MSU 限定模式会跳过该项并显示 `CAB_ONLY`。
+**下载时固定优先选择完整 x64 WSUS CAB。** Rust 和 PowerShell 都会优先获取内置清单中已核验的 CAB。WSUS 只提供匹配的完整 MSU 时，直接下载 MSU。如果 CAB 地址返回 HTTP 404/410，程序会尝试同一更新的可用 MSU。CAB 来源被拒、其他传输错误或校验失败时停止该项。下载成功不代表文件适用于本机，也不会触发安装。
 
-**Both editions prefer full x64 MSUs and try a known full WSUS CAB only if WSUS returns no matching MSU location or that URL returns HTTP 404/410. Downloading alone never installs an update.** A rejected MSU source, any other transfer error or failed verification stops that item without switching to CAB. For MSUs only, clear **Download a full CAB if no MSU is available**, use `-MsuOnly` in PowerShell or `--msu-only` in the full Rust CLI. In this mode, a CAB-only offer returns `CAB_ONLY`.
+**Both editions prefer full x64 WSUS CABs.** Rust and PowerShell select a verified CAB from the built-in catalog first. If WSUS offers only a matching full MSU, the client downloads that MSU directly. If the CAB URL returns HTTP 404/410, the client tries an available MSU for the same update. A rejected CAB source, any other transfer error or failed verification stops that item. A successful download neither establishes local applicability nor starts installation.
 
 扫描、输入或应用地址、切换系统和选择 KB 均离线。图形版仅在测试连接、实时查询或确认下载时联系 WSUS。两种下载方式都会重新查询。选包、查询和下载均不改变本机补丁清单或安全结论，也不会自动生成报告。
 
@@ -478,7 +478,6 @@ Scanning, editing or applying an address, switching systems and selecting KBs st
 | 选项 / Option | PowerShell | Windows Rust CLI |
 | --- | --- | --- |
 | 显式 HTTP 源 / Explicit HTTP origin | `-WsusUrl http://wsus.corp.example:8530` | `--wsus-url http://wsus.corp.example:8530` |
-| 仅下载 MSU / MSUs only | `-MsuOnly` | `--msu-only` |
 | 下载后安装适用 CAB / Install eligible CABs after download | `-InstallCab` | 不支持 / Unavailable |
 | 允许 WSUS 按需登记本机 / Allow WSUS registration if required | `-AllowWsusRegistration` | `--allow-wsus-registration` |
 | 允许同机 HTTP 8530 文件 / Allow HTTP content on port 8530 | `-AllowWsusHttpContent` | `--allow-wsus-http-content` |
@@ -488,9 +487,9 @@ Scanning, editing or applying an address, switching systems and selecting KBs st
 
 Registration requires an explicit WSUS URL. The last two options require an explicit HTTPS URL. The same risks apply as in the GUI.
 
-**查询范围。** 两版通过 [MS-WUSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) 按已知 WSUS 子包及匹配父包的 UpdateID 和修订号调用 `GetExtendedUpdateInfo2`，再用 `GetFileLocations` 按内置摘要补查文件地址。只有仍未找到所选格式的文件地址的目标才需要限量执行 `SyncUpdates` 和 `GetExtendedUpdateInfo`。实时发现的直接替代项仅供复核，不计入修复结论，也不会自动替换下载目标。客户端分组、审批和查询上限会影响结果。服务器可能记录主机名和客户端 ID。
+**查询范围。** 两版通过 [MS-WUSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) 按已知 WSUS 子包及匹配父包的 UpdateID 和修订号调用 `GetExtendedUpdateInfo2`，再用 `GetFileLocations` 按内置摘要补查文件地址。只有仍未找到已知文件地址的目标才需要限量执行 `SyncUpdates` 和 `GetExtendedUpdateInfo`。实时发现的直接替代项仅供复核，不计入修复结论，也不会自动替换下载目标。客户端分组、审批和查询上限会影响结果。服务器可能记录主机名和客户端 ID。
 
-**Query scope.** Both editions use [MS-WUSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) to look up known WSUS child and matching parent identities and revisions via `GetExtendedUpdateInfo2`, then request remaining locations by pinned digest via `GetFileLocations`. Only targets still lacking a location in the selected format need bounded `SyncUpdates` and `GetExtendedUpdateInfo` queries. Direct successors discovered at runtime are advisory. They never change the local verdict or replace a download target. Client groups, approvals and query limits affect visibility. WSUS may log the hostname and client ID.
+**Query scope.** Both editions use [MS-WUSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) to look up known WSUS child and matching parent identities and revisions via `GetExtendedUpdateInfo2`, then request remaining locations by pinned digest via `GetFileLocations`. Only targets still lacking a known file location need bounded `SyncUpdates` and `GetExtendedUpdateInfo` queries. Direct successors discovered at runtime are advisory. They never change the local verdict or replace a download target. Client groups, approvals and query limits affect visibility. WSUS may log the hostname and client ID.
 
 **文件选择。** 仅使用 WSUS 实际返回且符合上表的同主机文件地址。CAB 必须是内置清单中已核验的完整 x64 WSUS 文件。下载成功不能证明已安装或适用于本机。其他 CAB、差分文件和跨主机来源请走企业更新流程。若所需完整 MSU 的修订与内置记录不同，仅在通过证书验证的 HTTPS 连接取得元数据、UpdateID 和 KB 一致且文件信息通过校验时才接受。所有文件均须通过大小、SHA-256 和微软签名校验。
 
@@ -524,9 +523,9 @@ Get-FileHash -LiteralPath 'D:\NemesIIS\Packages\<SHA256>.msu' -Algorithm SHA256
 & 'C:\Windows\System32\wusa.exe' 'D:\NemesIIS\Packages\<SHA256>.msu' /quiet /norestart
 ```
 
-**由程序安装 CAB。** 安装会更改本机 Windows，可能导致服务中断。请在获批的维护窗口以管理员权限执行。GPUI 和无 GPU 的 Win32 窗口均提供独立的 **自动安装 CAB** 按钮，核对提示后再次确认才执行，默认选择“否”。PowerShell 需显式使用 `-WsusUrl` 和 `-InstallCab`，**没有二次确认**，不能同时指定 `-MsuOnly` 或 `-WsusQueryOnly`。完整版 Rust 命令行仅下载。程序不会自动安装 MSU。
+**由程序安装 CAB。** 安装会更改本机 Windows，可能导致服务中断。请在获批的维护窗口以管理员权限执行。GPUI 和无 GPU 的 Win32 窗口均提供独立的 **自动安装 CAB** 按钮，核对提示后再次确认才执行，默认选择“否”。PowerShell 需显式使用 `-WsusUrl` 和 `-InstallCab`，**没有二次确认**，不能同时指定 `-WsusQueryOnly`。完整版 Rust 命令行仅下载。程序不会自动安装 MSU。
 
-**Installing CABs through the tool.** Installation modifies Windows and may interrupt services. Use administrator privileges during an approved maintenance window. Both GPUI and Win32 on systems without a GPU provide a separate **Install CAB** button. Review the confirmation dialog. **No** is the default. PowerShell requires `-InstallCab` with `-WsusUrl` and **does not prompt again**. It cannot be combined with `-MsuOnly` or `-WsusQueryOnly`. The full Rust CLI supports downloads only. The tool never installs MSUs automatically.
+**Installing CABs through the tool.** Installation modifies Windows and may interrupt services. Use administrator privileges during an approved maintenance window. Both GPUI and Win32 on systems without a GPU provide a separate **Install CAB** button. Review the confirmation dialog. **No** is the default. PowerShell requires `-InstallCab` with `-WsusUrl` and **does not prompt again**. It cannot be combined with `-WsusQueryOnly`. The full Rust CLI supports downloads only. The tool never installs MSUs automatically.
 
 要求本轮下载为 `READY`，且目标产品类型和 Build 与本机一致。程序核对适用性、待重启状态、前置条件、目录、大小、SHA-256 和微软签名。只有通过 DISM 适用性检查的完整 CAB 才可安装。前置条件未满足、检查失败或需要重启时停止。查看 `Downloads.CabInstall.State` 和逐项 `Items`。`COMPLETED` 仅表示本轮 CAB 处理完成，仍需单独处理 MSU。程序不重启、不改更新源，安装也不会改写本轮扫描结论。按要求安排整机重启后重新扫描。
 
@@ -538,9 +537,9 @@ The download must be `READY` and match this host’s Windows product type and bu
 
 **When all or part of a download fails, the desktop app scrolls to the error.** Check the affected KB and status, then any prerequisites. After a scan and export, review `KB`, `ForKB` and `State` in `Downloads.Items[]` in `result.json`. `INCOMPLETE` means at least one item is unavailable. For `BLOCKED` check the prerequisite failure first.
 
-若 MSU 返回 HTTP 404/410 后改取完整 CAB，`Downloads.Items[]` 中的 `MsuMissing` 会记录原 MSU 缺失。查看 `MsuServerMessage` 中可用的原始错误摘要，再按 `PackageType` 和 `State` 判断最终下载结果。
+若 CAB 返回 HTTP 404/410 后改取 MSU，`Downloads.Items[]` 中的 `CabMissing` 会记录原 CAB 缺失。查看 `CabServerMessage` 中可用的原始错误摘要，再按 `PackageType` 和 `State` 判断最终下载结果。
 
-If the client tries a full CAB after HTTP 404/410 for an MSU, `MsuMissing` in `Downloads.Items[]` records the missing MSU. Check `MsuServerMessage` for the initial error excerpt when available, then `PackageType` and `State` for the final download result.
+If the client tries an MSU after HTTP 404/410 for a CAB, `CabMissing` in `Downloads.Items[]` records the missing CAB. Check `CabServerMessage` for the initial error excerpt when available, then `PackageType` and `State` for the final download result.
 
 **服务端原文 / Server response** 保留错误消息的原语言。Rust 和 PowerShell 优先显示可用的服务端摘要。可能包含 HTTP 状态行、SOAP Fault 的 `faultstring` 和 `detail.Message`、符合条件的简短纯文本或 IIS HTML 页面标题。摘要有长度限制，检测到凭据、Cookie 等敏感内容时会省略相关文字，不回显整段响应。
 
@@ -566,7 +565,6 @@ In `result.json`, check `Downloads.Diagnostic.ServerMessage` for a failed query 
 | `REGISTRATION_INFO` | 必要字段未核实，未发送登记请求。`Downloads.Diagnostic.RegistrationField` 只显示失败字段名。请核对读取权限，图形版可在 **WSUS 地址** 中补录。 | A required field could not be verified. No registration request was sent. `Downloads.Diagnostic.RegistrationField` identifies the field without exposing its value. Check read access. In the GUI, use **View / Fill in** under **WSUS**. |
 | SOAP | 按阶段核对配置与授权、`SyncUpdates` 同步、`GetExtendedUpdateInfo` / `GetExtendedUpdateInfo2` 元数据、`GetFileLocations` 文件位置。HTTP 500 如附 SOAP 错误码，请同时核对该码。 | Check configuration and authorization, `SyncUpdates` for synchronization, `GetExtendedUpdateInfo` / `GetExtendedUpdateInfo2` for metadata or `GetFileLocations` for file locations. For HTTP 500 also review any SOAP fault code. |
 | `QUERY_ONLY` | PowerShell 仅查询模式。单项返回了匹配地址，尚未下载或验证文件。 | PowerShell query-only mode. A matching URL was returned for this item. The file has yet to be downloaded and verified. |
-| `CAB_ONLY` | 仅匹配到完整 CAB，已按“仅 MSU”设置跳过。可取消该限制后重试或手动获取 MSU。 | Only a full CAB matched. MSU-only mode skipped it. Retry with CAB downloads enabled or obtain the MSU manually. |
 | `NO_LOCATION` | WSUS 没有返回匹配的 MSU 或已核验 CAB 地址。请核对产品、分类、客户端组、审批和同步。 | WSUS returned no matching MSU or pinned CAB URL. Check product, classification, client group, approvals and synchronization. |
 | `ACCESS_DENIED` | 文件请求返回 401 或 403。请管理员核对内容目录访问权限和 SSL 要求。 | File retrieval returned 401 or 403. Ask the administrator to check content permissions and SSL requirements. |
 | `MISSING` | WSUS 已返回文件地址，该地址返回 404 或 410。核对文件是否缓存及路径是否有效。 | WSUS provided a file URL that returned 404 or 410. Check the cached file and advertised path. |

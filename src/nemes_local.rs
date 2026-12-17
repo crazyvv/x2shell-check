@@ -88,10 +88,6 @@ pub(super) struct Options {
     #[cfg(not(feature = "desktop"))]
     #[arg(long, requires = "wsus_url")]
     pub(super) allow_wsus_registration: bool,
-    /// 仅下载 MSU，跳过 CAB / Only download MSUs, without CAB fallback
-    #[cfg(not(feature = "desktop"))]
-    #[arg(long, requires = "wsus_url")]
-    pub(super) msu_only: bool,
     /// 报告父目录，默认 EXE 所在目录 / Report parent, defaults to the EXE directory
     #[cfg(not(feature = "desktop"))]
     #[arg(long, value_parser = local_path)]
@@ -131,8 +127,6 @@ impl Default for Options {
             allow_wsus_http_content: false,
             #[cfg(not(feature = "desktop"))]
             allow_wsus_registration: false,
-            #[cfg(not(feature = "desktop"))]
-            msu_only: false,
             #[cfg(not(feature = "desktop"))]
             output_directory: None,
             web_root: Vec::new(),
@@ -704,7 +698,6 @@ pub(super) fn assess(
         &scan.options.wsus_url,
         downloads::WsusOptions {
             skip_certificate_check: scan.options.skip_wsus_certificate_check,
-            allow_cab: !scan.options.msu_only,
             allow_http_content: scan.options.allow_wsus_http_content,
             allow_registration: scan.options.allow_wsus_registration,
             supplement: Default::default(),

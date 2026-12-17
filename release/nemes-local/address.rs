@@ -203,10 +203,9 @@ impl Probe {
             ..settings
         };
         // Keep the UI binding for stale-result checks. The GetConfig worker
-        // must never inherit permission to register or stage packages.
+        // must never receive registration details or permission to register.
         let probe_settings = WsusOptions {
             allow_registration: false,
-            allow_cab: false,
             ..settings
         };
         std::thread::Builder::new()
@@ -494,7 +493,6 @@ fn settings_for(origin: &str, settings: WsusOptions) -> WsusOptions {
         }
     } else if origin.starts_with("https://") {
         WsusOptions {
-            allow_cab: true,
             supplement,
             ..settings
         }
@@ -654,7 +652,6 @@ unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
         EnableWindow(GetDlgItem(hwnd, REGISTER), candidate.is_ok() as i32);
         let options = WsusOptions {
             skip_certificate_check: https && IsDlgButtonChecked(hwnd, SKIP) == BST_CHECKED,
-            allow_cab: true,
             allow_http_content: https && IsDlgButtonChecked(hwnd, CONTENT) == BST_CHECKED,
             allow_registration: candidate.is_ok()
                 && IsDlgButtonChecked(hwnd, REGISTER) == BST_CHECKED,
@@ -1021,7 +1018,6 @@ mod tests {
     fn mismatched_bindings_warn_but_keep_the_chosen_protocol_and_manual_port() {
         let exceptions = WsusOptions {
             skip_certificate_check: true,
-            allow_cab: true,
             allow_http_content: true,
             allow_registration: false,
             supplement: Default::default(),
@@ -1064,14 +1060,13 @@ mod tests {
     }
 
     #[test]
-    fn registration_is_independent_of_tls_and_cab_permissions() {
+    fn registration_is_independent_of_transport_settings() {
         let default = WsusOptions::default();
         assert!(!default.allow_registration);
         let options = WsusOptions {
             skip_certificate_check: true,
             allow_http_content: true,
             allow_registration: true,
-            allow_cab: true,
             supplement: Default::default(),
         };
         assert_eq!(
@@ -1090,10 +1085,7 @@ mod tests {
         );
         assert_eq!(
             settings_for("https://wsus.example.test:8531", options),
-            WsusOptions {
-                allow_cab: true,
-                ..options
-            }
+            options
         );
     }
 
@@ -1173,11 +1165,10 @@ mod tests {
     }
 
     #[test]
-    fn connection_worker_keeps_transport_but_never_registration_or_cab_permission() -> Result<()> {
+    fn connection_worker_keeps_transport_but_never_registration_permission() -> Result<()> {
         let draft = manual_draft();
         let options = WsusOptions {
             skip_certificate_check: true,
-            allow_cab: true,
             allow_http_content: false,
             allow_registration: true,
             supplement: draft.supplement(),
@@ -1186,8 +1177,8 @@ mod tests {
         let test = Probe::start(origin.into(), options, |origin, settings| {
             assert_eq!(settings.supplement, Default::default());
             format!(
-                "{origin} {} {} {}",
-                settings.skip_certificate_check, settings.allow_registration, settings.allow_cab
+                "{origin} {} {}",
+                settings.skip_certificate_check, settings.allow_registration
             )
         })?;
         assert!(test.still_current(Some(&(
@@ -1200,7 +1191,7 @@ mod tests {
         assert_eq!(
             test.receiver
                 .recv_timeout(std::time::Duration::from_secs(5))?,
-            "https://wsus.example.test:8531 true false false"
+            "https://wsus.example.test:8531 true false"
         );
         Ok(())
     }

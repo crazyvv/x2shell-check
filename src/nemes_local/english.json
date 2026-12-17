@@ -1,5 +1,4 @@
 {
-  "WSUS 仅返回可核验的 CAB。已选择仅下载 MSU，未下载 CAB": "WSUS returned only a pinned CAB. MSU-only mode skipped the CAB.",
   "已返回匹配地址，尚未下载或校验文件": "Matching URL returned. File not downloaded or verified.",
   "已实时查询 WSUS，未下载文件": "WSUS queried. No files downloaded.",
   "已列出所需补丁，尚未下载": "Required packages listed. Download has not started.",

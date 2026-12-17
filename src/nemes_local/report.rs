@@ -321,10 +321,11 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         if let Some(detail) = item[if english { "MetadataEn" } else { "Metadata" }].as_str() {
             results.push(detail.to_owned());
         }
-        if let Some(raw) = item["MsuServerMessage"].as_str()
+        if let Some(raw) = item["CabServerMessage"].as_str()
+            && item["ServerMessage"] != raw
             && let Some(message) = server_response(&json!({"ServerMessage":raw}), false)
         {
-            results.push(format!("MSU · {message}"));
+            results.push(format!("CAB · {message}"));
         }
         if let Some(command) = item["InstallCommand"].as_str() {
             if let Some(precheck) = item["PrecheckCommand"].as_str() {
@@ -1674,7 +1675,7 @@ mod tests {
     fn cab_commands_and_install_outcome_preserve_the_scan() -> Result<()> {
         let mut data = json!({"Decision":{"PatchState":"VULNERABLE_UNPATCHED"},
           "Downloads":{"State":"READY","Items":[{"KB":"KB5137299","State":"VERIFIED","PackageType":"CAB",
-              "MsuServerMessage":"HTTP/1.1 404 Not Found", "PrecheckCommand":"& dism /Get-PackageInfo", "InstallCommand":"& dism /Add-Package /NoRestart"}],
+              "CabServerMessage":"HTTP/1.1 404 Not Found", "PrecheckCommand":"& dism /Get-PackageInfo", "InstallCommand":"& dism /Add-Package /NoRestart"}],
           "CabInstall":{"Requested":true,"State":"REBOOT_REQUIRED","Message":"需要重启","MessageEn":"Restart needed",
               "Items":[{"KB":"KB5137299","State":"REBOOT_REQUIRED","ExitCode":3010,"Message":"已安装","MessageEn":"Installed"}]}}});
         add_summary(&mut data);

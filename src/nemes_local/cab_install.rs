@@ -44,6 +44,8 @@ fn downloaded_cabs(
             .find(|p| p.build == build && p.product == product && item["KB"] == p.kb)?;
         let cab = p.wsus_payload.as_ref()?;
         if item["PackageType"] != "CAB"
+            || item["CabOffered"] != true
+            || item["CabMissing"] == true
             || !cab.name.to_ascii_lowercase().ends_with(".cab")
             || item["PackageSize"] != cab.size
             || item["SHA256"] != cab.sha256
@@ -420,7 +422,7 @@ mod tests {
         let cab = package.wsus_payload.as_ref().unwrap();
         let folder = Path::new("Packages");
         let download = json!({"State":"READY","Directory":"Packages","Items":[
-            {"State":"CACHED","Build":26300,"Product":"Client","ForKB":"KB5137299","KB":"KB5137299","PackageType":"CAB",
+            {"State":"CACHED","Build":26300,"Product":"Client","ForKB":"KB5137299","KB":"KB5137299","PackageType":"CAB","CabOffered":true,
             "File":format!("{}.cab",cab.sha256),"SHA256":cab.sha256,"PackageSize":cab.size}]});
         let plan = |d: &Value| downloaded_cabs(d, 26300, "Client", folder);
         assert_eq!(plan(&download).unwrap()[0].kb, package.kb);
@@ -437,6 +439,9 @@ mod tests {
             wrong["Items"][0][key] = json!(value);
             assert!(plan(&wrong).is_none());
         }
+        let mut missing = download.clone();
+        missing["Items"][0]["CabMissing"] = json!(true);
+        assert!(plan(&missing).is_none());
         let mut previous = download.clone();
         previous["CabInstall"] = json!({"Requested":true});
         assert!(plan(&previous).is_none());

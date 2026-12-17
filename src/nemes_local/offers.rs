@@ -8,11 +8,13 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Offers {
     pub(super) registered: bool,
     live: Vec<LiveUpdate>,
     sync_targets: BTreeSet<String>,
+    msu_targets: BTreeSet<String>,
+    first_phase_issues: usize,
     issues: Vec<(&'static str, MetadataIssue)>,
     global: BTreeSet<String>,
     direct_count: usize,
@@ -77,7 +79,7 @@ impl Package {
     // eligible just because its file name contains the requested KB.
     fn payload(&self) -> Option<Self> {
         let payload = self.wsus_payload.as_ref()?;
-        if payload.digest == self.digest {
+        if payload.digest == self.digest || !payload.name.to_ascii_lowercase().ends_with(".cab") {
             return None;
         }
         Some(Self {
@@ -198,7 +200,7 @@ impl Offers {
             .filter(|u| chosen.is_none_or(|file| u.files.iter().any(|f| file.matches(f))))
             .max_by_key(|u| (!u.files.is_empty(), u.revision));
         if let Some(record) = row.as_object_mut() {
-            // A retry must not inherit the previous MSU's revision evidence.
+            // A retry must not inherit the previous CAB's revision evidence.
             record.remove("UpdateID");
             record.remove("RevisionNumber");
         }
@@ -208,7 +210,14 @@ impl Offers {
         let mut sync_state = if synced { "COMPLETE" } else { "NOT_NEEDED" };
         let mut fallback = Vec::new();
         let mut limited = false;
-        for &(method, issue) in &self.issues {
+        let msu_queried = self.msu_targets.contains(&p.digest) || row["MsuOffered"] == true;
+        row["MsuQueried"] = json!(msu_queried);
+        let issues = if msu_queried {
+            &self.issues[..]
+        } else {
+            &self.issues[..self.first_phase_issues]
+        };
+        for &(method, issue) in issues {
             let (code, zh, en) = issue.description();
             match method {
                 "SyncUpdates" | "GetExtendedUpdateInfo" if !synced => continue,
@@ -349,10 +358,10 @@ impl Offers {
         ));
         if row["MsuOffered"] == true
             && row["CabOffered"] == true
-            && !chosen.is_some_and(Package::is_cab)
+            && chosen.is_some_and(Package::is_cab)
         {
-            suffix.push_str(" · 同时提供 CAB，优先 MSU");
-            suffix_en.push_str(" · CAB also offered. MSU preferred");
+            suffix.push_str(" · 同时提供 MSU，优先完整 CAB");
+            suffix_en.push_str(" · MSU also offered. Full CAB preferred");
         }
         row["Metadata"] = json!(format!("WSUS · {zh}{suffix}"));
         row["MetadataEn"] = json!(format!("WSUS · {en}{suffix_en}"));
@@ -370,9 +379,9 @@ impl Offers {
         self.select_variant(row, packages, origin, settings, false)
     }
 
-    // The transfer layer may request this only after the selected MSU is
+    // The transfer layer may request this only after the selected CAB is
     // confirmed missing, never after a source, identity or verification error.
-    pub(super) fn select_cab(
+    pub(super) fn select_msu(
         &self,
         row: &mut Value,
         packages: &[&Package],
@@ -388,7 +397,7 @@ impl Offers {
         packages: &[&Package],
         origin: &str,
         settings: WsusOptions,
-        cab_only: bool,
+        msu_only: bool,
     ) -> Result<(String, Package), &'static str> {
         let variants = packages
             .iter()
@@ -399,14 +408,8 @@ impl Offers {
         row["CabOffered"] = json!(variants.iter().any(|(_, v)| v.is_cab()));
         if let Some((p, variant)) = variants
             .into_iter()
-            .filter(|(p, v)| {
-                !cab_only
-                    || (v.is_cab()
-                        && p.wsus_payload
-                            .as_ref()
-                            .is_some_and(|child| child.digest == v.digest))
-            })
-            .min_by_key(|(_, v)| v.is_cab())
+            .filter(|(_, v)| !msu_only || !v.is_cab())
+            .min_by_key(|(_, v)| !v.is_cab())
         {
             let (raw, source) = self.lookup(&variant).ok_or("NO_LOCATION")?;
             row["KB"] = json!(p.kb);
@@ -425,15 +428,10 @@ impl Offers {
                 return Err("UNSUPPORTED");
             }
             row["ContentSHA1"] = json!(hex::encode_upper(digest));
-            if variant.is_cab() && !settings.allow_cab {
-                return Err("CAB_ONLY");
-            }
             return Ok((url, variant));
         }
-        if !cab_only {
-            let p = packages.last().ok_or("UNSUPPORTED")?;
-            self.annotate(row, p, None);
-        }
+        let p = packages.last().ok_or("UNSUPPORTED")?;
+        self.annotate(row, p, None);
         Err("NO_LOCATION")
     }
 
@@ -442,45 +440,38 @@ impl Offers {
     fn resolve_files<F>(
         &mut self,
         session: &mut wsus::Session<'_, F>,
-        packages: &[&Package],
+        targets: &[(&Package, Package)],
         queried: &mut BTreeSet<String>,
     ) -> Result<()>
     where
         F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
     {
         let mut unresolved = Vec::new();
-        for p in packages {
-            for variant in self.variants(p) {
-                let mut url = self.lookup(&variant).map(|(url, _)| url.to_owned());
-                for f in self
-                    .exact(p)
-                    .flat_map(|u| &u.files)
-                    .filter(|f| f.digest == variant.digest)
-                {
-                    ensure!(variant.matches(f), "Conflicting WSUS file metadata");
-                    if let Some(next) = &f.url {
-                        ensure!(
-                            url.as_ref().is_none_or(|old| old == next),
-                            "Ambiguous WSUS locations"
-                        );
-                        url = Some(next.clone());
-                    }
-                }
-                if let Some(url) = url {
-                    if !self.locations.contains_key(&variant.digest) {
-                        self.extended.insert(variant.digest, url);
-                    }
-                } else if queried.insert(variant.digest.clone()) {
-                    unresolved.push(variant.digest);
+        for (p, variant) in targets {
+            let mut url = self.lookup(variant).map(|(url, _)| url.to_owned());
+            for f in self
+                .exact(p)
+                .flat_map(|u| &u.files)
+                .filter(|f| f.digest == variant.digest)
+            {
+                ensure!(variant.matches(f), "Conflicting WSUS file metadata");
+                if let Some(next) = &f.url {
+                    ensure!(
+                        url.as_ref().is_none_or(|old| old == next),
+                        "Ambiguous WSUS locations"
+                    );
+                    url = Some(next.clone());
                 }
             }
+            if let Some(url) = url {
+                if !self.locations.contains_key(&variant.digest) {
+                    self.extended.insert(variant.digest.clone(), url);
+                }
+            } else if queried.insert(variant.digest.clone()) {
+                unresolved.push(variant.digest.clone());
+            }
         }
-        if !unresolved.is_empty()
-            && !self
-                .issues
-                .iter()
-                .any(|(method, _)| *method == "GetFileLocations")
-        {
+        if !unresolved.is_empty() && !self.unavailable("GetFileLocations") {
             match session.locations(&unresolved) {
                 Ok(urls) => self.locations.extend(urls),
                 Err(err) => self.record_issue(err)?,
@@ -499,16 +490,79 @@ impl Offers {
         self.issues.push(issue);
         Ok(())
     }
+
+    // Query one format at a time. Only the identities and file digests for
+    // this phase can be sent, even if the response lists other artifacts.
+    fn exact_locations<F>(
+        &mut self,
+        session: &mut wsus::Session<'_, F>,
+        targets: &[(&Package, Package)],
+        queried: &mut BTreeSet<String>,
+    ) -> Result<()>
+    where
+        F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+    {
+        let mut pinned = HashMap::<_, Vec<String>>::new();
+        for (p, file) in targets {
+            let Some(child) = p.wsus_payload.as_ref() else {
+                continue;
+            };
+            let identity = if file.digest == child.digest {
+                (child.update_id.clone(), child.revision_number)
+            } else if !file.is_cab() && child.parent_id == p.update_id {
+                // Never borrow a parent revision for another Catalog GUID.
+                (p.update_id.clone(), child.parent_revision)
+            } else {
+                continue;
+            };
+            pinned
+                .entry(identity)
+                .or_default()
+                .push(file.digest.clone());
+        }
+        if !pinned.is_empty() && !self.unavailable("GetExtendedUpdateInfo2") {
+            let keys = pinned.keys().cloned().collect::<Vec<_>>();
+            match session.extended_by_id(&keys, &pinned) {
+                Ok(fetched) => {
+                    self.global.extend(fetched.direct.keys().cloned());
+                    self.extended.extend(fetched.direct);
+                    self.global.extend(
+                        fetched
+                            .updates
+                            .iter()
+                            .flat_map(|u| &u.files)
+                            .filter(|f| f.url.is_some())
+                            .map(|f| f.digest.clone()),
+                    );
+                    if !fetched.issues.is_empty() {
+                        self.trusted_metadata = false;
+                        self.issues.extend(fetched.issues);
+                    }
+                    self.live.extend(fetched.updates);
+                    self.direct_count = self.live.len();
+                }
+                Err(err) => self.record_issue(err)?,
+            }
+        }
+        self.resolve_files(session, targets, queried)
+    }
+
+    fn unavailable(&self, method: &str) -> bool {
+        self.issues
+            .iter()
+            .any(|&(op, issue)| op == method && issue == MetadataIssue::Unsupported)
+    }
 }
 
-pub(super) fn probe(
-    computer: &str,
+fn collect<F>(
+    session: &mut wsus::Session<'_, F>,
     packages: &[&Package],
     trusted_metadata: bool,
-    registration: Option<&Supplement>,
-    allow_cab: bool,
-    mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-) -> Result<Offers> {
+    msu_only: bool,
+) -> Result<Offers>
+where
+    F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+{
     let Some(target) = packages.first() else {
         return Ok(Offers::default());
     };
@@ -518,94 +572,151 @@ pub(super) fn probe(
             .all(|p| p.build == target.build && p.product == target.product),
         "Mixed WSUS targets"
     );
-    // A Windows cumulative update and its checkpoint MSU can share a
-    // single global identity. Keep both pins under the exact revision.
-    let mut pinned = HashMap::<_, Vec<String>>::new();
-    for p in packages {
-        let Some(child) = p.wsus_payload.as_ref() else {
-            continue;
-        };
-        // The WSUS parent may be a different product bundle. Its revision is
-        // never a substitute for an unknown Catalog revision of another GUID.
-        if child.parent_id == p.update_id {
-            pinned
-                .entry((p.update_id.clone(), child.parent_revision))
-                .or_default()
-                .push(p.digest.clone());
-        }
-        pinned
-            .entry((child.update_id.clone(), child.revision_number))
-            .or_default()
-            .push(child.digest.clone());
+    let mut offers = Offers {
+        trusted_metadata,
+        ..Default::default()
+    };
+    let mut queried = BTreeSet::new();
+    if !msu_only {
+        let cabs = packages
+            .iter()
+            .filter_map(|&p| p.payload().map(|file| (p, file)))
+            .collect::<Vec<_>>();
+        offers.exact_locations(session, &cabs, &mut queried)?;
     }
-    let keys = pinned.keys().cloned().collect::<Vec<_>>();
-    wsus::with_session(computer, registration, &mut post, |session| {
-        let mut offers = Offers {
-            trusted_metadata,
-            ..Default::default()
-        };
-        // Global identities and file digests do not depend on a complete
-        // client cache. Most queries need no SyncUpdates calls at all.
-        match session.extended_by_id(&keys, &pinned) {
-            Ok(fetched) => {
-                offers.global.extend(fetched.direct.keys().cloned());
-                offers.extended = fetched.direct;
-                offers.global.extend(
-                    fetched
-                        .updates
-                        .iter()
-                        .flat_map(|u| &u.files)
-                        .filter(|f| f.url.is_some())
-                        .map(|f| f.digest.clone()),
-                );
-                if !fetched.issues.is_empty() {
-                    offers.trusted_metadata = false;
-                    offers.issues.extend(fetched.issues);
-                }
-                offers.direct_count = fetched.updates.len();
-                offers.live = fetched.updates;
-            }
-            Err(err) => offers.record_issue(err)?,
-        }
-        let mut queried = BTreeSet::new();
-        offers.resolve_files(session, packages, &mut queried)?;
+    // No MSU lookup for a resolved CAB. A source rejection or a failed
+    // integrity check cannot cause a second, less restrictive selection.
+    let msus = packages
+        .iter()
+        .copied()
+        .filter(|p| msu_only || !p.payload().is_some_and(|cab| offers.lookup(&cab).is_some()))
+        .map(|p| (p, p.clone()))
+        .collect::<Vec<_>>();
+    offers.first_phase_issues = offers.issues.len();
+    offers
+        .msu_targets
+        .extend(msus.iter().map(|(p, _)| p.digest.clone()));
+    offers.exact_locations(session, &msus, &mut queried)?;
 
-        let mut ids = BTreeSet::new();
-        for p in packages {
-            if !offers
-                .variants(p)
-                .iter()
-                .any(|v| (allow_cab || !v.is_cab()) && offers.lookup(v).is_some())
-            {
-                offers.sync_targets.insert(p.digest.clone());
+    let mut ids = BTreeSet::new();
+    let mut unresolved = Vec::new();
+    for (p, msu) in msus {
+        if offers.lookup(&msu).is_none() {
+            offers.sync_targets.insert(p.digest.clone());
+            if msu_only && p.payload().is_some() {
+                ids.insert(p.update_id.clone());
+            } else {
                 ids.extend(p.identities().map(str::to_owned));
             }
+            unresolved.push(p);
         }
-        if !ids.is_empty() {
-            let discovery = session.discover(
-                &ids.into_iter().collect::<Vec<_>>(),
-                target.build,
-                target.product == "Server",
-            )?;
-            if !discovery.issues.is_empty() {
-                // Incomplete sync can locate a pinned file but cannot safely
-                // establish which new revision supersedes a previous payload.
-                offers.trusted_metadata = false;
-                offers.issues.extend(discovery.issues);
+    }
+    if !ids.is_empty() {
+        let discovery = session.discover(
+            &ids.into_iter().collect::<Vec<_>>(),
+            target.build,
+            target.product == "Server",
+        )?;
+        if !discovery.issues.is_empty() {
+            // Incomplete sync can locate a pinned file but cannot safely
+            // establish which new revision supersedes a previous payload.
+            offers.trusted_metadata = false;
+            offers.issues.extend(discovery.issues);
+        }
+        offers.live.extend(discovery.updates);
+        let targets = unresolved
+            .iter()
+            .flat_map(|&p| {
+                offers
+                    .variants(p)
+                    .into_iter()
+                    .filter(|v| !msu_only || !v.is_cab())
+                    .map(move |v| (p, v))
+            })
+            .collect::<Vec<_>>();
+        offers.resolve_files(session, &targets, &mut queried)?;
+    }
+    offers.registered = session.registered();
+    Ok(offers)
+}
+
+pub(super) type MsuLookup<'a> = dyn FnMut(&[&Package]) -> Result<Offers> + 'a;
+
+// Keep all lookups for the transfer on the same short-lived session. The
+// outer session may renew a stale cookie only before the caller starts I/O.
+pub(super) fn with_probe<T>(
+    computer: &str,
+    packages: &[&Package],
+    trusted_metadata: bool,
+    registration: Option<&Supplement>,
+    mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+    inspect: impl FnOnce(&Offers, &mut MsuLookup<'_>) -> Result<T>,
+) -> Result<T> {
+    let mut inspect = Some(inspect);
+    wsus::with_session(computer, registration, &mut post, |session| {
+        let offers = collect(session, packages, trusted_metadata, false)?;
+        let mut attempted = BTreeSet::new();
+        let mut retry = |requested: &[&Package]| {
+            // Retry only targets with a pinned CAB URL in this batch. The
+            // caller supplies the subset whose CAB returned HTTP 404/410.
+            ensure!(!requested.is_empty(), "Empty WSUS retry");
+            let mut targets = Vec::new();
+            for item in requested {
+                let p = packages
+                    .iter()
+                    .copied()
+                    .find(|p| p.update_id == item.update_id && p.digest == item.digest)
+                    .ok_or_else(|| anyhow::anyhow!("Unexpected WSUS retry target"))?;
+                if p.payload().is_some_and(|cab| offers.lookup(&cab).is_some()) {
+                    ensure!(attempted.insert(p.update_id.clone()), "Repeated WSUS retry");
+                    targets.push(p);
+                }
             }
-            offers.live.extend(discovery.updates);
-            offers.resolve_files(session, packages, &mut queried)?;
-        }
-        offers.registered = session.registered();
-        Ok(offers)
-    })
+            ensure!(!targets.is_empty(), "No matching CAB for WSUS retry");
+            // A bounded sync may already have returned both formats. Keep
+            // the validated URL and revision evidence from that same pass.
+            if targets.iter().all(|p| {
+                offers
+                    .variants(p)
+                    .iter()
+                    .any(|file| !file.is_cab() && offers.lookup(file).is_some())
+            }) {
+                return Ok(offers.clone());
+            }
+            let second = collect(session, &targets, trusted_metadata, true);
+            session.with_registration_status(second)
+        };
+        let callback = inspect
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("Repeated WSUS transfer callback"))?;
+        // Deliberately nest errors after entering the callback. A stale
+        // cookie during a fallback must never replay a completed download.
+        Ok(callback(&offers, &mut retry))
+    })?
+}
+
+#[cfg(test)]
+pub(super) fn probe(
+    computer: &str,
+    packages: &[&Package],
+    trusted_metadata: bool,
+    registration: Option<&Supplement>,
+    post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+) -> Result<Offers> {
+    with_probe(
+        computer,
+        packages,
+        trusted_metadata,
+        registration,
+        post,
+        |offers, _| Ok(offers.clone()),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CATALOG, Order, catalog_groups, stage};
+    use super::super::CATALOG;
     use super::*;
-    use std::path::Path;
     const WSUS: &str = "http://wsus.example.test:8530";
     const CHILD: &str = "a8ad28d2-eff2-4c3a-96ec-4a83636ca8c3";
     const CAB: &str = "NxOxrdjkIvVIqK1H51hitJdgwGo=";
@@ -624,7 +735,7 @@ mod tests {
         packages: &[&Package],
         mut reply: impl FnMut(&str, &str) -> Result<String>,
     ) -> Result<Offers> {
-        probe("node", packages, true, None, true, |_, action, body| {
+        probe("node", packages, true, None, |_, action, body| {
             let (ns, method) = action.rsplit_once('/').unwrap();
             let payload = match method {
                 "GetConfig" => "<LastChange>2026-12-01T00:00:00Z</LastChange><AuthInfo><AuthPlugInInfo><PlugInID>SimpleTargeting</PlugInID><ServiceUrl>SimpleAuthWebService/SimpleAuth.asmx</ServiceUrl></AuthPlugInInfo></AuthInfo>".into(),
@@ -643,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_parent_revision_is_used_only_for_its_catalog_identity() -> Result<()> {
+    fn missing_cab_checks_only_the_corresponding_msu_identity_and_digest() -> Result<()> {
         for kb in ["KB5143584", "KB5137299", "KB5143899"] {
             let p = CATALOG.iter().find(|p| p.kb == kb).unwrap();
             let mut calls = Vec::new();
@@ -652,45 +763,49 @@ mod tests {
                 match method {
                     "GetExtendedUpdateInfo2" => {
                         let child = p.wsus_payload.as_ref().unwrap();
-                        let matched = p.update_id == child.parent_id;
-                        assert_eq!(
-                            body.matches("<UpdateIdentity>").count(),
-                            if matched { 2 } else { 1 }
-                        );
-                        assert!(body.contains(&child.update_id));
-                        if matched {
+                        assert_eq!(body.matches("<UpdateIdentity>").count(), 1);
+                        if calls.len() == 1 {
+                            assert!(body.contains(&child.update_id));
+                            assert!(
+                                !body.contains(&child.parent_id) && !body.contains(&p.update_id)
+                            );
+                            if kb == "KB5137299" {
+                                return Err(
+                                    wsus::TransportError("SOAP_FileLocationChanged", 500).into()
+                                );
+                            }
+                            Ok("<Updates/>".into())
+                        } else {
+                            assert_eq!(kb, "KB5143584");
                             assert!(body.contains(&format!(
                                 "<UpdateID>{}</UpdateID><RevisionNumber>{}</RevisionNumber>",
                                 p.update_id, child.parent_revision
                             )));
                             Ok(locations(&p.digest, "Content/known.msu"))
-                        } else {
-                            assert!(
-                                !body.contains(&child.parent_id) && !body.contains(&p.update_id)
-                            );
-                            Err(wsus::TransportError("SOAP_FileLocationChanged", 500).into())
                         }
                     }
                     "GetFileLocations" => {
-                        if kb == "KB5143584" {
-                            assert!(!body.contains(&p.digest));
-                            Ok("<FileLocations/>".into())
-                        } else {
-                            assert!(body.contains(&p.digest));
+                        assert_eq!(body.matches("<base64Binary>").count(), 1);
+                        if body.contains(&p.digest) {
+                            assert_ne!(kb, "KB5143584");
                             Ok(locations(&p.digest, "Content/known.msu"))
+                        } else {
+                            assert!(body.contains(&p.payload().unwrap().digest));
+                            Ok("<FileLocations/>".into())
                         }
                     }
                     _ => panic!("unexpected method {method}"),
                 }
             })?;
-            assert_eq!(calls.len(), if kb == "KB5143899" { 1 } else { 2 });
+            assert_eq!(calls.len(), if kb == "KB5143899" { 1 } else { 3 });
             let mut row = json!({});
-            assert!(
-                offers
-                    .select(&mut row, &[p], WSUS, WsusOptions::default())
-                    .is_ok()
-            );
+            let (_, file) = offers
+                .select(&mut row, &[p], WSUS, WsusOptions::default())
+                .unwrap();
+            assert_eq!(file.digest, p.digest);
+            assert!(!file.is_cab());
             assert_eq!(row["SyncState"], "NOT_NEEDED");
+            assert_eq!(row["MsuQueried"], true);
             if kb == "KB5137299" {
                 assert_eq!(
                     row["MetadataFallback"],
@@ -710,7 +825,7 @@ mod tests {
             match method {
                 "GetExtendedUpdateInfo2" => Err(wsus::TransportError("HTTP", 405).into()),
                 "GetFileLocations" => {
-                    assert!(body.contains(MSU) && body.contains(CAB));
+                    assert!(!body.contains(MSU) && body.contains(CAB));
                     Ok(locations(CAB, "Content/full.cab"))
                 }
                 _ => panic!("unexpected sync after an exact hit"),
@@ -743,7 +858,8 @@ mod tests {
         let offers = mock_probe(&[p, other], |method, _| {
             calls.push(method.to_owned());
             Ok(match method {
-                "GetExtendedUpdateInfo2" => locations(CAB, "Content/full.cab"),
+                "GetExtendedUpdateInfo2" if calls.len() == 1 => locations(CAB, "Content/full.cab"),
+                "GetExtendedUpdateInfo2" => "<Updates/>".into(),
                 "GetFileLocations" => "<FileLocations/>".into(),
                 "SyncUpdates" => "<Truncated>true</Truncated>".into(),
                 _ => panic!("unexpected retry"),
@@ -751,7 +867,12 @@ mod tests {
         })?;
         assert_eq!(
             calls,
-            ["GetExtendedUpdateInfo2", "GetFileLocations", "SyncUpdates"]
+            [
+                "GetExtendedUpdateInfo2",
+                "GetExtendedUpdateInfo2",
+                "GetFileLocations",
+                "SyncUpdates"
+            ]
         );
         let mut row = json!({});
         assert!(
@@ -868,132 +989,104 @@ mod tests {
         Ok(())
     }
 
-    // Reproduce the Windows 11 26H2 case. The WSUS digest is for the signed
-    // CBS payload inside the Catalog MSU. The returned URL need not use WSUS's
-    // conventional /Content/ layout. A stale query result cannot pick a URL.
     #[test]
-    fn query_then_download_with_cab_policy_and_fresh_msu_priority() -> Result<()> {
-        let group = catalog_groups()
-            .into_iter()
-            .find(|g| g.label.contains("Windows 11 26H2"))
+    fn prefer_pinned_cab_over_an_advertised_msu() {
+        let p = fixture();
+        let offers = Offers::mock(HashMap::from([
+            (p.digest.clone(), format!("{WSUS}/Content/full.msu")),
+            (CAB.to_owned(), format!("{WSUS}/Content/full.cab")),
+        ]));
+        let mut row = json!({});
+        let (_, file) = offers
+            .select(&mut row, &[p], WSUS, WsusOptions::default())
             .unwrap();
-        let index = group
-            .packages
-            .iter()
-            .position(|p| p.kb == "KB5137299")
+        assert_eq!(file.digest, CAB);
+        assert_eq!(file.size, 106487352);
+        assert_eq!(
+            file.sha256,
+            "8D24EB435883469C0BF203FD992C9F7AAA786E4DB3883414D94B21434129FF08"
+        );
+        assert_eq!(row["PackageType"], "CAB");
+        assert_eq!(row["CabOffered"], true);
+        assert_eq!(row["MsuOffered"], true);
+        let (_, msu) = offers
+            .select_msu(&mut row, &[p], WSUS, WsusOptions::default())
             .unwrap();
-        let selected = group.select(&[index])?;
-        for (cab, msu, expected) in [
-            (false, false, "CAB_ONLY"),
-            (true, false, "VERIFIED"),
-            (true, true, "VERIFIED"),
-            (false, true, "VERIFIED"),
-        ] {
-            let settings = WsusOptions {
-                allow_cab: cab,
-                ..Default::default()
-            };
-            assert_eq!(settings.origin(WSUS)?, WSUS);
-            let mut sessions = 0;
-            let mut requests = 0;
-            let mut lookup = |packages: &[&Package]| {
-                probe(
-                    "computer",
-                    packages,
-                    false,
-                    settings.registration(),
-                    settings.allow_cab,
-                    |_, action, raw| {
-                        let (ns, method) = action.rsplit_once('/').unwrap();
-                        let body = std::str::from_utf8(raw)?;
-                        let payload = match method {
-                            "GetConfig" => {
-                                sessions += 1;
-                                "<LastChange>2026-12-01T00:00:00Z</LastChange><AuthInfo><AuthPlugInInfo><PlugInID>SimpleTargeting</PlugInID><ServiceUrl>SimpleAuthWebService/SimpleAuth.asmx</ServiceUrl></AuthPlugInInfo></AuthInfo>".into()
-                            }
-                            "GetAuthorizationCookie" => {
-                                "<PlugInId>SimpleTargeting</PlugInId><CookieData>YWJj</CookieData>"
-                                    .into()
-                            }
-                            "GetCookie" => COOKIE.into(),
-                            "SyncUpdates" => {
-                                assert!(!cab && (!msu || sessions == 1));
-                                "<Truncated>false</Truncated>".into()
-                            }
-                            "GetExtendedUpdateInfo2" => {
-                                assert!(
-                                    body.contains(CHILD)
-                                        && body.contains("<RevisionNumber>100</RevisionNumber>")
-                                );
-                                format!(
-                                    r#"<Updates><Update><ID>1034</ID><Xml><![CDATA[<UpdateIdentity UpdateID="{CHILD}" RevisionNumber="100"/><Files><File Digest="{CAB}" FileName="Windows11.0-KB5137299-x64-NDP481.cab" PatchingType="SelfContained" Size="106487352"><AdditionalDigest Algorithm="SHA256">jSTrQ1iDRpwL8gP9mSyfeqp4bk2ziDQU2UshQ0Ep/wg=</AdditionalDigest></File></Files>]]></Xml></Update></Updates><FileLocations><FileLocation><FileDigest>{CAB}</FileDigest><Url>{WSUS}/Packages/{sessions}.cab</Url></FileLocation></FileLocations>"#
-                                )
-                            }
-                            "GetFileLocations" => {
-                                assert!(body.contains(MSU) && !body.contains(CAB));
-                                if msu && sessions > 1 {
-                                    format!(
-                                        "<FileLocations><FileLocation><FileDigest>{MSU}</FileDigest><Url>{WSUS}/Packages/2.msu</Url></FileLocation></FileLocations>"
-                                    )
-                                } else {
-                                    "<FileLocations/>".into()
-                                }
-                            }
-                            _ => panic!("{method}"),
-                        };
-                        Ok(format!(r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><{method}Response xmlns="{ns}"><{method}Result>{payload}</{method}Result></{method}Response></s:Body></s:Envelope>"#).into_bytes())
-                    },
-                )
-            };
-            let preview = lookup(&selected.packages)?;
-            let text = group.query_summary(&preview, WSUS, WsusOptions::default());
-            assert!(text.contains("CAB") && text.contains("556e7fdd-6b2b-432a-a4ae-380165dabd0e"));
-            let output = stage(
-                WSUS,
-                Path::new("Packages"),
-                Order::Manual(&selected),
-                settings,
-                |_| {},
-                lookup,
-                |url, p| {
-                    requests += 1;
-                    let extension = if msu { "msu" } else { "cab" };
-                    assert_eq!(url, format!("{WSUS}/Packages/2.{extension}"));
-                    assert_eq!(p.is_cab(), !msu);
-                    assert_eq!(p.digest, if msu { MSU } else { CAB });
-                    if !msu {
-                        assert_eq!(p.size, 106487352);
-                        assert_eq!(
-                            p.sha256,
-                            "8D24EB435883469C0BF203FD992C9F7AAA786E4DB3883414D94B21434129FF08"
-                        );
+        assert_eq!(msu.digest, MSU);
+    }
+
+    #[test]
+    fn cab_hit_defers_msu_lookup_and_never_replays_a_transfer_on_cookie_failure() {
+        let p = fixture();
+        for (missing, stale) in [(false, false), (true, false), (true, true)] {
+            let mut methods = Vec::new();
+            let mut transfers = 0;
+            let result = with_probe(
+                "node",
+                &[p],
+                true,
+                None,
+                |_, action, body| {
+                    let (ns, method) = action.rsplit_once('/').unwrap();
+                    methods.push(method.to_owned());
+                    let body = std::str::from_utf8(body)?;
+                    let payload=match method {
+                        "GetConfig"=>"<LastChange>2026-12-01T00:00:00Z</LastChange><AuthInfo><AuthPlugInInfo><PlugInID>SimpleTargeting</PlugInID><ServiceUrl>SimpleAuthWebService/SimpleAuth.asmx</ServiceUrl></AuthPlugInInfo></AuthInfo>".into(),
+                        "GetAuthorizationCookie"=>"<PlugInId>SimpleTargeting</PlugInId><CookieData>YWJj</CookieData>".into(),
+                        "GetCookie"=>COOKIE.into(),
+                        "GetExtendedUpdateInfo2"=>{
+                            assert!(body.contains(CHILD) && body.contains("<RevisionNumber>100</RevisionNumber>"));
+                            assert!(!body.contains(&p.update_id) && !body.contains(MSU));
+                            assert!(body.contains("<EncryptedData>eHl6</EncryptedData>"));
+                            format!(r#"<Updates><Update><ID>1034</ID><Xml><![CDATA[<UpdateIdentity UpdateID="{CHILD}" RevisionNumber="100"/><Files><File Digest="{CAB}" FileName="Windows11.0-KB5137299-x64-NDP481.cab" PatchingType="SelfContained" Size="106487352"><AdditionalDigest Algorithm="SHA256">jSTrQ1iDRpwL8gP9mSyfeqp4bk2ziDQU2UshQ0Ep/wg=</AdditionalDigest></File></Files>]]></Xml></Update></Updates>{}"#,locations(CAB,"Packages/one.cab"))
+                        }
+                        "GetFileLocations"=>{
+                            assert!(missing && body.contains(MSU) && !body.contains(CAB));
+                            assert!(body.contains("<EncryptedData>eHl6</EncryptedData>"));
+                            if stale {return Err(wsus::TransportError("SOAP_CookieExpired",500).into());}
+                            locations(MSU,"Packages/two.msu")
+                        }
+                        _=>panic!("unexpected method {method}"),
+                    };
+                    Ok(format!(r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><{method}Response xmlns="{ns}"><{method}Result>{payload}</{method}Result></{method}Response></s:Body></s:Envelope>"#).into_bytes())
+                },
+                |offers, msu| {
+                    transfers += 1;
+                    let mut row = json!({});
+                    let (url, file) = offers
+                        .select(&mut row, &[p], WSUS, WsusOptions::default())
+                        .unwrap();
+                    assert_eq!(url, format!("{WSUS}/Packages/one.cab"));
+                    assert_eq!(file.digest, CAB);
+                    assert_eq!(row["MsuQueried"], false);
+                    assert_eq!(row["MetadataState"], "MATCHED");
+                    assert_eq!(row["RevisionNumber"], 100);
+                    if missing {
+                        let second = msu(&[p])?;
+                        assert!(msu(&[p]).is_err());
+                        let (url, file) = second
+                            .select_msu(&mut row, &[p], WSUS, WsusOptions::default())
+                            .unwrap();
+                        assert_eq!(url, format!("{WSUS}/Packages/two.msu"));
+                        assert_eq!(file.digest, MSU);
+                        assert_eq!(row["MsuQueried"], true);
+                        assert_eq!(row["MetadataState"], "PINNED");
+                        assert!(row["RevisionNumber"].is_null());
                     }
-                    (
-                        "VERIFIED",
-                        format!("{}.{extension}", p.sha256),
-                        p.sha256.clone(),
-                        None,
-                    )
+                    Ok(())
                 },
             );
-            let row = &output["Items"][0];
-            assert_eq!(row["State"], expected);
-            assert_eq!(row["MetadataState"], if msu { "PINNED" } else { "MATCHED" });
+            assert_eq!(result.is_err(), stale);
+            assert_eq!(transfers, 1);
+            assert_eq!(methods.len(), if missing { 5 } else { 4 });
             assert_eq!(
-                row["SyncState"],
-                if cab || msu { "NOT_NEEDED" } else { "COMPLETE" }
+                methods
+                    .iter()
+                    .filter(|method| *method == "GetCookie")
+                    .count(),
+                1
             );
-            assert_eq!(row["CabOffered"], true);
-            assert_eq!(row["MsuOffered"], msu);
-            if msu {
-                assert!(row["RevisionNumber"].is_null());
-            } else {
-                assert_eq!(row["RevisionNumber"], 100);
-            }
-            assert_eq!(requests, usize::from(msu || cab));
-            assert_eq!(sessions, 2);
         }
-        Ok(())
     }
 
     #[test]
@@ -1004,16 +1097,10 @@ mod tests {
             .collect();
         assert_eq!(packages.len(), 2);
         let mut calls = Vec::new();
-        let offers = probe(
-            "computer",
-            &packages,
-            false,
-            None,
-            true,
-            |_, action, body| {
-                let (ns, method) = action.rsplit_once('/').unwrap();
-                calls.push(method.to_owned());
-                let payload=match method {
+        let offers = probe("computer", &packages, false, None, |_, action, body| {
+            let (ns, method) = action.rsplit_once('/').unwrap();
+            calls.push(method.to_owned());
+            let payload=match method {
                 "GetConfig"=>"<LastChange>2026-12-01T00:00:00Z</LastChange><AuthInfo><AuthPlugInInfo><PlugInID>SimpleTargeting</PlugInID><ServiceUrl>SimpleAuthWebService/SimpleAuth.asmx</ServiceUrl></AuthPlugInInfo></AuthInfo>".into(),
                 "GetAuthorizationCookie"=>"<PlugInId>SimpleTargeting</PlugInId><CookieData>YWJj</CookieData>".into(),
                 "GetCookie"=>COOKIE.into(),
@@ -1028,9 +1115,8 @@ mod tests {
                 }
                 _=>panic!("{method}"),
             };
-                Ok(format!(r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><{method}Response xmlns="{ns}"><{method}Result>{payload}</{method}Result></{method}Response></s:Body></s:Envelope>"#).into_bytes())
-            },
-        )?;
+            Ok(format!(r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><{method}Response xmlns="{ns}"><{method}Result>{payload}</{method}Result></{method}Response></s:Body></s:Envelope>"#).into_bytes())
+        })?;
         assert_eq!(calls.len(), 4);
         assert!(!calls.iter().any(|method| method == "SyncUpdates"));
         assert_eq!(offers.extended.len(), 2);

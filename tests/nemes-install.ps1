@@ -10,7 +10,9 @@
 
     $origin='https://10.0.0.1:8531'
     Assert-Cab ((Test-NemesCabOptions $origin) -and !(Test-NemesCabOptions ' ') -and
-        !(Test-NemesCabOptions $origin -QueryOnly) -and !(Test-NemesCabOptions $origin -MsuOnly)) 'exclusive CLI switches'
+        !(Test-NemesCabOptions $origin -QueryOnly)) 'exclusive CLI switches'
+    $params=(Get-Command (Join-Path $PSScriptRoot '../scripts/check-nemesiis.ps1')).Parameters
+    Assert-Cab ($params.ContainsKey('AllowWsusCab') -and !$params.ContainsKey('MsuOnly')) 'CAB priority and legacy switch'
     foreach ($name in 'Get-NemesDownloads','Save-NemesPlannedPackage','Invoke-NemesTransfer','Add-NemesPackageCommands') {
         $code=(Get-Command $name -CommandType Function).Definition
         Assert-Cab ($code -notmatch 'Invoke-Nemes(CabInstall|Dism)|::Start\(|Start-Process|Invoke-Expression') "$name cannot execute installation"
@@ -69,7 +71,8 @@
     function New-CabRow([string]$KB,[bool]$Prerequisite=$false) {
         $pin=($NemesCatalog | Where-Object { $_.KB -eq $KB -and $_.Build -eq 20348 -and $_.Product -eq 'Server' }).WsusPayload
         [pscustomobject]@{ KB=$KB; ForKB=$KB; Prerequisite=$Prerequisite; State='VERIFIED'; PackageType='CAB'
-            File=$pin.SHA256+'.cab'; SHA256=$pin.SHA256; PackageSize=$pin.Size; CabOffered=$true; MsuOffered=$false; MsuMissing=$false
+            File=$pin.SHA256+'.cab'; SHA256=$pin.SHA256; PackageSize=$pin.Size; CabOffered=$true; MsuOffered=$false; CabMissing=$false
+            CabServerMessage=''
             ContentSHA1=[BitConverter]::ToString([Convert]::FromBase64String($pin.Digest)).Replace('-',''); ContentProtocol='https' }
     }
     function New-CabCase {
@@ -87,7 +90,7 @@
         $mock.Stream=$null
         $mock.Data=@{Elevated=$true; Build=20348; ProductType=3; UBR=5000; Pending=@()
             Decision=@{Plan=@{MissingKBs='KB5137287, KB5143584'; MissingCount=2; UnverifiedKBs=''}}
-            Downloads=[ordered]@{Server='https://10.0.0.1:8531'; State='READY'; QueryOnly=$false; MsuOnly=$false; Directory=$dir
+            Downloads=[ordered]@{Server='https://10.0.0.1:8531'; State='READY'; QueryOnly=$false; Directory=$dir
                 Items=@((New-CabRow KB5137287),([pscustomobject]@{KB='KB5062572';ForKB='KB5062572';Prerequisite=$true;State='INSTALLED'}),(New-CabRow KB5143584))}
         }
         $mock.Data.Downloads.Items[2].State='CACHED'
@@ -133,9 +136,9 @@
     Assert-Cab ($mock.Result.Items.Count -eq 2 -and $mock.Result.Items[1].ExitCode -eq 0 -and
         $mock.Result.Items[0].MessageEn -match 'success') 'verified and cached'
     foreach ($invalid in @(
-        {$d.State='INCOMPLETE'},{$d.QueryOnly=$true},{$d.MsuOnly=$true},{$d.Server='https://8.8.8.8'},
+        {$d.State='INCOMPLETE'},{$d.QueryOnly=$true},{$d.Server='https://8.8.8.8'},
         {$d.Directory+='-other'},{$row.File='..\alternate.cab'},{$row.PackageSize++},{$row.SHA256='0'*64},
-        {$row.ContentSHA1='0'*40},{$row.MsuOffered=$true},{$row.State='QUERY_ONLY'},{$row.KB='KB5137284'},
+        {$row.ContentSHA1='0'*40},{$row.CabOffered=$false},{$row.CabMissing=$true},{$row.State='QUERY_ONLY'},{$row.KB='KB5137284'},
         {$d.Items=@($row)},{$d.Items[2].State='FAILED'},{$d.CabInstall=@{Requested=$true}},
         {$mock.HostReady=$false},{$mock.LockReady=$false},{$mock.Trust=$false},
         {$mock.Data.Elevated=$false},{$mock.Data.ProductType=1},{$mock.Data.Build=14393},{$mock.Data.UBR=0},
@@ -149,7 +152,6 @@
     }
     New-CabCase
     $mock.Data.Downloads.Items[0].MsuOffered=$true
-    $mock.Data.Downloads.Items[0].MsuMissing=$true
     Check-Result COMPLETED 'inspect,add,inspect,add'
     New-CabCase
     $mock.Data.Pending=@('CBS')
@@ -191,6 +193,8 @@
     $d=$mock.Data.Downloads
     $d.Items[0].PackageType='MSU'
     $d.Items[0].File=$d.Items[0].SHA256+'.msu'
+    $d.Items[0].MsuOffered=$true
+    $d.Items[0].CabOffered=$false
     Check-Result COMPLETED 'inspect,add'
     Add-NemesPackageCommands $d
     Assert-Cab ($d.Items[0].InstallCommand -match 'wusa\.exe.*\.msu.+/quiet /norestart' -and
@@ -201,10 +205,35 @@
     Add-DownloadSummary $mock.Data $zh
     Add-DownloadSummary $mock.Data $en -English
     Assert-Cab ($zh.补丁包结果 -match '预检' -and $en.PackageResults -match 'Precheck' -and $en.PackageResults -match 'Applicable') 'bilingual preflight'
+    # Only an explicit 404/410 permits the standalone MSU when both locations were offered.
+    $d.Items[0].CabOffered=$true
+    $mock.Calls=@()
+    Check-Result BLOCKED ''
+    $d.Items[0].CabMissing=$true
+    $d.Items[0].CabServerMessage='HTTP/1.1 404 Not Found'
+    Check-Result COMPLETED 'inspect,add'
+    Assert-Cab ($mock.Result.Items.Count -eq 1 -and $mock.Result.Items[0].KB -eq $d.Items[2].KB) 'MSU fallback stays manual'
+    $d.CabInstall=$mock.Result
+    Add-DownloadSummary $mock.Data $zh
+    Add-DownloadSummary $mock.Data $en -English
+    Assert-Cab ($zh.补丁包结果 -match 'CAB +HTTP/1.1 404 Not Found' -and $en.PackageResults -match 'CAB +HTTP/1.1 404 Not Found') 'CAB fallback diagnostic'
+    Assert-Cab ($en.PackageResults -match 'wusa\.exe' -and $en.PackageResults -notmatch '/Add-Package' -and
+        $zh.补丁包结果 -match 'wusa\.exe' -and $zh.补丁包结果 -notmatch '/Add-Package') 'after CAB installation show remaining MSU steps'
+    $missing=@{KB='KB5137287';PackageType='CAB';State='WSUS_ERROR';CabMissing=$true;CabServerMessage='HTTP/1.1 410 Gone'}
+    $failed=@{Downloads=@{Items=@($missing)}}
+    Add-DownloadSummary $failed $en -English
+    Assert-Cab ($en.PackageResults -match 'CAB +HTTP/1.1 410 Gone') 'retain the original response if the MSU lookup fails'
+    $missing.State='MISSING'
+    $missing.ServerMessage=$missing.CabServerMessage
+    Add-DownloadSummary $failed $en -English
+    Assert-Cab ([regex]::Matches($en.PackageResults,'410 Gone').Count -eq 1) 'no duplicate response if no replacement is available'
+    $d.Remove('CabInstall')
     $mock.Data.UBR=1
     $d.Items[1]=New-CabRow KB5062572 $true
     $d.Items[1].PackageType='MSU'
     $d.Items[1].File=$d.Items[1].SHA256+'.msu'
+    $d.Items[1].MsuOffered=$true
+    $d.Items[1].CabOffered=$false
     $mock.Calls=@()
     Check-Result BLOCKED ''
     & {

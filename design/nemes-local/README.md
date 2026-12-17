@@ -147,9 +147,9 @@ If WSUS still requires registration after accepting it, ask the administrator to
 
 The picker selects the matching Windows product type (server or client) and build and marks it **Recommended**, even before a scan. Switch systems as needed. If you see **Select a system**, choose one manually. All KBs start unchecked.
 
-**内置离线基线** 列出 MSU 及其参考大小。**实时查询 WSUS** 显示内网服务器提供的更新和文件位置。两者可能不同。建议先查询再下载。
+**内置离线基线** 列出首选文件格式及参考大小。**实时查询 WSUS** 显示内网服务器提供的更新和文件位置。两者可能不同。建议先查询再下载。
 
-The **Built-in offline baseline** shows reference sizes for MSUs. **Query WSUS** checks the updates and file locations offered by your intranet server. These may differ from the baseline. Check availability before downloading.
+The **Built-in offline baseline** shows the preferred package format and reference size. **Query WSUS** checks the updates and file locations offered by your intranet server. These may differ from the baseline. Check availability before downloading.
 
 - **实时查询 WSUS** 无需先勾选 KB。窗口会单独显示所选系统各基线 KB 的查询结果，可滚动查看。切换系统会清空结果。此操作查询元数据和位置，不下载补丁。实际文件可读性和完整性仍需下载时验证。
 
@@ -167,13 +167,9 @@ The **Built-in offline baseline** shows reference sizes for MSUs. **Query WSUS**
 
   **Download missing** appears when the local scan finds eligible missing updates. The app rechecks installation records, skips covered updates and downloads outstanding updates and required prerequisites. `PLANNED` means a package is still awaiting download.
 
-**默认优先下载完整 x64 MSU。** 选包窗口默认勾选 **无 MSU 时自动下载完整 CAB**。未找到 MSU 地址或该地址返回 HTTP 404/410 时，才会尝试内置清单中已核验的完整 x64 WSUS CAB。MSU 地址被拒绝、出现其他传输错误或校验不通过时，程序停止处理该项，不改下 CAB。**下载本身不会安装。**
+**下载时固定优先选择完整 x64 WSUS CAB。** Rust 和 PowerShell 都会优先获取内置清单中已核验的 CAB。WSUS 只提供匹配的完整 MSU 时，直接下载 MSU。如果 CAB 地址返回 HTTP 404/410，程序会尝试同一更新的可用 MSU。CAB 来源被拒、其他传输错误或校验失败时停止该项。下载成功不代表文件适用于本机，也不会触发安装。
 
-**Full x64 MSUs have priority.** **Download a full CAB if no MSU is available** starts checked. The app tries a verified full x64 WSUS CAB from the built-in list only if WSUS returns no matching MSU location or that URL returns HTTP 404/410. Rejected MSU sources, other transfer errors and failed verification stop the item with no CAB fallback. **Downloading alone never installs an update.**
-
-仅需 MSU 时取消勾选。该选择在本次选包窗口内切换系统时保留，重新打开窗口时恢复默认。修改后请再次点击 **实时查询 WSUS**。PowerShell 使用 `-MsuOnly`，完整版 Rust 命令行使用 `--msu-only`。
-
-Clear the option to request MSUs only. Switching targets keeps your choice until the picker closes. Reopening restores the default. After changing the option, select **Query WSUS** again. PowerShell accepts `-MsuOnly` and the full Rust CLI accepts `--msu-only`.
+**Both editions prefer full x64 WSUS CABs.** Rust and PowerShell select a verified CAB from the built-in catalog first. If WSUS offers only a matching full MSU, the client downloads that MSU directly. If the CAB URL returns HTTP 404/410, the client tries an available MSU for the same update. A rejected CAB source, any other transfer error or failed verification stops that item. A successful download neither establishes local applicability nor starts installation.
 
 **下载时重新查询。** 两种下载方式都使用新查询的结果。WSUS 可能记录主机名和客户端 ID。服务器的客户端分组、审批和查询上限会影响可见内容。实时发现的直接替代更新仅作提示，不会自动代替所选 KB，也不计入本机修复判定。除测试连接、实时查询和确认下载外，图形版操作均无需联系 WSUS。
 
@@ -207,9 +203,9 @@ GPUI and Win32 on hosts without a GPU offer the following actions when relevant 
 
 **Install CAB.** Installation changes Windows and may interrupt services. Use administrator privileges during an approved maintenance window. The current download must be `READY` and match the local Windows product type and build. Check applicable KBs, prerequisites and pending reboot status. The app rechecks the directory, size, SHA-256 and Microsoft signature, then asks DISM to check local applicability. It processes CABs in order and skips MSUs. Unmet prerequisites, failed checks or a required reboot stop processing. Schedule any required reboot manually and rescan.
 
-**命令行差异。** PowerShell 脚本需显式指定 `-WsusUrl` 和 `-InstallCab` 才会安装 CAB，执行前不再询问。此模式不能与 `-MsuOnly` 或 `-WsusQueryOnly` 一起使用。完整版 Rust 命令行只下载。导出报告时可在 `Downloads.CabInstall` 中查看安装状态和逐项结果。
+**命令行差异。** PowerShell 脚本需显式指定 `-WsusUrl` 和 `-InstallCab` 才会安装 CAB，执行前不再询问。此模式不能与 `-WsusQueryOnly` 一起使用。完整版 Rust 命令行只下载。导出报告时可在 `Downloads.CabInstall` 中查看安装状态和逐项结果。
 
-**Command-line differences.** The PowerShell script requires both `-WsusUrl` and `-InstallCab` to install CABs. It does not prompt again and rejects `-MsuOnly` or `-WsusQueryOnly` in this mode. The full Rust CLI supports downloads only. After exporting a report, review `Downloads.CabInstall` for the installation status and per-package results.
+**Command-line differences.** The PowerShell script requires both `-WsusUrl` and `-InstallCab` to install CABs. It does not prompt again and rejects `-WsusQueryOnly` in this mode. The full Rust CLI supports downloads only. After exporting a report, review `Downloads.CabInstall` for the installation status and per-package results.
 
 ### 定位下载失败 / Locate a download failure
 
@@ -217,9 +213,9 @@ GPUI and Win32 on hosts without a GPU offer the following actions when relevant 
 
 If some or all downloads fail, the window scrolls to the error. Start with the affected KB and status. For `WSUS_ERROR` review the query stage and error code. For `INCOMPLETE` inspect each failed item and prerequisite. For `BLOCKED` resolve the unmet prerequisite first. Avoid packages marked `HASH_ERROR` or `SIGNATURE_ERROR` because integrity or signature checks failed.
 
-若 MSU 返回 HTTP 404/410 后改取 CAB，核对 `MsuMissing` 和 `MsuServerMessage`（如有）了解原 MSU 缺失情况。`PackageType` 和 `State` 表示最终结果。
+若 CAB 返回 HTTP 404/410 后改取 MSU，`Downloads.Items[]` 中的 `CabMissing` 会记录原 CAB 缺失。查看 `CabServerMessage` 中可用的原始错误摘要，再按 `PackageType` 和 `State` 判断最终下载结果。
 
-If the client tries a CAB after an MSU returns HTTP 404/410, inspect `MsuMissing` and any `MsuServerMessage` for the initial failure. `PackageType` and `State` describe the final result.
+If the client tries an MSU after HTTP 404/410 for a CAB, `CabMissing` in `Downloads.Items[]` records the missing CAB. Check `CabServerMessage` for the initial error excerpt when available, then `PackageType` and `State` for the final download result.
 
 有可用消息时，优先查看 **服务端原文 / Server response**。程序保留原语言。摘要可能来自 HTTP 状态行、SOAP Fault 的 `faultstring` 或 `detail.Message`、简短纯文本或 IIS HTML 标题。导出后，可在 `result.json` 查 `Downloads.Diagnostic.ServerMessage`（查询失败）或 `Downloads.Items[].ServerMessage`（文件失败）。服务端响应、编码、长度限制和敏感内容过滤会影响可显示的文字。无摘要时仍可核对客户端错误码或文件状态。
 
@@ -235,14 +231,13 @@ When available, review **Server response** first. The excerpt keeps the original
 
 | 文件状态 / File status | 查看项 | What to check |
 | --- | --- | --- |
-| `CAB_ONLY` | 已限定只下载 MSU，服务器仅提供已核验的 CAB。可恢复默认选项后重试。 | Only a pinned CAB is available in MSU-only mode. Restore the default and retry if appropriate. |
 | `NO_LOCATION` | WSUS 未返回匹配的 MSU 或已核验 CAB 地址。核对分组、审批和同步。 | No URL was returned for a matching MSU or pinned CAB. Check client grouping, approval and synchronization. |
 | `ACCESS_DENIED` | 文件返回 401 或 403，核对内容目录权限。 | File access returned 401 or 403. Check content permissions. |
 | `MISSING` | 返回的文件地址报 404 或 410，核对缓存和路径。 | The advertised file URL returned 404 or 410. Verify the cache and path. |
 
-手动安装 KB5137299 时，请在允许联网的设备上核对 [Microsoft Update Catalog 的 26H2 x64 条目](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e)，从[下载列表](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299)获取对应的 MSU，验证 SHA-256 和微软签名后按企业流程转入内网。程序只联系指定的内网 WSUS。
+如需 KB5137299 的 MSU 且 WSUS 未提供，请在允许联网的设备上核对 [Microsoft Update Catalog 的 26H2 x64 条目](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e)，从[下载列表](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299)获取对应的 MSU，验证 SHA-256 和微软签名后按企业流程转入内网。程序只联系指定的内网 WSUS。
 
-For manual installation of KB5137299, use an approved internet-connected device to confirm the [26H2 x64 entry in Microsoft Update Catalog](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e) and obtain its MSU from the [download list](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299). Verify SHA-256 and the Microsoft signature before importing it through your enterprise process. The app contacts only the configured intranet WSUS.
+If you need the KB5137299 MSU and WSUS does not provide it, use an approved internet-connected device to confirm the [26H2 x64 entry in Microsoft Update Catalog](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e) and obtain its MSU from the [download list](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299). Verify SHA-256 and the Microsoft signature before importing it through your enterprise process. The app contacts only the configured intranet WSUS.
 
 ## 查看结果 / Read the result
 

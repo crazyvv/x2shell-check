@@ -247,10 +247,10 @@ download, even if this host already has the update.
    If you see Select a system, choose one manually. All KBs start unchecked.
 
    实时查询 WSUS / Query WSUS
-   “内置离线基线”列出完整 MSU 及其参考大小。无需勾选即可点击“实时查询 WSUS”，
+   “内置离线基线”列出首选文件格式及参考大小。无需勾选即可点击“实时查询 WSUS”，
    查看所选系统所有基线 KB 的元数据和位置查询结果。结果区可独立滚动。切换系统后
    清空结果。此次查询不下载补丁，文件访问和完整性仍需在实际下载时验证。
-   Built-in offline baseline lists full MSUs and their reference sizes.
+   Built-in offline baseline lists the preferred package format and reference size.
    Click Query WSUS without checking any boxes to look up metadata and
    locations for all baseline KBs for that target. The results scroll
    separately and clear when you switch systems. No patches are downloaded.
@@ -264,31 +264,26 @@ download, even if this host already has the update.
    have a URL available by known digest. No matching URL means no eligible
    location was returned.
 
-   无 MSU 时自动下载完整 CAB / Download a full CAB if no MSU is available
-   此项默认勾选，优先下载完整 x64 MSU。仅在没有匹配的 MSU 地址或该地址返回
-   HTTP 404/410 时，才会尝试已核验的完整 x64 WSUS CAB。MSU 来源被拒、出现其他
-   传输错误或校验不通过时不改下 CAB。下载本身不安装任何更新。
-   This option starts checked. A full x64 MSU has priority. The app tries a
-   verified full x64 WSUS CAB only if WSUS returns no matching MSU location
-   or that URL returns HTTP 404/410. Rejected sources, other transfer errors
-   and failed verification stop the item without switching to CAB.
-   Downloading alone never installs an update.
-
-   仅需 MSU 时取消勾选。切换目标系统时保留选择，重新打开窗口时恢复默认。
-   修改后请再次点“实时查询 WSUS”。PowerShell 可用 -MsuOnly，完整版 Rust
-   命令行可用 --msu-only。此时只有 CAB 的条目显示 CAB_ONLY 并跳过。
-   Clear the option to request MSUs only. Switching targets keeps the choice
-   until the picker closes. Reopening restores the default. After a change,
-   click Query WSUS again. PowerShell accepts -MsuOnly and the full Rust CLI
-   accepts --msu-only. In this mode CAB-only items return CAB_ONLY and are skipped.
+   固定优先下载完整 CAB / Full CABs have priority
+   图形版和 PowerShell 对每项更新优先下载清单内已核验的完整 x64 WSUS CAB。
+   若 WSUS 只提供匹配的完整 MSU，则直接下载 MSU。CAB 文件地址返回 HTTP 404/410 时，
+   程序尝试获取同一更新的可用 MSU。CAB 来源被拒、出现其他传输错误或校验失败时
+   停止该项。下载成功不能证明文件适用于本机，下载本身也不会安装补丁。
+   Both editions prefer a verified full x64 WSUS CAB from the built-in list.
+   If WSUS offers only a matching full MSU, the client downloads it directly.
+   If the CAB URL returns HTTP 404/410, the client tries an available MSU
+   for the same update. A rejected CAB source, any other transfer error or
+   failed verification stops that item. A download does not prove local
+   applicability or start installation.
 
    优先按已知 WSUS 更新标识及修订号查询，再按内置文件摘要补查地址。仅当仍有目标
-   缺少所选格式的文件地址时，才需要限量同步。同步受限时核对 SyncState 和
-   MetadataFallback，已有的固定文件信息仍可用于校验。
+   缺少已知包地址时，才需要限量同步。同步受限时核对 SyncState 和 MetadataFallback，
+   已有的固定文件信息仍可用于校验。
    Lookups start with known WSUS identities and revisions, then use
    built-in digests to request remaining file URLs. A bounded sync is needed
-   only for targets missing a location in the selected format. For a limited sync check SyncState and
-   MetadataFallback. Pinned file data can still support verification.
+   only for targets missing a known package location. For a limited sync,
+   check SyncState and MetadataFallback. Pinned file data can still support
+   verification.
 
    两种下载方式都会重新查询。实时发现的直接替代项仅供复核，不会自动改选其他 KB，
    也不计入修复结论。可见范围受客户端组、审批和查询上限影响。
@@ -319,10 +314,10 @@ download, even if this host already has the update.
    EXE. On first use the app checks the path and creates the folder if needed,
    without exporting a report. Allow space and restrict write access.
 
-   若 MSU 返回 HTTP 404/410 后改取 CAB，MsuMissing 会记录原 MSU 缺失。查看
-   MsuServerMessage（如有）了解原始报错，按 PackageType 和 State 判断最终结果。
-   If the client tries a CAB after an MSU returns HTTP 404/410, MsuMissing
-   records the missing MSU. Inspect any MsuServerMessage for the original
+   若 CAB 返回 HTTP 404/410 后改取 MSU，CabMissing 会记录原 CAB 缺失。查看
+   CabServerMessage（如有）了解原始报错，按 PackageType 和 State 判断最终结果。
+   If the client tries an MSU after a CAB returns HTTP 404/410, CabMissing
+   records the missing CAB. Inspect any CabServerMessage for the original
    error, then PackageType and State for the final result.
 
    下载失败或部分失败时，窗口自动滚动到错误位置。先查看失败的 KB 和状态。
@@ -351,7 +346,6 @@ download, even if this host already has the update.
    READY        所选项已满足或包已备好 / Requirements met or files ready
    INCOMPLETE   逐项核对前置包和文件校验 / Check prerequisites and file validation
    QUERY_ONLY   PowerShell 仅查询，未下载文件 / PowerShell lookup only, no downloads
-   CAB_ONLY     仅 MSU 模式跳过 CAB / CAB skipped in MSU-only mode
    NO_LOCATION  未返回匹配的 MSU 或已核验 CAB 地址 / No matching MSU or pinned CAB URL
    ACCESS_DENIED 文件被拒绝访问 / File access denied (401 or 403)
    MISSING      已返回的文件地址无文件 / Advertised file missing (404 or 410)
@@ -609,10 +603,10 @@ the update source or policy, or reboots automatically.
    stop processing.
 
    单独分发的 PowerShell 脚本用 -WsusUrl 和 -InstallCab 明确授权，执行时没有二次确认。
-   -InstallCab 不能与 -MsuOnly 或 -WsusQueryOnly 同用。完整版 Rust 命令行只下载。
+   -InstallCab 不能与 -WsusQueryOnly 同用。完整版 Rust 命令行只下载。
    For the separate PowerShell script, -InstallCab with -WsusUrl authorizes
-   installation without another confirmation. Do not combine it with -MsuOnly
-   or -WsusQueryOnly. The full Rust CLI supports downloads only.
+   installation without another confirmation. Do not combine it with
+   -WsusQueryOnly. The full Rust CLI supports downloads only.
 
    导出后查看 Downloads.CabInstall.State 及 Items。安装不会改写本轮扫描结论。
    程序不会重启。按需安排整机重启，重新检查并导出新报告。

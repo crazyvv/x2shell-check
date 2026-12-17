@@ -395,19 +395,29 @@ public static class NemesWindow {
         return selected.Contains("WindowsServer" + year) && selected.Contains("Build" + build) &&
             selected.Contains("x64") && selected.Contains("本机推荐") && selected.Contains("Recommended");
     }
+    private static bool PreferredFormat(IntPtr dialog, uint pid, string kb, string formatAndSize) {
+        for (int id=210; id<=214; id++) {
+            IntPtr package = Button(dialog, pid, id, true);
+            if (package == IntPtr.Zero) continue;
+            string label = ReadText(package, 256);
+            if (label.StartsWith(kb, StringComparison.Ordinal))
+                return label.Contains(formatAndSize);
+        }
+        return false;
+    }
     // Only inspect the real query control. The Rust hidden-dialog test uses
     // a substitute lookup to exercise an actual click without contacting WSUS.
-    private static bool OfflineCatalog(IntPtr dialog, uint pid, bool allowCab) {
+    private static bool OfflineCatalog(IntPtr dialog, uint pid) {
         const int Style = -16, OutputStyle = 0x200000 | 0x800 | 4; // scrollable, read-only, multiline
         IntPtr query = Button(dialog, pid, 203, true);
         IntPtr result = GetDlgItem(dialog, 204);
         var kind = new StringBuilder(32);
         string policy = ReadText(GetDlgItem(dialog, 208), 256);
         return query != IntPtr.Zero && ReadText(query, 128).Contains("Query WSUS") &&
-            ReadText(GetDlgItem(dialog, 205), 256).Contains("Built-in offline baseline") &&
-            OptionState(dialog, pid, 207, true, allowCab) &&
-            ReadText(GetDlgItem(dialog, 207), 256).Contains("Download a full CAB if no MSU is available") &&
-            policy.Contains("安装 CAB 需单独确认") && policy.Contains("MSU first") && policy.Contains("MSU only") &&
+            ReadText(GetDlgItem(dialog, 205), 256).Contains("Preferred format and size") &&
+            GetDlgItem(dialog, 207) == IntPtr.Zero &&
+            policy.Contains("优先下载完整 CAB，仅有 MSU 时下载 MSU") && policy.Contains("安装 CAB 需单独确认") &&
+            policy.Contains("prefers a full CAB") && policy.Contains("downloads a matching MSU") &&
             policy.Contains("Confirm CAB installation separately") &&
             result != IntPtr.Zero && OwnedBy(result, pid) && IsWindowVisible(result) &&
             GetClassName(result, kind, kind.Capacity) != 0 && kind.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
@@ -419,23 +429,16 @@ public static class NemesWindow {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, DownloadDialog);
         if (dialog == IntPtr.Zero) return false;
         IntPtr systems = GetDlgItem(dialog, 201);
-        IntPtr package = Button(dialog, expectedPid, 210, true);
-        if (!RecommendedSystem(systems, expectedPid, build) || !OfflineCatalog(dialog, expectedPid, true) ||
-            package == IntPtr.Zero || !ReadText(package, 256).Contains("KB") ||
+        bool server2022 = build == "20348";
+        if (!RecommendedSystem(systems, expectedPid, build) || !OfflineCatalog(dialog, expectedPid) ||
+            !PreferredFormat(dialog, expectedPid, server2022 ? "KB5137287" : "KB5137282", server2022 ? "CAB 77 MiB" : "CAB 93 MiB") ||
+            !PreferredFormat(dialog, expectedPid, server2022 ? "KB5143584" : "KB5143580", server2022 ? "CAB 574 MiB" : "MSU 1984 MiB") ||
             Button(dialog, expectedPid, 1, false) == IntPtr.Zero || !Click(dialog, expectedPid, 210)) return false;
         for (int i=0; i<40; i++) {
             System.Threading.Thread.Sleep(50);
             if (Button(dialog, expectedPid, 1, true) != IntPtr.Zero) {
-                // Opt out, then cancel. A new picker must restore the MSU-first default.
-                if (!OfflineCatalog(dialog, expectedPid, true) || !Click(dialog, expectedPid, 207)) return false;
-                for (int j=0; j<40; j++) {
-                    System.Threading.Thread.Sleep(50);
-                    if (OfflineCatalog(dialog, expectedPid, false) &&
-                        OptionState(dialog, expectedPid, 210, true, true) &&
-                        Button(dialog, expectedPid, 1, true) != IntPtr.Zero)
-                        return CloseDialog(hwnd, expectedPid, dialog, 2, WsusOrigin);
-                }
-                return false;
+                return OfflineCatalog(dialog, expectedPid) && OptionState(dialog, expectedPid, 210, true, true) &&
+                    CloseDialog(hwnd, expectedPid, dialog, 2, WsusOrigin);
             }
         }
         return false;
@@ -709,7 +712,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'configured WSUS enables selection before scanning'
                         Assert-Test ([NemesWindow]::CancelPackageSelection($window,$App.Id,$os.BuildNumber)) 'recommend the local Windows Server build and select a KB before scanning, then cancel without a transfer'
                         Assert-Test ([NemesWindow]::CheckPackageControls($window,$App.Id)) 'canceling package selection leaves install/copy actions hidden and disabled'
-                        Write-Host 'PASS  MSU first, full CAB fallback checked, MSU-only opt-out and cancel / 默认优先 MSU，可取消完整 CAB 备选包。未下载或安装，未改动剪贴板'
+                        Write-Host 'PASS  Full CAB preferred, MSU fallback shown, selection canceled / 已显示优先完整 CAB、仅有 MSU 时下载 MSU。取消后未下载或安装，未改动剪贴板'
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'a canceled download creates no scan result'
                         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the WSUS dialog preserves update policy'
                         Write-Host 'PASS  WSUS three-row editor, HTTP 8530 default, custom port retained and manual selection before scan / WSUS 三行输入、默认 HTTP 8530、自定义端口回填和扫描前选包'
