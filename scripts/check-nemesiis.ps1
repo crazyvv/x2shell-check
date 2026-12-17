@@ -114,6 +114,15 @@
   内网地址，例如 https://wsus.corp.example:8531。验证通过的文件存入脚本同级的 Packages 子目录。WSUS CAB 仅供备包。
   Explicit http:// uses 8530 unless a port is given. It exposes host identity, session data and packages in transit.
   显式填写 http:// 时默认使用 8530 端口。主机标识、会话及补丁均以明文传输，可能被截取或篡改。
+.PARAMETER AllowWsusRegistration
+  Only with -WsusUrl. Permit RegisterComputer if WSUS requires it, even with -WsusQueryOnly.
+  A stale session can be renewed once. A successful registration is never repeated during this run.
+  The server may retain the local DNS name, OS, Windows Update Agent version, computer model and BIOS details.
+  This does not change Windows Update policy, join a group or report update status. Prefer verified HTTPS.
+  仅与 -WsusUrl 配合。允许在 WSUS 要求时注册本机，-WsusQueryOnly 下也可能登记。
+  会话失效时最多重新握手一次，本次运行中已成功的登记不会重复发送。
+  服务端可能保留本机 DNS 名、操作系统、更新代理版本、设备型号和 BIOS 信息。
+  不修改 Windows 更新策略、不申请加入计算机组、不上报补丁状态。建议使用已验证的 HTTPS。
 .PARAMETER AllowWsusCab
   Prefer a standalone MSU. Allow staging an exact, pinned Microsoft WSUS CAB only when no MSU is offered.
   优先下载独立 MSU。仅在没有 MSU 时，允许另存摘要已固定的微软 WSUS CAB，仅供备包，不执行安装。
@@ -138,6 +147,10 @@
   .\check-nemesiis.ps1 -Days 14 -OutputDirectory D:\IR -WebRoot D:\Sites -LogPath D:\IISLogs
   From the script directory, review 14 days with extra site and log paths. Save the report folder under D:\IR.
   在脚本所在目录运行，补充站点和日志路径，检查近 14 天并将报告子目录保存至 D:\IR。
+.EXAMPLE
+  .\check-nemesiis.ps1 -WsusUrl https://wsus.corp.example:8531 -WsusQueryOnly -AllowWsusRegistration
+  Query package availability and allow this computer to register once if the trusted WSUS requires it.
+  查询补丁可用性。仅在受信任的 WSUS 要求时，授权本机登记一次。
 .NOTES
   The baseline uses the FixedBuild for each product in the Microsoft CVRF snapshot dated 16 December 2026.
   基线采用微软 2026 年 12 月 16 日 CVRF 快照中各产品对应的 FixedBuild。
@@ -188,6 +201,7 @@ param(
     [string]$WsusUrl,
     [switch]$WsusQueryOnly,
     [switch]$AllowWsusCab,
+    [switch]$AllowWsusRegistration,
     [switch]$SkipWsusCertificateCheck,
     [switch]$AllowWsusHttpContent,
     [switch]$Help
@@ -885,7 +899,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.6.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.6.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -1828,7 +1842,7 @@ function Stop-NemesQuery([string]$Code,[string]$ServerMessage) {
     throw $failure
 }
 
-function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$LiteralIp,[string]$Origin) {
+function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$LiteralIp,[string]$Origin,[switch]$RegistrationAttempted) {
     # Unwrap task and PowerShell exceptions without depending on localized OS error text.
     # 逐层读取异常类型和数字代码，不解析本地化系统错误文本。
     $code='SOAP_INVALID'
@@ -1916,8 +1930,21 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
             break
         }
         '^SOAP_RegistrationRequired$' {
-            'WSUS 要求客户端注册。本工具不会注册，请联系 WSUS 管理员。'
-            'WSUS requires client registration. This tool does not register clients. Contact your WSUS administrator.'
+            if ($RegistrationAttempted) {
+                'WSUS 仍要求注册。已停止重复发送。请核对客户端记录、身份和 WSUS 日志。'
+                'WSUS still requires registration. No further registration was sent. Check the client record, identity and WSUS logs.'
+            } elseif ($Stage -in 'GetConfig','GetAuthorizationCookie','GetCookie') {
+                'WSUS 在签发有效会话前要求注册。请管理员核对授权服务和服务器日志。'
+                'WSUS requested registration before issuing a valid session cookie. Check the authorization service and server logs.'
+            } else {
+                'WSUS 要求注册本机。获准后可使用 -WsusUrl 和 -AllowWsusRegistration 重试，或联系 WSUS 管理员。'
+                'WSUS requires registration. If authorized, retry with -WsusUrl and -AllowWsusRegistration or contact the WSUS administrator.'
+            }
+            break
+        }
+        '^REGISTRATION_INFO$' {
+            '未能核实本机注册信息，未发送注册请求。请核对本机 DNS 名、系统版本、BIOS 日期和更新代理版本。'
+            'Registration was not sent. Check the local DNS name, OS version, BIOS date and Windows Update Agent version.'
             break
         }
         '^SOAP_(CookieExpired|InvalidCookie|ServerChanged|ConfigChanged|InvalidAuthorizationCookie)$' {
@@ -1965,7 +1992,7 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
             'TCP reachable. TLS handshake timed out. Check HTTPS bindings and TLS configuration.')
     }
     $detail=[ordered]@{Stage=$Stage;Code=$code;Message=$message[0];MessageEn=$message[1]}
-    if ($serverMessage) { $detail.ServerMessage=$serverMessage }
+    if ($serverMessage -and $Stage -ne 'RegisterComputer') { $detail.ServerMessage=$serverMessage }
     if ($phase) { $detail.TransportPhase=$phase }
     if ($null -ne $native) { $detail.NativeCode=$native }
     $detail
@@ -2178,6 +2205,7 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
             if ($SoapAction -cne $prefix+'SimpleAuthWebService/GetAuthorizationCookie') { throw 'FAILED' }
         } elseif ($Path -cin '/ClientWebService/client.asmx','/ClientWebService/Client.asmx') {
             if ($SoapAction -cnotin ($prefix+'ClientWebService/GetConfig'),($prefix+'ClientWebService/GetCookie'),
+                ($prefix+'ClientWebService/RegisterComputer'),
                 ($prefix+'ClientWebService/SyncUpdates'),($prefix+'ClientWebService/GetExtendedUpdateInfo'),
                 ($prefix+'ClientWebService/GetExtendedUpdateInfo2'),($prefix+'ClientWebService/GetFileLocations')) { throw 'FAILED' }
         } else { throw 'FAILED' }
@@ -2368,8 +2396,8 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
     }
 }
 
-# [MS-WUSP] §§3.1.5.2–4 and 3.1.5.10. Resolve only known content hashes, without an update-agent session.
-# 仅按已知内容摘要查询文件位置，不调用更新代理，不注册、上报事件或申请加入计算机组。
+# [MS-WUSP] §§3.1.5.2–5, 7, 9 and 10. Direct SOAP, without an update-agent session.
+# 仅显式授权时按需注册。不调用更新代理、不上报事件、不申请加入计算机组。
 function Read-NemesSoapXml([byte[]]$Bytes,[switch]$Metadata) {
     $limit=if ($Metadata) { 4MB } else { 1MB }
     $nodeLimit=if ($Metadata) { 80000 } else { 20000 }
@@ -2458,7 +2486,7 @@ function Invoke-NemesSoap([scriptblock]$Post,[string]$Method,[string]$Fields) {
     if ($Method -ceq 'GetAuthorizationCookie') {
         $service='SimpleAuthWebService'
         $path='/SimpleAuthWebService/SimpleAuth.asmx'
-    } elseif ($Method -cin 'GetConfig','GetCookie','SyncUpdates','GetExtendedUpdateInfo','GetExtendedUpdateInfo2','GetFileLocations') {
+    } elseif ($Method -cin 'GetConfig','GetCookie','RegisterComputer','SyncUpdates','GetExtendedUpdateInfo','GetExtendedUpdateInfo2','GetFileLocations') {
         $service='ClientWebService'
         $path='/ClientWebService/Client.asmx'
     } else { throw 'WSUS method' }
@@ -2473,6 +2501,11 @@ function Invoke-NemesSoap([scriptblock]$Post,[string]$Method,[string]$Fields) {
     $fault=Get-NemesSoapFault $body
     if ($fault) { Stop-NemesQuery $fault (Get-NemesFaultMessage $body) }
     $reply=Get-NemesSoapElement $body ($Method+'Response') $ns
+    if ($Method -ceq 'RegisterComputer') {
+        # This operation has a void response. Neither a Result nor arbitrary text is valid.
+        if ($reply.PSBase.HasChildNodes -or $reply.SelectNodes('@*').Count) { throw 'WSUS RegisterComputer response' }
+        return
+    }
     return Get-NemesSoapElement $reply ($Method+'Result')
 }
 
@@ -2590,10 +2623,10 @@ function Get-NemesSyncUpdates($Post,$Trace,[ref]$Cookie) {
             if ($cache[$id].Installed) { [void]$known.Append("<int>$id</int>") }
             else { [void]$other.Append("<int>$id</int>") }
         }
-        $fields=$Cookie.Value+'<parameters><ExpressQuery>false</ExpressQuery>'+
+        $fields='<parameters><ExpressQuery>false</ExpressQuery>'+
             "<InstalledNonLeafUpdateIDs>$known</InstalledNonLeafUpdateIDs><OtherCachedUpdateIDs>$other</OtherCachedUpdateIDs>"+
             '<SkipSoftwareSync>false</SkipSoftwareSync></parameters>'
-        $reply=Invoke-NemesSoap $Post SyncUpdates $fields
+        $reply=Invoke-NemesCookieRequest $Post $Trace SyncUpdates $Cookie.Value $fields
         $newCookie=Get-NemesSoapElement $reply NewCookie -Optional
         if ($newCookie) { $Cookie.Value=Get-NemesCookieXml $newCookie }
         $truncated=[Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $reply Truncated))
@@ -2699,7 +2732,7 @@ function Get-NemesExtendedUpdates($Post,$Trace,[string]$Cookie,$Cache,$Config) {
             $pending[$id]=$true
             "<int>$id</int>"
         }
-        $reply=Invoke-NemesSoap $Post GetExtendedUpdateInfo ($Cookie+'<revisionIDs>'+($request -join '')+'</revisionIDs>'+$types)
+        $reply=Invoke-NemesCookieRequest $Post $Trace GetExtendedUpdateInfo $Cookie ('<revisionIDs>'+($request -join '')+'</revisionIDs>'+$types)
         $urls=Get-NemesLocationsMap $reply
         foreach ($item in (Get-NemesWsusArray $reply OutOfScopeRevisionIDs int)) { $pending.Remove($item.PSBase.InnerText) }
         foreach ($item in (Get-NemesWsusArray $reply Updates Update)) {
@@ -2754,7 +2787,7 @@ function Add-NemesExtendedById($Post,$Trace,[string]$Cookie,$Selected,$Config,$L
             $pending[$id]=$children[$id].RevisionNumber
             "<UpdateIdentity><UpdateID>$id</UpdateID><RevisionNumber>$($pending[$id])</RevisionNumber></UpdateIdentity>"
         }
-        $reply=Invoke-NemesSoap $Post GetExtendedUpdateInfo2 ($Cookie+'<updateIDs>'+($request -join '')+'</updateIDs>'+$types)
+        $reply=Invoke-NemesCookieRequest $Post $Trace GetExtendedUpdateInfo2 $Cookie ('<updateIDs>'+($request -join '')+'</updateIDs>'+$types)
         $urls=Get-NemesLocationsMap $reply
         # Extended + FileUrl can omit the Core fragment containing UpdateIdentity.
         # Retain only locations for exact pins in this batch. A URL alone is not
@@ -2906,14 +2939,122 @@ function Get-NemesMetadataText($Row,$State) {
     $Row.MetadataEn=$lines[1]
 }
 
+# Resolve the local DNS identity without looking up a remote host. The same name
+# goes to SimpleAuth and RegisterComputer, regardless of the selected package.
+# 注册身份必须来自本机，授权和注册使用同一 DNS 名，不采用选包目标的信息。
+function Get-NemesLocalDnsName {
+    try {
+        $network=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+        $name=$network.HostName.TrimEnd('.')
+        $domain=$network.DomainName.Trim('.')
+        if ($domain -and !$name.Contains('.')) { $name+='.'+$domain }
+        if ($name -notmatch '\Alocalhost(?:\.|\z)' -and (Test-NemesDnsName $name.ToLowerInvariant())) { return $name }
+    } catch {}
+    $name=[Environment]::MachineName
+    if (!$name -or $name -match '\Alocalhost(?:\.|\z)') { Stop-NemesQuery 'REGISTRATION_INFO' }
+    $name
+}
+
+function Get-NemesRegistryBiosDate {
+    $raw=[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS','BIOSReleaseDate',$null)
+    $date=[datetime]::MinValue
+    if ([datetime]::TryParseExact(([string]$raw).Trim(),'M/d/yyyy',[Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None,[ref]$date)) { return $date }
+}
+
+# MS-WUSP 2.2.2.2.3. Keep the outbound field set explicit. Never serialize
+# CIM instances, machine IDs, serial numbers, installed updates or scan results.
+# 仅在获准且服务端确实要求注册时读取这些字段，不上传序列号、补丁清单或检查结果。
+function Get-NemesComputerInfoXml([string]$DnsName) {
+    $ErrorActionPreference='Stop'
+    if (!(Test-NemesX64)) { throw 'Unsupported registration architecture' }
+    $fields='Version','BuildNumber','ServicePackMajorVersion','ServicePackMinorVersion','OSLanguage',
+        'SuiteMask','ProductType','OperatingSystemSKU','Caption'
+    $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property $fields -OperationTimeoutSec 15
+    $version=[version]$os.Version
+    if (!$DnsName -or $DnsName.Length -gt 253 -or $DnsName -match '\Alocalhost(?:\.|\z)' -or $DnsName -match '[^a-zA-Z0-9.-]' -or
+        $version.Major -lt 6 -or $version.Build -lt 1 -or $version.Revision -ne -1 -or $version.Build -ne [int]$os.BuildNumber -or
+        $os.ProductType -notin 1,2,3 -or $null -eq $os.SuiteMask -or $null -eq $os.OperatingSystemSKU -or
+        $null -eq $os.ServicePackMajorVersion -or $null -eq $os.ServicePackMinorVersion) { throw 'Incomplete OS version' }
+    $bios=try { Get-CimInstance -ClassName Win32_BIOS -Property ReleaseDate,SMBIOSBIOSVersion,Name -OperationTimeoutSec 15 } catch { $null }
+    $release=$bios.ReleaseDate
+    if ($release -isnot [datetime] -or $release.Year -lt 1753) { $release=Get-NemesRegistryBiosDate }
+    if ($release -isnot [datetime] -or $release.Year -lt 1753) { throw 'Missing BIOS date' }
+    $system=try { Get-CimInstance -ClassName Win32_ComputerSystem -Property Manufacturer,Model -OperationTimeoutSec 15 } catch { $null }
+    $locale=try { [Globalization.CultureInfo]::GetCultureInfo([int]$os.OSLanguage).Name } catch { '' }
+    $agent=[version](Get-DllVersion ([IO.Path]::Combine([Environment]::SystemDirectory,'wuaueng.dll')))
+    if ($agent.Major -lt 1 -or $agent.Build -lt 1 -or $agent.Revision -lt 0) { throw 'Missing Windows Update Agent version' }
+    $data=[ordered]@{
+        DnsName=$DnsName
+        OSMajorVersion=$version.Major; OSMinorVersion=$version.Minor; OSBuildNumber=$version.Build
+        OSServicePackMajorNumber=[int16]$os.ServicePackMajorVersion; OSServicePackMinorNumber=[int16]$os.ServicePackMinorVersion
+        OSLocale=$locale; ComputerManufacturer=$system.Manufacturer; ComputerModel=$system.Model
+        BiosVersion=$bios.SMBIOSBIOSVersion; BiosName=$bios.Name
+        BiosReleaseDate=$release.ToString("yyyy-MM-dd'T'00:00:00'Z'",[Globalization.CultureInfo]::InvariantCulture)
+        ProcessorArchitecture='AMD64'; SuiteMask=[BitConverter]::ToInt16([BitConverter]::GetBytes([uint16]$os.SuiteMask),0)
+        OldProductType=[byte]$os.ProductType; NewProductType=[int]$os.OperatingSystemSKU; SystemMetrics=0
+        ClientVersionMajorNumber=[int16]$agent.Major; ClientVersionMinorNumber=[int16]$agent.Minor
+        ClientVersionBuildNumber=[int16]$agent.Build; ClientVersionQfeNumber=[int16]$agent.Revision
+        OSDescription=$os.Caption
+    }
+    $parts=foreach ($key in $data.Keys) {
+        $text=([string]$data[$key]).Trim()
+        if (!$text) { continue }
+        if ($text.Length -gt 255 -or $text -match '[\p{Cc}\uFFFE\uFFFF]') { continue }
+        try { $value=[Security.SecurityElement]::Escape([Xml.XmlConvert]::VerifyXmlChars($text)) } catch { continue }
+        "<$key>$value</$key>"
+    }
+    '<computerInfo>'+($parts -join '')+'</computerInfo>'
+}
+
+function Invoke-NemesRegistration($Post,$Trace,[string]$Cookie) {
+    if (!$Trace.AllowRegistration -or $Trace.Registered) { Stop-NemesQuery 'SOAP_RegistrationRequired' }
+    $previous=$Trace.Stage
+    $Trace.Stage='RegisterComputer'
+    try { $info=Get-NemesComputerInfoXml $Trace.LocalDnsName }
+    catch { Stop-NemesQuery 'REGISTRATION_INFO' }
+    $Trace.RegistrationAttempted=$true
+    try { Invoke-NemesSoap $Post RegisterComputer ($Cookie+$info) }
+    catch {
+        # Do not expose an echoed host profile, even in an otherwise valid SOAP fault.
+        # 服务器可能回显本机资料。注册出错时仅保留错误码和传输阶段。
+        for ($e=$_.Exception; $e; $e=$e.InnerException) { $e.Data.Remove('NemesServerMessage') }
+        throw
+    }
+    $Trace.Registered=$true
+    $Trace.Stage=$previous
+}
+
+function Invoke-NemesCookieRequest($Post,$Trace,[string]$Method,[string]$Cookie,[string]$Fields) {
+    # Retry the exact operation once, with the cookie from that page. A status
+    # line or a free-text message cannot authorize registration or a retry.
+    # 仅响应结构化的 RegistrationRequired，登记成功后复用当前页的会话重试一次。
+    try { return Invoke-NemesSoap $Post $Method ($Cookie+$Fields) }
+    catch {
+        if ($_.Exception.Data['NemesQueryCode'] -cne 'SOAP_RegistrationRequired' -or
+            !$Trace.AllowRegistration -or $Trace.Registered) { throw }
+        Invoke-NemesRegistration $Post $Trace $Cookie
+        return Invoke-NemesSoap $Post $Method ($Cookie+$Fields)
+    }
+}
+
 function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[scriptblock]$Post,[hashtable]$Trace=@{}) {
+    $Trace.RegistrationAttempted=$false
+    $Trace.Registered=$false
+    if (!$Digests.Count) { return [hashtable]::new([StringComparer]::Ordinal) }
+    if ($Trace.AllowRegistration) {
+        $Trace.Stage='RegisterComputer'
+        $ComputerName=Get-NemesLocalDnsName
+        $Trace.LocalDnsName=$ComputerName
+    }
+    $clientId=Get-NemesWsusClientId
     # One renewed exchange for stale server state. Never retry access, TLS or input failures.
     # 仅在服务状态或会话失效时重新握手一次，不重试认证、证书或输入错误。
     for ($attempt=0;$attempt -lt 2;$attempt++) {
         $Trace.Stage='Request'
-        try { return Get-NemesWsusSession $ComputerName $Digests $Post $Trace }
+        try { return Get-NemesWsusSession $ComputerName $Digests $Post $Trace $clientId }
         catch {
-            if ($attempt -or $Trace.Stage -notin 'GetCookie','SyncUpdates','GetExtendedUpdateInfo','GetExtendedUpdateInfo2','GetFileLocations' -or
+            if ($attempt -or $Trace.Stage -notin 'GetCookie','RegisterComputer','SyncUpdates','GetExtendedUpdateInfo','GetExtendedUpdateInfo2','GetFileLocations' -or
                 $_.Exception.Data['NemesQueryCode'] -cnotin 'SOAP_ConfigChanged','SOAP_InvalidCookie','SOAP_CookieExpired','SOAP_ServerChanged') {
                 throw
             }
@@ -2921,10 +3062,9 @@ function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[script
     }
 }
 
-function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptblock]$Post,[hashtable]$Trace) {
+function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptblock]$Post,[hashtable]$Trace,[string]$ClientId) {
     $ErrorActionPreference='Stop'
     $locations=[hashtable]::new([StringComparer]::Ordinal)
-    if (!$Digests.Count) { return $locations }
     if ($Digests.Count -gt 256 -or !$Post -or $ComputerName.Length -gt 253) { throw 'WSUS request' }
     foreach ($label in $ComputerName.Split('.')) {
         if ($label -cnotmatch '\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z') { throw 'WSUS computer name' }
@@ -2948,7 +3088,8 @@ function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptbl
     $validService=$service.Equals($simple,[StringComparison]::OrdinalIgnoreCase) -or $service.Equals('/'+$simple,[StringComparison]::OrdinalIgnoreCase)
     if (!$validService -or $auth.SelectNodes('*').Count -ne 1 -or !(Get-NemesSoapValue $plugin PlugInID).Equals('SimpleTargeting')) { Stop-NemesQuery 'SOAP_AUTH' }
 
-    $clientId=Get-NemesWsusClientId
+    $flag=Get-NemesSoapElement $config IsRegistrationRequired -Optional
+    $required=$flag -and [Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $config IsRegistrationRequired))
     $Trace.Stage='GetAuthorizationCookie'
     $ticket=Invoke-NemesSoap $Post GetAuthorizationCookie "<clientId>$clientId</clientId><targetGroupName/><dnsName>$ComputerName</dnsName>"
     if (!(Get-NemesSoapValue $ticket PlugInId).Equals('SimpleTargeting')) { Stop-NemesQuery 'SOAP_AUTH' }
@@ -2959,6 +3100,9 @@ function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptbl
     $Trace.Stage='GetCookie'
     $cookie=Invoke-NemesSoap $Post GetCookie $fields
     $ticketXml=Get-NemesCookieXml $cookie
+    if ($required -and $Trace.AllowRegistration -and !$Trace.Registered) {
+        Invoke-NemesRegistration $Post $Trace $ticketXml
+    }
     if ($Trace.Packages.Count) {
         $Trace.Metadata=[hashtable]::new([StringComparer]::Ordinal)
         foreach ($pkg in $Trace.Packages) {
@@ -2975,7 +3119,7 @@ function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptbl
                 # Only explicit method unavailability or size limits allow a
                 # digest lookup. Never downgrade authorization or trust errors.
                 $code=$_.Exception.Data['NemesQueryCode']
-                if ($code -cnotin 'HTTP_404','HTTP_405','HTTP_501','SOAP_ActionNotSupported','METADATA_LIMIT') { throw }
+                if ($Trace.Stage -eq 'RegisterComputer' -or $code -cnotin 'HTTP_404','HTTP_405','HTTP_501','SOAP_ActionNotSupported','METADATA_LIMIT') { throw }
                 foreach ($meta in $Trace.Metadata.Values) {
                     if ($code -eq 'METADATA_LIMIT') { $meta.State='LIMITED' }
                     elseif ($meta.State -ne 'LIMITED') { $meta.State='UNSUPPORTED' }
@@ -2993,8 +3137,8 @@ function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptbl
         if (!$requested.Count) { return $locations }
     }
     $Trace.Stage='GetFileLocations'
-    $fields=$ticketXml+'<fileDigests>'+($entries -join '')+'</fileDigests>'
-    $result=Invoke-NemesSoap $Post GetFileLocations $fields
+    $fields='<fileDigests>'+($entries -join '')+'</fileDigests>'
+    $result=Invoke-NemesCookieRequest $Post $Trace GetFileLocations $ticketXml $fields
     $lookup=Get-NemesLocationsMap $result $requested
     foreach ($digest in $lookup.Keys) { $locations.Add($digest,$lookup[$digest]) }
     return $locations
@@ -3189,6 +3333,10 @@ function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
 }
 
 function Get-NemesTransportWarnings($Downloads,[switch]$English) {
+    if ($Downloads.AllowWsusRegistration) {
+        if ($English) { 'WSUS registration allowed for this run. The server may retain the local DNS name, OS, update agent, device model and BIOS details.' }
+        else { '本次允许按需注册。WSUS 可能保留本机 DNS 名、操作系统、更新代理、设备型号和 BIOS 信息。' }
+    }
     if ($Downloads.Server -clike 'http://*') {
         if ($English) { 'Warning! Plain HTTP exposes the host name, client ID, session and files to interception and tampering.' }
         else { '警告！HTTP 明文传输主机名、客户端标识、会话和文件，可能被截取或篡改。' }
@@ -3274,18 +3422,21 @@ function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$Pinn
     } else { $row.State='FAILED' }
 }
 
-function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$SkipCertificateCheck,[switch]$AllowHttpContent,[switch]$QueryOnly,[switch]$AllowCab) {
+function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$SkipCertificateCheck,[switch]$AllowHttpContent,[switch]$QueryOnly,[switch]$AllowCab,[switch]$AllowRegistration) {
     $ErrorActionPreference='Stop'
     $result=[ordered]@{State='CONFIG_ERROR'; Server=''; Directory=''; Items=@()}
     try { $origin=Get-NemesOrigin $Address } catch { return $result }
     if (!$origin) {
-        if (!$SkipCertificateCheck -and !$AllowHttpContent -and !$QueryOnly -and !$AllowCab) { $result.State='OFFLINE' }
+        if (!$SkipCertificateCheck -and !$AllowHttpContent -and !$QueryOnly -and !$AllowCab -and !$AllowRegistration) { $result.State='OFFLINE' }
         return $result
     }
     if ($origin.StartsWith('http://') -and ($SkipCertificateCheck -or $AllowHttpContent)) { return $result }
     $result.Server=$origin
     $result.QueryOnly=[bool]$QueryOnly
     $result.AllowWsusCab=[bool]$AllowCab
+    $result.AllowWsusRegistration=[bool]$AllowRegistration
+    $result.RegistrationAttempted=$false
+    $result.Registered=$false
     $result.SkipCertificateCheck=[bool]$SkipCertificateCheck
     $result.AllowHttpContent=[bool]$AllowHttpContent
     $result.State='REVIEW'
@@ -3321,7 +3472,7 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
     $pinnedIp=''
     $result.State=if ($QueryOnly) { 'QUERY_ONLY' } else { 'READY' }
     if ($ctx.Needs.Count) {
-        $trace=@{Stage='DNS'; Machine=$Data; Trusted=($origin.StartsWith('https://') -and !$SkipCertificateCheck)
+        $trace=@{Stage='DNS'; Machine=$Data; AllowRegistration=[bool]$AllowRegistration; Trusted=($origin.StartsWith('https://') -and !$SkipCertificateCheck)
             Packages=@(foreach ($step in $ctx.Steps.Values) { if ($step.Item.State -eq 'PLANNED') { $step.Options } })}
         try {
             foreach ($warning in (Get-NemesTransportWarnings $result)) { Write-Warning $warning }
@@ -3336,7 +3487,10 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
             if ($locations -isnot [Collections.IDictionary]) { throw 'WSUS locations' }
         } catch {
             $result.State='WSUS_ERROR'
-            $result.Diagnostic=Get-NemesQueryDiagnostic $trace.Stage $_.Exception (Test-NemesPrivateIp $serverName) $origin
+            $result.Diagnostic=Get-NemesQueryDiagnostic $trace.Stage $_.Exception (Test-NemesPrivateIp $serverName) $origin -RegistrationAttempted:([bool]$trace.RegistrationAttempted)
+        } finally {
+            $result.RegistrationAttempted=[bool]$trace.RegistrationAttempted
+            $result.Registered=[bool]$trace.Registered
         }
     }
     foreach ($step in $ctx.Steps.Values) {
@@ -5618,6 +5772,10 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
             Format-NemesServerMessage $item.ServerMessage -English:$English
         }
     }
+    if ($Data.Downloads.Registered) {
+        $registration=if ($English) { 'RegisterComputer succeeded. No update status was reported.' } else { '本机注册成功，未上报补丁状态。' }
+        $results=@($registration)+@($results)
+    }
     $detail=$Data.Downloads.Diagnostic
     if ($detail) {
         $message=if ($English) { $detail.MessageEn } else { $detail.Message }
@@ -6315,7 +6473,7 @@ function Invoke-NemesIISCheck {
     $r.Decision=Get-Decision $r
     $r.Remove('_TraceIndex')
     Write-Host "[4/4] 补丁清单与可选下载 / Package plan and optional downloads"
-    $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -QueryOnly:$WsusQueryOnly -AllowCab:$AllowWsusCab -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
+    $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -QueryOnly:$WsusQueryOnly -AllowCab:$AllowWsusCab -AllowRegistration:$AllowWsusRegistration -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
     $zh=$r.Summary

@@ -197,6 +197,7 @@ pub(crate) struct WsusOptions {
     pub skip_certificate_check: bool,
     pub allow_http_content: bool,
     pub allow_cab: bool,
+    pub allow_registration: bool,
 }
 
 impl WsusOptions {
@@ -647,6 +648,13 @@ fn stage(
     );
     outcome["SkipCertificateCheck"] = json!(settings.skip_certificate_check);
     outcome["AllowHttpContent"] = json!(settings.allow_http_content);
+    let (attempted, registered) = match &locations {
+        Ok(offers) => (offers.registered, offers.registered),
+        Err(error) => super::wsus::registration_status(error),
+    };
+    outcome["AllowWsusRegistration"] = json!(settings.allow_registration);
+    outcome["RegistrationAttempted"] = json!(attempted);
+    outcome["Registered"] = json!(registered);
     if let Err(error) = locations {
         outcome["Diagnostic"] = super::wsus::endpoint_diagnostic(&error, origin);
     }
@@ -756,13 +764,7 @@ pub(crate) fn run(
         Ok(plan) => plan,
         Err(state) => return result(state, &origin, &[], ""),
     };
-    transfer_order(
-        data["Host"].as_str().unwrap_or_default(),
-        &origin,
-        Order::Missing(plan),
-        settings,
-        announce,
-    )
+    transfer_order(&origin, Order::Missing(plan), settings, announce)
 }
 
 #[cfg(any(feature = "desktop", test))]
@@ -779,8 +781,7 @@ impl Selection {
         if origin.is_empty() {
             return result("OFFLINE", "", &[], "");
         }
-        let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into());
-        let mut outcome = transfer_order(&host, &origin, Order::Manual(self), settings, announce);
+        let mut outcome = transfer_order(&origin, Order::Manual(self), settings, announce);
         outcome["Mode"] = json!("MANUAL");
         outcome["Target"] = json!(self.target);
         outcome
@@ -836,7 +837,8 @@ pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String
         })
     });
     match response {
-        Ok(_) => "GetConfig 成功。仅读取了服务配置，未测试授权或下载。\r\nGetConfig succeeded. Authorization and package downloads were not tested.".into(),
+        Ok(true) => "GetConfig 成功。WSUS 要求登记本机。本次测试未登记。\r\n确认服务器可信后，可勾选“允许 WSUS 按需登记本机”。\r\nGetConfig succeeded. WSUS requires registration. This test did not register the host.\r\nFor a trusted server, select Allow WSUS registration if required.".into(),
+        Ok(false) => "GetConfig 成功。仅读取了服务配置，未测试授权或下载。\r\nGetConfig succeeded. Authorization and package downloads were not tested.".into(),
         Err(err) => {
             let d = wsus::endpoint_diagnostic(&err, &origin);
             let prefix = if connected { "TCP 可达 / TCP reachable    " } else { "" };
@@ -852,7 +854,6 @@ pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String
 }
 
 fn probe_host(
-    computer: &str,
     packages: &[&Package],
     origin: &str,
     settings: WsusOptions,
@@ -861,9 +862,10 @@ fn probe_host(
     let (host, port) = origin_parts(origin).ok_or(TransportError("DNS_PRIVATE", 0))?;
     let security = settings.security(origin);
     offers::probe(
-        computer,
+        &super::registration::client_name(settings.allow_registration),
         packages,
         security.https && !security.skip_certificate_check,
+        settings.allow_registration,
         |path, action, xml| super::transfer::post(host, port, ip, path, action, xml, security),
     )
 }
@@ -877,14 +879,15 @@ impl CatalogGroup {
         let Some((host, port)) = origin_parts(&origin) else {
             return "请填写 WSUS 地址 / Enter a WSUS address.".into();
         };
-        let computer = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into());
-        match resolve(host, port)
-            .and_then(|ip| probe_host(&computer, &self.packages, &origin, settings, &ip))
+        match resolve(host, port).and_then(|ip| probe_host(&self.packages, &origin, settings, &ip))
         {
             Ok(offers) => self.query_summary(&offers, &origin, settings),
             Err(err) => {
                 let d = super::wsus::endpoint_diagnostic(&err, &origin);
                 let mut lines = vec![];
+                if super::wsus::registration_status(&err).1 {
+                    lines.push("WSUS 已接受本机登记，后续查询失败。 / WSUS accepted registration. A subsequent query failed.");
+                }
                 for key in ["Summary", "ServerMessage", "Message", "MessageEn"] {
                     if let Some(s) = d[key].as_str() {
                         lines.push(s);
@@ -902,6 +905,9 @@ impl CatalogGroup {
         )];
         if !origin.starts_with("https://") || settings.skip_certificate_check {
             lines.push("未验证服务器身份，仅采用内置摘要 / Unverified endpoint. Only pinned digests are eligible.".into());
+        }
+        if offers.registered {
+            lines.push("WSUS 已接受本机登记，未上报更新状态。 / WSUS accepted registration. No update status was reported.".into());
         }
         for p in &self.packages {
             let mut row = json!({});
@@ -924,7 +930,6 @@ impl CatalogGroup {
 }
 
 fn transfer_order(
-    computer: &str,
     origin: &str,
     order: Order<'_>,
     settings: WsusOptions,
@@ -945,7 +950,7 @@ fn transfer_order(
         announce,
         |packages| {
             pin.set(resolve(host, port)?).unwrap();
-            probe_host(computer, packages, origin, settings, pin.get().unwrap())
+            probe_host(packages, origin, settings, pin.get().unwrap())
         },
         |url, p| {
             let digest = STANDARD.decode(&p.digest).expect("validated WSUS digest");
@@ -1387,8 +1392,8 @@ mod tests {
         assert_eq!(content_url(ORIGIN, &file, true).unwrap(), file);
         let settings = WsusOptions {
             skip_certificate_check: true,
-            allow_cab: false,
             allow_http_content: true,
+            ..Default::default()
         };
         assert!(!settings.security(&file).skip_certificate_check);
         assert!(settings.security(ORIGIN).skip_certificate_check);

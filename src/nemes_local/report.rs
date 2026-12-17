@@ -231,6 +231,19 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
             results.push(localized("DownloadWarning", flag));
         }
     }
+    if download["Registered"] == true {
+        results.push(if english {
+            "WSUS accepted registration. No update status was reported.".into()
+        } else {
+            "WSUS 已接受本机登记，未上报更新状态。".into()
+        });
+    } else if download["RegistrationAttempted"] == true {
+        results.push(if english {
+            "WSUS registration was attempted but could not be confirmed.".into()
+        } else {
+            "已尝试向 WSUS 登记本机，未确认成功。".into()
+        });
+    }
     // Keep the query failure once per request, ahead of the individual KBs.
     let detail = &download["Diagnostic"];
     if let (Some(stage), Some(code)) = (detail["Stage"].as_str(), detail["Code"].as_str()) {
@@ -1666,6 +1679,25 @@ mod tests {
         assert!(lines.contains("GetCookie / HTTP_403    Access denied."));
         assert!(!lines.contains("wsus.example.test"));
         assert_eq!(lines.matches("Warning!").count(), 1);
+    }
+
+    #[test]
+    fn registration_and_query_outcomes_are_independent() {
+        let mut data = json!({"Downloads":{"State":"WSUS_ERROR","AllowWsusRegistration":true,
+            "RegistrationAttempted":false,"Registered":false}});
+        summarize_downloads(&mut data);
+        assert!(!download_lines(&data).contains("已接受本机登记"));
+        data["Downloads"]["RegistrationAttempted"] = json!(true);
+        summarize_downloads(&mut data);
+        let pending = download_lines(&data);
+        assert!(pending.contains("未确认成功") && pending.contains("could not be confirmed"));
+        data["Downloads"]["Registered"] = json!(true);
+        summarize_downloads(&mut data);
+        let success = download_lines(&data);
+        assert!(
+            success.contains("已接受本机登记") && success.contains("No update status was reported")
+        );
+        assert_eq!(data["SummaryEn"]["DownloadState"], "WSUS_ERROR");
     }
 
     #[test]

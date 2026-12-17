@@ -4,6 +4,28 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.6.1 WSUS 按需登记 / WSUS registration on request
+
+**复核场景。** 2.6.0 在 `SyncUpdates` 阶段收到 `SOAP_RegistrationRequired`。控制台可能已有 `Windows 0.0` 或“尚未上报状态”的记录。普通查询或下载期间的身份验证就可能留下不完整的客户端记录。仅凭它无法判断客户端是否完成了 `RegisterComputer`，也不能据此推断主机的真实版本或补丁状态。
+
+**Review scenario.** A 2.6.0 query failed with `SOAP_RegistrationRequired` at `SyncUpdates`. The console may already show `Windows 0.0` or “Not yet reported.” Authentication during a query or download can leave a partial client record. That entry alone cannot establish successful `RegisterComputer`, actual Windows version or patch status.
+
+| 操作 / Action | 复核要点 | Expected behavior |
+| --- | --- | --- |
+| 默认设置 / Defaults | **WSUS 地址** 中的 **允许 WSUS 按需登记本机** 默认关闭。PowerShell 的 `-AllowWsusRegistration` 和完整版 Rust 的 `--allow-wsus-registration` 均需指定 WSUS 地址。未允许时不发送登记请求。编辑地址重置授权。 | **Allow WSUS registration if required** in **WSUS** is off by default. Use `-AllowWsusRegistration` with `-WsusUrl` in PowerShell, or `--allow-wsus-registration` with `--wsus-url` in the full Rust CLI. Without permission the client never registers. Editing the endpoint resets permission. |
+| 测试连接 / Test connection | 即使允许登记或 `GetConfig.IsRegistrationRequired=true`，测试仍止于 `GetConfig`。不发送本机名或客户端 ID，不登记。 | Even with permission or `GetConfig.IsRegistrationRequired=true`, the test stops after `GetConfig`. It omits the hostname and client ID and never registers the host. |
+| 触发条件 / Triggers | 实时查询或下载时，需同时满足用户允许和服务器要求。分别测试 `GetConfig.IsRegistrationRequired=true`、结构化 `SOAP_RegistrationRequired` 和普通错误文字。错误摘要中的文字不能触发登记。 | A live query or download requires both user permission and a server requirement for registration. Check the configuration flag and a structured `SOAP_RegistrationRequired` fault separately. Matching text in an error excerpt cannot trigger registration. |
+| 晚到的登记要求 / Late requirement | `SyncUpdates` 等请求收到结构化登记要求后，若用户已允许，登记成功后重试触发请求一次。再次要求登记时停止，核对客户端记录、权限及负载均衡。 | If a request such as `SyncUpdates` receives a structured registration requirement and permission is present, register and retry that request once. On a second requirement, stop and check client records, access rights and load balancing. |
+| 登记内容 / Registration data | 即使选择其他系统备包，发送的仍是本机 DNS 名称、操作系统及版本、架构、硬件厂商和型号、BIOS 信息及 Windows 更新客户端版本等真实信息。仅发送至指定 WSUS。 | Even if a different package target is selected, the designated WSUS receives the actual local DNS name, OS and version, architecture, hardware manufacturer and model, BIOS details and Windows Update client version. |
+| 本机信息不全 / Local details unavailable | 核对 `REGISTRATION_INFO` 和 `RegisterComputer` 阶段，确保无法核实必要字段时不发登记请求。读取 `wuaueng.dll` 文件版本无需调用 Windows 更新代理。 | Check for `REGISTRATION_INFO` at `RegisterComputer`. Verify that missing mandatory details prevent the registration request. Reading the version resource of `wuaueng.dll` requires no Windows Update Agent call. |
+| 仅查询 / Query only | 允许登记时，`-WsusQueryOnly` 也可能按需登记，但不会下载文件。 | If permitted, `-WsusQueryOnly` can register the host when required. It never downloads package files. |
+| 授权与记录 / Permission and records | 允许登记后，鉴权可能发送本机完整 DNS 名称。在 `Downloads` 下分别核对 `AllowWsusRegistration`、`RegistrationAttempted` 和 `Registered`。测试登记成功但后续同步失败的情况。 | Authentication may send the local fully qualified DNS name when registration is allowed. Check `AllowWsusRegistration`, `RegistrationAttempted` and `Registered` separately under `Downloads`. Test successful registration followed by failed synchronization. |
+| 结果 / Outcome | 登记不会上报更新安装状态或自查结果，也不改变系统更新源。仍需检查后续同步和文件位置。默认仅下载完整 MSU，只有 CAB 时保持 `CAB_ONLY`。 | Registration never reports installation status or scan results and leaves the Windows Update source unchanged. Check subsequent synchronization and file locations. The default remains full MSUs only, with `CAB_ONLY` for CAB-only offers. |
+
+登记信息可能保留在目标 WSUS。若采用 HTTP，主机名、客户端 ID 和登记数据可能被读取或篡改。跳过证书校验也无法可靠识别服务器。请优先使用证书验证通过的 HTTPS。登记成功后，控制台仍可能显示“尚未上报状态”，服务器也可能没有可用的 MSU。
+
+The designated WSUS may retain registration data. HTTP can expose the hostname, client ID and registration details to interception or alteration. Skipping certificate checks also prevents reliable server authentication. Prefer certificate-validated HTTPS. Even after successful registration, the console may still show “Not yet reported” and the server may have no eligible MSU.
+
 ## 2.6.0 实时查询与文件核验 / Live WSUS queries and file verification
 
 ### 查询边界 / Query scope
@@ -11,7 +33,7 @@ Patch compliance, signs of compromise and attribution are separate questions. Ve
 | 操作 / Action | 复核要点 | Expected behavior |
 | --- | --- | --- |
 | 离线 / Offline | 扫描、填写地址、切换目标系统或勾选 KB 均不请求 WSUS。核对“内置离线基线”列出的 MSU 与大小。 | Scanning, entering an address, switching targets and selecting KBs make no WSUS requests. Check that the offline baseline lists the reference MSUs and sizes. |
-| 实时查询 WSUS / Query WSUS | 无需勾选即可查询所选系统全部基线 KB。结果独立滚动，切换系统时清除。仅读取元数据和位置，不获取补丁文件。 | Query all baseline KBs for the target system without selecting any. Results scroll independently and clear on a target change. Fetch metadata and locations only. |
+| 实时查询 WSUS / Query WSUS | 无需勾选即可查询所选系统全部基线 KB。结果独立滚动，切换系统时清除。查询元数据和位置，不获取补丁文件。 | Query all baseline KBs for the target system without selecting any. Results scroll independently and clear on a target change. Fetch metadata and locations without downloading packages. |
 | PowerShell | `-WsusQueryOnly` 需与 `-WsusUrl` 搭配。仅查询本机缺项计划及所需前置包。没有缺项时无需查询。地址符合规则时，MSU 与 CAB 均记为 `QUERY_ONLY`，不下载。 | Use `-WsusQueryOnly` with `-WsusUrl` for the local missing-update plan and required prerequisites. No lookup is needed when nothing is missing. Eligible MSU and CAB locations return `QUERY_ONLY` without a transfer. |
 | 默认下载 / Default download | 实时查询可显示 MSU 和 CAB。下载仅接受完整 x64 MSU。只有已核验 CAB 时显示 `CAB_ONLY` 并跳过该项。 | Queries can show both MSUs and CABs. Default downloads accept only full x64 MSUs. Expect `CAB_ONLY` and no file for an item with only a pinned CAB. |
 | 允许备包 / Opt in to staging | 在选包窗口勾选“无 MSU 时允许 CAB 备包”，或 PowerShell 同时指定 `-WsusUrl` 和 `-AllowWsusCab`。仅本次下载允许无 MSU 时备存已核验的 CAB。下一次应恢复默认。 | Select **Allow CAB staging if no MSU** in the picker or supply `-AllowWsusCab` with `-WsusUrl` in PowerShell. Only this download may stage a pinned CAB when no MSU is available. Check that the next download defaults to MSUs only. |
@@ -182,9 +204,9 @@ Scans plan packages and prerequisites locally. With eligible packages, `Download
 
 All editions [default to offline](../../README.md#内网下载--wsus-downloads). **Download missing** starts from `Decision.Plan.MissingKBs`. The [embedded catalog](../../src/nemes_local/wsus-catalog.json) identifies replacements and dependencies by Windows build and product. The tool rechecks QFE and CBS and, where relevant, the OS revision or servicing stack. Satisfied prerequisites need no download. An uncertain or failed prerequisite blocks its dependent package. **Download selected** matches exact catalog entries without automatically adding prerequisites or substitutions.
 
-2.4.0 的 [WSUS 客户端](../../src/nemes_local/wsus.rs)按 MS-WUSP §3.1.5.2–4、§3.1.5.10 依次调用 `GetConfig`、`GetAuthorizationCookie`、`GetCookie` 和 `GetFileLocations`。只用内置摘要查询位置。服务器可能记录主机名和客户端 ID。沿用有效的 `SusClientId`，否则生成临时 UUID。程序不调用 WUA、不改更新策略、不注册计算机、不上报扫描结果。文件来源、大小、摘要和微软签名由[下载模块](../../src/nemes_local/transfer.rs)核验。
+2.4.0 的 [WSUS 客户端](../../src/nemes_local/wsus.rs)按 MS-WUSP §3.1.5.2–4、§3.1.5.10 依次调用 `GetConfig`、`GetAuthorizationCookie`、`GetCookie` 和 `GetFileLocations`。只用内置摘要查询位置。服务器可能记录主机名和客户端 ID。沿用有效的 `SusClientId`，否则生成临时 UUID。2.4.0 不调用 WUA、不改更新策略、不登记计算机、不上报扫描结果。2.6.1 起可明确允许按需登记本机。文件来源、大小、摘要和微软签名由[下载模块](../../src/nemes_local/transfer.rs)核验。
 
-The 2.4.0 [WSUS client](../../src/nemes_local/wsus.rs) used the four MS-WUSP operations above to request file locations by known digest. The server may log the hostname and client ID. The client reuses a valid `SusClientId` or generates a temporary UUID. It never calls WUA, changes update policy, invokes `RegisterComputer` or sends scan reports. The [transfer module](../../src/nemes_local/transfer.rs) verifies the source, size, digests and Microsoft signature.
+The 2.4.0 [WSUS client](../../src/nemes_local/wsus.rs) used the four MS-WUSP operations above to request file locations by known digest. The server may log the hostname and client ID. The client reuses a valid `SusClientId` or generates a temporary UUID. Version 2.4.0 did not call WUA, change update policy, invoke `RegisterComputer` or send scan reports. Version 2.6.1 adds optional on-demand registration. The [transfer module](../../src/nemes_local/transfer.rs) verifies the source, size, digests and Microsoft signature.
 
 协议测试使用模拟响应。上线前请在目标 WSUS 按实际协议验证证书、客户端接口及完整 MSU 下载。仅元数据可用时，按[操作指南](../../release/nemes-local/START-HERE.txt)核对下载状态。
 

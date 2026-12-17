@@ -372,8 +372,7 @@ fn page(
 }
 
 fn synchronize(
-    host: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-    cookie: &mut String,
+    session: &mut Session<'_, impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>>,
     target: Target,
     requested: &HashSet<String>,
 ) -> Result<BTreeMap<u32, Cached>> {
@@ -389,15 +388,12 @@ fn synchronize(
             write!(list, "<int>{id}</int>")?;
         }
         let request = format!(
-            "{cookie}<parameters><ExpressQuery>false</ExpressQuery>\
+            "<parameters><ExpressQuery>false</ExpressQuery>\
             <InstalledNonLeafUpdateIDs>{installed}</InstalledNonLeafUpdateIDs>\
             <OtherCachedUpdateIDs>{other}</OtherCachedUpdateIDs>\
             <SkipSoftwareSync>false</SkipSoftwareSync></parameters>"
         );
-        let complete = call(host, "SyncUpdates", &request, |reply| {
-            if let Some(next) = optional(reply, "NewCookie")? {
-                *cookie = cookie_xml(next)?;
-            }
+        let complete = session.request("SyncUpdates", &request, |reply| {
             page(reply, &mut cache, target, requested)
         })?;
         if complete {
@@ -645,9 +641,7 @@ impl Records {
 }
 
 fn fetch(
-    post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-    cookie: &str,
-    max: usize,
+    session: &mut Session<'_, impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>>,
     queries: &[Query<'_>],
     pinned: &HashMap<Identity, Vec<String>>,
 ) -> Result<(Vec<LiveUpdate>, HashMap<String, String>)> {
@@ -658,12 +652,13 @@ fn fetch(
         );
     }
     let mut records = Records::default();
+    let max = session.connect()?;
     for chunk in queries.chunks(max) {
         let (method, tag) = match chunk[0] {
             Query::Global(_) => ("GetExtendedUpdateInfo2", "updateIDs"),
             Query::Local(..) => ("GetExtendedUpdateInfo", "revisionIDs"),
         };
-        let mut params = format!("{cookie}<{tag}>");
+        let mut params = format!("<{tag}>");
         for query in chunk {
             match query {
                 Query::Global((id, revision)) => write!(
@@ -687,7 +682,7 @@ fn fetch(
             )?;
         }
         params.push_str("</infoTypes>");
-        call(post, method, &params, |reply| {
+        session.request(method, &params, |reply| {
             records.receive(reply, chunk)?;
             // FileLocations may be returned without Core/UpdateIdentity. A
             // pinned digest in this batch identifies bytes, never a deployment.
@@ -734,8 +729,7 @@ where
             })
             .collect::<Result<BTreeSet<_>>>()?;
         let queries = keys.iter().map(Query::Global).collect::<Vec<_>>();
-        let (post, cookie, max) = self.connect()?;
-        fetch(post, cookie, max, &queries, pinned)
+        fetch(self, &queries, pinned)
     }
 
     pub(crate) fn discover(
@@ -755,8 +749,7 @@ where
             .iter()
             .map(|id| guid(id))
             .collect::<Result<HashSet<_>>>()?;
-        let (post, cookie, max) = self.connect()?;
-        let cache = synchronize(post, cookie, Target { build, server }, &requested)?;
+        let cache = synchronize(self, Target { build, server }, &requested)?;
         let mut targets = HashSet::new();
         let mut children = HashSet::<&Identity>::new();
         for entry in cache
@@ -771,7 +764,7 @@ where
             .filter(|(_, e)| e.deployed && (e.selected || children.contains(&e.key)))
             .map(|(id, e)| Query::Local(*id, e))
             .collect::<Vec<_>>();
-        let (mut updates, _) = fetch(post, cookie, max, &queries, &HashMap::new())?;
+        let (mut updates, _) = fetch(self, &queries, &HashMap::new())?;
         updates.retain(|u| targets.contains(&(u.id.clone(), u.revision)));
         Ok(updates)
     }

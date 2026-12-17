@@ -1,10 +1,10 @@
 # NemesIIS Local · Windows 桌面版 / Desktop edition
 
-[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.0) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.1) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.6.0 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.6.1 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.6.0 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.6.1 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“WSUS 地址”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -36,9 +36,9 @@ Select **WSUS**. **Download patches** also opens this dialog when no address is 
 | 2 · IP 或域名 / IP or hostname | 仅填 `wsus.corp.example` 或私网 IPv4。不要附带协议、端口、路径或凭据。 | Enter just `wsus.corp.example` or a private IPv4. Omit the scheme, port, path and credentials. |
 | 3 · 端口 / Port | 切换到 HTTP 自动填 8530，切换到 HTTPS 自动填 8531。可手动指定 1 至 65535 的端口，例如 8443。 | Switching to HTTP fills 8530 and switching to HTTPS fills 8531. You can then enter a port from 1 to 65535, such as 8443. |
 
-**应用** 保存本次运行的设置，再次打开时保留所选协议、地址和端口。**取消** 保留原设置，**清空** 删除设置。修改连接地址会清除旧测试结果和两项传输例外。填写或切换协议不会联网。仅支持 RFC 1918 私网 IPv4。
+**应用** 保存本次运行的设置，再次打开时保留所选协议、地址和端口。**取消** 保留原设置，**清空** 删除设置。修改协议、主机或端口会清除旧测试结果、两项传输例外及登记授权。填写或切换协议不会联网。仅支持 RFC 1918 私网 IPv4。
 
-**Apply** saves the protocol, host and port for this session and restores them when you reopen the dialog. **Cancel** keeps the previous settings and **Clear** removes them. Editing the endpoint clears the previous test result and both transport exceptions. Typing and switching protocols stay offline. Only RFC 1918 private IPv4 addresses are supported.
+**Apply** saves the protocol, host and port for this session and restores them when you reopen the dialog. **Cancel** keeps the previous settings and **Clear** removes them. Editing the protocol, host or port clears the previous test result, both transport exceptions and registration permission. Typing and switching protocols stay offline. Only RFC 1918 private IPv4 addresses are supported.
 
 PowerShell 和完整版 Rust 命令行仍使用[完整 URL](../../README.md#内网下载--wsus-downloads)。使用 HTTPS 8531 时须显式填写 `https://wsus.corp.example:8531`。PowerShell 可搭配 `-WsusUrl` 和 `-WsusQueryOnly`，只查询本机缺项与必要前置包，不下载补丁。独立图形版无需参数。
 
@@ -49,9 +49,9 @@ PowerShell and the full Rust CLI still require a [full URL](../../README.md#内�
 1. 优先填写 WSUS 证书使用者备用名称（SAN）覆盖的内网完整域名。使用 IP 时，证书需要匹配的 IP SAN。若名称正确仍有 TLS 错误，请核对内网 CA 信任链、证书有效期和客户端与服务器的时间。
 
    Prefer the internal fully qualified domain name covered by the WSUS certificate's Subject Alternative Name (SAN). An IP requires a matching IP SAN. If the name matches but TLS fails, check the internal CA trust chain, certificate validity and both clocks.
-2. 点击 **测试连接**。先测试输入的私网 IP 或为该域名固定的一个私网 IP 和所选端口，TCP 超时 8 秒。连通后仅向同一地址调用 `GetConfig`。测试不发送本机名称和客户端 ID，不请求授权、不下载文件。配置可读时仍需单独核实下载权限及包可用性。
+2. 点击 **测试连接**。先测试输入的私网 IP 或为该域名固定的一个私网 IP 和所选端口，TCP 超时 8 秒。连通后仅向同一地址调用 `GetConfig`。测试不发送本机名称和客户端 ID，不请求授权、不登记本机、不下载文件。配置可读时仍需单独核实下载权限及包可用性。
 
-   Select **Test connection**. The app checks TCP on the entered private IP or one pinned private IP for the hostname, using the selected port and an eight-second timeout. It then calls only `GetConfig` on the same endpoint. It sends no client name or ID and does not request authorization or download files. A readable configuration leaves download permissions and package availability untested.
+   Select **Test connection**. The app checks TCP on the entered private IP or one pinned private IP for the hostname, using the selected port and an eight-second timeout. It then calls only `GetConfig` on the same endpoint. It sends no client name or ID and does not request authorization, register the host or download files. A readable configuration leaves download permissions and package availability untested.
 3. 测试失败时，查看可用的服务端摘要，再按[阶段和错误码](../../README.md#wsus-查询排障--wsus-troubleshooting)区分 WinHTTP、HTTP 和 SOAP 问题。若连接超时、没有收到服务端响应，请以本地诊断为准。
 
    If the test fails, review any server excerpt and use the [stage and code](../../README.md#wsus-查询排障--wsus-troubleshooting) to distinguish WinHTTP, HTTP and SOAP errors. If the connection times out before a response arrives, use the local diagnostics.
@@ -67,9 +67,9 @@ PowerShell and the full Rust CLI still require a [full URL](../../README.md#内�
 
 When HTTPS is selected, the app accepts HTTPS files on the same host and port by default. Both options below are off by default. Once applied, they last for this address and session. Editing the address clears both.
 
-**跳过证书校验** 会影响测试、实时查询和下载。请优先修复证书。跳过校验时无法可靠确认服务器身份，冒充 WSUS 的第三方可能在查询或下载时获取主机名和客户端 ID。系统仍可能拒绝已吊销的证书。
+**跳过证书校验** 会影响测试、实时查询和下载。请优先修复证书。跳过校验时无法可靠确认服务器身份，冒充 WSUS 的第三方可能在查询或下载时获取主机名、客户端 ID 和登记信息。系统仍可能拒绝已吊销的证书。
 
-**Skip certificate checks** affects testing, queries and downloads. Fix the certificate first. Without reliable server authentication, a party impersonating WSUS could capture the hostname and client ID during a query or download. Windows may still reject revoked certificates.
+**Skip certificate checks** affects testing, queries and downloads. Fix the certificate first. Without reliable server authentication, a party impersonating WSUS could capture the hostname, client ID and any registration data during a query or download. Windows may still reject revoked certificates.
 
 **允许同机 HTTP 8530 下载** 适用于 HTTPS 查询成功、WSUS 返回同主机 HTTP 8530 文件地址而出现 `HTTP_CONTENT_DISABLED` 的情况。开启后只额外允许该来源，元数据仍走 HTTPS。若显示 `SOURCE_REJECTED`，请核对文件的协议、主机、端口和路径。
 
@@ -78,6 +78,30 @@ When HTTPS is selected, the app accepts HTTPS files on the same host and port by
 选择 HTTP 时，两项 HTTPS 选项均不可用，只允许同主机同端口的 HTTP 文件。HTTP 流量可能被读取或篡改。通过 HTTP 请求元数据时，实时查询和下载还会暴露主机名和客户端 ID。
 
 Selecting HTTP disables both HTTPS options. Only HTTP files on the same host and port are allowed. HTTP traffic can be read or modified in transit. Using HTTP for metadata exposes the hostname and client ID during live queries and downloads.
+
+### WSUS 按需登记 / WSUS registration on request
+
+1. 如果 **实时查询 WSUS** 或下载在 `SyncUpdates` 阶段返回 `SOAP_RegistrationRequired`，请先核对服务器地址和登记授权。进入 **WSUS 地址**，勾选 **允许 WSUS 按需登记本机**，点击 **应用** 后重新查询。该项默认关闭。仅测试连接不会登记。
+
+   If **Query WSUS** or a download returns `SOAP_RegistrationRequired` during `SyncUpdates`, confirm the server address and permission to register. Open **WSUS**, select **Allow WSUS registration if required**, click **Apply** and retry the query. The option is off by default. **Test connection** never registers the host.
+2. 程序仅在已获授权且服务器要求时调用 `RegisterComputer`。服务器要求以 `GetConfig.IsRegistrationRequired=true` 或结构化的 `SOAP_RegistrationRequired` 故障为准。PowerShell 需同时指定 `-WsusUrl` 和 `-AllowWsusRegistration`。即使使用 `-WsusQueryOnly`，查询也可能触发登记。
+
+   The tool calls `RegisterComputer` only with permission and either `GetConfig.IsRegistrationRequired=true` or a structured `SOAP_RegistrationRequired` fault. In PowerShell, use `-AllowWsusRegistration` with `-WsusUrl`. Even `-WsusQueryOnly` may trigger registration when permission is granted.
+3. 登记发送的是运行工具的本机真实信息，包括 DNS 名称、操作系统及版本、架构、硬件厂商和型号、BIOS 信息及 Windows 更新客户端版本等。选择其他系统备包不影响登记内容。该 WSUS 可能留存记录。HTTP 明文可被截取和篡改，建议使用证书校验通过的 HTTPS。
+
+   Registration sends the actual local DNS name, OS and version, architecture, hardware manufacturer and model, BIOS details and Windows Update client version. Changing the target for package selection does not change the registered host. WSUS may retain the record. Prefer certificate-validated HTTPS because HTTP traffic can be intercepted or altered.
+
+**如何理解 `Windows 0.0` 和“尚未上报状态”。** 普通查询或下载的身份验证就可能在 WSUS 留下不完整的计算机记录。允许登记后，身份验证可能使用本机完整 DNS 名称。登记提供主机信息。程序不上报补丁安装状态或自查结果，不更改 Windows 更新源。登记成功后仍可能没有状态报告。能否下载完整 MSU 还取决于服务器实际返回的文件。
+
+**What `Windows 0.0` and “Not yet reported” mean.** Authentication for a query or download can leave a partial computer record in WSUS. Once registration is allowed, authentication may use the local fully qualified DNS name. Registration supplies host information. The tool never reports patch installation status or scan results and leaves the Windows Update source unchanged. Status may remain unreported even after successful registration. Full MSU availability depends on the files actually offered.
+
+下载后导出 `result.json`，可在 `Downloads` 中分别核对是否授权（`AllowWsusRegistration`）、是否尝试过登记（`RegistrationAttempted`）和服务器是否确认接受（`Registered`）。
+
+After a download, export `result.json` and check `Downloads` for permission (`AllowWsusRegistration`), an attempted registration (`RegistrationAttempted`) and confirmation from WSUS (`Registered`).
+
+若出现 `REGISTRATION_INFO`，本机登记信息未核实，程序未发送登记请求。请核对操作系统、BIOS 日期和 Windows 更新客户端文件的读取权限。登记成功后仍被要求登记时，请管理员核对客户端记录、权限和负载均衡节点。
+
+For `REGISTRATION_INFO`, the client could not verify local details and sent no registration request. Check access to OS details, the BIOS release date and Windows Update client version information. If a successful registration is followed by another registration request, ask the administrator to check the client record, permissions and load balancing.
 
 ### 选择下载方式 / Choose packages
 
@@ -89,9 +113,9 @@ The picker selects the matching Windows product type (server or client) and buil
 
 The **Built-in offline baseline** shows reference sizes for MSUs. **Query WSUS** checks the updates and file locations offered by your intranet server. These may differ from the baseline. Check availability before downloading.
 
-- **实时查询 WSUS** 无需先勾选 KB。窗口会单独显示所选系统各基线 KB 的查询结果，可滚动查看。切换系统会清空结果。此操作仅读取元数据和位置，不下载补丁。实际文件可读性和完整性仍需下载时验证。
+- **实时查询 WSUS** 无需先勾选 KB。窗口会单独显示所选系统各基线 KB 的查询结果，可滚动查看。切换系统会清空结果。此操作查询元数据和位置，不下载补丁。实际文件可读性和完整性仍需下载时验证。
 
-  **Query WSUS** checks every baseline KB for the target system without requiring any checkboxes. Scroll through the separate results area. Switching systems clears the results. This action reads only metadata and locations. A download is required to verify actual file access and integrity.
+  **Query WSUS** checks every baseline KB for the target system without requiring any checkboxes. Scroll through the separate results area. Switching systems clears the results. This action retrieves metadata and locations without downloading packages. A download is required to verify actual file access and integrity.
 
   看到“已返回地址”时，先核对修订、文件类型与大小。未查到某个 KB 时，请区分“本次同步未见目标更新”和“未返回匹配地址”。即使同步结果中未列出该项，服务器仍可能按已知摘要返回位置。
 
@@ -158,9 +182,9 @@ For manual installation of KB5137299, use an approved internet-connected device 
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.6.0 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.6.1 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.6.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.6.1 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

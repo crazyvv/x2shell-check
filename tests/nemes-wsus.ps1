@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
-# Replay SOAP messages in memory. No WSUS, Windows Update client, network or local machine identity needed.
-# 只在内存中模拟 SOAP 消息，不访问网络或本机更新服务，也不读取本机标识。
+# Test SOAP in memory without WSUS or Windows Update. Only Windows CI additionally builds a local profile in memory.
+# 仅在内存中模拟 SOAP 消息，不访问网络或本机更新服务。Windows CI 额外测试本机注册资料的构建。
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/check-nemesiis.ps1')
 
@@ -332,5 +332,165 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
     $wsusResults.GetExtendedUpdateInfo=$wsusResults.GetExtendedUpdateInfo.Replace('<ID>43</ID>','<ID>45</ID>')
     $result=Test-WsusLive
     Assert-Wsus ($result.State -ceq 'WSUS_ERROR' -and $calls -notcontains 'GetFileLocations') 'foreign revision never reaches transfer'
+}
+# A WSUS request alone never authorizes disclosing local hardware information.
+# 仅使用模拟的系统资料、HTTP 500 和 SOAP 响应测试注册，绝不访问真实 WSUS。
+& {
+    $calls=[Collections.Generic.List[string]]::new()
+    $fixture=@{Flag='true';Reads=0;Failures=0;Reject='SyncUpdates';Fault='RegistrationRequired'
+        Wua='10.0.20348.123';BiosDate=[datetime]'2021-12-31';Response=''}
+    $sample=@{Host='OTHER-PC';Build=26300;ProductType=1;UBR=0;Elevated=$true
+        Decision=@{Plan=@{MissingKBs='KB5137299';CoveredKBs='';UnverifiedKBs=''}}}
+    $pkg=$NemesCatalog | Where-Object { $_.Build -eq 26300 -and $_.KB -eq 'KB5137299' }
+    $wsusResults.GetFileLocations='<FileLocations><FileLocation><FileDigest>'+$pkg.Digest+'</FileDigest><Url>https://10.20.30.40:8531/Content/exact.msu</Url></FileLocation></FileLocations>'
+    $wsusResults.GetExtendedUpdateInfo2='<Updates/>'
+    $wsusResults.SyncUpdates='<Truncated>false</Truncated><NewCookie><Expiration>2031-02-02T03:04:05Z</Expiration><EncryptedData>YWJk</EncryptedData></NewCookie>'
+    function Test-NemesX64 { $true }
+    function Get-NemesLocalDnsName { 'REAL-01.corp.example' }
+    function Get-PackageStates([string[]]$KBs) { @{KB5137299='ABSENT'} }
+    function Get-DllVersion($Path) { if ($Path -notlike '*wuaueng.dll') { throw 'Wrong DLL' }; $fixture.Wua }
+    function Get-NemesRegistryBiosDate { if ($fixture.Registry) { [datetime]'2022-05-06' } }
+    function Get-CimInstance($ClassName,$Property,$OperationTimeoutSec) {
+        $fixture.Reads++
+        if ($Property -contains 'SerialNumber') { throw 'Unneeded data' }
+        switch ($ClassName) {
+            Win32_OperatingSystem {
+                [pscustomobject]@{Version='10.0.20348';BuildNumber='20348';ProductType=3;SuiteMask=32784
+                    OperatingSystemSKU=7;OSLanguage=1033;ServicePackMajorVersion=0;ServicePackMinorVersion=0
+                    Caption='Windows Server <2022>';SerialNumber='must-not-export'}
+            }
+            Win32_BIOS {
+                [pscustomobject]@{ReleaseDate=$fixture.BiosDate;SMBIOSBIOSVersion='v4.1';Name='BIOS';SerialNumber='must-not-export'}
+            }
+            Win32_ComputerSystem { [pscustomobject]@{Manufacturer='A&B';Model='Server 1';SerialNumber='must-not-export'} }
+            default { throw 'Unexpected data collection' }
+        }
+    }
+    function Invoke-NemesPost($Origin,$PinnedIp,$Path,$Action,$Bytes,[switch]$SkipCertificateCheck) {
+        $op=$Action.Split('/')[-1]
+        $calls.Add($op)
+        $ns=$Action.Substring(0,$Action.LastIndexOf('/'))
+        $sent=Read-NemesSoapXml $Bytes
+        $fixture[$op]=$sent.Envelope.Body.FirstChild
+        $errorReply=($op -eq $fixture.Reject -and $fixture.Failures -gt 0)
+        if ($errorReply) {
+            $fixture.Failures--
+            $body='<s:Fault><faultcode>s:Server</faultcode><faultstring>RegistrationRequired</faultstring><detail><ErrorCode>'+
+                $fixture.Fault+'</ErrorCode><Message>need to call RegisterComputer</Message></detail></s:Fault>'
+        } elseif ($op -ceq 'RegisterComputer') {
+            if ($fixture.HttpError) { Stop-NemesQuery 'HTTP_404' 'REAL-01.corp.example Windows Server' }
+            if ($Path -cne '/ClientWebService/Client.asmx' -or $ns -cne 'http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService') { throw 'Wrong registration URL' }
+            $body='<RegisterComputerResponse xmlns="'+$ns+'">'+$fixture.Response+'</RegisterComputerResponse>'
+        } else {
+            $value=$wsusResults[$op]
+            if ($op -ceq 'GetConfig') { $value=$value.Replace('>true<',('>'+$fixture.Flag+'<')) }
+            $body='<'+$op+'Response xmlns="'+$ns+'"><'+$op+'Result>'+$value+'</'+$op+'Result></'+$op+'Response>'
+        }
+        $wire='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'+$body+'</s:Body></s:Envelope>'
+        if (!$errorReply) { return ,[Text.Encoding]::UTF8.GetBytes($wire) }
+        $head=('HTTP/1.1 500 Internal Server Error','Content-Type: text/xml',('Content-Length: '+$wire.Length),'','') -join ([string][char]13+[char]10)
+        $inputStream=[IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($head+$wire))
+        $outputStream=[IO.MemoryStream]::new()
+        try {
+            Read-NemesResponse $inputStream $outputStream 0 ([Diagnostics.Stopwatch]::StartNew()) -Soap
+            return ,$outputStream.ToArray()
+        } finally { $inputStream.Dispose(); $outputStream.Dispose() }
+    }
+    function Test-WsusRegistration([switch]$Allow) {
+        $calls.Clear()
+        Get-NemesDownloads $sample 'https://10.20.30.40:8531' $PSScriptRoot -QueryOnly -AllowRegistration:$Allow 3>$null 6>$null
+    }
+
+    $result=Get-NemesDownloads $sample '' $PSScriptRoot -AllowRegistration
+    Assert-Wsus ($result.State -eq 'CONFIG_ERROR' -and !$calls.Count) 'registration requires explicit origin'
+    $result=Test-WsusRegistration
+    Assert-Wsus ($result.State -eq 'QUERY_ONLY' -and !$result.Registered -and $calls -notcontains 'RegisterComputer') 'no implicit registration even when advertised'
+    $fixture.Failures=1
+    $result=Test-WsusRegistration
+    Assert-Wsus ($result.State -eq 'WSUS_ERROR' -and $result.Diagnostic.Code -ceq 'SOAP_RegistrationRequired' -and !$result.RegistrationAttempted -and
+        $result.Diagnostic.Message -like '*-AllowWsusRegistration*' -and $result.Diagnostic.ServerMessage -like '*need to call RegisterComputer*') 'registration permission and original server fault'
+    $fixture.Flag='false'
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.State -eq 'QUERY_ONLY' -and !$result.RegistrationAttempted -and !$fixture.Reads) 'no CIM or registration when unnecessary'
+    $fixture.Flag='true'
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.State -eq 'QUERY_ONLY' -and $result.Registered -and $result.RegistrationAttempted -and
+        ($calls -join ',') -like 'GetConfig,GetAuthorizationCookie,GetCookie,RegisterComputer,SyncUpdates,*') 'authorized registration precedes sync'
+    $req=$fixture.RegisterComputer
+    $info=$req.computerInfo
+    Assert-Wsus ($req.cookie.EncryptedData -ceq 'YWJj' -and $info.DnsName -ceq 'REAL-01.corp.example' -and $info.DnsName -ceq $fixture.GetAuthorizationCookie.dnsName -and
+        $info.OSMajorVersion -eq '10' -and $info.OSMinorVersion -eq '0' -and $info.OSBuildNumber -eq '20348' -and $info.SuiteMask -eq '-32752' -and
+        $info.OldProductType -eq '3' -and $info.NewProductType -eq '7' -and $info.OSLocale -eq 'en-US' -and $info.ProcessorArchitecture -eq 'AMD64' -and
+        $info.ClientVersionQfeNumber -eq '123' -and $info.BiosReleaseDate -eq '2021-12-31T00:00:00Z' -and $info.ComputerManufacturer -ceq 'A&B' -and
+        $info.OSDescription -ceq 'Windows Server <2022>' -and $req.OuterXml -notmatch 'must-not-export|SerialNumber|OTHER-PC|26300|KB5137299') 'real local DNS, build, WUA, suite, OEM escaping and field minimization'
+    $fixture.Flag='false'
+    $fixture.Failures=1
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.Registered -and $result.State -eq 'QUERY_ONLY' -and ($calls -join ',') -like '*,SyncUpdates,RegisterComputer,SyncUpdates,*') 'registration on structured HTTP 500 permits one retry'
+    $fixture.Failures=2
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.Registered -and $result.State -eq 'WSUS_ERROR' -and $result.Diagnostic.Stage -eq 'SyncUpdates' -and
+        @($calls | Where-Object { $_ -eq 'RegisterComputer' }).Count -eq 1 -and $result.Diagnostic.MessageEn -like '*still requires*') 'persistent requirement cannot loop'
+    $fixture.Failures=1
+    $fixture.Fault='Unknown'
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.State -eq 'WSUS_ERROR' -and !$result.RegistrationAttempted) 'free text cannot trigger registration'
+    $fixture.Fault='RegistrationRequired'
+    $fixture.Reject='GetFileLocations'
+    $fixture.Failures=1
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.State -eq 'QUERY_ONLY' -and $result.Registered -and $fixture.RegisterComputer.cookie.EncryptedData -ceq 'YWJk' -and
+        ($calls -join ',') -like '*,GetFileLocations,RegisterComputer,GetFileLocations') 'current cookie reused after SyncUpdates'
+    $fixture.Reject='SyncUpdates'
+    $fixture.Failures=1
+    $fixture.HttpError=$true
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.State -eq 'WSUS_ERROR' -and $result.Diagnostic.Stage -eq 'RegisterComputer' -and $result.Diagnostic.Code -eq 'HTTP_404' -and
+        !$result.Diagnostic.ServerMessage -and $calls -notcontains 'GetFileLocations') 'registration errors cannot become unsupported metadata fallback'
+    $fixture.HttpError=$false
+    $fixture.Flag='1'
+    foreach ($reply in 'invalid','<RegisterComputerResult/>') {
+        $fixture.Response=$reply
+        $result=Test-WsusRegistration -Allow
+        Assert-Wsus ($result.State -eq 'WSUS_ERROR' -and $result.Diagnostic.Stage -eq 'RegisterComputer' -and !$result.Registered -and $calls -notcontains 'SyncUpdates') 'void reply required'
+    }
+    $fixture.Response=''
+    foreach ($stale in 'RegisterComputer','GetFileLocations') {
+        $fixture.Reject=$stale
+        $fixture.Fault='CookieExpired'
+        $fixture.Failures=1
+        $result=Test-WsusRegistration -Allow
+        $expected=if ($stale -eq 'RegisterComputer') { 2 } else { 1 }
+        Assert-Wsus ($result.Registered -and $result.State -eq 'QUERY_ONLY' -and @($calls | Where-Object { $_ -eq 'RegisterComputer' }).Count -eq $expected -and
+            @($calls | Where-Object { $_ -eq 'GetCookie' }).Count -eq 2) 'one stale session renewal, never repeat successful registration'
+    }
+    $fixture.Reject='RegisterComputer'
+    $fixture.Failures=3
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus (!$result.Registered -and $result.Diagnostic.Code -eq 'SOAP_CookieExpired' -and !$result.Diagnostic.ServerMessage -and
+        @($calls | Where-Object { $_ -eq 'RegisterComputer' }).Count -eq 2) 'bounded cookie renewal and suppressed profile echo'
+    $fixture.Failures=0
+    $fixture.BiosDate=$null
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.Diagnostic.Code -eq 'REGISTRATION_INFO' -and !$result.RegistrationAttempted) 'never fabricate a BIOS date'
+    $fixture.Registry=$true
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.Registered -and $fixture.RegisterComputer.computerInfo.BiosReleaseDate -ceq '2022-05-06T00:00:00Z') 'registry date fallback'
+    $fixture.Wua='10.0.20348.32768'
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.Diagnostic.Code -eq 'REGISTRATION_INFO' -and !$result.RegistrationAttempted) 'no out of range WSDL short'
+}
+# Read actual CIM fields only on the hosted Windows test runner, without printing or sending them.
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_OS -eq 'Windows' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+    & {
+        try {
+            $dns=Get-NemesLocalDnsName
+            $local=[xml](Get-NemesComputerInfoXml $dns)
+            $info=$local.computerInfo
+            $valid=$info.DnsName -ceq $dns -and [int]$info.OSBuildNumber -gt 0 -and [int]$info.OSMajorVersion -gt 0 -and
+                [int]$info.ClientVersionMajorNumber -gt 0 -and $info.ProcessorArchitecture -ceq 'AMD64' -and $info.BiosReleaseDate -like '*T00:00:00Z'
+        } catch { $valid=$false }
+        Assert-Wsus $valid 'hosted Windows CIM registration data built in memory'
+    }
 }
 Write-Host 'WSUS SOAP fixtures passed / WSUS 协议离线测试通过'

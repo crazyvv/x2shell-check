@@ -297,9 +297,9 @@ x2shell-check collect > host-report.json
 
 **The public EXE lacks an Authenticode signature.** If SmartScreen flags the app, stop and ask your security team to verify its origin and compare SHA-256 against a trusted reference. A matching hash cannot establish publisher identity. Keep existing protections enabled.
 
-下载 [NemesIIS Local v2.6.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。请将独立版与同名的完整版分开存放。
+下载 [NemesIIS Local v2.6.1](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.1) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。请将独立版与同名的完整版分开存放。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.6.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell.
+Download the Windows x64 ZIP from [NemesIIS Local v2.6.1](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.1). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell.
 
 扫描完成后，首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。
 
@@ -317,7 +317,7 @@ To keep the results, select **Generate and view report** or press **F8** on the 
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
-[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.6.0 变更 / Review and changes](design/nemes-local/REVIEW.md)
+[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.6.1 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -377,13 +377,13 @@ scripts/
 | 2 · 地址 / Host | 仅填内网 IPv4 或完整域名，如 `wsus.corp.example`。HTTPS 优先填写证书 SAN 覆盖的域名。若用 IP，证书须包含相应 IP SAN。 | Enter just the private IPv4 address or FQDN, such as `wsus.corp.example`. For HTTPS prefer a name covered by the certificate SAN. An IP requires a matching IP SAN. |
 | 3 · 端口 / Port | HTTP 自动填 `8530`，HTTPS 自动填 `8531`。自定义端口请在选择协议后手动修改。 | HTTP fills `8530`. HTTPS fills `8531`. Enter a custom port after choosing the protocol. |
 
-再次打开时保留本次运行已应用的设置。编辑连接地址会清除旧测试结果和两项传输例外。程序不会自动尝试其他端口或协议。
+再次打开时保留本次运行已应用的设置。编辑协议、主机或端口会清除旧测试结果、两项传输例外及登记授权。程序不会自动尝试其他端口或协议。
 
-Reopening the dialog restores the settings applied for this session. Editing the endpoint clears the previous test result and both transport exceptions. The app never tests another port or switches protocol automatically.
+Reopening the dialog restores the settings applied for this session. Editing the protocol, host or port clears the previous test result, both transport exceptions and registration permission. The app never tests another port or switches protocol automatically.
 
-在地址窗口点击 **测试连接**，程序先对所填私网 IPv4 或该域名固定的一个私网 IPv4 和指定端口测试 TCP 连接，超时 8 秒。连通后仅向同一地址调用 `GetConfig`，不发送本机名称或客户端 ID，不下载文件。TCP 可达只能确认端口接受连接。`GetConfig` 成功表示可读取配置，可通过实时查询核对授权和文件位置。实际可读性仍需下载时验证。点击 **应用** 仅保存本次运行的设置。
+在地址窗口点击 **测试连接**，程序先对所填私网 IPv4 或该域名固定的一个私网 IPv4 和指定端口测试 TCP 连接，超时 8 秒。连通后仅向同一地址调用 `GetConfig`，不发送本机名称或客户端 ID，不登记本机、不下载文件。TCP 可达只能确认端口接受连接。`GetConfig` 成功表示可读取配置。如果服务器明确要求登记，测试结果会提示。可通过实时查询核对授权和文件位置。实际可读性仍需下载时验证。点击 **应用** 仅保存本次运行的设置。
 
-**Test connection** first checks TCP on the specified private IPv4 or one pinned private IPv4 for the hostname, using the chosen port and an eight-second timeout. On success it calls only `GetConfig` on the same endpoint, omitting the client hostname and ID and downloading no files. TCP reachability means the port accepted a connection. A successful `GetConfig` confirms configuration access. Use a live query to check authorization and file locations. Only a download tests actual file access. **Apply** keeps settings for this session.
+**Test connection** first checks TCP on the specified private IPv4 or one pinned private IPv4 for the hostname, using the chosen port and an eight-second timeout. On success it calls only `GetConfig` on the same endpoint, without sending the client hostname or ID, registering the host or downloading files. TCP reachability means the port accepted a connection. A successful `GetConfig` confirms configuration access and displays any explicit registration requirement. Use a live query to check authorization and file locations. Only a download tests actual file access. **Apply** keeps settings for this session.
 
 | 地址 / Origin | 可用文件来源 | Permitted file sources |
 | --- | --- | --- |
@@ -395,9 +395,29 @@ Reopening the dialog restores the settings applied for this session. Editing the
 
 **Prefer HTTPS.** HTTP traffic can be read or modified in transit. Using HTTP for metadata also exposes the hostname and client ID during live queries and downloads. Both HTTPS options are off by default. Once applied, they last for this address and session only. Editing the address resets both.
 
-**使用 HTTPS 时默认验证证书。** 请优先修复名称、信任链或时间问题。手动勾选 **跳过证书校验** 后，测试、实时查询和下载均无法可靠确认 WSUS 身份。冒充服务器的第三方可能在查询或下载时获取主机名和客户端 ID。系统仍可能拒绝已吊销的证书。
+**使用 HTTPS 时默认验证证书。** 请优先修复名称、信任链或时间问题。手动勾选 **跳过证书校验** 后，测试、实时查询和下载均无法可靠确认 WSUS 身份。冒充服务器的第三方可能在查询或下载时获取主机名、客户端 ID 及登记信息。系统仍可能拒绝已吊销的证书。
 
-**HTTPS validates the certificate by default.** Correct the name, trust chain or clock first. With **Skip certificate checks** selected, the client cannot reliably identify WSUS during testing, queries or downloads. An impersonator could obtain the hostname and client ID during a query or download. Windows may still reject revoked certificates.
+**HTTPS validates the certificate by default.** Correct the name, trust chain or clock first. With **Skip certificate checks** selected, the client cannot reliably identify WSUS during testing, queries or downloads. An impersonator could obtain the hostname, client ID and any registration details during a query or download. Windows may still reject revoked certificates.
+
+##### WSUS 按需登记 / WSUS registration on request
+
+**遇到 `SyncUpdates / SOAP_RegistrationRequired` 时**，服务器要求登记客户端。2.6.1 在 **WSUS 地址** 中新增 **允许 WSUS 按需登记本机**，默认关闭。先确认内网服务器和数据留存要求。允许登记时勾选该项并点击 **应用**，再执行 **实时查询 WSUS** 或下载。PowerShell 在同一命令中使用 `-WsusUrl` 和 `-AllowWsusRegistration`。即使搭配 `-WsusQueryOnly`，查询时也可能登记本机。
+
+**If `SyncUpdates` returns `SOAP_RegistrationRequired`**, the server requires client registration. In 2.6.1, **Allow WSUS registration if required** in the **WSUS** dialog is off by default. Confirm the server and data retention requirements first. To allow registration, select the option, click **Apply** and retry **Query WSUS** or the download. In PowerShell, use `-AllowWsusRegistration` with `-WsusUrl`. Registration can occur even with `-WsusQueryOnly`.
+
+程序仅在用户允许且服务器要求时调用 `RegisterComputer`。服务器要求以 `GetConfig.IsRegistrationRequired=true` 或结构化的 `SOAP_RegistrationRequired` 故障为准。登记时向该服务器发送本机 DNS 名称、操作系统及版本、架构、硬件厂商与型号、BIOS 信息及 Windows 更新客户端版本等。即使为其他系统备包，登记的也是运行程序的本机。WSUS 可能保留这些信息。HTTP 明文可能被截取或篡改，建议使用通过证书验证的 HTTPS。
+
+The client calls `RegisterComputer` only with permission and either `GetConfig.IsRegistrationRequired=true` or a structured `SOAP_RegistrationRequired` fault. It sends the actual local DNS name, OS and version, architecture, hardware manufacturer and model, BIOS details and Windows Update client version to that server, even when preparing packages for another system. WSUS may retain the information. Use certificate-validated HTTPS to protect against interception or tampering over cleartext HTTP.
+
+**控制台出现 `Windows 0.0` 或“尚未上报状态”时**，请留意身份验证本身就可能留下不完整的计算机记录。允许登记后，身份验证可能使用本机完整 DNS 名称。登记只提供主机信息。工具不会上报更新安装状态或自查结果，不更改系统更新源。登记后仍可能显示“尚未上报状态”，也无法保证 WSUS 提供完整 MSU。
+
+**If the console shows `Windows 0.0` or “Not yet reported,”** authentication during a query or download may already have created a partial computer record. With registration allowed, authentication may use the local fully qualified DNS name. Registration supplies host information. The tool never reports update installation status or scan results and leaves the Windows Update source unchanged. The console may still show no status after registration. MSU availability remains dependent on WSUS.
+
+下载后导出 `result.json`，在 `Downloads` 中查看 `AllowWsusRegistration`（是否授权）、`RegistrationAttempted`（是否尝试登记）和 `Registered`（WSUS 是否确认接受）。即使登记成功，后续查询仍可能失败。
+
+After a download, export `result.json` and check `Downloads`. `AllowWsusRegistration` records permission, `RegistrationAttempted` indicates whether registration was attempted and `Registered` indicates whether WSUS confirmed it. A later query can still fail.
+
+##### 选包和下载 / Select and download packages
 
 打开选包窗口时，程序按本机 Windows 产品类型（服务器或客户端）和内部版本号推荐目标系统，无需先扫描。可以切换到其他系统。没有匹配项时请手动选择。程序不会自动勾选 KB。
 
@@ -409,7 +429,7 @@ The **Built-in offline baseline** lists MSUs and their reference sizes. Select *
 
 | 操作 / Action | 如何选包 | Packages |
 | --- | --- | --- |
-| **实时查询 WSUS / Query WSUS** | 查询所选系统的所有基线 KB，无需先勾选。仅读取元数据和文件位置，不下载补丁。 | Look up all baseline KBs for the target system without selecting any checkboxes. Fetch metadata and locations only, with no package downloads. |
+| **实时查询 WSUS / Query WSUS** | 查询所选系统的所有基线 KB，无需先勾选。查询元数据和文件位置，不下载补丁。 | Look up all baseline KBs for the target system without selecting any checkboxes. Look up metadata and file locations without downloading packages. |
 | **下载所选 / Download selected** | 选择目标系统及内部版本号，勾选需要的 KB。前置包需单独勾选。即使本机已安装或不适用，也可为其他主机备包。 | Choose the target OS and build, then select the exact KBs, including any prerequisites. You can prepare packages for another host regardless of local installation or applicability. |
 | **下载缺项 / Download missing** | 本机扫描有可下载的缺项时可用。重新核对安装记录，跳过已覆盖的更新，按需获取缺失补丁和必要前置包。 | Available when a scan identifies eligible missing updates. The app rechecks local records, skips covered updates and retrieves missing packages and required prerequisites. |
 
@@ -429,6 +449,9 @@ Scanning, editing or applying an address, switching systems and selecting KBs st
 # 仅查询 / Query only
 .\scripts\check-nemesiis.ps1 -WsusUrl https://wsus.corp.example:8531 -WsusQueryOnly
 
+# 仅在已允许登记时使用 / Use only when client registration is authorized
+.\scripts\check-nemesiis.ps1 -WsusUrl https://wsus.corp.example:8531 -WsusQueryOnly -AllowWsusRegistration
+
 # 下载本机缺项 / Download missing packages
 .\scripts\check-nemesiis.ps1 -WsusUrl https://wsus.corp.example:8531
 
@@ -439,12 +462,13 @@ Scanning, editing or applying an address, switching systems and selecting KBs st
 | 选项 / Option | PowerShell | Windows Rust CLI |
 | --- | --- | --- |
 | 显式 HTTP 源 / Explicit HTTP origin | `-WsusUrl http://wsus.corp.example:8530` | `--wsus-url http://wsus.corp.example:8530` |
+| 允许 WSUS 按需登记本机 / Allow WSUS registration if required | `-AllowWsusRegistration` | `--allow-wsus-registration` |
 | 允许同机 HTTP 8530 文件 / Allow HTTP content on port 8530 | `-AllowWsusHttpContent` | `--allow-wsus-http-content` |
 | 跳过证书校验 / Skip certificate checks | `-SkipWsusCertificateCheck` | `--skip-wsus-certificate-check` |
 
-后两项仅可与显式指定的 HTTPS 地址搭配。风险与图形版相同。
+登记选项需指定 WSUS 地址。后两项仅可与显式指定的 HTTPS 地址搭配。风险与图形版相同。
 
-The last two options require an explicit HTTPS URL. The same risks apply as in the GUI.
+Registration requires an explicit WSUS URL. The last two options require an explicit HTTPS URL. The same risks apply as in the GUI.
 
 **查询范围。** 两版均直接使用 [MS-WUSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b)。程序限量读取 `SyncUpdates`，用 `GetExtendedUpdateInfo` 核对服务器提供的更新身份和直接替代关系，必要时用 `GetExtendedUpdateInfo2` 查询已知身份，对仍无地址的候选文件按摘要调用 `GetFileLocations`。实时发现的替代项仅供复核，不计入修复结论，也不会自动替换下载目标。查询结果受客户端组、审批和读取范围限制。WSUS 可能记录主机名和客户端 ID。
 
@@ -484,6 +508,8 @@ In `result.json`, check `Downloads.Diagnostic.ServerMessage` for a failed query 
 | `TLS_CERT_CN_INVALID` | 证书名称不匹配。若填了 IP，请改填证书 SAN 覆盖的完整域名。 | The certificate name does not match. If you entered an IP, try the FQDN on the certificate SAN. |
 | `TLS` / WinHTTP 12175 | 安全连接失败，具体原因还需核实。核对 HTTPS 绑定、证书 SAN、有效期、内网 CA 信任链和两端时钟。 | The secure connection failed. Check HTTPS bindings, certificate SAN and validity dates, the internal CA trust chain and both clocks. |
 | HTTP 401 / 403 / 404 / 503 | 401、403 核对客户端接口的身份验证和访问权限。404 核对 WSUS 站点绑定和虚拟目录。503 核对 `WsusPool` 状态。 | For 401 or 403 check client service authentication and permissions. For 404 check the WSUS site bindings and virtual directories. For 503 check `WsusPool`. |
+| `SOAP_RegistrationRequired` | 请核对[按需登记选项](#wsus-按需登记--wsus-registration-on-request)。若登记后仍要求登记，请管理员核对客户端记录、权限及负载均衡节点。 | Review [registration settings](#wsus-按需登记--wsus-registration-on-request). If WSUS still requires registration, ask the administrator to check the client record, permissions and load balancer. |
+| `REGISTRATION_INFO` | 本机登记信息未核实，未发送登记请求。核对操作系统版本与读取权限。 | The tool could not verify local details and sent no registration request. Check the OS version and read permissions. |
 | SOAP | 按阶段核对配置与授权、`SyncUpdates` 同步、`GetExtendedUpdateInfo` / `GetExtendedUpdateInfo2` 元数据、`GetFileLocations` 文件位置。HTTP 500 如附 SOAP 错误码，请同时核对该码。 | Check configuration and authorization, `SyncUpdates` for synchronization, `GetExtendedUpdateInfo` / `GetExtendedUpdateInfo2` for metadata or `GetFileLocations` for file locations. For HTTP 500 also review any SOAP fault code. |
 | `QUERY_ONLY` | PowerShell 仅查询模式。单项返回了匹配地址，尚未下载或验证文件。 | PowerShell query-only mode. A matching URL was returned for this item. The file has yet to be downloaded and verified. |
 | `CAB_ONLY` | 仅匹配到已核验的 CAB，按默认设置跳过。手动安装请另取完整 MSU。 | Only a pinned CAB matched. The default policy skipped it. Obtain the full MSU for manual installation. |
@@ -514,9 +540,9 @@ In every mode, the client blocks automatic downgrades, cross-host requests and r
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.6.0 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.6.1 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.6.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.6.1 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -626,9 +652,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 #### 如何判读 / Read the results
 
-2.6.0 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.6.1 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.6.0 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.6.1 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

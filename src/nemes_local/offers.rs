@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 #[derive(Default)]
 pub(super) struct Offers {
+    pub(super) registered: bool,
     live: Vec<LiveUpdate>,
     unavailable: bool,
     limited: bool,
@@ -312,6 +313,7 @@ pub(super) fn probe(
     computer: &str,
     packages: &[&Package],
     trusted_metadata: bool,
+    allow_registration: bool,
     mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<Offers> {
     let Some(target) = packages.first() else {
@@ -329,7 +331,7 @@ pub(super) fn probe(
         .map(str::to_owned)
         .collect();
     let ids = ids.into_iter().collect::<Vec<_>>();
-    wsus::with_session(computer, &mut post, |session| {
+    wsus::with_session(computer, allow_registration, &mut post, |session| {
         let mut offers = Offers {
             trusted_metadata,
             ..Default::default()
@@ -409,6 +411,7 @@ pub(super) fn probe(
         if !unresolved.is_empty() {
             offers.locations = session.locations(&unresolved.into_iter().collect::<Vec<_>>())?;
         }
+        offers.registered = session.registered();
         Ok(offers)
     })
 }
@@ -455,53 +458,61 @@ mod tests {
             let mut sync = 0;
             let mut requests = 0;
             let mut lookup = |packages: &[&Package]| {
-                probe("computer", packages, false, |_, action, raw| {
-                    let (ns, method) = action.rsplit_once('/').unwrap();
-                    let body = std::str::from_utf8(raw)?;
-                    let payload = match method {
-                        "GetConfig" => {
-                            sessions += 1;
-                            "<LastChange>2026-12-01T00:00:00Z</LastChange><AuthInfo><AuthPlugInInfo><PlugInID>SimpleTargeting</PlugInID><ServiceUrl>SimpleAuthWebService/SimpleAuth.asmx</ServiceUrl></AuthPlugInInfo></AuthInfo>".into()
-                        }
-                        "GetAuthorizationCookie" => {
-                            "<PlugInId>SimpleTargeting</PlugInId><CookieData>YWJj</CookieData>"
-                                .into()
-                        }
-                        "GetCookie" => COOKIE.into(),
-                        "SyncUpdates" => {
-                            sync += 1;
-                            let content = if sync % 2 == 1 {
-                                format!(
-                                    r#"<UpdateInfo><ID>1034</ID><IsLeaf>true</IsLeaf><Xml>&lt;UpdateIdentity UpdateID="{CHILD}" RevisionNumber="100"/&gt;</Xml></UpdateInfo>"#
-                                )
-                            } else {
-                                assert!(body.contains("<int>1034</int>"));
-                                String::new()
-                            };
-                            format!(
-                                "<NewUpdates>{content}</NewUpdates><Truncated>false</Truncated><NewCookie>{COOKIE}</NewCookie>"
-                            )
-                        }
-                        "GetExtendedUpdateInfo" => {
-                            assert!(body.contains("<revisionIDs><int>1034</int></revisionIDs>"));
-                            format!(
-                                r#"<Updates><Update><ID>1034</ID><Xml><![CDATA[<Files><File Digest="{CAB}" FileName="Windows11.0-KB5137299-x64-NDP481.cab" PatchingType="SelfContained" Size="106487352"><AdditionalDigest Algorithm="SHA256">jSTrQ1iDRpwL8gP9mSyfeqp4bk2ziDQU2UshQ0Ep/wg=</AdditionalDigest></File></Files>]]></Xml></Update></Updates><FileLocations><FileLocation><FileDigest>{CAB}</FileDigest><Url>{WSUS}/Packages/{sync}.cab</Url></FileLocation></FileLocations>"#
-                            )
-                        }
-                        "GetFileLocations" => {
-                            assert!(body.contains(MSU) && !body.contains(CAB));
-                            if msu && sync > 2 {
-                                format!(
-                                    "<FileLocations><FileLocation><FileDigest>{MSU}</FileDigest><Url>{WSUS}/Packages/4.msu</Url></FileLocation></FileLocations>"
-                                )
-                            } else {
-                                "<FileLocations/>".into()
+                probe(
+                    "computer",
+                    packages,
+                    false,
+                    settings.allow_registration,
+                    |_, action, raw| {
+                        let (ns, method) = action.rsplit_once('/').unwrap();
+                        let body = std::str::from_utf8(raw)?;
+                        let payload = match method {
+                            "GetConfig" => {
+                                sessions += 1;
+                                "<LastChange>2026-12-01T00:00:00Z</LastChange><AuthInfo><AuthPlugInInfo><PlugInID>SimpleTargeting</PlugInID><ServiceUrl>SimpleAuthWebService/SimpleAuth.asmx</ServiceUrl></AuthPlugInInfo></AuthInfo>".into()
                             }
-                        }
-                        _ => panic!("{method}"),
-                    };
-                    Ok(format!(r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><{method}Response xmlns="{ns}"><{method}Result>{payload}</{method}Result></{method}Response></s:Body></s:Envelope>"#).into_bytes())
-                })
+                            "GetAuthorizationCookie" => {
+                                "<PlugInId>SimpleTargeting</PlugInId><CookieData>YWJj</CookieData>"
+                                    .into()
+                            }
+                            "GetCookie" => COOKIE.into(),
+                            "SyncUpdates" => {
+                                sync += 1;
+                                let content = if sync % 2 == 1 {
+                                    format!(
+                                        r#"<UpdateInfo><ID>1034</ID><IsLeaf>true</IsLeaf><Xml>&lt;UpdateIdentity UpdateID="{CHILD}" RevisionNumber="100"/&gt;</Xml></UpdateInfo>"#
+                                    )
+                                } else {
+                                    assert!(body.contains("<int>1034</int>"));
+                                    String::new()
+                                };
+                                format!(
+                                    "<NewUpdates>{content}</NewUpdates><Truncated>false</Truncated><NewCookie>{COOKIE}</NewCookie>"
+                                )
+                            }
+                            "GetExtendedUpdateInfo" => {
+                                assert!(
+                                    body.contains("<revisionIDs><int>1034</int></revisionIDs>")
+                                );
+                                format!(
+                                    r#"<Updates><Update><ID>1034</ID><Xml><![CDATA[<Files><File Digest="{CAB}" FileName="Windows11.0-KB5137299-x64-NDP481.cab" PatchingType="SelfContained" Size="106487352"><AdditionalDigest Algorithm="SHA256">jSTrQ1iDRpwL8gP9mSyfeqp4bk2ziDQU2UshQ0Ep/wg=</AdditionalDigest></File></Files>]]></Xml></Update></Updates><FileLocations><FileLocation><FileDigest>{CAB}</FileDigest><Url>{WSUS}/Packages/{sync}.cab</Url></FileLocation></FileLocations>"#
+                                )
+                            }
+                            "GetFileLocations" => {
+                                assert!(body.contains(MSU) && !body.contains(CAB));
+                                if msu && sync > 2 {
+                                    format!(
+                                        "<FileLocations><FileLocation><FileDigest>{MSU}</FileDigest><Url>{WSUS}/Packages/4.msu</Url></FileLocation></FileLocations>"
+                                    )
+                                } else {
+                                    "<FileLocations/>".into()
+                                }
+                            }
+                            _ => panic!("{method}"),
+                        };
+                        Ok(format!(r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><{method}Response xmlns="{ns}"><{method}Result>{payload}</{method}Result></{method}Response></s:Body></s:Envelope>"#).into_bytes())
+                    },
+                )
             };
             let preview = lookup(&selected.packages)?;
             let text = group.query_summary(&preview, WSUS, WsusOptions::default());
@@ -556,7 +567,7 @@ mod tests {
             .collect();
         assert_eq!(packages.len(), 2);
         let mut calls = Vec::new();
-        let offers = probe("computer", &packages, false, |_, action, body| {
+        let offers = probe("computer", &packages, false, false, |_, action, body| {
             let (ns, method) = action.rsplit_once('/').unwrap();
             calls.push(method.to_owned());
             let payload=match method {
