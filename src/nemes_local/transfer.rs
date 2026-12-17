@@ -1,10 +1,15 @@
-//! HTTPS transport for the configured intranet WSUS server.
+//! Direct HTTP(S) transport for the configured intranet WSUS server.
 //! No proxy discovery, executable invocation, certificate downloads by WinTrust
-//! or updates to servicing policy. Do not include transport errors in reports.
+//! or updates to servicing policy. Report only static stages and numeric codes.
 
-use super::{downloads::parse_url, safe_path};
+use super::{
+    downloads::parse_url,
+    safe_path,
+    wsus::{TransportError, TransportSecurity},
+};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     ffi::c_void,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, Write},
@@ -12,6 +17,10 @@ use std::{
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
     ptr::{null, null_mut},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use windows_sys::{
@@ -80,6 +89,7 @@ pub(super) fn fetch(
     sha256: &str,
     size: u64,
     pinned_ip: &str,
+    skip_certificate_check: bool,
 ) -> (&'static str, String, String) {
     let failed = (FAILED, String::new(), String::new());
     let expected = Expected { sha1, sha256, size };
@@ -90,11 +100,20 @@ pub(super) fn fetch(
     if !valid_address(host, pinned_ip) || port == 0 {
         return failed;
     }
+    let https = url.starts_with("https://");
+    if !https && !url.starts_with("http://") {
+        return failed;
+    }
+    let security = TransportSecurity {
+        https,
+        skip_certificate_check,
+    };
     match acquire(dir, &name, expected, |file| {
         let started = Instant::now();
-        let prepared = prepare(host, port, path, pinned_ip, false)?;
-        send(&prepared.request, None)?;
-        receive(&prepared.request, Response::Package(size), file, started)
+        let prepared =
+            prepare(host, port, path, pinned_ip, false, security).map_err(package_failure)?;
+        send(&prepared, None).map_err(package_failure)?;
+        receive(&prepared.request, Response::Package(size), file, started).map_err(package_failure)
     }) {
         Ok((state, measured)) => (state, name, measured),
         Err(state) => (state, String::new(), String::new()),
@@ -437,18 +456,128 @@ unsafe fn microsoft_publisher(data: &WINTRUST_DATA) -> bool {
     }
 }
 
+type HttpResult<T> = Result<T, TransportError>;
+
+// The GET API returns package states, while SOAP queries preserve the exact
+// stage and error number for the operator. Never propagate untrusted headers.
+fn package_failure(err: TransportError) -> &'static str {
+    match err {
+        TransportError("HTTP", 404 | 410) => "MISSING",
+        TransportError("SizeMismatch", _) => HASH_ERROR,
+        _ => FAILED,
+    }
+}
+
+fn last_error(stage: &'static str) -> TransportError {
+    // SAFETY: read the failing thread's code before cleanup closes any handle.
+    TransportError(stage, unsafe { GetLastError() })
+}
+
+// WinHTTP may deliver a callback on a different thread or after a handle
+// closes. Pass an opaque number, never a stack pointer, as the request context.
+// Observations are scoped to one live SOAP request; late callbacks are ignored.
+static TLS_FLAGS: Mutex<BTreeMap<usize, u32>> = Mutex::new(BTreeMap::new());
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+
+struct TlsWatch(usize);
+
+impl TlsWatch {
+    fn new() -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut active) = TLS_FLAGS.lock() {
+            active.insert(id, 0);
+        }
+        Self(id)
+    }
+
+    fn error(&self, err: TransportError) -> TransportError {
+        if err.1 != ERROR_WINHTTP_SECURE_FAILURE {
+            return err;
+        }
+        let bits = TLS_FLAGS
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&self.0).copied())
+            .unwrap_or(0);
+        // A certificate can have several problems. Prioritize a known revocation,
+        // then the more specific identity and trust failures over generic flags.
+        for (mask, step) in [
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED,
+                "TLS_CERT_REVOKED",
+            ),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_CN_INVALID,
+                "TLS_CERT_CN_INVALID",
+            ),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID,
+                "TLS_CERT_DATE_INVALID",
+            ),
+            (WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA, "TLS_INVALID_CA"),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_WRONG_USAGE,
+                "TLS_CERT_WRONG_USAGE",
+            ),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED,
+                "TLS_CERT_REV_FAILED",
+            ),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CERT,
+                "TLS_INVALID_CERT",
+            ),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_SECURITY_CHANNEL_ERROR,
+                "TLS_SECURITY_CHANNEL_ERROR",
+            ),
+        ] {
+            if bits & mask != 0 {
+                return TransportError(step, err.1);
+            }
+        }
+        err
+    }
+}
+
+impl Drop for TlsWatch {
+    fn drop(&mut self) {
+        if let Ok(mut active) = TLS_FLAGS.lock() {
+            active.remove(&self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn tls_callback(
+    _: *mut c_void,
+    context: usize,
+    notification: u32,
+    info: *mut c_void,
+    len: u32,
+) {
+    if notification == WINHTTP_CALLBACK_STATUS_SECURE_FAILURE
+        && !info.is_null()
+        && len == size_of::<u32>() as u32
+        && let Ok(mut active) = TLS_FLAGS.lock()
+        && let Some(bits) = active.get_mut(&context)
+    {
+        // SAFETY: SECURE_FAILURE supplies a DWORD for this callback only.
+        *bits |= unsafe { info.cast::<u32>().read_unaligned() };
+    }
+}
+
 struct Http(*mut c_void);
 
 impl Http {
-    fn new(handle: *mut c_void) -> Outcome<Self> {
+    fn new(handle: *mut c_void, step: &'static str) -> HttpResult<Self> {
         if handle.is_null() {
-            Err(FAILED)
+            Err(last_error(step))
         } else {
             Ok(Self(handle))
         }
     }
 
-    fn option(&self, key: u32, value: u32) -> Outcome<()> {
+    fn option(&self, key: u32, value: u32) -> HttpResult<()> {
         // SAFETY: all options used below take a single DWORD, copied synchronously.
         if unsafe {
             WinHttpSetOption(
@@ -459,7 +588,18 @@ impl Http {
             )
         } == 0
         {
-            return Err(FAILED);
+            return Err(last_error(match key {
+                WINHTTP_OPTION_CONNECT_RETRIES => "WinHttpSetOption(CONNECT_RETRIES)",
+                WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE => {
+                    "WinHttpSetOption(MAX_RESPONSE_HEADER_SIZE)"
+                }
+                WINHTTP_OPTION_MAX_CONNS_PER_SERVER => "WinHttpSetOption(MAX_CONNS_PER_SERVER)",
+                WINHTTP_OPTION_SECURE_PROTOCOLS => "WinHttpSetOption(SECURE_PROTOCOLS)",
+                WINHTTP_OPTION_DISABLE_FEATURE => "WinHttpSetOption(DISABLE_FEATURE)",
+                WINHTTP_OPTION_AUTOLOGON_POLICY => "WinHttpSetOption(AUTOLOGON_POLICY)",
+                WINHTTP_OPTION_SECURITY_FLAGS => "WinHttpSetOption(SECURITY_FLAGS)",
+                _ => "WinHttpSetOption",
+            }));
         }
         Ok(())
     }
@@ -479,52 +619,86 @@ struct Prepared {
     request: Http,
     _connection: Http,
     _session: Http,
+    tls_watch: Option<TlsWatch>,
 }
 
-fn prepare(host: &str, port: u16, path: &str, pinned_ip: &str, soap: bool) -> Outcome<Prepared> {
+// Explicitly scoped to a single WinHTTP request. In particular this does
+// not opt out of revocation errors, weak-signature checks or MSU verification.
+fn certificate_exceptions(security: &TransportSecurity) -> Option<u32> {
+    (security.https && security.skip_certificate_check).then_some(
+        SECURITY_FLAG_IGNORE_UNKNOWN_CA
+            | SECURITY_FLAG_IGNORE_CERT_CN_INVALID
+            | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
+            | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE,
+    )
+}
+
+fn prepare(
+    host: &str,
+    port: u16,
+    path: &str,
+    pinned_ip: &str,
+    soap: bool,
+    security: TransportSecurity,
+) -> HttpResult<Prepared> {
     if !valid_address(host, pinned_ip) || port == 0 {
-        return Err(FAILED);
+        return Err(TransportError("AddressPolicy", 0));
     }
     let host: Vec<_> = host.encode_utf16().chain([0]).collect();
     let path: Vec<_> = path.encode_utf16().chain([0]).collect();
-    // SAFETY: all strings are NUL terminated, no asynchronous callbacks are
-    // enabled and parent handles outlive their child requests.
+    // SAFETY: strings are NUL terminated and parent handles outlive children.
+    // The optional callback uses opaque numbers and never borrows these handles.
     unsafe {
-        let session = Http::new(WinHttpOpen(
-            w!("NemesIIS"),
-            WINHTTP_ACCESS_TYPE_NO_PROXY,
-            null(),
-            null(),
-            0,
-        ))?;
+        let session = Http::new(
+            WinHttpOpen(
+                w!("NemesIIS"),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                null(),
+                null(),
+                0,
+            ),
+            "WinHttpOpen",
+        )?;
         if WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS) == 0 {
-            return Err(FAILED);
+            return Err(last_error("WinHttpSetTimeouts"));
         }
         session.option(WINHTTP_OPTION_CONNECT_RETRIES, 1)?;
         session.option(WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE, 32 * 1024)?;
         session.option(WINHTTP_OPTION_MAX_CONNS_PER_SERVER, 1)?;
-        // Older servers may not support the TLS 1.3 protocol flag.
-        session
-            .option(
-                WINHTTP_OPTION_SECURE_PROTOCOLS,
-                WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
-            )
-            .or_else(|_| {
-                session.option(
+        if security.https {
+            // Older servers may not support the TLS 1.3 protocol flag.
+            session
+                .option(
                     WINHTTP_OPTION_SECURE_PROTOCOLS,
-                    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
+                    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
                 )
-            })?;
-        let connection = Http::new(WinHttpConnect(session.0, host.as_ptr(), port, 0))?;
-        let request = Http::new(WinHttpOpenRequest(
-            connection.0,
-            if soap { w!("POST") } else { w!("GET") },
-            path.as_ptr(),
-            null(),
-            null(),
-            null(),
-            WINHTTP_FLAG_SECURE,
-        ))?;
+                .or_else(|_| {
+                    session.option(
+                        WINHTTP_OPTION_SECURE_PROTOCOLS,
+                        WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
+                    )
+                })?;
+        }
+        let connection = Http::new(
+            WinHttpConnect(session.0, host.as_ptr(), port, 0),
+            "WinHttpConnect",
+        )?;
+        let request = Http::new(
+            WinHttpOpenRequest(
+                connection.0,
+                if soap { w!("POST") } else { w!("GET") },
+                path.as_ptr(),
+                null(),
+                null(),
+                null(),
+                if security.https {
+                    WINHTTP_FLAG_SECURE
+                } else {
+                    0
+                },
+            ),
+            "WinHttpOpenRequest",
+        )?;
         request.option(
             WINHTTP_OPTION_DISABLE_FEATURE,
             WINHTTP_DISABLE_COOKIES
@@ -536,6 +710,9 @@ fn prepare(host: &str, port: u16, path: &str, pinned_ip: &str, soap: bool) -> Ou
             WINHTTP_OPTION_AUTOLOGON_POLICY,
             WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
         )?;
+        if let Some(flags) = certificate_exceptions(&security) {
+            request.option(WINHTTP_OPTION_SECURITY_FLAGS, flags)?;
+        }
         if !pinned_ip.is_empty() {
             // Preserve the original TLS/Host name. On older WinHTTP versions
             // this option fails and we close WITHOUT sending or trying DNS.
@@ -547,18 +724,31 @@ fn prepare(host: &str, port: u16, path: &str, pinned_ip: &str, soap: bool) -> Ou
                 size_of_val(ip.as_slice()) as u32,
             ) == 0
             {
-                return Err(FAILED);
+                return Err(last_error("WinHttpSetOption(RESOLUTION_HOSTNAME)"));
             }
         }
+        // This callback observes TLS failures on SOAP requests only.
+        // Diagnostics are optional and do not change transport policy.
+        let tls_watch = (soap && security.https).then(|| {
+            let watch = TlsWatch::new();
+            WinHttpSetStatusCallback(
+                request.0,
+                Some(tls_callback),
+                WINHTTP_CALLBACK_FLAG_SECURE_FAILURE,
+                0,
+            );
+            watch
+        });
         Ok(Prepared {
             request,
             _connection: connection,
             _session: session,
+            tls_watch,
         })
     }
 }
 
-fn header(request: &Http, query: u32, index: &mut u32) -> Outcome<Option<String>> {
+fn header(request: &Http, query: u32, index: &mut u32) -> HttpResult<Option<String>> {
     // Only status, decimal length and a short encoding token are accepted.
     let mut value = [0u16; 32];
     let mut length = size_of_val(&value) as u32;
@@ -574,24 +764,29 @@ fn header(request: &Http, query: u32, index: &mut u32) -> Outcome<Option<String>
             index,
         ) == 0
         {
-            return if GetLastError() == ERROR_WINHTTP_HEADER_NOT_FOUND {
+            let code = GetLastError();
+            return if code == ERROR_WINHTTP_HEADER_NOT_FOUND {
                 Ok(None)
             } else {
-                Err(FAILED)
+                Err(TransportError("WinHttpQueryHeaders", code))
             };
         }
     }
     String::from_utf16(&value[..length as usize / 2])
         .map(Some)
-        .map_err(|_| FAILED)
+        .map_err(|_| TransportError("InvalidHeader", 0))
 }
 
-fn check_status(status: &str) -> Outcome<()> {
-    match status {
-        "200" => Ok(()),
-        "404" | "410" => Err("MISSING"),
-        _ => Err(FAILED),
+fn check_status(status: &str) -> HttpResult<()> {
+    if status == "200" {
+        return Ok(());
     }
+    let code = status
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (100..=599).contains(n) && status.len() == 3)
+        .unwrap_or(0);
+    Err(TransportError("HTTP", code))
 }
 
 fn soap_headers(path: &str, action: &str) -> Outcome<Vec<u16>> {
@@ -623,23 +818,22 @@ pub(super) fn post(
     path: &str,
     soap_action: &str,
     xml: &[u8],
+    security: TransportSecurity,
 ) -> anyhow::Result<Vec<u8>> {
-    let run = || -> Outcome<Vec<u8>> {
-        if xml.is_empty() || xml.len() as u64 > MAX_SOAP {
-            return Err(FAILED);
-        }
-        let headers = soap_headers(path, soap_action)?;
-        let started = Instant::now();
-        let prepared = prepare(host, port, path, pinned_ip, true)?;
-        send(&prepared.request, Some((&headers, xml)))?;
-        let mut output = Vec::new();
-        receive(&prepared.request, Response::Soap, &mut output, started)?;
-        Ok(output)
-    };
-    run().map_err(|_| anyhow::anyhow!("WSUS metadata request failed"))
+    if xml.is_empty() || xml.len() as u64 > MAX_SOAP {
+        return Err(TransportError("RequestSize", 0).into());
+    }
+    let headers =
+        soap_headers(path, soap_action).map_err(|_| TransportError("RequestPolicy", 0))?;
+    let started = Instant::now();
+    let prepared = prepare(host, port, path, pinned_ip, true, security)?;
+    send(&prepared, Some((&headers, xml)))?;
+    let mut output = Vec::new();
+    receive(&prepared.request, Response::Soap, &mut output, started)?;
+    Ok(output)
 }
 
-fn send(request: &Http, soap: Option<(&[u16], &[u8])>) -> Outcome<()> {
+fn send(prepared: &Prepared, soap: Option<(&[u16], &[u8])>) -> HttpResult<()> {
     let (headers, length, body, size) = match soap {
         Some((headers, body)) => (
             headers.as_ptr(),
@@ -649,16 +843,24 @@ fn send(request: &Http, soap: Option<(&[u16], &[u8])>) -> Outcome<()> {
         ),
         None => (null(), 0, null(), 0),
     };
+    let request = &prepared.request;
+    let watch = prepared.tls_watch.as_ref();
+    let context = watch.map_or(0, |watch| watch.0);
     // SAFETY: the request, headers (code units) and body (bytes) remain live
     // until WinHttpReceiveResponse completes. All operations are synchronous.
-    unsafe {
-        if WinHttpSendRequest(request.0, headers, length, body, size, size, 0) == 0
-            || WinHttpReceiveResponse(request.0, null_mut()) == 0
-        {
-            return Err(FAILED);
+    let error = unsafe {
+        if WinHttpSendRequest(request.0, headers, length, body, size, size, context) == 0 {
+            last_error("WinHttpSendRequest")
+        } else if WinHttpReceiveResponse(request.0, null_mut()) == 0 {
+            last_error("WinHttpReceiveResponse")
+        } else {
+            return Ok(());
         }
-    }
-    Ok(())
+    };
+    Err(match watch {
+        Some(watch) => watch.error(error),
+        None => error,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -706,11 +908,11 @@ impl Response {
     }
 }
 
-fn single_header(request: &Http, query: u32) -> Outcome<Option<String>> {
+fn single_header(request: &Http, query: u32) -> HttpResult<Option<String>> {
     let mut index = 0;
     let value = header(request, query, &mut index)?;
     if value.is_some() && header(request, query, &mut index)?.is_some() {
-        return Err(FAILED);
+        return Err(TransportError("DuplicateHeader", 0));
     }
     Ok(value)
 }
@@ -720,18 +922,51 @@ fn receive(
     kind: Response,
     output: &mut impl Write,
     started: Instant,
-) -> Outcome<()> {
-    let status = header(request, WINHTTP_QUERY_STATUS_CODE, &mut 0)?.ok_or(FAILED)?;
+) -> HttpResult<()> {
+    let status = header(request, WINHTTP_QUERY_STATUS_CODE, &mut 0)?
+        .ok_or(TransportError("MissingStatus", 0))?;
+    if matches!(kind, Response::Soap) && status == "500" {
+        // MS-WUSP faults commonly arrive as HTTP 500. Parse only a bounded
+        // response and expose only allowlisted fault labels. Never treat the
+        // error body as a successful result, even for a valid-looking reply.
+        let mut fault = Vec::new();
+        let stage = receive_body(request, kind, &mut fault, started)
+            .ok()
+            .and_then(|()| super::wsus::soap_fault(&fault))
+            .unwrap_or("HTTP");
+        return Err(TransportError(stage, 500));
+    }
     check_status(&status)?;
+    receive_body(request, kind, output, started)
+}
+
+fn receive_body(
+    request: &Http,
+    kind: Response,
+    output: &mut impl Write,
+    started: Instant,
+) -> HttpResult<()> {
     if header(request, WINHTTP_QUERY_CONTENT_ENCODING, &mut 0)?.is_some()
         || header(request, WINHTTP_QUERY_CONTENT_RANGE, &mut 0)?.is_some()
     {
-        return Err(FAILED);
+        return Err(TransportError("ResponseEncoding", 0));
     }
-    let length = kind.length(
-        single_header(request, WINHTTP_QUERY_CONTENT_LENGTH)?.as_deref(),
-        single_header(request, WINHTTP_QUERY_TRANSFER_ENCODING)?.as_deref(),
-    )?;
+    let framing_error = |state| {
+        TransportError(
+            if state == HASH_ERROR {
+                "SizeMismatch"
+            } else {
+                "ResponseLength"
+            },
+            0,
+        )
+    };
+    let length = kind
+        .length(
+            single_header(request, WINHTTP_QUERY_CONTENT_LENGTH)?.as_deref(),
+            single_header(request, WINHTTP_QUERY_TRANSFER_ENCODING)?.as_deref(),
+        )
+        .map_err(framing_error)?;
     let deadline = match kind {
         Response::Soap => Duration::from_secs(30),
         Response::Package(_) => DEADLINE,
@@ -740,39 +975,50 @@ fn receive(
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let mut count = 0;
+        if started.elapsed() >= deadline {
+            return Err(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT));
+        }
         // SAFETY: each read is synchronous and bounded by the live buffer.
-        if started.elapsed() >= deadline
-            || unsafe {
-                WinHttpReadData(
-                    request.0,
-                    buf.as_mut_ptr().cast(),
-                    buf.len() as u32,
-                    &mut count,
-                )
-            } == 0
-            || started.elapsed() >= deadline
+        if unsafe {
+            WinHttpReadData(
+                request.0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut count,
+            )
+        } == 0
         {
-            return Err(FAILED);
+            return Err(last_error("WinHttpReadData"));
+        }
+        if started.elapsed() >= deadline {
+            return Err(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT));
         }
         if count == 0 {
             return match length {
-                Some(_) if remaining != 0 => Err(kind.mismatch()),
-                None if remaining == MAX_SOAP => Err(FAILED),
+                Some(_) if remaining != 0 => Err(framing_error(kind.mismatch())),
+                None if remaining == MAX_SOAP => Err(TransportError("ResponseLength", 0)),
                 _ => Ok(()),
             };
         }
         remaining = remaining
             .checked_sub(u64::from(count))
-            .ok_or(kind.mismatch())?;
+            .ok_or_else(|| framing_error(kind.mismatch()))?;
         output
             .write_all(&buf[..count as usize])
-            .map_err(|_| FAILED)?;
+            .map_err(|_| TransportError("WriteBody", 0))?;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mode(https: bool, skip_certificate_check: bool) -> TransportSecurity {
+        TransportSecurity {
+            https,
+            skip_certificate_check,
+        }
+    }
 
     // All fixtures stay local. A transfer on a cache hit would be a test failure.
     const URL: &str =
@@ -791,7 +1037,7 @@ mod tests {
             (URL, &hash, MAX_SIZE + 1),
         ] {
             assert_eq!(
-                fetch(&dir, url, "", digest, size, ""),
+                fetch(&dir, url, "", digest, size, "", false),
                 (FAILED, String::new(), String::new())
             );
         }
@@ -803,7 +1049,7 @@ mod tests {
             (URL, "10.1.2.4"),
         ] {
             assert_eq!(
-                fetch(&dir, url, "", &hash, 1, pin),
+                fetch(&dir, url, "", &hash, 1, pin, true),
                 (FAILED, String::new(), String::new())
             );
         }
@@ -922,52 +1168,149 @@ mod tests {
             assert!(headers.contains("Content-Type: text/xml; charset=utf-8"));
             assert!(soap_headers(if path == client { auth } else { client }, &action).is_err());
             assert!(soap_headers(path, &format!("{action}\r\nSomething: invalid")).is_err());
-            assert!(post("wsus.example.test", 8531, "", path, &action, b"<x/>").is_err());
+            for security in [mode(true, false), mode(true, true), mode(false, false)] {
+                let err = post(
+                    "wsus.example.test",
+                    8531,
+                    "",
+                    path,
+                    &action,
+                    b"<x/>",
+                    security,
+                )
+                .unwrap_err();
+                assert!(matches!(
+                    err.downcast_ref::<TransportError>(),
+                    Some(TransportError("AddressPolicy", 0))
+                ));
+            }
         }
         assert!(soap_headers(client, &format!("{base}ClientWebService/Other")).is_err());
     }
 
     #[test]
     fn only_absent_or_withdrawn_packages_are_missing() {
-        assert_eq!(check_status("200"), Ok(()));
+        assert!(check_status("200").is_ok());
         for status in ["404", "410"] {
-            assert_eq!(check_status(status), Err("MISSING"));
+            assert_eq!(
+                check_status(status).map_err(package_failure),
+                Err("MISSING")
+            );
         }
         for status in ["206", "302", "401", "403", "407", "429", "500", "503", ""] {
-            assert_eq!(check_status(status), Err(FAILED));
+            assert_eq!(check_status(status).map_err(package_failure), Err(FAILED));
         }
     }
 
     #[test]
-    fn configure_direct_https_request_before_any_network_io() {
-        // WinHttpConnect prepares a handle. Only WinHttpSendRequest performs I/O.
-        assert!(
-            prepare(
-                "10.1.2.3",
-                8531,
-                "/Content/AB/01020304050607080910111213141516171819AB.msu",
-                "",
-                false
-            )
-            .is_ok()
+    fn transport_diagnostics_keep_numeric_status_without_response_text() {
+        for status in [301, 401, 403, 404, 407, 500, 503] {
+            let err = check_status(&status.to_string()).unwrap_err();
+            assert_eq!((err.0, err.1), ("HTTP", status));
+        }
+        let err = check_status("HTTP/1.1 403 private response").unwrap_err();
+        assert_eq!((err.0, err.1), ("HTTP", 0));
+        assert_eq!(
+            package_failure(TransportError("SizeMismatch", 0)),
+            HASH_ERROR
         );
-        if super::super::reg_string(
+    }
+
+    #[test]
+    fn tls_diagnostics_are_per_request_and_ignore_late_callbacks() {
+        fn notify(id: usize, mut flags: u32) {
+            // SAFETY: synchronous invocation with a DWORD as in WinHTTP.
+            unsafe {
+                tls_callback(
+                    null_mut(),
+                    id,
+                    WINHTTP_CALLBACK_STATUS_SECURE_FAILURE,
+                    (&raw mut flags).cast(),
+                    size_of::<u32>() as u32,
+                );
+            }
+        }
+        let failure = || TransportError("WinHttpSendRequest", ERROR_WINHTTP_SECURE_FAILURE);
+        let other = TlsWatch::new();
+        for (flags, expected) in [
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_CN_INVALID,
+                "TLS_CERT_CN_INVALID",
+            ),
+            (WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA, "TLS_INVALID_CA"),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID,
+                "TLS_CERT_DATE_INVALID",
+            ),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_WRONG_USAGE,
+                "TLS_CERT_WRONG_USAGE",
+            ),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED
+                    | WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CERT,
+                "TLS_CERT_REVOKED",
+            ),
+            (
+                WINHTTP_CALLBACK_STATUS_FLAG_SECURITY_CHANNEL_ERROR,
+                "TLS_SECURITY_CHANNEL_ERROR",
+            ),
+        ] {
+            let watch = TlsWatch::new();
+            let id = watch.0;
+            notify(id, flags);
+            let error = watch.error(failure());
+            assert_eq!((error.0, error.1), (expected, 12175));
+            let timeout = watch.error(TransportError(
+                "WinHttpReceiveResponse",
+                ERROR_WINHTTP_TIMEOUT,
+            ));
+            assert_eq!((timeout.0, timeout.1), ("WinHttpReceiveResponse", 12002));
+            drop(watch);
+            notify(id, flags);
+            assert!(!TLS_FLAGS.lock().unwrap().contains_key(&id));
+        }
+        assert_eq!(other.error(failure()).0, "WinHttpSendRequest");
+    }
+
+    #[test]
+    fn configure_direct_requests_before_any_network_io() {
+        // WinHttpConnect prepares a handle. Only WinHttpSendRequest performs I/O.
+        assert_eq!(certificate_exceptions(&mode(true, false)), None);
+        assert_eq!(certificate_exceptions(&mode(true, true)), Some(0x3300));
+        assert_eq!(certificate_exceptions(&mode(false, true)), None);
+        assert_eq!(certificate_exceptions(&mode(false, false)), None);
+        let supports_pin = super::super::reg_string(
             r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
             "CurrentBuildNumber",
         )
         .and_then(|s| s.parse::<u32>().ok())
-        .is_some_and(|build| build >= 19043)
-        {
-            assert!(
-                prepare(
-                    "updates.example.test",
-                    8531,
-                    "/Content/AB/01020304050607080910111213141516171819AB.msu",
-                    "10.1.2.3",
-                    false
-                )
-                .is_ok()
-            );
+        .is_some_and(|build| build >= 19043);
+        for (soap, path) in [
+            (
+                false,
+                "/Content/AB/01020304050607080910111213141516171819AB.msu",
+            ),
+            (true, "/ClientWebService/Client.asmx"),
+        ] {
+            for (https, skip) in [(true, false), (true, true), (false, false), (true, false)] {
+                let port = if https { 8531 } else { 8530 };
+                let prepared =
+                    prepare("10.1.2.3", port, path, "", soap, mode(https, skip)).unwrap();
+                assert_eq!(prepared.tls_watch.is_some(), soap && https);
+                assert!(prepare("127.0.0.1", port, path, "", soap, mode(https, skip)).is_err());
+                if supports_pin {
+                    prepare(
+                        "updates.example.test",
+                        port,
+                        path,
+                        "10.1.2.3",
+                        soap,
+                        mode(https, skip),
+                    )
+                    .unwrap();
+                }
+            }
         }
     }
 
@@ -1097,13 +1440,13 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::write(dir.join(&name), &data).unwrap();
         assert_eq!(
-            fetch(&dir, URL, "", &digest, size, ""),
+            fetch(&dir, URL, "", &digest, size, "", true),
             (FAILED, String::new(), String::new())
         );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::write(dir.join(&name), vec![0; data.len()]).unwrap();
         assert_eq!(
-            fetch(&dir, URL, "", &digest, size, ""),
+            fetch(&dir, URL, "", &digest, size, "", true),
             (HASH_ERROR, String::new(), String::new())
         );
     }

@@ -106,4 +106,37 @@ foreach ($empty in '','<FileLocations/>') {
     $wsusResults.GetFileLocations=$empty
     Assert-Wsus ((Get-NemesWsusLocations WEB-01 @($first) $wsusPost).Count -eq 0) 'no content found'
 }
+# Only documented stale-state faults in the last two calls may renew the session, at most once.
+# 仅后两个步骤中的指定状态错误可重建会话一次，禁止无限重试或输出服务端文本。
+$wsusResults.GetFileLocations="<FileLocations>$fileA</FileLocations>"
+$faultPost={
+    param($RequestPath,$Action,$Payload)
+    if ($Action.EndsWith('/'+$trial.Step) -and $trial.Left -gt 0) {
+        $trial.Left--
+        $fault='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultstring>secret</faultstring><detail><ErrorCode>'+$trial.Code+'</ErrorCode></detail></s:Fault></s:Body></s:Envelope>'
+        return ,[Text.Encoding]::UTF8.GetBytes($fault)
+    }
+    & $wsusPost $RequestPath $Action $Payload
+}
+foreach ($code in 'ConfigChanged','ServerChanged','InvalidCookie','CookieExpired') {
+    foreach ($step in 'GetCookie','GetFileLocations') {
+        $trial=@{Step=$step;Left=1;Code=$code}
+        $wsusCalls.Clear()
+        $restored=Get-NemesWsusLocations WEB-01 @($first) $faultPost
+        Assert-Wsus ($restored[$first] -and @($wsusCalls.LocalName -ceq 'GetConfig').Count -eq 2) "$code at $step renews once"
+    }
+}
+foreach ($step in 'GetConfig','GetAuthorizationCookie','GetCookie','GetFileLocations') {
+    foreach ($code in 'InvalidCookie','RegistrationRequired','secret') {
+        $trial=@{Step=$step;Left=3;Code=$code}
+        $expected=if ($code -eq 'secret') { 'SOAP_FAULT' } else { "SOAP_$code" }
+        $remaining=if ($code -ceq 'InvalidCookie' -and $step -in 'GetCookie','GetFileLocations') { 1 } else { 2 }
+        $trace=@{}
+        $detail=$null
+        try { $null=Get-NemesWsusLocations WEB-01 @($first) $faultPost $trace }
+        catch { $detail=Get-NemesQueryDiagnostic $trace.Stage $_.Exception $false }
+        Assert-Wsus ($detail.Code -ceq $expected -and $detail.Stage -ceq $step -and $trial.Left -eq $remaining -and
+            ($detail | ConvertTo-Json) -notmatch 'secret') "bounded retries and safe fault at $step / $code"
+    }
+}
 Write-Host 'WSUS SOAP fixtures passed / WSUS 协议离线测试通过'

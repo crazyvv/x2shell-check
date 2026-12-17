@@ -1,7 +1,7 @@
 //! The window presents the same assessment as the exported report. No risk rules live here.
 use crate::{
     DownloadUpdate, EXIT, Update,
-    nemes_local::{Assessment, Options, download_lines, package_lines},
+    nemes_local::{Assessment, Options, WsusOptions, download_lines, package_lines},
     open_report, stage_name, start_check,
 };
 use gpui::{
@@ -48,6 +48,7 @@ enum Action {
     Lookback(u32),
     Wsus,
     Download,
+    OpenPackages,
     Scan,
     Open(bool),
     Copy,
@@ -83,6 +84,7 @@ pub(super) struct Dashboard {
     tab: Tab,
     days: u32,
     wsus_url: String,
+    wsus_options: WsusOptions,
     in_dialog: bool,
     downloading: bool,
     standalone_result: Option<String>,
@@ -248,6 +250,7 @@ impl CveView<'_> {
 
 pub(super) const WSUS_BUTTON: &str = "WSUS 地址 / WSUS";
 pub(super) const DOWNLOAD_BUTTON: &str = "下载补丁 / Download patches";
+pub(super) const PACKAGES_BUTTON: &str = "打开补丁目录 / Open packages";
 pub(super) const WSUS_NOTE: &str = "只下载，不安装或重启 / Download only. No reboot.";
 
 pub(super) fn wsus_status(url: &str) -> &str {
@@ -255,6 +258,23 @@ pub(super) fn wsus_status(url: &str) -> &str {
         "离线 / Offline"
     } else {
         url
+    }
+}
+
+pub(super) fn wsus_warning(url: &str, settings: WsusOptions) -> Option<&'static str> {
+    if url.is_empty() {
+        return None;
+    }
+    if url.starts_with("http://") {
+        return Some("明文 HTTP 连接 / Unencrypted HTTP connection");
+    }
+    match (settings.skip_certificate_check, settings.allow_http_content) {
+        (true, true) => {
+            Some("已跳过证书校验，允许 HTTP 8530 / Certificate checks off. HTTP 8530 allowed.")
+        }
+        (true, false) => Some("已跳过证书校验 / Certificate checks off"),
+        (false, true) => Some("允许明文 HTTP 8530 下载 / HTTP downloads allowed on port 8530"),
+        (false, false) => None,
     }
 }
 
@@ -345,6 +365,7 @@ impl Dashboard {
             tab: Tab::Host,
             days: Options::default().days,
             wsus_url: String::new(),
+            wsus_options: WsusOptions::default(),
             in_dialog: false,
             downloading: false,
             standalone_result: None,
@@ -416,15 +437,18 @@ impl Dashboard {
     fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.phase.download_input();
         let mut url = self.wsus_url.clone();
+        let mut settings = self.wsus_options;
         self.in_dialog = true;
         window.focus(&self.focus, cx);
         // Native dialogs pump window messages. Release GPUI borrows before opening
         // the address prompt or package picker, including for a pre-scan download.
         cx.spawn_in(window, async move |this, cx| {
-            let choice = crate::choose_download(input, &mut url);
+            let choice = crate::choose_download(input, &mut url, &mut settings);
             let Ok(Some(updates)) = this.update_in(cx, |this, window, cx| {
                 this.in_dialog = false;
+                // Applying an address takes effect even if the package picker is cancelled.
                 this.wsus_url = url;
+                this.wsus_options = settings;
                 cx.notify();
                 match choice {
                     Ok(Some(updates)) => {
@@ -509,15 +533,19 @@ impl Dashboard {
             Action::Wsus => {
                 self.in_dialog = true;
                 let current = self.wsus_url.clone();
+                let mut settings = self.wsus_options;
                 window.focus(&self.focus, cx);
                 // The native modal loop can dispatch GPUI messages. Never hold the view
                 // or window borrow while it is open.
                 cx.spawn(async move |this, cx| {
-                    let choice = crate::choose_wsus(&current);
+                    let choice = crate::choose_wsus(&current, &mut settings);
                     let _ = this.update(cx, |view, cx| {
                         view.in_dialog = false;
                         match choice {
-                            Ok(Some(url)) => view.wsus_url = url,
+                            Ok(Some(url)) => {
+                                view.wsus_url = url;
+                                view.wsus_options = settings;
+                            }
                             Ok(None) => {}
                             Err(err) => view.notice = format!("{err:#}"),
                         }
@@ -528,6 +556,20 @@ impl Dashboard {
             }
             Action::Scan => self.begin(window, cx),
             Action::Download => self.download(window, cx),
+            Action::OpenPackages => {
+                // Shell handlers may dispatch window messages while Explorer opens.
+                cx.spawn(async move |this, cx| {
+                    if let Err(err) = crate::open_packages() {
+                        let _ = this.update(cx, |view, cx| {
+                            if !view.busy() {
+                                view.notice = format!("{err:#}");
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
             Action::Open(folder) => {
                 if let Phase::Complete(check) = &mut self.phase {
                     // Shell handlers may pump Windows messages. Release the view borrow first.
@@ -598,6 +640,7 @@ impl Dashboard {
             Action::Wsus => "wsus".into(),
             Action::Scan => "scan".into(),
             Action::Download => "download".into(),
+            Action::OpenPackages => "packages".into(),
             Action::Open(false) => "report".into(),
             Action::Open(true) => "folder".into(),
             Action::Copy => "copy".into(),
@@ -632,7 +675,7 @@ impl Dashboard {
             .child(bold(name, if start { 16. } else { 13. }, fg))
     }
 
-    fn wsus_settings(&self, cx: &mut Context<Self>) -> Div {
+    fn wsus_settings(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let value = wsus_status(&self.wsus_url);
         let hint = match &self.phase {
             _ if self.downloading => "正在下载并校验 / Downloading and verifying",
@@ -646,31 +689,63 @@ impl Dashboard {
             },
             _ => "可直接选包 / No scan required",
         };
+        let address = bold(value, 14., INK).truncate();
+        let warning = wsus_warning(&self.wsus_url, self.wsus_options);
+        let wsus = self.button(WSUS_BUTTON, Action::Wsus, cx).flex_shrink_0();
+        let download = self
+            .button(
+                if self.downloading {
+                    "下载中 / Downloading"
+                } else {
+                    DOWNLOAD_BUTTON
+                },
+                Action::Download,
+                cx,
+            )
+            .flex_shrink_0();
+        let packages = self
+            .button(PACKAGES_BUTTON, Action::OpenPackages, cx)
+            .flex_shrink_0();
+        if compact {
+            // Keep both actions together and give the endpoint a full line on small desktops.
+            return col()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    row()
+                        .gap_2()
+                        .child(address.min_w_0().flex_1())
+                        .child(label(hint, 13., MUTED).flex_shrink_0()),
+                )
+                .when_some(warning, |v, message| v.child(bold(message, 13., RED)))
+                .child(
+                    row()
+                        .gap_2()
+                        .child(wsus)
+                        .child(div().flex_1())
+                        .child(download)
+                        .child(packages),
+                );
+        }
         row()
-            .flex_1()
+            .w_full()
             .min_w_0()
-            .gap_3()
-            .child(self.button(WSUS_BUTTON, Action::Wsus, cx).flex_shrink_0())
+            .gap_2()
+            .child(wsus)
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(bold(value, 14., INK).truncate())
-                    .child(label(hint, 13., MUTED)),
+                    .child(address)
+                    .child(match warning {
+                        Some(message) => bold(message, 13., RED),
+                        None => label(hint, 13., MUTED),
+                    }),
             )
-            .child(
-                self.button(
-                    if self.downloading {
-                        "下载中 / Downloading"
-                    } else {
-                        DOWNLOAD_BUTTON
-                    },
-                    Action::Download,
-                    cx,
-                )
-                .flex_shrink_0(),
-            )
+            .child(download)
+            .child(packages)
     }
 
     fn welcome(&self, cx: &mut Context<Self>) -> Div {
@@ -687,7 +762,7 @@ impl Dashboard {
                 cx,
             ));
         }
-        let intro = col().p_6().gap_2()
+        let intro = col().px_6().py_4().gap_2()
             .child(row().justify_between()
                 .child(bold("本机安全自查 / Local security check", 23., INK))
                 .child(row().rounded_full().px_3().py_1().gap_2().bg(rgb(ICE))
@@ -697,11 +772,11 @@ impl Dashboard {
             .child(label("Check .NET Framework and Windows IIS updates and reboots separately. Review suspicious requests, processes and files.", 14., MUTED));
         let scope = col()
             .px_6()
-            .pb_4()
-            .gap_3()
+            .pb_3()
+            .gap_2()
             .child(bold("日志与文件回溯范围 / Log and file lookback", 14., INK))
             .child(choices)
-            .child(self.wsus_settings(cx));
+            .child(self.wsus_settings(true, cx));
         let actions = row()
             .border_t_1()
             .border_color(rgb(LINE))
@@ -1294,7 +1369,7 @@ impl Render for Dashboard {
                         .border_color(rgb(LINE))
                         .px_4()
                         .py_2()
-                        .child(self.wsus_settings(cx)),
+                        .child(self.wsus_settings(window.viewport_size().width < px(980.), cx)),
                 )
             })
             .when(!welcome, |v| v.child(footer))
@@ -1310,6 +1385,28 @@ mod tests {
         assert_eq!(wsus_status(""), "离线 / Offline");
         let origin = "https://wsus.example.test:8531";
         assert_eq!(wsus_status(origin), origin);
+    }
+
+    #[test]
+    fn wsus_warnings_show_every_active_exception() {
+        let url = "https://wsus.example.test:8531";
+        let mut settings = WsusOptions::default();
+        assert!(wsus_warning(url, settings).is_none());
+        assert!(
+            wsus_warning("http://wsus.example.test:8530", settings)
+                .unwrap()
+                .contains("明文 HTTP")
+        );
+        settings.skip_certificate_check = true;
+        let skipped = wsus_warning(url, settings).unwrap();
+        assert!(skipped.contains("跳过证书校验") && !skipped.contains("8530"));
+        settings.allow_http_content = true;
+        let combined = wsus_warning(url, settings).unwrap();
+        assert!(combined.contains("跳过证书校验") && combined.contains("HTTP 8530"));
+        settings.skip_certificate_check = false;
+        let mixed = wsus_warning(url, settings).unwrap();
+        assert!(!mixed.contains("跳过证书校验") && mixed.contains("HTTP 8530"));
+        assert!(wsus_warning("", settings).is_none());
     }
 
     #[test]

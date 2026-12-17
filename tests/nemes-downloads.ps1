@@ -12,7 +12,7 @@ function Get-TestDigest([byte[]]$Bytes,[switch]$Sha1) {
     finally { $hash.Dispose() }
 }
 
-foreach ($fn in 'Invoke-NemesTransfer','Receive-NemesPackage','Invoke-NemesHttps','Invoke-NemesPost') {
+foreach ($fn in 'Invoke-NemesTransfer','Receive-NemesPackage','Invoke-NemesRequest','Invoke-NemesPost') {
     $code=(Get-Command $fn -CommandType Function).Definition
     Assert-Download ($code -notmatch 'Microsoft\.Update\.|\b(?:wusa|dism|usoclient|wuauclt)(?:\.exe)?\b|\b(?:Set|New|Remove)-ItemProperty\b|\.SetValue\(|\b(?:Start|Stop|Restart|Set)-Service\b|Restart-Computer') "$fn stays within its download role"
     Assert-Download ($code -notmatch 'ServicePointManager\]::\w+\s*=') "$fn leaves process-wide TLS and proxy defaults unchanged"
@@ -68,10 +68,42 @@ foreach ($bad in "0`r`n`r`n","1;ext`r`nx`r`n0`r`n`r`n","1`r`nx`r`n0`r`nTrailer: 
     Test-Response FAILED $chunked $bad -Size 0 -Soap
 }
 
-# Stop at the HTTPS boundary and check that SOAP bytes and the pinned peer survive dispatch.
-# 在 HTTPS 边界用内存响应替换真实连接，核对 SOAP 字节与固定地址。
+# In-memory streams exercise both constructors without changing the process-wide TLS callback.
+# 仅使用内存流，核对两种连接方式均不影响全局 TLS 设置。
+$before=[Net.ServicePointManager]::ServerCertificateValidationCallback
+foreach ($skip in $false,$true,$false) {
+    $stream=New-NemesTlsStream ([IO.MemoryStream]::new()) -SkipCertificateCheck:$skip
+    try { Assert-Download ($stream -is [Net.Security.SslStream]) 'isolated TLS stream' }
+    finally { $stream.Dispose() }
+    Assert-Download ([Object]::ReferenceEquals($before,[Net.ServicePointManager]::ServerCertificateValidationCallback)) 'no global TLS change'
+}
+function Test-WsusErrorResponse([int]$Status,[string]$Content,[string]$Expected) {
+    $size=[Text.Encoding]::UTF8.GetByteCount($Content)
+    $raw="HTTP/1.1 $Status secret`r`nContent-Length: $size`r`nSet-Cookie: secret`r`n`r`n$Content"
+    $source=[IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($raw))
+    $destination=[IO.MemoryStream]::new()
+    $detail=$null
+    try { Read-NemesResponse $source $destination 0 ([Diagnostics.Stopwatch]::StartNew()) -Soap }
+    catch { $detail=Get-NemesQueryDiagnostic GetCookie $_.Exception $false }
+    finally { $source.Dispose(); $destination.Dispose() }
+    if ($Status -eq 302) {
+        Assert-Download ($detail.Message -match '未跟随' -and $detail.MessageEn -match 'blocked') 'redirect guidance'
+    }
+    Assert-Download ($detail.Code -ceq $Expected -and ($detail | ConvertTo-Json) -notmatch 'secret') "safe HTTP $Status / $Expected"
+}
+$fault='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Server</faultcode><faultstring>secret</faultstring><detail><ErrorCode>ConfigChanged</ErrorCode></detail></s:Fault></s:Body></s:Envelope>'
+foreach ($status in 302,401,403,404,503) { Test-WsusErrorResponse $status $fault "HTTP_$status" }
+Test-WsusErrorResponse 500 $fault SOAP_ConfigChanged
+Test-WsusErrorResponse 500 ($fault.Replace('ConfigChanged','secret')) SOAP_FAULT
+Test-WsusErrorResponse 500 ($fault.Replace('ConfigChanged','ConfigChanged</ErrorCode><ErrorCode>secret')) HTTP_500
+Test-WsusErrorResponse 500 '<html>secret</html>' HTTP_500
+Test-WsusErrorResponse 500 ($fault.Replace('s:Fault','s:GetCookieResponse')) HTTP_500
+
+# Stop at the network boundary and check that SOAP bytes and the pinned peer survive dispatch.
+# 在传输边界用内存响应替换真实连接，核对 SOAP 字节与固定地址。
 & {
-    function Invoke-NemesHttps($Origin,$Path,$PinnedIp,$Destination,$Size,$SoapAction,$Xml) {
+    function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,$SoapAction,$Xml,[switch]$SkipCertificateCheck) {
+        Assert-Download ($SkipCertificateCheck.IsPresent -eq [bool]$skip) 'per-call TLS option'
         Assert-Download ($Origin -ceq 'https://wsus.example.test:8531' -and $PinnedIp -ceq '10.1.2.3') 'preserve host and pinned IP'
         if ($SoapAction) {
             Assert-Download ($Path -ceq '/ClientWebService/client.asmx' -and $SoapAction -ceq $action -and
@@ -82,11 +114,14 @@ foreach ($bad in "0`r`n`r`n","1;ext`r`nx`r`n0`r`n`r`n","1`r`nx`r`n0`r`nTrailer: 
         $Destination.Write([byte[]](5,6),0,2)
     }
     $action='http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService/GetConfig'
+    $skip=$false
     $reply=Invoke-NemesPost 'https://wsus.example.test:8531' '10.1.2.3' '/ClientWebService/client.asmx' $action ([byte[]](1,2,3))
     Assert-Download ($reply -is [byte[]] -and ($reply -join ',') -ceq '5,6') 'SOAP response returned as one byte array'
+    $skip=$true
+    $null=Invoke-NemesPost 'https://wsus.example.test:8531' '10.1.2.3' '/ClientWebService/client.asmx' $action ([byte[]](1,2,3)) -SkipCertificateCheck
     $stream=[IO.MemoryStream]::new()
     try {
-        Receive-NemesPackage 'https://wsus.example.test:8531/Content/01/file.msu' $stream 2 '10.1.2.3'
+        Receive-NemesPackage 'https://wsus.example.test:8531/Content/01/file.msu' $stream 2 '10.1.2.3' -SkipCertificateCheck
         Assert-Download (($stream.ToArray() -join ',') -ceq '5,6') 'package bytes streamed to destination'
     } finally { $stream.Dispose() }
 }

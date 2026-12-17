@@ -14,7 +14,10 @@ mod transfer;
 mod wsus;
 
 #[cfg(feature = "desktop")]
-pub(super) use downloads::{Selection, catalog_groups, run as download_packages, wsus_origin};
+pub(super) use downloads::{
+    Selection, WsusOptions, catalog_groups, run as download_packages, test_wsus_connection,
+    wsus_origin,
+};
 
 #[cfg(feature = "desktop")]
 pub(super) use report::{download_lines, package_lines, summarize_downloads};
@@ -55,10 +58,18 @@ pub(super) struct Options {
     /// 回溯天数 / Lookback in days (1–365)
     #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().days, value_parser = clap::value_parser!(u32).range(1..=365)))]
     pub(super) days: u32,
-    /// 可选内网 WSUS HTTPS 地址。查询会发送主机名和客户端标识 / Optional WSUS HTTPS origin. Queries send host name and client ID.
+    /// 内网 WSUS 地址。HTTP 为明文，查询会发送主机名和客户端标识 / WSUS origin. HTTP is plaintext. Queries send host name and client ID.
     #[cfg(not(feature = "desktop"))]
     #[arg(long, default_value = "")]
     pub(super) wsus_url: String,
+    /// 仅对本次 WSUS 请求跳过 HTTPS 证书检查 / Skip HTTPS certificate checks for this WSUS session only
+    #[cfg(not(feature = "desktop"))]
+    #[arg(long, requires = "wsus_url")]
+    pub(super) skip_wsus_certificate_check: bool,
+    /// 允许 HTTPS WSUS 使用同主机 8530 端口的 HTTP 内容 / Allow HTTP package files on port 8530 of this HTTPS WSUS host
+    #[cfg(not(feature = "desktop"))]
+    #[arg(long, requires = "wsus_url")]
+    pub(super) allow_wsus_http_content: bool,
     /// 报告父目录，默认 EXE 所在目录 / Report parent, defaults to the EXE directory
     #[cfg(not(feature = "desktop"))]
     #[arg(long, value_parser = local_path)]
@@ -92,6 +103,10 @@ impl Default for Options {
             days: 30,
             #[cfg(not(feature = "desktop"))]
             wsus_url: String::new(),
+            #[cfg(not(feature = "desktop"))]
+            skip_wsus_certificate_check: false,
+            #[cfg(not(feature = "desktop"))]
+            allow_wsus_http_content: false,
             #[cfg(not(feature = "desktop"))]
             output_directory: None,
             web_root: Vec::new(),
@@ -255,6 +270,27 @@ pub(super) fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
     Ok(current)
 }
 
+#[cfg(feature = "desktop")]
+pub(super) fn packages_directory() -> Result<PathBuf> {
+    ensure_packages_directory(&package_inventory::folder()?)
+}
+
+#[cfg(feature = "desktop")]
+fn ensure_packages_directory(path: &Path) -> Result<PathBuf> {
+    let path = safe_path(path, true)?;
+    match fs::create_dir(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    let path = safe_path(&path, false)?;
+    ensure!(
+        path.is_dir(),
+        "补丁路径不是目录 / Package path is not a folder"
+    );
+    Ok(path)
+}
+
 fn windows_directory() -> Result<PathBuf> {
     let mut buf = [0u16; 1024];
     // SAFETY: buf can hold the stated number of UTF-16 code units.
@@ -287,7 +323,7 @@ fn expand_env(input: &str) -> Option<PathBuf> {
 fn registry(key: &str) -> io::Result<RegKey> {
     RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(key, KEY_READ | KEY_WOW64_64KEY)
 }
-fn reg_string(key: &str, name: &str) -> Option<String> {
+pub(super) fn reg_string(key: &str, name: &str) -> Option<String> {
     registry(key).ok()?.get_value(name).ok()
 }
 fn reg_dword(key: &str, name: &str) -> Option<u32> {
@@ -319,7 +355,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.4.2","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.4.3","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -616,7 +652,15 @@ pub(super) fn assess(
     #[cfg(feature = "desktop")]
     let packages = downloads::preview(&data, announce);
     #[cfg(not(feature = "desktop"))]
-    let packages = downloads::run(&data, &scan.options.wsus_url, announce);
+    let packages = downloads::run(
+        &data,
+        &scan.options.wsus_url,
+        downloads::WsusOptions {
+            skip_certificate_check: scan.options.skip_wsus_certificate_check,
+            allow_http_content: scan.options.allow_wsus_http_content,
+        },
+        announce,
+    );
     data["Downloads"] = packages;
     report::add_summary(&mut data);
     let code = data["Decision"]["ExitCode"]
@@ -839,6 +883,22 @@ mod tests {
 
     #[cfg(feature = "desktop")]
     #[test]
+    fn package_folder_is_created_only_on_request_and_never_replaces_a_file() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Packages");
+        assert!(!path.exists());
+        assert_eq!(ensure_packages_directory(&path)?, path);
+        assert_eq!(ensure_packages_directory(&path)?, path);
+        assert_eq!(fs::read_dir(&path)?.count(), 0);
+        let file = path.join("existing");
+        fs::write(&file, b"keep")?;
+        assert!(ensure_packages_directory(&file).is_err());
+        assert_eq!(fs::read(file)?, b"keep");
+        Ok(())
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
     fn desktop_download_keeps_the_scan_and_previous_export_intact() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut check = Assessment {
@@ -858,13 +918,18 @@ mod tests {
         assert_eq!(input["Decision"]["Plan"], check.data["Decision"]["Plan"]);
         assert!(input.get("Findings").is_none());
         assert!(
-            crate::start_download(crate::DownloadRequest::Missing(check.download_input()), "")
-                .is_err()
+            crate::start_download(
+                crate::DownloadRequest::Missing(check.download_input()),
+                "",
+                WsusOptions::default()
+            )
+            .is_err()
         );
         assert!(
             crate::start_download(
                 crate::DownloadRequest::Missing(check.download_input()),
-                "http://wsus.example.test"
+                "ftp://wsus.example.test",
+                WsusOptions::default()
             )
             .is_err()
         );
@@ -874,6 +939,7 @@ mod tests {
         let receiver = crate::start_download(
             crate::DownloadRequest::Missing(check.download_input()),
             server,
+            WsusOptions::default(),
         )?;
         let crate::DownloadUpdate::Finished(outcome) =
             receiver.recv_timeout(std::time::Duration::from_secs(5))?
@@ -903,7 +969,8 @@ mod tests {
         assert!(
             crate::start_download(
                 crate::DownloadRequest::Missing(check.download_input()),
-                server
+                server,
+                WsusOptions::default()
             )
             .is_err()
         );

@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.2
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.3
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -59,33 +59,84 @@ download, even if this host already has the update.
 
 1. 填写 WSUS 地址 / Set the WSUS address
 
-   点击“WSUS 地址”。尚未设置时，点击“下载补丁”会先打开地址窗口。
-   在上方一行输入可信的私网 IPv4、完整域名或 HTTPS 地址。不要附加路径或凭据。
-   下方三栏实时显示解析结果。省略协议或端口时分别补全 https 和 8531。
-   Select WSUS. Download patches opens the same dialog if no address is set.
-   Enter a trusted private IPv4 address, fully qualified domain name or HTTPS
-   origin on the top line. Omit paths and credentials. The three fields below
-   update as you type. The defaults are https and port 8531.
+   点击“WSUS 地址”。尚未设置时，点击“下载补丁”也会先打开地址窗口。
+   在上方输入可信的私网 IPv4、完整域名或带协议的地址，不附带路径或凭据。
+   下方三栏实时预览。默认使用 HTTPS 8531。显式输入 http:// 时默认使用
+   8530。手填端口优先。
+   Select WSUS. Download patches opens the same dialog if no server is set.
+   Enter a trusted private IPv4 address, fully qualified domain name or origin
+   with its protocol. Omit paths and credentials. The preview updates as you
+   type. The default is HTTPS 8531. Explicit http:// defaults to 8530.
+   Any port you specify takes precedence.
 
    输入 / Input                      协议 / Protocol   地址 / Host          端口 / Port
    192.168.1.1                       https             192.168.1.1          8531
    wsus.corp.example                 https             wsus.corp.example    8531
    https://wsus.corp.example:8443    https             wsus.corp.example    8443
+   http://wsus.corp.example          http              wsus.corp.example    8530
 
    “应用”仅保存到本次运行。“取消”保留原地址，“清空”删除地址。
-   192.1.1.1 可以预览，但不属于 RFC 1918 私网地址，无法应用。
+   只支持 RFC 1918 私网 IPv4。域名的所有 IPv4 解析结果都须为私网地址。
+   客户端会固定连接 IP。旧版 WinHTTP 若无法固定地址，域名连接会失败。
    Apply saves the address for this session. Cancel keeps the previous address.
-   Clear removes it. The dialog previews 192.1.1.1 but blocks Apply because
-   this IP is outside the RFC 1918 private ranges.
+   Clear removes it. All IPv4 addresses, including every IPv4 answer for a
+   hostname, must be in RFC 1918 private ranges. The client pins an IP address
+   for the connection. Older WinHTTP versions may fail to pin it.
 
-2. 选择下载方式 / Choose packages
+2. 连接方式与测试 / Connection options and test
+
+   建议使用 HTTPS，并填写证书使用者备用名称（SAN）覆盖的内网完整域名。
+   使用 IP 时需要匹配的 IP SAN。默认只接受同主机、同端口的 HTTPS 文件。
+   下列两项默认关闭，应用后仅限本次运行的当前地址，编辑地址会清除两项。
+   Prefer HTTPS and the internal fully qualified domain name covered by the
+   certificate's Subject Alternative Name (SAN). An IP requires a matching IP
+   SAN. The default allows only HTTPS files from the same host and port. Both
+   options below are off by default. Once applied, they last for this address
+   and session only. Editing the address clears both.
+
+   跳过证书校验 / Skip certificate checks
+   请优先修复证书。勾选后会影响测试和下载，无法可靠确认服务器身份。
+   冒充服务器的第三方可能在下载时获取主机名和客户端 ID。系统仍可能
+   拒绝已吊销的证书。
+   Fix the certificate first. This option prevents reliable server
+   authentication during tests and downloads. An impersonator could obtain
+   the hostname and client ID during downloads. Windows may still reject
+   revoked certificates.
+
+   允许同机 HTTP 8530 下载 / Allow HTTP content on port 8530
+   仅额外接受同主机 HTTP 8530 文件。元数据仍通过 HTTPS 查询。
+   This adds only HTTP files on port 8530 of the same host. Metadata queries
+   continue to use HTTPS.
+
+   显式填写 http:// 时两项选项均不可用，只接受同主机同端口的 HTTP 文件。
+   HTTP 流量可能被读取或篡改。若查询也使用 HTTP，下载请求中的主机名和
+   客户端 ID 也会暴露。
+   An explicit http:// address disables both options and permits only HTTP
+   files from the same host and port. HTTP traffic can be read or altered in
+   transit. HTTP queries also expose the hostname and client ID during downloads.
+
+   点击“测试连接”仅按所选协议调用 GetConfig，不发送本机名称或客户端 ID，
+   不下载文件。测试成功表示可以读取配置。下载时还需通过授权并找到可用文件。
+   Select Test connection to call only GetConfig over the selected protocol.
+   The test omits the client hostname and ID and downloads no files. Success
+   confirms configuration access. Downloads still require authorization and
+   available files.
+
+3. 选择下载方式 / Choose packages
+
+   无需扫描，选包窗口按本机 Windows 产品类型（服务器或客户端）和内部版本号
+   选中匹配的系统，标记为“本机推荐”。可以切换系统。若显示“请选择系统”，
+   请手动选择。程序不会自动勾选 KB。
+   Even before a scan, the picker selects the matching Windows product type
+   (server or client) and build and marks it Recommended. Switch as needed.
+   If you see Select a system, choose one manually. All KBs start unchecked.
 
    下载所选 / Download selected
-   选择目标 Windows 版本和内部版本号（Build），勾选所需 KB，再点“下载所选”。
-   可以为其他主机备包。所需前置包请单独勾选。程序只下载指定包，不自动替换。
-   Select the target Windows version and build. Check the exact KBs you need,
-   including any prerequisites, then select Download selected. You can prepare
-   packages for another host. The app makes no automatic additions or substitutions.
+   根据目标系统勾选所需 KB。可为其他主机备包。前置包请单独勾选。
+   程序只下载指定包，不自动替换。
+   Select the exact KBs and prerequisites for your target system. You can
+   prepare packages for another host. The app makes no automatic additions
+   or substitutions.
 
    下载缺项 / Download missing
    本机扫描确认有可下载的缺项时，也可点“下载缺项”。程序重新核对安装记录，
@@ -94,54 +145,90 @@ download, even if this host already has the update.
    to recheck local installation records, skip covered updates and retrieve
    outstanding packages and required prerequisites.
 
-扫描、复查、填写地址和选包均离线。确认下载后，WSUS 可能记录主机名和客户端 ID。
-手动选包不改变本机适用清单或漏洞结论。下载不会自动生成报告。
-Scanning, rescanning, editing the address and selecting KBs stay offline.
-When you confirm a download, WSUS may log the hostname and client ID.
-Manual selections leave the local plan and verdict unchanged. Downloading
-never triggers report export.
+4. 查看文件与结果 / Review files and results
 
-下载时，程序按内置文件摘要通过 MS-WUSP 查询位置，无需另行部署清单。
-仅下载支持的完整 x64 MSU，校验大小、SHA-256 和微软签名后保存在 EXE 旁的
-Packages 子目录中。程序不调用 Windows 更新代理（WUA），不修改更新源或策略，
-不安装或重启。请预留磁盘空间并限制目录写入权限。
-The checker locates files by their built-in digests using MS-WUSP. No separate
-manifest is required. It downloads supported full x64 MSUs, verifies file size,
-SHA-256 and the Microsoft signature, and saves them in Packages beside the EXE.
-It never calls Windows Update Agent (WUA), changes the update source or policy,
-installs updates or reboots. Allow space and restrict write access to the folder.
+   点击“下载补丁”旁的“打开补丁目录”可查看 EXE 旁的 Packages 目录。
+   首次打开时按需在安全路径下创建目录，不生成报告。请预留磁盘空间并限制写入权限。
+   Select Open packages next to Download patches to view Packages beside the
+   EXE. On first use the app checks the path and creates the folder if needed,
+   without exporting a report. Allow space and restrict write access.
 
-只支持 RFC 1918 私网 IPv4。使用域名时，所有 IPv4 解析结果都须为私网地址。
-Rust 版会固定本次连接的 IP。旧版 WinHTTP 若无法固定地址，域名连接会失败。
-可改用私网 IP，但受信任证书的使用者备用名称（SAN）必须包含该 IP。
-文件也须使用同一 HTTPS 主机和端口。若 WSUS 仅提供 HTTP、其他端口、CAB 或差分包，
-请通过企业更新流程处理。
-Only RFC 1918 private IPv4 addresses are supported. All IPv4 answers for a
-hostname must be private. The Rust client pins one address for the session.
-Older WinHTTP versions may fail to pin it. A private IP literal requires a
-trusted certificate listing that IP in its Subject Alternative Name (SAN).
-Files must use HTTPS on the same host and port. Use your enterprise update
-process if WSUS offers only HTTP, another port, CAB files or deltas.
+   未扫描时在窗口查看下载结果。扫描后下载并导出报告，可在 result.json
+   查看 Downloads.State、Downloads.Items 和 SummaryEn.DownloadState。
+   Before scanning, review download results in the window. After a scan and
+   download, export the report to see Downloads.State, Downloads.Items and
+   SummaryEn.DownloadState in result.json.
 
-未扫描时在窗口查看下载结果。扫描后下载并导出报告，可在 result.json 查看
-Downloads.State、Downloads.Items 和 SummaryEn.DownloadState。报告可能包含内网地址。
-PLANNED 表示已列入本机计划、尚未下载。
-READY 表示所选项已满足或补丁包已备好。INCOMPLETE 时逐项检查前置包和文件校验。
-WSUS_ERROR 时核对解析、证书和 WSUS 服务。
-MISSING 表示 WSUS 缺包，UNSUPPORTED 表示内置目录缺少可核验的包，
-SOURCE_REJECTED 表示文件地址不符合上述限制。下载不改变安全结论或退出码。
-请按变更流程安装，按需整机重启并复查。
-Before scanning, review download results in the window. If you download after
-a scan, export the report to see Downloads.State, Downloads.Items and
-SummaryEn.DownloadState in result.json. Reports may include the intranet address.
-PLANNED means a package is awaiting download. READY means the selected requirements are
-satisfied or the files are available. For INCOMPLETE, check prerequisites and
-file validation.
-For WSUS_ERROR, check DNS, certificates and WSUS services. MISSING means WSUS
-lacks the package. UNSUPPORTED means the built-in catalog lacks a verifiable
-package. SOURCE_REJECTED means the file URL violates the restrictions above.
-Downloads leave the verdict and exit code unchanged. Install through your
-change process, reboot as required and rescan.
+   PLANNED      已列入计划，尚未下载 / Awaiting download
+   READY        所选项已满足或包已备好 / Requirements met or files ready
+   INCOMPLETE   逐项核对前置包和文件校验 / Check prerequisites and file validation
+   MISSING      WSUS 缺包 / Package missing from WSUS
+   UNSUPPORTED  内置目录缺少可核验的包 / No verifiable package in the catalog
+   WSUS_ERROR   查询失败，请按下文排查 / Query failed. See below.
+
+   HTTP_CONTENT_DISABLED 表示 HTTPS 查询成功，但 WSUS 返回同一主机的
+   HTTP 8530 文件地址。若可接受明文风险，可勾选“允许同机 HTTP 8530 下载”后重试。
+   HTTP_CONTENT_DISABLED means an HTTPS query succeeded but WSUS returned
+   HTTP files on port 8530 of the same host. If you accept the plaintext
+   risk, enable Allow HTTP content on port 8530 and retry.
+
+   SOURCE_REJECTED 表示文件地址超出允许范围。请核对完整 MSU 的协议、主机、
+   端口和路径。其他来源、CAB 或差分包请走企业更新流程。
+   SOURCE_REJECTED means the file URL is outside the allowed scope. Check
+   the full MSU's protocol, host, port and path. For other sources, CAB files
+   or deltas, use your enterprise update process.
+
+5. 查询排障 / Troubleshoot failed queries
+
+   仅下载查询失败时记录 Downloads.Diagnostic。先查看阶段 Stage 和错误码 Code，
+   再按 Message 或 MessageEn 排查。向管理员提供阶段和错误码即可。报告可能包含
+   内网地址。请勿转发内网截图、完整报告、凭据或 Cookie。
+   Only failed download queries include Downloads.Diagnostic. Start with Stage
+   and Code, then follow Message or MessageEn. Share only the stage and code
+   with support. Reports may contain intranet addresses. Keep screenshots,
+   full reports, credentials and cookies private.
+
+   WinHTTP 12007 核对内网解析。12029 或 12002 核对端口、监听和防火墙。
+   12175 表示安全连接失败。核对证书 SAN、内网 CA 信任链、证书有效期和两端时钟。
+   使用 IP 遇到名称错误时，改填证书覆盖的内网完整域名。
+   For WinHTTP 12007 check internal DNS. For 12029 or 12002 check the port,
+   listener and firewall. 12175 means a secure connection failed. Check the
+   certificate SAN, internal CA trust chain, validity dates and both clocks.
+   For a name mismatch with an IP, use the FQDN on the certificate.
+
+   HTTP 401、403 核对身份验证和权限。404 核对 WSUS 站点绑定和虚拟目录。
+   For HTTP 401 or 403 check authentication and permissions. For 404 check
+   the WSUS site bindings and virtual directories.
+
+   SOAP 故障按阶段核对服务。HTTP 500 如附 SOAP 错误码，请同时核对该码。
+   For SOAP failures check the service at the reported stage. For HTTP 500
+   also review any SOAP fault code.
+   GetConfig             配置 / Configuration
+   GetAuthorizationCookie 授权 / Authorization
+   GetCookie             会话 / Session
+   GetFileLocations      文件位置 / File lookup
+
+微软 WSUS TLS 配置指南 / Microsoft WSUS TLS guidance
+https://learn.microsoft.com/en-us/windows-server/administration/windows-server-update-services/deploy/2-configure-wsus#23-secure-wsus-with-the-tls-protocol
+
+只有测试连接或确认下载才会联系 WSUS。扫描、复查、填写或应用地址和选包保持离线。
+下载时 WSUS 可能记录主机名和客户端 ID。程序按内置摘要通过 MS-WUSP 查询位置，
+无需另行部署清单。所有模式都禁止自动降级、跨主机和重定向。仅保存通过大小、
+SHA-256 和微软签名校验的完整 x64 MSU。
+Only connection tests and confirmed downloads contact WSUS. Scanning, rescanning,
+entering or applying the address and selecting KBs stay offline. WSUS may log the
+hostname and client ID during downloads. The checker locates files by built-in
+digests using MS-WUSP. No separate manifest is required. All modes block automatic
+downgrades, cross-host requests and redirects. The app saves full x64 MSUs only
+after checking size, SHA-256 and the Microsoft signature.
+
+下载不改变本机适用清单、安全结论或退出码，不自动生成报告。程序不调用 Windows
+更新代理（WUA），不修改更新源或策略，不安装或重启。请按变更流程安装，按需整机
+重启并复查。
+Downloads leave the local plan, verdict and exit code unchanged and never trigger
+report export. The app never calls Windows Update Agent (WUA), changes the update
+source or policy, installs updates or reboots. Install through your change process,
+reboot as required and rescan.
 
 2. 导出和回收报告 / Export and collect reports
 -----------------------------------------------

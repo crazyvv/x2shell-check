@@ -24,7 +24,7 @@ mod platform;
 mod ui;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use nemes_local::{Assessment, Options};
+use nemes_local::{Assessment, Options, WsusOptions, test_wsus_connection};
 use std::{
     os::windows::ffi::OsStrExt,
     path::Path,
@@ -59,8 +59,8 @@ fn stage_name(stage: u8) -> &'static str {
     }
 }
 
-fn choose_wsus(current: &str) -> Result<Option<String>> {
-    address::prompt(current)
+fn choose_wsus(current: &str, settings: &mut WsusOptions) -> Result<Option<String>> {
+    address::prompt(current, settings)
 }
 
 enum DownloadRequest {
@@ -72,9 +72,10 @@ enum DownloadRequest {
 fn choose_download(
     input: Option<serde_json::Value>,
     wsus_url: &mut String,
+    settings: &mut WsusOptions,
 ) -> Result<Option<Receiver<DownloadUpdate>>> {
     if wsus_url.is_empty() {
-        let Some(url) = choose_wsus("")? else {
+        let Some(url) = choose_wsus("", settings)? else {
             return Ok(None);
         };
         if url.is_empty() {
@@ -85,7 +86,10 @@ fn choose_download(
     let catalog = nemes_local::catalog_groups();
     let preferred = input
         .as_ref()
-        .and_then(|data| catalog.iter().position(|g| g.matches(data)));
+        .and_then(|data| catalog.iter().position(|g| g.matches(data)))
+        .or_else(|| {
+            picker::local_target().and_then(|host| catalog.iter().position(|g| g.matches(&host)))
+        });
     let groups: Vec<_> = catalog
         .iter()
         .map(|g| picker::Group {
@@ -109,7 +113,7 @@ fn choose_download(
             DownloadRequest::Manual(group.select(&indices)?)
         }
     };
-    start_download(request, wsus_url).map(Some)
+    start_download(request, wsus_url, *settings).map(Some)
 }
 
 fn standalone_status(value: &serde_json::Value) -> String {
@@ -124,7 +128,11 @@ enum DownloadUpdate {
 }
 
 // Only the two Download buttons reach this worker. Never give a scan a server URL.
-fn start_download(request: DownloadRequest, wsus_url: &str) -> Result<Receiver<DownloadUpdate>> {
+fn start_download(
+    request: DownloadRequest,
+    wsus_url: &str,
+    settings: WsusOptions,
+) -> Result<Receiver<DownloadUpdate>> {
     if let DownloadRequest::Missing(input) = &request {
         ensure!(
             input["MissingPlanAvailable"] == true,
@@ -146,9 +154,11 @@ fn start_download(request: DownloadRequest, wsus_url: &str) -> Result<Receiver<D
                 };
                 match request {
                     DownloadRequest::Missing(input) => {
-                        nemes_local::download_packages(&input, &origin, progress)
+                        nemes_local::download_packages(&input, &origin, settings, progress)
                     }
-                    DownloadRequest::Manual(selection) => selection.download(&origin, progress),
+                    DownloadRequest::Manual(selection) => {
+                        selection.download(&origin, settings, progress)
+                    }
                 }
             })
             .map_err(|_| anyhow!("下载意外中止 / Download interrupted unexpectedly"));
@@ -219,6 +229,12 @@ fn open_report(target_path: &Path, is_folder: bool) -> Result<()> {
         return Err(std::io::Error::last_os_error()).context(message);
     }
     Ok(())
+}
+
+fn open_packages() -> Result<()> {
+    let path = nemes_local::packages_directory()
+        .context("无法创建或访问补丁目录 / Cannot create or access the package folder")?;
+    open_report(&path, true).context("无法打开补丁目录 / Cannot open the package folder")
 }
 
 fn main() {

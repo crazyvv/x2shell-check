@@ -1,5 +1,6 @@
 //! Shared native package picker. Only a confirmed choice leaves the modal loop.
 use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     ptr::null,
@@ -31,6 +32,32 @@ const SYSTEM: i32 = 201;
 const MISSING: i32 = 202;
 const FIRST: i32 = 210;
 const ROWS: usize = 5;
+
+/// Identify a catalog group before a scan. The two local registry reads use
+/// the same 64-bit HKLM view as the scanner. Never infer product from a build
+/// number alone: for example, both Server 2025 and Windows 11 use build 26100.
+pub(crate) fn local_target() -> Option<Value> {
+    let build = crate::nemes_local::reg_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuildNumber",
+    )?;
+    let product = crate::nemes_local::reg_string(
+        r"SYSTEM\CurrentControlSet\Control\ProductOptions",
+        "ProductType",
+    )?;
+    parse_target(&build, &product)
+}
+
+fn parse_target(build: &str, product: &str) -> Option<Value> {
+    let build = build.parse::<u32>().ok().filter(|&n| n != 0)?;
+    let product_type = match product.to_ascii_lowercase().as_str() {
+        "winnt" => 1,
+        "lanmannt" => 2,
+        "servernt" => 3,
+        _ => return None,
+    };
+    Some(json!({"Build":build, "ProductType":product_type}))
+}
 
 struct Picker {
     groups: Vec<Group>,
@@ -114,10 +141,10 @@ fn template(plan: Option<&str>) -> Vec<u32> {
         -1,
         [12, top + 132, 368, 49],
         0,
-        "只下载勾选的 KB，前置包可单独勾选。选包不代表本机需要安装。\r\n\
-         点击下载后才连接 WSUS。程序不会安装或重启。\r\n\
-         Select KBs and prerequisites independently of local installation needs.\r\n\
-         Only a download contacts WSUS. The tool never installs updates or reboots.",
+        "本机推荐只匹配系统版本，可切换到其他系统。请单独勾选需要的 KB 和前置包。\r\n\
+         选包不会安装补丁或重启。\r\n\
+         The recommendation matches your OS only. You can switch targets.\r\n\
+         Choose KBs and prerequisites individually. No installation or reboot.",
     );
     item(
         BUTTON,
@@ -163,6 +190,29 @@ fn template(plan: Option<&str>) -> Vec<u32> {
 }
 
 impl Picker {
+    fn new(mut groups: Vec<Group>, preferred: Option<usize>) -> Self {
+        let initial = if let Some(index) = preferred.filter(|&i| i < groups.len()) {
+            groups[index]
+                .label
+                .push_str("   ·   本机推荐 / Recommended");
+            index
+        } else {
+            // Append an empty row to preserve every original catalog index.
+            // Its empty item list disables confirmation until a real choice.
+            let index = groups.len();
+            groups.push(Group {
+                label: "请选择系统 / Select a system".into(),
+                items: Vec::new(),
+            });
+            index
+        };
+        Self {
+            groups,
+            displayed: Cell::new(initial),
+            choice: Cell::new(None),
+        }
+    }
+
     // Always bind the returned indices to the group actually displayed. Never
     // carry a check mark across systems or accept a hidden checkbox.
     fn selection(&self, index: usize, mut checked: impl FnMut(usize) -> bool) -> Option<Choice> {
@@ -276,11 +326,7 @@ pub(crate) fn prompt(
     if ACTIVE.with_borrow(Option::is_some) {
         return Ok(None);
     }
-    let picker = Rc::new(Picker {
-        groups: groups.to_vec(),
-        displayed: Cell::new(preferred.filter(|&i| i < groups.len()).unwrap_or(0)),
-        choice: Cell::new(None),
-    });
+    let picker = Rc::new(Picker::new(groups.to_vec(), preferred));
     let bytes = template(plan.filter(|s| !s.trim().is_empty()));
     ACTIVE.set(Some(picker.clone()));
     // SAFETY: The DWORD-aligned template and thread-local catalog live through
@@ -306,6 +352,61 @@ pub(crate) fn prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_target_requires_a_known_product_and_build() {
+        for (name, kind) in [
+            ("WinNT", 1),
+            ("LanmanNT", 2),
+            ("ServerNT", 3),
+            ("SERVERNT", 3),
+        ] {
+            assert_eq!(
+                parse_target("26100", name),
+                Some(json!({"Build":26100, "ProductType":kind}))
+            );
+        }
+        for (build, product) in [
+            ("", "WinNT"),
+            ("0", "ServerNT"),
+            ("bogus", "ServerNT"),
+            ("26100", ""),
+            ("26100", "unrecognized"),
+        ] {
+            assert!(parse_target(build, product).is_none());
+        }
+    }
+
+    #[test]
+    fn recommended_group_is_marked_without_selecting_any_packages() {
+        let groups = vec![
+            Group {
+                label: "Windows 11".into(),
+                items: vec!["Client".into()],
+            },
+            Group {
+                label: "Windows Server 2025".into(),
+                items: vec!["Server".into()],
+            },
+        ];
+        let picker = Picker::new(groups.clone(), Some(1));
+        assert_eq!(picker.displayed.get(), 1);
+        assert_eq!(picker.groups[0].label, groups[0].label);
+        assert!(picker.groups[1].label.contains("本机推荐 / Recommended"));
+        assert_eq!(picker.selection(1, |_| false), None);
+        for preferred in [None, Some(2)] {
+            let picker = Picker::new(groups.clone(), preferred);
+            let index = picker.displayed.get();
+            assert_eq!(picker.groups[index].label, "请选择系统 / Select a system");
+            assert!(picker.groups[index].items.is_empty());
+            assert!(picker.selection(index, |_| true).is_none());
+            picker.displayed.set(0);
+            assert_eq!(
+                picker.selection(0, |_| true),
+                Some(Choice::Manual(0, vec![0]))
+            );
+        }
+    }
 
     #[test]
     fn selection_is_explicit_and_scoped_to_the_displayed_group() {

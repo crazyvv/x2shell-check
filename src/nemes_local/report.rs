@@ -122,6 +122,32 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
     let download = &data["Downloads"];
     let mut prerequisites = Vec::new();
     let mut results = Vec::new();
+    let localized = |group: &str, key: &str| {
+        let zh = text(&super::labels()[group][key]);
+        if english { super::en(&zh) } else { zh }
+    };
+    if download["Server"]
+        .as_str()
+        .is_some_and(|url| url.starts_with("http://"))
+    {
+        results.push(localized("DownloadWarning", "HTTP"));
+    }
+    for flag in ["SkipCertificateCheck", "AllowHttpContent"] {
+        if download[flag] == true {
+            results.push(localized("DownloadWarning", flag));
+        }
+    }
+    // Keep the query failure once per request, ahead of the individual KBs.
+    let detail = &download["Diagnostic"];
+    if let (Some(stage), Some(code)) = (detail["Stage"].as_str(), detail["Code"].as_str()) {
+        let number = detail["NativeCode"]
+            .as_u64()
+            .filter(|&n| n != 0 && detail["Operation"] != "HTTP")
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        let message = text(&detail[if english { "MessageEn" } else { "Message" }]);
+        results.push(format!("{stage} / {code}{number}    {message}"));
+    }
     if download["Mode"] == "MANUAL" {
         let title = if english {
             "Manual selection only"
@@ -141,12 +167,7 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         } else {
             format!("{for_kb} -> {actual}")
         };
-        let label = &super::labels()["DownloadItem"][text(&item["State"])];
-        let label = if english {
-            super::en(&text(label))
-        } else {
-            text(label)
-        };
+        let label = localized("DownloadItem", &text(&item["State"]));
         let file = text(&item["File"]);
         results.push(format!("{name} {label} {file}").trim_end().to_owned());
     }
@@ -172,12 +193,19 @@ pub(crate) fn summarize_downloads(data: &mut Value) {
 pub(crate) fn download_lines(data: &Value) -> String {
     let zh = &data["Summary"];
     let en = &data["SummaryEn"];
-    let code = en["DownloadState"].as_str().unwrap_or("OFFLINE");
-    let status = text(&super::labels()["Download"][code]);
-    let mut lines = vec![format!(
-        "内网补丁包 / Intranet packages    {status} / {}",
-        super::en(&status)
-    )];
+    let headline = data["Downloads"]["Diagnostic"]["Summary"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let code = en["DownloadState"].as_str().unwrap_or("OFFLINE");
+            let status = text(&super::labels()["Download"][code]);
+            format!(
+                "内网补丁包 / Intranet packages    {status} / {}",
+                super::en(&status)
+            )
+        });
+    let mut lines = vec![headline];
     if let Some(deps) = en["PrerequisiteKBs"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("前置包 / Prerequisites    {deps}"));
     }
@@ -1246,6 +1274,72 @@ pub(super) fn matches_html(data: &Value, path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_query_headline_and_guidance_reach_gui_html_and_csv() -> Result<()> {
+        let headline = "WSUS 查询失败 / Query failed    GetConfig · TLS_CERT_CN_INVALID · 12038";
+        let mut data = json!({"Downloads":{
+            "State":"WSUS_ERROR","Mode":"MANUAL","Target":"Windows Server 2022",
+            "Diagnostic":{"Summary":headline,"Stage":"GetConfig","Code":"TLS_CERT_CN_INVALID",
+                "Operation":"WinHttpSendRequest","NativeCode":12038,
+                "Message":"请检查证书名称。","MessageEn":"Check the certificate name."},
+            "Items":[{"KB":"KB5000101","State":"WSUS_ERROR"},
+                     {"KB":"KB5000102","State":"WSUS_ERROR"}]
+        }});
+        add_summary(&mut data);
+        let lines = download_lines(&data);
+        assert_eq!(lines.lines().next(), Some(headline));
+        assert!(!lines.contains("Check the internal address"));
+        assert!(lines.contains("KB5000101 查询失败，未下载"));
+        assert!(lines.contains("KB5000102 Query failed. No download."));
+        assert!(lines.contains("Manual selection only    Windows Server 2022"));
+        let zh = "GetConfig / TLS_CERT_CN_INVALID (12038)    请检查证书名称。";
+        let en = "GetConfig / TLS_CERT_CN_INVALID (12038)    Check the certificate name.";
+        let mut csv = vec![];
+        write_csv(&data, &mut csv)?;
+        for output in [lines, html(&data), String::from_utf8(csv)?] {
+            assert_eq!(output.matches(zh).count(), 1);
+            assert_eq!(output.matches(en).count(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transport_warnings_and_http_content_policy_are_distinct() {
+        let mut data = json!({"Downloads":{
+            "Server":"https://wsus.example.test:8531","State":"INCOMPLETE",
+            "Items":[{"KB":"KB5000101","State":"HTTP_CONTENT_DISABLED"},
+                     {"KB":"KB5000102","State":"SOURCE_REJECTED"}]
+        }});
+        summarize_downloads(&mut data);
+        let lines = download_lines(&data);
+        assert!(lines.starts_with("内网补丁包 / Intranet packages"));
+        assert!(!lines.contains("Warning!"));
+        assert!(lines.contains("KB5000101 WSUS 提供同主机 HTTP 8530 文件"));
+        assert!(lines.contains("KB5000101 Same-host HTTP files on port 8530"));
+        assert!(lines.contains("KB5000102 Download URL rejected."));
+
+        data["Downloads"] = json!({"State":"READY","Server":"https://wsus.example.test:8531",
+            "SkipCertificateCheck":true,"AllowHttpContent":true});
+        summarize_downloads(&mut data);
+        let lines = download_lines(&data);
+        assert!(lines.contains("跳过 WSUS 证书验证"));
+        assert!(lines.contains("Server identity is unverified."));
+        assert!(lines.contains("允许同主机 HTTP 8530"));
+        assert!(lines.contains("Queries still use HTTPS."));
+        assert!(!lines.contains("Plain HTTP exposes"));
+
+        data["Downloads"] = json!({"State":"WSUS_ERROR","Server":"http://wsus.example.test:8530",
+            "Diagnostic":{"Stage":"GetCookie","Code":"HTTP_403","Operation":"HTTP","NativeCode":403,
+                "Message":"服务拒绝请求。","MessageEn":"Access denied."}});
+        summarize_downloads(&mut data);
+        let lines = download_lines(&data);
+        assert!(lines.contains("HTTP 明文传输"));
+        assert!(lines.contains("Plain HTTP exposes"));
+        assert!(lines.contains("GetCookie / HTTP_403    Access denied."));
+        assert!(!lines.contains("wsus.example.test"));
+        assert_eq!(lines.matches("Warning!").count(), 1);
+    }
 
     #[test]
     fn downloaded_packages_are_separate_from_patch_status() -> Result<()> {
