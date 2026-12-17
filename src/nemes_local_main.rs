@@ -105,14 +105,19 @@ fn choose_download(
     // checks only this snapshot of the endpoint and the selected OS group.
     // Its observations never replace the fresh query performed by download.
     let origin = wsus_url.clone();
-    let options = WsusOptions {
-        allow_cab: false,
-        ..*settings
-    };
-    let lookup = move |index: usize| {
+    let options = *settings;
+    let lookup = move |index: usize, allow_cab: bool| {
         nemes_local::catalog_groups().get(index).map_or_else(
             || "请选择系统版本 / Select a Windows version".into(),
-            |group| group.query(&origin, options),
+            |group| {
+                group.query(
+                    &origin,
+                    WsusOptions {
+                        allow_cab,
+                        ..options
+                    },
+                )
+            },
         )
     };
     let Some(confirmed) = picker::prompt(&groups, preferred, missing, lookup)? else {
@@ -129,7 +134,7 @@ fn choose_download(
             DownloadRequest::Manual(group.select(&indices)?)
         }
     };
-    // Never write this one-time CAB permission back to the session.
+    // The MSU-only choice belongs to this transfer, not the WSUS address.
     let transfer_options = WsusOptions {
         allow_cab: confirmed.allow_cab,
         ..options

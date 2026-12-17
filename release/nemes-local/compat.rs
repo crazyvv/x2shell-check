@@ -1,4 +1,5 @@
 //! Standard Win32 controls for desktops without a usable hardware renderer.
+use crate::ui::install_actions::{self, Actions, CopyKind};
 use crate::{
     DownloadUpdate, Update,
     nemes_local::{Assessment, Options, download_lines, package_lines},
@@ -168,6 +169,7 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
 enum Worker {
     Scanning(Receiver<Update>),
     Downloading(Receiver<DownloadUpdate>),
+    Installing(Receiver<DownloadUpdate>),
 }
 
 // A catalog download can run before a scan, or after any scan outcome.
@@ -177,6 +179,7 @@ struct State {
     settings: crate::nemes_local::WsusOptions,
     scan: Option<Result<Assessment>>,
     worker: Option<Worker>,
+    actions: Actions,
 }
 
 impl State {
@@ -190,19 +193,48 @@ impl State {
             Some(Worker::Downloading(_)) => {
                 "正在下载并校验补丁 / Downloading and verifying updates…"
             }
+            Some(Worker::Installing(_)) => install_actions::INSTALLING,
             None => crate::ui::wsus_warning(url,self.settings).unwrap_or(if url.is_empty() {
                 "点击“下载补丁”填写地址并选包 / Select Download patches to set WSUS and choose packages."
             } else {
-                "无需先扫描。仅下载，不安装。 / Choose packages without a scan. Download only."
+                "可单独下载。安装 CAB 需确认。 / Download any time. CAB installation requires confirmation."
             }),
         };
         (self.worker.is_none(), hint)
     }
 
+    fn result_text(&self, mut body: String) -> String {
+        if let Some(status) = &self.actions.status {
+            body.insert_str(0, &format!("{}\r\n\r\n", status.replace('\n', "\r\n")));
+        }
+        if self.actions.available() {
+            if !self.actions.verified.is_empty() {
+                body.push_str(&format!(
+                    "\r\n\r\n已校验 / Verified    {}",
+                    self.actions.verified
+                ));
+            }
+            body.push_str(&format!(
+                "\r\n\r\n{}",
+                self.actions.hint().replace('\n', "\r\n")
+            ));
+        }
+        body
+    }
+
     fn finish_download(&mut self, result: Result<serde_json::Value>) -> String {
+        let result = if matches!(self.worker, Some(Worker::Installing(_))) && result.is_err() {
+            self.actions
+                .plan
+                .take()
+                .map_or(result, |plan| Ok(plan.interrupted()))
+        } else {
+            result
+        };
         let check = self.scan.as_mut().and_then(|r| r.as_mut().ok());
         let has_scan = check.is_some();
         let view = crate::ui::DownloadResult::finish(result, check);
+        self.actions = view.actions;
         if let Some(problem) = view.problem {
             format!(
                 "{}\n{problem}\n\n{}\n\n",
@@ -380,6 +412,7 @@ pub(super) fn launch() -> Result<i32> {
                     416,
                 ),
                 16 | 19 | 20 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
+                21..=23 => (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, 400, 34),
                 // The address is selectable even when it is wider than the window.
                 17 => (
                     w!("EDIT"),
@@ -439,9 +472,32 @@ pub(super) fn launch() -> Result<i32> {
         let download = control(19, DOWNLOAD_BUTTON, 368, 204)?;
         let packages = control(20, crate::ui::PACKAGES_BUTTON, 577, 231)?;
         let source_note = control(18, "", 16, 792)?;
+        let install = control(21, install_actions::INSTALL, 16, 240)?;
+        let commands = control(22, install_actions::COMMANDS, 261, 245)?;
+        let links = control(23, install_actions::LINKS, 511, 297)?;
         let refresh_download = |state: &State, url: &str| {
             let (enabled, hint) = state.download_status(url);
             EnableWindow(download, enabled as i32);
+            let visible = state.actions.available();
+            // Make room only when the latest result has follow-up actions.
+            // The full scan area remains available on small remote desktops.
+            SetWindowPos(
+                body,
+                null_mut(),
+                0,
+                0,
+                px(792),
+                px(if visible { 376 } else { 416 }),
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+            );
+            for (button, available) in [
+                (install, state.actions.plan.is_some()),
+                (commands, !state.actions.commands.is_empty()),
+                (links, !state.actions.links.is_empty()),
+            ] {
+                EnableWindow(button, (enabled && available) as i32);
+                ShowWindow(button, if visible { SW_SHOWNA } else { SW_HIDE });
+            }
             set_text(source_note, hint);
         };
         let refresh_url = |url: &str| {
@@ -452,7 +508,8 @@ pub(super) fn launch() -> Result<i32> {
         let lock_controls = || {
             SetFocus(body);
             for button in [
-                report, folder, scan, lookback, wsus, download, packages, exit,
+                report, folder, scan, lookback, wsus, download, packages, install, commands, links,
+                exit,
             ] {
                 EnableWindow(button, 0);
             }
@@ -502,7 +559,7 @@ pub(super) fn launch() -> Result<i32> {
                     "NemesIIS Local | Ready".to_owned()
                 }
             };
-            show_from_start(body, &notice);
+            show_from_start(body, &state.result_text(notice));
             unlock_controls(state, url);
             set_text(hwnd, &title);
         };
@@ -546,7 +603,7 @@ pub(super) fn launch() -> Result<i32> {
                         });
                         String::new()
                     }
-                    Some(Worker::Downloading(updates)) => {
+                    Some(Worker::Downloading(updates) | Worker::Installing(updates)) => {
                         let completed = match updates.try_recv() {
                             Ok(DownloadUpdate::Progress(line)) => {
                                 set_text(body, &line.replace('\n', "\r\n"));
@@ -585,7 +642,10 @@ pub(super) fn launch() -> Result<i32> {
                 if source == lookback {
                     days = crate::ui::next_lookback(days);
                     set_text(lookback, &days_label(days));
-                    if state.scan.is_none() {
+                    if state.scan.is_none()
+                        && !state.actions.available()
+                        && state.actions.status.is_none()
+                    {
                         set_text(body, &ready(days));
                     }
                     SetFocus(scan);
@@ -611,19 +671,48 @@ pub(super) fn launch() -> Result<i32> {
                             SetFocus(wsus);
                         }
                     }
-                } else if source == download {
-                    // Establish the timer before the worker starts. While the native
-                    // picker owns the message loop, parent controls stay disabled.
-                    let input = state.assessment().map(Assessment::download_input);
+                } else if source == commands || source == links {
+                    let kind = if source == commands {
+                        CopyKind::Commands
+                    } else {
+                        CopyKind::Links
+                    };
+                    let text = state.actions.text(kind);
+                    if !text.is_empty() {
+                        set_text(source_note, install_actions::copy(kind, text));
+                        SetFocus(source);
+                    }
+                } else if source == download || source == install {
+                    // The owner remains locked through confirmation and until
+                    // the worker finishes. A stale button message cannot start
+                    // an installation without a current plan and fresh consent.
+                    let installing = source == install;
+                    if installing && state.actions.plan.is_none() {
+                        continue;
+                    }
                     lock_controls();
                     let started = if SetTimer(hwnd, 1, 120, None) == 0 {
                         Err(io::Error::last_os_error().into())
+                    } else if installing {
+                        state
+                            .actions
+                            .plan
+                            .clone()
+                            .map_or(Ok(None), |plan| plan.start())
                     } else {
+                        let input = state.assessment().map(Assessment::download_input);
                         crate::choose_download(input, &mut wsus_url, &mut state.settings)
                     };
                     refresh_url(&wsus_url);
                     match started {
+                        Ok(Some(updates)) if installing => {
+                            state.worker = Some(Worker::Installing(updates));
+                            refresh_download(&state, &wsus_url);
+                            set_text(hwnd, "NemesIIS Local | Installing");
+                            show_from_start(body, install_actions::INSTALLING);
+                        }
                         Ok(Some(updates)) => {
+                            state.actions = Actions::default();
                             state.worker = Some(Worker::Downloading(updates));
                             refresh_download(&state, &wsus_url);
                             set_text(hwnd, "NemesIIS Local | Downloading");
@@ -633,7 +722,13 @@ pub(super) fn launch() -> Result<i32> {
                             // Keep the previous results and scroll position on Cancel.
                             KillTimer(hwnd, 1);
                             unlock_controls(&state, &wsus_url);
-                            SetFocus(download);
+                            SetFocus(source);
+                        }
+                        Err(err) if installing => {
+                            KillTimer(hwnd, 1);
+                            unlock_controls(&state, &wsus_url);
+                            set_text(source_note, &format!("{err:#}"));
+                            SetFocus(install);
                         }
                         Err(err) => {
                             KillTimer(hwnd, 1);
@@ -650,6 +745,7 @@ pub(super) fn launch() -> Result<i32> {
                         return Err(io::Error::last_os_error().into());
                     }
                     state.scan = None;
+                    state.actions = Actions::default();
                     state.worker = Some(Worker::Scanning(start_check(days)));
                     refresh_download(&state, &wsus_url);
                 } else if (source == folder || source == report)
@@ -664,9 +760,7 @@ pub(super) fn launch() -> Result<i32> {
                     if let Err(err) = result {
                         text = format!("{err:#}\r\n\r\n{text}");
                     }
-                    set_text(body, &text);
-                    SendMessageW(body, EM_SETSEL, 0, 0);
-                    SendMessageW(body, EM_SCROLLCARET, 0, 0);
+                    show_from_start(body, &state.result_text(text));
                 }
             } else if msg.message == WM_KEYDOWN && msg.wParam == VK_F8 as usize {
                 if msg.lParam & (1 << 30) == 0 && IsWindowEnabled(report) != 0 {
@@ -744,6 +838,41 @@ mod tests {
         assert_eq!(check.code, 0);
         assert_eq!(check.data["Decision"]["RiskEn"], "Pass");
         assert_eq!(check.data["Downloads"]["State"], "READY");
+    }
+
+    #[test]
+    fn installation_keeps_the_existing_verdict_and_refreshes_the_next_export() {
+        let mut state = State::default();
+        let value = json!({"State":"READY","Mode":"MANUAL","Items":[
+            {"State":"CACHED","KB":"KB1234567","PackageType":"CAB","InstallCommand":"example"}
+        ],"CabInstall":{"State":"REBOOT_REQUIRED","Requested":true,
+            "Items":[{"KB":"KB1234567","State":"REBOOT_REQUIRED","ExitCode":3010}]}});
+        state.worker = Some(Worker::Installing(std::sync::mpsc::channel().1));
+        assert!(!state.download_status("").0);
+        let before = state.finish_download(Ok(value.clone()));
+        assert!(state.scan.is_none());
+        assert!(state.result_text(before).contains("Start a scan"));
+        state.scan = Some(Ok(Assessment {
+            code: 1,
+            folder: Some("earlier-export".into()),
+            data: json!({"Decision":{"RiskEn":"High risk"}}),
+        }));
+        let after = state.finish_download(Ok(value));
+        let message = state.result_text(after);
+        assert!(message.starts_with("CAB 安装需要重启") && message.contains("3010"));
+        assert!(message.contains("Earlier results"));
+        assert!(state.actions.plan.is_none());
+        assert!(state.actions.commands.contains("# example"));
+        let check = state.assessment().unwrap();
+        assert_eq!(check.data["Decision"]["RiskEn"], "High risk");
+        assert_eq!(check.code, 1);
+        assert_eq!(
+            check.data["Downloads"]["CabInstall"]["State"],
+            "REBOOT_REQUIRED"
+        );
+        assert!(check.folder.is_none());
+        state.finish_download(Err(anyhow!("unavailable")));
+        assert!(!state.actions.available() && state.actions.status.is_none());
     }
 
     #[cfg(windows)]

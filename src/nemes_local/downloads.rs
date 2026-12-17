@@ -1,5 +1,8 @@
 //! Target-scoped WSUS metadata and file queries. Nothing is registered with Windows Update.
 //! Only explicit server locations can be downloaded. Never construct a content path.
+#[cfg(any(feature = "desktop", test))]
+#[path = "cab_install.rs"]
+pub(crate) mod cab_install;
 #[path = "offers.rs"]
 mod offers;
 use super::wsus::{TransportError, TransportSecurity};
@@ -20,6 +23,7 @@ use std::{
 struct WsusPayload {
     #[serde(rename = "ParentID")]
     parent_id: String,
+    parent_revision: u32,
     #[serde(rename = "UpdateID")]
     update_id: String,
     revision_number: u32,
@@ -192,13 +196,25 @@ fn dns_name(host: &str) -> bool {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WsusOptions {
     pub skip_certificate_check: bool,
     pub allow_http_content: bool,
     pub allow_cab: bool,
     pub allow_registration: bool,
     pub supplement: super::registration::Supplement,
+}
+
+impl Default for WsusOptions {
+    fn default() -> Self {
+        Self {
+            skip_certificate_check: false,
+            allow_http_content: false,
+            allow_cab: true,
+            allow_registration: false,
+            supplement: Default::default(),
+        }
+    }
 }
 
 impl WsusOptions {
@@ -512,23 +528,102 @@ fn retrieve(
     announce: &mut impl FnMut(String),
     fetch: &mut impl FnMut(&str, &Package) -> FetchResult,
 ) -> Result<(), &'static str> {
-    let (url, package) = offers.select(row, packages, origin, settings)?;
-    let kb = &package.kb;
-    let kind = if package.is_cab() { "CAB" } else { "MSU" };
-    announce(format!(
-        "正在获取并校验 {kb} {kind} / Retrieving and verifying {kb} {kind}"
-    ));
-    let (state, file, hash, message) = fetch(&url, &package);
-    if let Some(message) = message {
-        row["ServerMessage"] = Value::String(message);
+    let mut selected = offers.select(row, packages, origin, settings)?;
+    loop {
+        let (url, package) = selected;
+        let kb = &package.kb;
+        let kind = if package.is_cab() { "CAB" } else { "MSU" };
+        announce(format!(
+            "正在获取并校验 {kb} {kind} / Retrieving and verifying {kb} {kind}"
+        ));
+        let (state, file, hash, message) = fetch(&url, &package);
+        // Only an explicit HTTP 404/410 permits one retry, and only with a
+        // separately pinned full CAB offered by the same WSUS session.
+        if state == "MISSING"
+            && !package.is_cab()
+            && settings.allow_cab
+            && row["CabOffered"] == true
+        {
+            row["MsuMissing"] = json!(true);
+            if let Some(message) = message {
+                row["MsuServerMessage"] = Value::String(message);
+            }
+            selected = offers.select_cab(row, packages, origin, settings)?;
+            for (key, hint) in [
+                ("Metadata", "MSU 文件不存在，改取完整 CAB"),
+                ("MetadataEn", "MSU missing. Retrying with the full CAB."),
+            ] {
+                row[key] = json!(format!(
+                    "{} · {hint}",
+                    row[key].as_str().unwrap_or_default()
+                ));
+            }
+            continue;
+        }
+        if let Some(message) = message {
+            row["ServerMessage"] = Value::String(message);
+        }
+        if !matches!(state, "CACHED" | "VERIFIED") {
+            return Err(state);
+        }
+        row["Build"] = json!(package.build);
+        row["Product"] = json!(package.product);
+        row["State"] = json!(state);
+        row["File"] = json!(file);
+        row["SHA256"] = json!(hash);
+        return Ok(());
     }
-    if !matches!(state, "CACHED" | "VERIFIED") {
-        return Err(state);
+}
+
+// These strings are for the operator. Automatic installation never interprets
+// them. Only verified, locally generated hash filenames can enter a command.
+fn add_commands(row: &mut Value, dir: &Path) {
+    if !matches!(row["State"].as_str(), Some("VERIFIED" | "CACHED")) {
+        return;
     }
-    row["State"] = json!(state);
-    row["File"] = json!(file);
-    row["SHA256"] = json!(hash);
-    Ok(())
+    let (Some(hash), Some(file), Some(kind)) = (
+        row["SHA256"].as_str(),
+        row["File"].as_str(),
+        row["PackageType"].as_str(),
+    ) else {
+        return;
+    };
+    if !matches!(kind, "MSU" | "CAB")
+        || hash.len() != 64
+        || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+        || file != format!("{hash}.{}", kind.to_ascii_lowercase())
+        || !dir.is_absolute()
+    {
+        return;
+    }
+    let path = dir.join(file);
+    let Some(raw) = path.to_str() else { return };
+    // Reject line breaks, smart quote tokens and invisible direction changes.
+    if raw.chars().any(|c| {
+        c.is_control()
+            || matches!(c,
+        '"' | '\u{2018}'..='\u{201f}' | '\u{200b}'..='\u{200f}' |
+        '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    }) {
+        return;
+    }
+    let path = raw.replace('\'', "''");
+    if kind == "CAB" {
+        let exe = r#"& "$env:SystemRoot\System32\dism.exe""#;
+        row["PrecheckCommand"] = json!(format!(
+            "{exe} /English /Online /Get-PackageInfo '/PackagePath:{path}'"
+        ));
+        row["InstallCommand"] = json!(format!(
+            "{exe} /Online /Add-Package '/PackagePath:{path}' /Quiet /NoRestart"
+        ));
+    } else {
+        row["PrecheckCommand"] = json!(format!(
+            "Get-FileHash -LiteralPath '{path}' -Algorithm SHA256"
+        ));
+        row["InstallCommand"] = json!(format!(
+            r#"& "$env:SystemRoot\System32\wusa.exe" '{path}' /quiet /norestart"#
+        ));
+    }
 }
 
 fn stage(
@@ -653,6 +748,11 @@ fn stage(
             ""
         },
     );
+    if files {
+        for row in outcome["Items"].as_array_mut().unwrap() {
+            add_commands(row, dir);
+        }
+    }
     outcome["SkipCertificateCheck"] = json!(settings.skip_certificate_check);
     outcome["AllowHttpContent"] = json!(settings.allow_http_content);
     let (attempted, registered) = match &locations {
@@ -872,12 +972,14 @@ fn probe_host(
         packages,
         security.https && !security.skip_certificate_check,
         registration,
+        settings.allow_cab,
         |path, action, xml| super::transfer::post(host, port, ip, path, action, xml, security),
     )
 }
 
 #[cfg(any(feature = "desktop", test))]
 impl CatalogGroup {
+    #[cfg(feature = "desktop")]
     pub fn query(&self, input: &str, settings: WsusOptions) -> String {
         let Ok(origin) = settings.origin(input) else {
             return "请核对 WSUS 地址和协议选项 / Check WSUS address and protocol settings.".into();
@@ -919,7 +1021,7 @@ impl CatalogGroup {
             let mut row = json!({});
             let status = match offers.select(&mut row, &[*p], origin, settings) {
                 Ok(_) => "已返回地址 / URL returned",
-                Err("CAB_ONLY") => "仅提供 CAB，默认跳过 / CAB only, skipped by default",
+                Err("CAB_ONLY") => "仅提供 CAB，已选择仅 MSU / CAB skipped in MSU-only mode",
                 Err("NO_LOCATION") => "未返回匹配地址 / No matching URL",
                 Err("HTTP_CONTENT_DISABLED") => "同主机 HTTP 下载未授权 / HTTP content disabled",
                 Err(_) => "下载地址被拒绝 / Source rejected",
@@ -1168,6 +1270,91 @@ mod tests {
         assert!(out["Directory"] == "");
         assert!(actionable(&out));
         Ok(())
+    }
+
+    #[test]
+    fn retry_missing_msu_with_a_distinct_pinned_cab_only() {
+        let p = CATALOG.iter().find(|p| p.kb == "KB5137299").unwrap();
+        let cab = p.wsus_payload.as_ref().unwrap();
+        let urls = Offers::mock(HashMap::from([
+            (p.digest.clone(), format!("{ORIGIN}/content/file.msu")),
+            (cab.digest.clone(), format!("{ORIGIN}/content/file.cab")),
+        ]));
+        for (state, allowed, times) in [
+            ("MISSING", true, 2),
+            ("MISSING", false, 1),
+            ("ACCESS_DENIED", true, 1),
+            ("HASH_ERROR", true, 1),
+            ("SIGNATURE_ERROR", true, 1),
+            ("FAILED", true, 1),
+            ("VERIFIED", true, 1),
+        ] {
+            let mut row = json!({});
+            let mut calls = 0;
+            let out = retrieve(
+                &mut row,
+                ORIGIN,
+                WsusOptions {
+                    allow_cab: allowed,
+                    ..Default::default()
+                },
+                &[p],
+                &urls,
+                &mut |_| {},
+                &mut |url, file| {
+                    calls += 1;
+                    if calls == 1 {
+                        assert!(url.ends_with(".msu"));
+                        return (state, "".into(), "".into(), Some("HTTP failure".into()));
+                    }
+                    assert!(url.ends_with(".cab") && file.sha256 == cab.sha256);
+                    (
+                        "VERIFIED",
+                        format!("{}.cab", file.sha256),
+                        file.sha256.clone(),
+                        None,
+                    )
+                },
+            );
+            assert_eq!(calls, times);
+            if times == 2 {
+                assert!(out.is_ok());
+                assert_eq!(row["PackageType"], "CAB");
+                assert_eq!(row["MsuServerMessage"], "HTTP failure");
+                assert_eq!(row["MsuMissing"], true);
+                assert_eq!(row["Build"], 26300);
+            } else if state != "VERIFIED" {
+                assert_eq!(out, Err(state));
+            }
+        }
+        assert!(WsusOptions::default().allow_cab);
+    }
+
+    #[test]
+    fn commands_only_use_verified_local_hash_paths_and_quote_apostrophes() {
+        let hash = "A".repeat(64);
+        let root = if cfg!(windows) {
+            Path::new(r"C:\User's Folder\$dir\Packages")
+        } else {
+            Path::new("/User's Folder/$dir/Packages")
+        };
+        for kind in ["MSU", "CAB"] {
+            let mut row = json!({"State":"VERIFIED","SHA256":hash,"File":format!("{hash}.{}",kind.to_ascii_lowercase()),"PackageType":kind});
+            add_commands(&mut row, root);
+            let install = row["InstallCommand"].as_str().unwrap();
+            assert!(
+                install.contains("User''s Folder") && install.to_lowercase().contains("/norestart")
+            );
+            let check = row["PrecheckCommand"].as_str().unwrap();
+            assert_eq!(check.contains("Get-FileHash"), kind == "MSU");
+            assert_eq!(check.contains("/Get-PackageInfo"), kind == "CAB");
+            assert_eq!(install.contains("wusa.exe"), kind == "MSU");
+        }
+        for name in ["../other.cab", "payload.msu", "; x.cab"] {
+            let mut row = json!({"State":"VERIFIED","SHA256":hash,"File":name,"PackageType":"CAB"});
+            add_commands(&mut row, root);
+            assert!(row["InstallCommand"].is_null());
+        }
     }
 
     #[test]

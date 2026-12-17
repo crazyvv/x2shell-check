@@ -1,10 +1,10 @@
 # NemesIIS Local · Windows 桌面版 / Desktop edition
 
-[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.2) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.3) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.6.2 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.6.3 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.6.2 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.6.3 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“WSUS 地址”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -167,21 +167,49 @@ The **Built-in offline baseline** shows reference sizes for MSUs. **Query WSUS**
 
   **Download missing** appears when the local scan finds eligible missing updates. The app rechecks installation records, skips covered updates and downloads outstanding updates and required prerequisites. `PLANNED` means a package is still awaiting download.
 
-**手动安装请保留默认设置。** 实时查询同时检查 MSU 和已核验的 WSUS CAB。默认只下载完整 x64 MSU。若某项只有 CAB，下载时显示 `CAB_ONLY` 并跳过该项。需要企业备包时，可在选包窗口勾选 **无 MSU 时允许 CAB 备包**，仅对本次下载有效，仍优先选择 MSU。PowerShell 可在 `-WsusUrl` 的下载命令中加 `-AllowWsusCab`。
+**默认优先下载完整 x64 MSU。** 选包窗口默认勾选 **无 MSU 时自动下载完整 CAB**。未找到 MSU 地址或该地址返回 HTTP 404/410 时，才会尝试内置清单中已核验的完整 x64 WSUS CAB。MSU 地址被拒绝、出现其他传输错误或校验不通过时，程序停止处理该项，不改下 CAB。**下载本身不会安装。**
 
-**Keep the default for manual installation.** Live queries check both MSUs and pinned WSUS CABs. By default, only full x64 MSUs are downloaded. If only a CAB is available, the app displays `CAB_ONLY` and skips that item. To stage files for enterprise deployment, select **Allow CAB staging if no MSU** in the picker. This applies to the current download only. MSUs retain priority. In PowerShell, add `-AllowWsusCab` to the download command with `-WsusUrl`.
+**Full x64 MSUs have priority.** **Download a full CAB if no MSU is available** starts checked. The app tries a verified full x64 WSUS CAB from the built-in list only if WSUS returns no matching MSU location or that URL returns HTTP 404/410. Rejected MSU sources, other transfer errors and failed verification stop the item with no CAB fallback. **Downloading alone never installs an update.**
+
+仅需 MSU 时取消勾选。该选择在本次选包窗口内切换系统时保留，重新打开窗口时恢复默认。修改后请再次点击 **实时查询 WSUS**。PowerShell 使用 `-MsuOnly`，完整版 Rust 命令行使用 `--msu-only`。
+
+Clear the option to request MSUs only. Switching targets keeps your choice until the picker closes. Reopening restores the default. After changing the option, select **Query WSUS** again. PowerShell accepts `-MsuOnly` and the full Rust CLI accepts `--msu-only`.
 
 **下载时重新查询。** 两种下载方式都使用新查询的结果。WSUS 可能记录主机名和客户端 ID。服务器的客户端分组、审批和查询上限会影响可见内容。实时发现的直接替代更新仅作提示，不会自动代替所选 KB，也不计入本机修复判定。除测试连接、实时查询和确认下载外，图形版操作均无需联系 WSUS。
 
 **Each download uses a fresh query.** This applies to both download actions. WSUS may log the hostname and client ID. Client groups, approvals and query limits affect the results. Newly observed direct successors are advisory only. They do not replace a selected KB or affect local remediation decisions. Only connection tests, live queries and confirmed downloads contact WSUS.
 
-**文件来源与校验。** 只采用 WSUS 实际返回且符合连接设置的同机地址。禁止自动降级、跨主机和重定向。允许备包时仅接受预先核验的 x64 WSUS CAB。请按企业流程核实部署条件。其他 CAB 和差分文件不接受。若完整 MSU 修订发生变化，须通过证书验证的 HTTPS 连接获取元数据，确认 UpdateID、KB 一致且文件信息有效。所有文件均须通过大小、SHA-256 和微软签名校验。
+**文件来源与校验。** 只采用 WSUS 实际返回且符合连接设置的同机地址。禁止自动降级、跨主机和重定向。只接受预先核验的完整 x64 WSUS CAB。请按企业流程核实部署条件。其他 CAB 和差分文件不接受。若完整 MSU 修订发生变化，须通过证书验证的 HTTPS 连接获取元数据，确认 UpdateID、KB 一致且文件信息有效。所有文件均须通过大小、SHA-256 和微软签名校验。
 
-**Sources and verification.** Only same-host file locations returned by WSUS and permitted by the connection settings qualify. All modes block automatic downgrades, cross-host requests and redirects. Only preverified x64 WSUS CABs qualify for optional staging. Verify deployment requirements through your enterprise process. Other CABs and deltas are excluded. A different revision of a full MSU requires metadata over validated HTTPS, a matching UpdateID and KB, and verified file details. All files must pass size, SHA-256 and Microsoft signature checks.
+**Sources and verification.** Only same-host file locations returned by WSUS and permitted by the connection settings qualify. All modes block automatic downgrades, cross-host requests and redirects. Only preverified full x64 WSUS CABs qualify. Verify deployment requirements through your enterprise process. Other CABs and deltas are excluded. A different revision of a full MSU requires metadata over validated HTTPS, a matching UpdateID and KB, and verified file details. All files must pass size, SHA-256 and Microsoft signature checks.
 
-点击 **下载补丁** 旁的 **打开补丁目录** 可查看 EXE 旁的 `Packages`。首次打开时按需在安全路径下创建目录。程序不调用 Windows 更新代理（WUA），不改更新源、不安装、不重启，也不会自动导出报告。详见[操作指南](../../release/nemes-local/START-HERE.txt)。
+点击 **下载补丁** 旁的 **打开补丁目录** 可查看 EXE 旁的 `Packages`。首次打开时按需在安全路径下创建目录。程序不调用 Windows 更新代理（WUA），不改更新源、不自动重启或导出报告。详见[操作指南](../../release/nemes-local/START-HERE.txt)。
 
-Select **Open packages** beside **Download patches** to view `Packages` next to the EXE. The first click creates the folder if needed after checking the path. The app never invokes Windows Update Agent (WUA), changes the update source, installs updates, reboots or exports reports automatically. See the [operator guide](../../release/nemes-local/START-HERE.txt).
+Select **Open packages** beside **Download patches** to view `Packages` next to the EXE. The first click creates the folder if needed after checking the path. The app never invokes Windows Update Agent (WUA), changes the update source, reboots the host or exports reports automatically. See the [operator guide](../../release/nemes-local/START-HERE.txt).
+
+### 下载后的操作 / After downloading
+
+GPUI 和无 GPU 的 Win32 窗口按本次结果提供以下操作。下载结果 `READY` 表示文件或所需条件已就绪。补丁是否生效请在安装并按需重启后复扫确认。
+
+GPUI and Win32 on hosts without a GPU offer the following actions when relevant results are available. `READY` describes download readiness. Rescan after installation and any required reboot to verify remediation.
+
+| 按钮 / Button | 用途 | Action |
+| --- | --- | --- |
+| **复制命令 / Copy commands** | 按下载结果顺序复制 PowerShell 命令，每行以 `#` 注释。核实主机、路径、哈希、微软签名和前置包后，逐条去掉 `#` 执行。 | Copy PowerShell commands in download order. Each line starts with `#`. Verify host, path, hash, Microsoft signature and prerequisites. Remove `#` one command at a time. |
+| **复制 MSU 地址 / Copy MSU link** | 仅复制去重的微软更新目录条目链接，每行一个。程序不访问公网。 | Copy unique Microsoft Update Catalog links, one per line. The app makes no public internet request. |
+| **自动安装 CAB / Install CAB** | 独立按钮。仅确认后安装本机适用的 CAB。确认窗口默认选“否”。 | Separate action for applicable CABs on this host. Installation requires confirmation, with **No** selected by default. |
+
+**手动安装。** 对 `VERIFIED` 或 `CACHED` 的文件，如有 `PrecheckCommand` 请先预检，再核对 `InstallCommand`。管理员 PowerShell 中先用 DISM `/Get-PackageInfo` 确认 CAB 适用，再决定是否运行 `/Add-Package`。MSU 使用 WUSA 手动安装。[查看命令示例](../../README.md#补丁安装--install-packages)。剪贴板可能包含本机路径。
+
+**Manual installation.** For `VERIFIED` or `CACHED` files, check `PrecheckCommand` where available before using `InstallCommand`. From elevated PowerShell, check CAB applicability with DISM `/Get-PackageInfo` before considering `/Add-Package`. Use WUSA for manual MSU installation. [See example commands](../../README.md#补丁安装--install-packages). The clipboard may contain local paths.
+
+**安装 CAB。** 安装会更改 Windows，可能中断服务。请在获批的维护窗口以管理员权限操作。要求本轮下载为 `READY`，且目标产品类型和 Build 与本机一致。先核对适用 KB、必要前置包及待重启状态。程序重新检查目录、文件大小、SHA-256 和微软签名，再用 DISM 检查本机适用性。按顺序处理 CAB，跳过 MSU。前置项未满足、校验失败或需要重启时停止。程序不会自动重启。按需安排整机重启，并重新扫描确认。
+
+**Install CAB.** Installation changes Windows and may interrupt services. Use administrator privileges during an approved maintenance window. The current download must be `READY` and match the local Windows product type and build. Check applicable KBs, prerequisites and pending reboot status. The app rechecks the directory, size, SHA-256 and Microsoft signature, then asks DISM to check local applicability. It processes CABs in order and skips MSUs. Unmet prerequisites, failed checks or a required reboot stop processing. Schedule any required reboot manually and rescan.
+
+**命令行差异。** PowerShell 脚本需显式指定 `-WsusUrl` 和 `-InstallCab` 才会安装 CAB，执行前不再询问。此模式不能与 `-MsuOnly` 或 `-WsusQueryOnly` 一起使用。完整版 Rust 命令行只下载。导出报告时可在 `Downloads.CabInstall` 中查看安装状态和逐项结果。
+
+**Command-line differences.** The PowerShell script requires both `-WsusUrl` and `-InstallCab` to install CABs. It does not prompt again and rejects `-MsuOnly` or `-WsusQueryOnly` in this mode. The full Rust CLI supports downloads only. After exporting a report, review `Downloads.CabInstall` for the installation status and per-package results.
 
 ### 定位下载失败 / Locate a download failure
 
@@ -189,7 +217,11 @@ Select **Open packages** beside **Download patches** to view `Packages` next to 
 
 If some or all downloads fail, the window scrolls to the error. Start with the affected KB and status. For `WSUS_ERROR` review the query stage and error code. For `INCOMPLETE` inspect each failed item and prerequisite. For `BLOCKED` resolve the unmet prerequisite first. Avoid packages marked `HASH_ERROR` or `SIGNATURE_ERROR` because integrity or signature checks failed.
 
-有可用消息时，优先查看 **服务端原文 / Server response**。程序保留原语言。 摘要可能来自 HTTP 状态行、SOAP Fault 的 `faultstring` 或 `detail.Message`、简短纯文本或 IIS HTML 标题。导出后，可在 `result.json` 查 `Downloads.Diagnostic.ServerMessage`（查询失败）或 `Downloads.Items[].ServerMessage`（文件失败）。服务端响应、编码、长度限制和敏感内容过滤会影响可显示的文字。无摘要时仍可核对客户端错误码或文件状态。
+若 MSU 返回 HTTP 404/410 后改取 CAB，核对 `MsuMissing` 和 `MsuServerMessage`（如有）了解原 MSU 缺失情况。`PackageType` 和 `State` 表示最终结果。
+
+If the client tries a CAB after an MSU returns HTTP 404/410, inspect `MsuMissing` and any `MsuServerMessage` for the initial failure. `PackageType` and `State` describe the final result.
+
+有可用消息时，优先查看 **服务端原文 / Server response**。程序保留原语言。摘要可能来自 HTTP 状态行、SOAP Fault 的 `faultstring` 或 `detail.Message`、简短纯文本或 IIS HTML 标题。导出后，可在 `result.json` 查 `Downloads.Diagnostic.ServerMessage`（查询失败）或 `Downloads.Items[].ServerMessage`（文件失败）。服务端响应、编码、长度限制和敏感内容过滤会影响可显示的文字。无摘要时仍可核对客户端错误码或文件状态。
 
 When available, review **Server response** first. The excerpt keeps the original language. It can come from the HTTP status line, SOAP Fault `faultstring` or `detail.Message`, short plain text or an IIS HTML title. After export, check `Downloads.Diagnostic.ServerMessage` for a query failure or `Downloads.Items[].ServerMessage` for a file failure in `result.json`. The response, encoding, length limit and filtering determine how much text can be shown. Without an excerpt, check the client error code or file status.
 
@@ -203,7 +235,7 @@ When available, review **Server response** first. The excerpt keeps the original
 
 | 文件状态 / File status | 查看项 | What to check |
 | --- | --- | --- |
-| `CAB_ONLY` | 仅有 CAB。手动安装请另取适用的完整 MSU。 | Only a CAB is available. For manual installation, obtain the applicable full MSU separately. |
+| `CAB_ONLY` | 已限定只下载 MSU，服务器仅提供已核验的 CAB。可恢复默认选项后重试。 | Only a pinned CAB is available in MSU-only mode. Restore the default and retry if appropriate. |
 | `NO_LOCATION` | WSUS 未返回匹配的 MSU 或已核验 CAB 地址。核对分组、审批和同步。 | No URL was returned for a matching MSU or pinned CAB. Check client grouping, approval and synchronization. |
 | `ACCESS_DENIED` | 文件返回 401 或 403，核对内容目录权限。 | File access returned 401 or 403. Check content permissions. |
 | `MISSING` | 返回的文件地址报 404 或 410，核对缓存和路径。 | The advertised file URL returned 404 or 410. Verify the cache and path. |
@@ -220,9 +252,9 @@ For manual installation of KB5137299, use an approved internet-connected device 
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.6.2 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.6.3 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.6.2 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.6.3 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

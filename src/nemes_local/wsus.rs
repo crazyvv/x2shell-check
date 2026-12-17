@@ -435,27 +435,39 @@ fn metadata_method(method: &str) -> bool {
     )
 }
 
-pub(super) fn metadata_unsupported(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<Phase>()
-        .is_some_and(|p| metadata_method(p.0))
-        && matches!(
-            error.downcast_ref::<TransportError>(),
-            Some(
-                TransportError("HTTP", 404 | 405 | 501)
-                    | TransportError("SOAP_ActionNotSupported", _)
-            )
-        )
+// Only explicit method/size failures can trigger a different lookup. A TLS,
+// authorization, registration, cookie or XML failure must surface unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MetadataIssue {
+    Unsupported,
+    LocationChanged,
+    SizeLimit,
+    PageLimit,
+    CacheLimit,
+    TargetLimit,
+    NoProgress,
 }
 
-pub(super) fn metadata_limited(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<Phase>()
-        .is_some_and(|p| metadata_method(p.0))
-        && matches!(
-            error.downcast_ref::<TransportError>(),
-            Some(TransportError("SOAP_SYNC_LIMIT" | "SOAP_SIZE_LIMIT", 0))
-        )
+pub(super) fn metadata_fallback(error: &anyhow::Error) -> Option<(&'static str, MetadataIssue)> {
+    let method = error.downcast_ref::<Phase>()?.0;
+    if !metadata_method(method) && method != "GetFileLocations" {
+        return None;
+    }
+    let reason = match error.downcast_ref::<TransportError>()? {
+        TransportError("HTTP", 404 | 405 | 501) | TransportError("SOAP_ActionNotSupported", _) => {
+            MetadataIssue::Unsupported
+        }
+        TransportError("SOAP_SIZE_LIMIT", 0) if metadata_method(method) => MetadataIssue::SizeLimit,
+        // MS-WUSP §2.2.2.4 directs the client to refresh locations. Only
+        // the first identity query is followed by an unconditional digest lookup.
+        TransportError("SOAP_FileLocationChanged", 0 | 500)
+            if method == "GetExtendedUpdateInfo2" =>
+        {
+            MetadataIssue::LocationChanged
+        }
+        _ => return None,
+    };
+    Some((method, reason))
 }
 
 fn parse_response(raw: &[u8], metadata: bool) -> Result<Document<'_>> {
@@ -966,6 +978,7 @@ where
     unreachable!()
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(super) fn get_config(
     post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<bool> {
@@ -1093,7 +1106,7 @@ mod tests {
         server: bool,
         mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<Vec<LiveUpdate>> {
-        with_session(host, None, &mut post, |c| c.discover(ids, build, server))
+        with_session(host, None, &mut post, |c| c.discover(ids, build, server)).map(|d| d.updates)
     }
     fn extended_by_id(
         host: &str,
@@ -1102,7 +1115,7 @@ mod tests {
     ) -> Result<Vec<LiveUpdate>> {
         with_session(host, None, &mut post, |c| {
             c.extended_by_id(ids, &HashMap::new())
-                .map(|(updates, _)| updates)
+                .map(|result| result.updates)
         })
     }
     const FIRST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -2211,6 +2224,100 @@ mod tests {
     }
 
     #[test]
+    fn empty_identity_lookup_never_connects_and_partial_batches_keep_only_safe_results()
+    -> Result<()> {
+        let never = |_: &str, _: &str, _: &[u8]| -> Result<Vec<u8>> { panic!("empty lookup") };
+        assert!(extended_by_id("node", &[], never)?.is_empty());
+
+        let ids = [(PARENT.to_owned(), 501), (CHILD.to_owned(), 501)];
+        let pins = HashMap::from([(ids[0].clone(), vec![FIRST.to_owned()])]);
+        for error in [
+            TransportError("SOAP_SIZE_LIMIT", 0),
+            TransportError("HTTP", 403),
+        ] {
+            let mut calls = 0;
+            let result = with_session(
+                "node",
+                None,
+                &mut server(1, |method, _| {
+                    calls += 1;
+                    if calls == 1 {
+                        Ok(envelope(CLIENT, method, &file_url(FIRST)))
+                    } else {
+                        Err(error.into())
+                    }
+                }),
+                |s| s.extended_by_id(&ids, &pins),
+            );
+            assert_eq!(calls, 2);
+            if error.0 == "HTTP" {
+                assert_eq!(diagnostic(&result.unwrap_err())["Code"], "HTTP_403");
+            } else {
+                let partial = result?;
+                assert_eq!(
+                    partial.issues,
+                    [("GetExtendedUpdateInfo2", MetadataIssue::SizeLimit)]
+                );
+                assert!(partial.direct.contains_key(FIRST));
+                assert!(partial.updates.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn excessive_replacement_hints_do_not_crowd_out_exact_targets() -> Result<()> {
+        let mut page = 0;
+        let mut ids = Vec::new();
+        let result = with_session(
+            "node",
+            None,
+            &mut server(4, |method, request| {
+                if method == "SyncUpdates" {
+                    page += 1;
+                    let mut rows = String::new();
+                    if page == 1 {
+                        for n in 1..=65 {
+                            let key = identity(&format!("dddddddd-4444-4444-4444-{n:012}"));
+                            rows += &entry(
+                                n,
+                                true,
+                                &format!(
+                                    "{key}<Relationships><SupersededUpdates>{}</SupersededUpdates></Relationships>",
+                                    identity(PARENT)
+                                ),
+                            );
+                        }
+                        rows += &entry(100, true, &identity(PARENT));
+                    }
+                    return Ok(envelope(
+                        CLIENT,
+                        method,
+                        &format!("<NewUpdates>{rows}</NewUpdates><Truncated>false</Truncated>"),
+                    ));
+                }
+                assert_eq!(method, "GetExtendedUpdateInfo");
+                for n in required(request, "revisionIDs")?
+                    .children()
+                    .filter(Node::is_element)
+                {
+                    ids.push(n.text().unwrap().to_string());
+                }
+                Ok(envelope(CLIENT, method, "<Updates/>"))
+            }),
+            |s| s.discover(&[PARENT.into()], 26300, false),
+        )?;
+        assert_eq!(page, 2);
+        assert_eq!(ids.len(), 64);
+        assert_eq!(ids[0], "100");
+        assert_eq!(
+            result.issues,
+            [("GetExtendedUpdateInfo", MetadataIssue::TargetLimit)]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn metadata_ignores_unbound_files_and_rejects_conflicting_or_unsafe_data() -> Result<()> {
         let run = |data: &str| {
             extended_by_id(
@@ -2242,7 +2349,10 @@ mod tests {
             format!("{good}{}", " ".repeat(4 << 20)),
         ] {
             let err = run(&bad).unwrap_err();
-            assert!(!metadata_unsupported(&err));
+            assert!(!matches!(
+                metadata_fallback(&err),
+                Some((_, MetadataIssue::Unsupported))
+            ));
             assert_eq!(diagnostic(&err)["Stage"], "GetExtendedUpdateInfo2");
         }
         assert_eq!(run(&format!("{good}{}", " ".repeat(1 << 20)))?.len(), 1);
@@ -2284,13 +2394,27 @@ mod tests {
         assert_eq!(count, 4);
         assert!(live.is_empty());
         let mut pages = 0;
-        let err=discover("node",&[PARENT.into()],26300,false,server(4,|method,_|{
-            pages+=1;
-            Ok(envelope(CLIENT,method,&format!("<NewUpdates>{}</NewUpdates><Truncated>true</Truncated><NewCookie>{NEXT}</NewCookie>",entry(pages,true,&identity(CHILD)))))
-        })).unwrap_err();
+        let discovery = with_session(
+            "node",
+            None,
+            &mut server(4, |method, _| {
+                pages += 1;
+                let rows = entry(pages, true, &identity(CHILD));
+                Ok(envelope(
+                    CLIENT,
+                    method,
+                    &format!(
+                        "<NewUpdates>{rows}</NewUpdates><Truncated>true</Truncated><NewCookie>{NEXT}</NewCookie>"
+                    ),
+                ))
+            }),
+            |s| s.discover(&[PARENT.into()], 26300, false),
+        )?;
         assert_eq!(pages, 32);
-        assert_eq!(diagnostic(&err)["Code"], "SOAP_SYNC_LIMIT");
-        assert!(metadata_limited(&err));
+        assert_eq!(
+            discovery.issues,
+            [("SyncUpdates", MetadataIssue::PageLimit)]
+        );
         Ok(())
     }
 
@@ -2304,15 +2428,20 @@ mod tests {
             ("HTTP", 403, false),
             ("TLS", 12175, false),
             ("SOAP_ActionNotSupported", 500, true),
+            ("SOAP_FileLocationChanged", 500, true),
+            ("SOAP_InvalidParameters", 500, false),
             ("SOAP_RegistrationRequired", 500, false),
         ] {
             let fail = || Err(anyhow::Error::new(TransportError(op, code)));
             let err = extended_by_id("node", &[(PARENT.into(), 501)], server(1, |_, _| fail()))
                 .unwrap_err();
-            assert_eq!(metadata_unsupported(&err), expected);
+            assert_eq!(metadata_fallback(&err).is_some(), expected);
             let err =
                 extended_by_id("node", &[(PARENT.into(), 501)], |_, _, _| fail()).unwrap_err();
-            assert!(!metadata_unsupported(&err));
+            assert!(!matches!(
+                metadata_fallback(&err),
+                Some((_, MetadataIssue::Unsupported))
+            ));
         }
     }
 }

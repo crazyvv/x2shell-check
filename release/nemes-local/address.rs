@@ -494,7 +494,7 @@ fn settings_for(origin: &str, settings: WsusOptions) -> WsusOptions {
         }
     } else if origin.starts_with("https://") {
         WsusOptions {
-            allow_cab: false,
+            allow_cab: true,
             supplement,
             ..settings
         }
@@ -654,7 +654,7 @@ unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
         EnableWindow(GetDlgItem(hwnd, REGISTER), candidate.is_ok() as i32);
         let options = WsusOptions {
             skip_certificate_check: https && IsDlgButtonChecked(hwnd, SKIP) == BST_CHECKED,
-            allow_cab: false,
+            allow_cab: true,
             allow_http_content: https && IsDlgButtonChecked(hwnd, CONTENT) == BST_CHECKED,
             allow_registration: candidate.is_ok()
                 && IsDlgButtonChecked(hwnd, REGISTER) == BST_CHECKED,
@@ -1021,7 +1021,7 @@ mod tests {
     fn mismatched_bindings_warn_but_keep_the_chosen_protocol_and_manual_port() {
         let exceptions = WsusOptions {
             skip_certificate_check: true,
-            allow_cab: false,
+            allow_cab: true,
             allow_http_content: true,
             allow_registration: false,
             supplement: Default::default(),
@@ -1091,7 +1091,7 @@ mod tests {
         assert_eq!(
             settings_for("https://wsus.example.test:8531", options),
             WsusOptions {
-                allow_cab: false,
+                allow_cab: true,
                 ..options
             }
         );

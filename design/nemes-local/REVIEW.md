@@ -4,6 +4,28 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.6.3 文件选择与 CAB 安装 / File selection and CAB installation
+
+### 查询顺序 / Query order
+
+1. 核对已知 WSUS 子包的 UpdateID 和修订号（`GetExtendedUpdateInfo2`），并按内置摘要补查文件位置（`GetFileLocations`）。目标已有所选格式的固定包地址时，`Downloads.Items[].SyncState` 应为 `NOT_NEEDED`。`MetadataState=PINNED` 表示已有固定摘要对应的地址，但未确认精确的更新身份。下载后仍须校验文件。
+
+   Check the known WSUS child UpdateID and revision via `GetExtendedUpdateInfo2` and request remaining locations by built-in digest via `GetFileLocations`. Expect `Downloads.Items[].SyncState` to be `NOT_NEEDED` for a target with a pinned location in the selected format. `MetadataState=PINNED` indicates a URL for a known digest without an exact update identity match. The file still requires verification after download.
+2. 仅当所选格式缺少固定包地址时执行 `SyncUpdates` 和 `GetExtendedUpdateInfo`。同步上限为 32 页、6,400 条缓存修订、64 个相关修订。`COMPLETE` 表示本次同步完成，可见性仍受审批与分组影响。重复页或无进展、超限、接口不支持时，核对 `SyncState` 与 `MetadataFallback` 中的阶段和原因，如 `SyncUpdates:NO_PROGRESS`。同步受限时保留已知包及直接替代线索，不采信新 MSU 摘要。替代线索不改变选包或本机修复结论。
+
+   Run `SyncUpdates` and `GetExtendedUpdateInfo` only for targets without pinned locations in the selected format. Limits are 32 pages, 6,400 cached revisions and 64 relevant revisions. `COMPLETE` covers the current synchronization, subject to approvals and group visibility. For repeated pages, stalled progress, limits or unsupported operations, inspect `SyncState` and `MetadataFallback` for the stage and reason, such as `SyncUpdates:NO_PROGRESS`. Limited synchronization preserves known packages and direct supersedence hints but cannot introduce a new MSU digest. Hints change neither file selection nor the local verdict.
+
+### 复核清单 / Review checklist
+
+| 场景 / Scenario | 预期行为 | Expected behavior |
+| --- | --- | --- |
+| 默认下载 / Default download | 优先选完整 x64 MSU。没有匹配的 MSU 地址或该地址返回 HTTP 404/410 时，可尝试清单内已核验的完整 x64 WSUS CAB。其他传输错误、来源被拒或校验失败均停止该项。 | Prefer a full x64 MSU. Try a pinned full x64 WSUS CAB only if no MSU location matches or its URL returns HTTP 404/410. Stop the item for other transfer errors, rejected sources or failed verification. |
+| 仅 MSU / MSUs only | 取消勾选“无 MSU 时自动下载完整 CAB”，或使用 PowerShell `-MsuOnly`、完整版 Rust 命令行 `--msu-only`。下载时只有 CAB 的条目显示 `CAB_ONLY`，不保存 CAB。 | Clear **Download a full CAB if no MSU is available** or use PowerShell `-MsuOnly` or the full Rust CLI `--msu-only`. A CAB-only download returns `CAB_ONLY` and saves no CAB. |
+| 复制 / Copy | **复制命令** 仅取 `VERIFIED` 或 `CACHED` 文件的命令。每行以 `#` 开头，核实后逐条执行。**复制 MSU 地址** 仅复制去重后的微软更新目录链接。 | **Copy commands** takes commands only for `VERIFIED` or `CACHED` files. Each line starts with `#`. Review and uncomment one at a time. **Copy MSU link** copies unique Microsoft Update Catalog links without opening them. |
+| 明确授权 / Explicit authorization | GPUI 和 Win32 都需另点 **自动安装 CAB**，确认框默认选“否”。PowerShell 需同时指定 `-WsusUrl` 和 `-InstallCab`，不再次确认，与 `-MsuOnly`、`-WsusQueryOnly` 互斥。完整版 Rust 命令行仅下载。 | GPUI and Win32 require a separate **Install CAB** action with **No** selected by default. PowerShell requires `-InstallCab` with `-WsusUrl`, prompts no further and rejects `-MsuOnly` or `-WsusQueryOnly` in that mode. The full Rust CLI supports downloads only. |
+| 安装范围 / Installation scope | 仅处理本轮 `READY` 计划中的 CAB。复核本机版本、前置包、目录、大小、SHA-256 和微软签名。用 DISM `/English /Online /Get-PackageInfo` 确认适用后，才按顺序执行 `/Online /Add-Package /Quiet /NoRestart`。不自动安装 MSU。 | Process only CABs in the current `READY` plan. Recheck local Windows version, prerequisites, directory, size, SHA-256 and Microsoft signature. Verify applicability via DISM `/English /Online /Get-PackageInfo` before running `/Online /Add-Package /Quiet /NoRestart` in order. Never install MSUs automatically. |
+| 停止与复扫 / Stop and rescan | 缺前置包、校验或安装失败、需要重启时停止。核对 `Downloads.CabInstall` 的 `State` 和 `Items`。不自动重启、不修改更新源、不改写本轮扫描结论。按需重启并复扫。 | Stop on unmet prerequisites, failed checks, installation errors or a required reboot. Inspect `State` and `Items` under `Downloads.CabInstall`. The program leaves the update source and verdict unchanged and never reboots the host. Schedule any required reboot and rescan. |
+
 ## 2.6.2 图形版登记默认值与字段诊断 / GUI registration default and field diagnostics
 
 - 新地址和清空后重新打开的地址默认勾选 **允许 WSUS 按需登记本机**。分别保持勾选和手动取消勾选，核对首次输入协议、主机和端口均保留当前选择。
@@ -44,7 +66,7 @@ Patch compliance, signs of compromise and attribution are separate questions. Ve
 | 本机信息不全 / Local details unavailable | 核对 `REGISTRATION_INFO` 和 `RegisterComputer` 阶段，确保无法核实必要字段时不发登记请求。读取 `wuaueng.dll` 文件版本无需调用 Windows 更新代理。 | Check for `REGISTRATION_INFO` at `RegisterComputer`. Verify that missing mandatory details prevent the registration request. Reading the version resource of `wuaueng.dll` requires no Windows Update Agent call. |
 | 仅查询 / Query only | 允许登记时，`-WsusQueryOnly` 也可能按需登记，但不会下载文件。 | If permitted, `-WsusQueryOnly` can register the host when required. It never downloads package files. |
 | 授权与记录 / Permission and records | 允许登记后，鉴权可能发送本机完整 DNS 名称。在 `Downloads` 下分别核对 `AllowWsusRegistration`、`RegistrationAttempted` 和 `Registered`。测试登记成功但后续同步失败的情况。 | Authentication may send the local fully qualified DNS name when registration is allowed. Check `AllowWsusRegistration`, `RegistrationAttempted` and `Registered` separately under `Downloads`. Test successful registration followed by failed synchronization. |
-| 结果 / Outcome | 登记不会上报更新安装状态或自查结果，也不改变系统更新源。仍需检查后续同步和文件位置。默认仅下载完整 MSU，只有 CAB 时保持 `CAB_ONLY`。 | Registration never reports installation status or scan results and leaves the Windows Update source unchanged. Check subsequent synchronization and file locations. The default remains full MSUs only, with `CAB_ONLY` for CAB-only offers. |
+| 结果 / Outcome | 登记不会上报更新安装状态或自查结果，也不改变系统更新源。仍需检查后续同步和文件位置。2.6.1 默认仅下载完整 MSU。2.6.3 起按上文选择文件。 | Registration never reports installation status or scan results and leaves the Windows Update source unchanged. Check subsequent synchronization and file locations. Version 2.6.1 defaulted to full MSUs only. See the 2.6.3 rules above for current behavior. |
 
 登记信息可能保留在目标 WSUS。若采用 HTTP，主机名、客户端 ID 和登记数据可能被读取或篡改。跳过证书校验也无法可靠识别服务器。请优先使用证书验证通过的 HTTPS。登记成功后，控制台仍可能显示“尚未上报状态”，服务器也可能没有可用的 MSU。
 
@@ -52,7 +74,11 @@ The designated WSUS may retain registration data. HTTP can expose the hostname, 
 
 ## 2.6.0 实时查询与文件核验 / Live WSUS queries and file verification
 
-### 查询边界 / Query scope
+### 旧版查询边界 / Historical query scope
+
+下面记录 2.6.0 至 2.6.2 的查询顺序、CAB 备包选项及旧版安装限制。2.6.3 用户请查看[现行操作指南](../../release/nemes-local/START-HERE.txt)。
+
+The following records the query order, CAB staging option and installation restrictions in 2.6.0 through 2.6.2. For 2.6.3, follow the [current operator guide](../../release/nemes-local/START-HERE.txt).
 
 | 操作 / Action | 复核要点 | Expected behavior |
 | --- | --- | --- |

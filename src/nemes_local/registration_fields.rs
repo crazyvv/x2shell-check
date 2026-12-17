@@ -257,7 +257,7 @@ mod editor {
     }
 
     impl RegistrationDraft {
-        #[cfg(windows)]
+        #[cfg(all(windows, feature = "desktop"))]
         pub(crate) fn collect() -> Self {
             Self::from_local(
                 super::super::collect_local(&super::super::client_name(true), false).fields,

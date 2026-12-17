@@ -35,7 +35,7 @@ pub(crate) enum Choice {
     Manual(usize, Vec<usize>),
 }
 
-// This opt-in belongs to exactly one confirmed request, never a saved endpoint.
+// The format choice belongs to this picker only, never a saved endpoint.
 pub(crate) struct Confirmed {
     pub choice: Choice,
     pub allow_cab: bool,
@@ -47,6 +47,7 @@ const QUERY: i32 = 203;
 const RESULT: i32 = 204;
 const BASELINE: i32 = 205;
 const ALLOW_CAB: i32 = 207;
+const FORMAT_NOTE: i32 = 208;
 const POLL: usize = 1;
 const SMALLER_DIALOG: isize = 206;
 const MIN_FONT: u16 = 6;
@@ -82,10 +83,11 @@ fn parse_target(build: &str, product: &str) -> Option<Value> {
     Some(json!({"Build":build, "ProductType":product_type}))
 }
 
-type Lookup = Arc<dyn Fn(usize) -> String + Send + Sync>;
+type Lookup = Arc<dyn Fn(usize, bool) -> String + Send + Sync>;
 
 struct Job {
     index: usize,
+    allow_cab: bool,
     valid: Weak<()>,
     reply: Sender<String>,
 }
@@ -106,7 +108,7 @@ struct Queries {
 }
 
 impl Queries {
-    fn start(&mut self, index: usize, lookup: Lookup) -> Result<()> {
+    fn start(&mut self, index: usize, allow_cab: bool, lookup: Lookup) -> Result<()> {
         ensure!(self.pending.is_none(), "已在查询 / Query in progress");
         if self.worker.is_none() {
             let (sender, jobs) = mpsc::channel::<Job>();
@@ -115,7 +117,7 @@ impl Queries {
                 .spawn(move || {
                     while let Ok(job) = jobs.recv() {
                         if job.valid.upgrade().is_some() {
-                            let _ = job.reply.send(lookup(job.index));
+                            let _ = job.reply.send(lookup(job.index, job.allow_cab));
                         }
                     }
                 })?;
@@ -125,6 +127,7 @@ impl Queries {
         let token = Arc::new(());
         let job = Job {
             index,
+            allow_cab,
             valid: Arc::downgrade(&token),
             reply,
         };
@@ -189,7 +192,7 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
         0,
         0,
         404,
-        top + 264,
+        top + 288,
         0,
         0,
     ];
@@ -242,43 +245,50 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
     }
     item(
         BUTTON,
+        ALLOW_CAB,
+        [10, top + 126, 384, 14],
+        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+        "无 MSU 时自动下载完整 CAB / Download a full CAB if no MSU is available",
+    );
+    item(
+        LABEL,
+        FORMAT_NOTE,
+        [10, top + 142, 384, 23],
+        0,
+        "优先 MSU。取消勾选仅下载 MSU。下载不会安装，安装 CAB 需单独确认。\r\nMSU first. Uncheck for MSU only. Downloads never install. Confirm CAB installation separately.",
+    );
+    item(
+        BUTTON,
         QUERY,
-        [10, top + 125, 137, 20],
+        [10, top + 168, 137, 20],
         WS_TABSTOP,
         QUERY_TEXT,
     );
     item(
         LABEL,
         -1,
-        [153, top + 124, 241, 23],
+        [153, top + 167, 241, 23],
         0,
-        "查询不下载。下载时重新查询，不安装或重启。\r\nCheck only. Download rechecks WSUS. No install or reboot.",
+        "仅查询可用性，不下载。下载前重新查询。\r\nCheck only. Downloads recheck WSUS.",
     );
     item(
         EDIT,
         RESULT,
-        [10, top + 149, 384, 63],
+        [10, top + 192, 384, 60],
         WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
         NOT_QUERIED,
     );
     item(
-        BUTTON,
-        ALLOW_CAB,
-        [10, top + 216, 384, 14],
-        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-        "无 MSU 时允许 CAB 备包 / Allow CAB staging if no MSU   ·   仅本次 / This request only",
-    );
-    item(
         LABEL,
         -1,
-        [10, top + 234, 155, 24],
+        [10, top + 258, 155, 24],
         0,
         "请单独勾选前置包。\r\nSelect prerequisites separately.",
     );
     item(
         BUTTON,
         IDOK,
-        [169, top + 234, 139, 21],
+        [169, top + 258, 139, 21],
         WS_TABSTOP | WS_DISABLED,
         "下载所选 / Download selected",
     );
@@ -302,7 +312,7 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
     item(
         BUTTON,
         IDCANCEL,
-        [314, top + 234, 80, 21],
+        [314, top + 258, 80, 21],
         WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
         "取消 / Cancel",
     );
@@ -374,7 +384,11 @@ impl Picker {
                 show_result(hwnd, QUERY_FAILED);
                 return;
             }
-            let started = self.queries.borrow_mut().start(index, self.lookup.clone());
+            let allow_cab = IsDlgButtonChecked(hwnd, ALLOW_CAB) == BST_CHECKED;
+            let started = self
+                .queries
+                .borrow_mut()
+                .start(index, allow_cab, self.lookup.clone());
             if started.is_err() {
                 KillTimer(hwnd, POLL);
                 show_result(hwnd, QUERY_FAILED);
@@ -388,14 +402,11 @@ impl Picker {
         }
     }
 
-    unsafe fn populate(&self, hwnd: HWND, index: usize) -> bool {
-        let Some(group) = self.groups.get(index) else {
-            return false;
-        };
-        // SAFETY: All controls belong to this live dialog and receive synchronous messages.
+    // A result only describes the target and format policy at query time.
+    // Invalidate even a pending reply, without triggering a new request.
+    unsafe fn reset_query(&self, hwnd: HWND, group: &Group) {
+        self.queries.borrow_mut().pending = None;
         unsafe {
-            self.displayed.set(usize::MAX);
-            self.queries.borrow_mut().pending = None;
             KillTimer(hwnd, POLL);
             EnableWindow(GetDlgItem(hwnd, QUERY), (!group.items.is_empty()) as i32);
             show_result(
@@ -406,11 +417,18 @@ impl Picker {
                     NOT_QUERIED
                 },
             );
+        }
+    }
+
+    unsafe fn populate(&self, hwnd: HWND, index: usize) -> bool {
+        let Some(group) = self.groups.get(index) else {
+            return false;
+        };
+        // SAFETY: All controls belong to this live dialog and receive synchronous messages.
+        unsafe {
+            self.displayed.set(usize::MAX);
+            self.reset_query(hwnd, group);
             EnableWindow(GetDlgItem(hwnd, IDOK), 0);
-            // Fresh dialog or target switch: downloads default to MSU only.
-            if CheckDlgButton(hwnd, ALLOW_CAB, BST_UNCHECKED) == 0 {
-                return false;
-            }
             for row in 0..ROWS {
                 let id = FIRST + row as i32;
                 if CheckDlgButton(hwnd, id, BST_UNCHECKED) == 0 {
@@ -434,7 +452,7 @@ impl Picker {
 unsafe fn confirmed(hwnd: HWND, choice: Choice) -> Confirmed {
     Confirmed {
         choice,
-        // Both manual and missing-package buttons follow the same opt-in.
+        // Query, manual selection and missing packages follow the same rule.
         allow_cab: unsafe { IsDlgButtonChecked(hwnd, ALLOW_CAB) == BST_CHECKED },
     }
 }
@@ -471,9 +489,11 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         wide(&entry.label).as_ptr() as LPARAM,
                     ) == index as isize
                 });
+                // Default once. Keep an explicit MSU-only choice across target switches.
                 if !populated
                     || SendDlgItemMessageW(hwnd, SYSTEM, CB_SETCURSEL, initial, 0)
                         != initial as isize
+                    || CheckDlgButton(hwnd, ALLOW_CAB, BST_CHECKED) == 0
                     || !picker.populate(hwnd, initial)
                 {
                     EndDialog(hwnd, -1);
@@ -512,6 +532,12 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 picker.query(hwnd, group());
                 return 1;
             }
+            ALLOW_CAB => {
+                if let Some(target) = picker.groups.get(group()) {
+                    picker.reset_query(hwnd, target);
+                }
+                return 1;
+            }
             MISSING if !GetDlgItem(hwnd, MISSING).is_null() => Some(Choice::Plan),
             IDOK => {
                 let Some(choice) = selected() else { return 1 };
@@ -537,7 +563,7 @@ pub(crate) fn prompt(
     groups: &[Group],
     preferred: Option<usize>,
     plan: Option<&str>,
-    lookup: impl Fn(usize) -> String + Send + Sync + 'static,
+    lookup: impl Fn(usize, bool) -> String + Send + Sync + 'static,
 ) -> Result<Option<Confirmed>> {
     ensure!(
         !groups.is_empty() && groups.iter().all(|g| (1..=ROWS).contains(&g.items.len())),
@@ -616,7 +642,7 @@ mod tests {
                 items: vec!["Server".into()],
             },
         ];
-        let picker = Picker::new(groups.clone(), Some(1), Arc::new(|_| unreachable!()));
+        let picker = Picker::new(groups.clone(), Some(1), Arc::new(|_, _| unreachable!()));
         assert_eq!(picker.displayed.get(), 1);
         assert!(picker.can_query(1));
         assert!(!picker.can_query(0));
@@ -625,7 +651,7 @@ mod tests {
         assert!(picker.groups[1].label.contains("本机推荐 / Recommended"));
         assert_eq!(picker.selection(1, |_| false), None);
         for preferred in [None, Some(2)] {
-            let picker = Picker::new(groups.clone(), preferred, Arc::new(|_| unreachable!()));
+            let picker = Picker::new(groups.clone(), preferred, Arc::new(|_, _| unreachable!()));
             let index = picker.displayed.get();
             assert_eq!(picker.groups[index].label, "请选择系统 / Select a system");
             assert!(picker.groups[index].items.is_empty());
@@ -648,7 +674,7 @@ mod tests {
             }],
             displayed: Cell::new(0),
             choice: Cell::new(None),
-            lookup: Arc::new(|_| unreachable!()),
+            lookup: Arc::new(|_, _| unreachable!()),
             queries: RefCell::default(),
         };
         assert_eq!(picker.selection(0, |_| false), None);
@@ -669,22 +695,22 @@ mod tests {
         let (release, gate) = mpsc::channel();
         let gate = Mutex::new(gate);
         let timeout = Duration::from_secs(3);
-        let lookup: Lookup = Arc::new(move |index| {
-            events.send(index).unwrap();
+        let lookup: Lookup = Arc::new(move |index, allow_cab| {
+            events.send((index, allow_cab)).unwrap();
             gate.lock().unwrap().recv_timeout(timeout).unwrap()
         });
         let mut queue = Queries::default();
-        queue.start(0, lookup.clone())?;
-        assert_eq!(started.recv_timeout(timeout)?, 0);
+        queue.start(0, true, lookup.clone())?;
+        assert_eq!(started.recv_timeout(timeout)?, (0, true));
         assert!(queue.poll().is_none());
-        assert!(queue.start(0, lookup.clone()).is_err());
+        assert!(queue.start(0, true, lookup.clone()).is_err());
         // The first request is already in flight when A → B → A occurs.
         queue.pending = None;
-        queue.start(1, lookup.clone())?;
+        queue.start(1, true, lookup.clone())?;
         queue.pending = None;
-        queue.start(0, lookup)?;
+        queue.start(0, false, lookup)?;
         release.send("stale A".into())?;
-        assert_eq!(started.recv_timeout(timeout)?, 0);
+        assert_eq!(started.recv_timeout(timeout)?, (0, false));
         assert!(queue.poll().is_none());
         release.send("current A".into())?;
         let until = std::time::Instant::now() + timeout;
@@ -724,9 +750,10 @@ mod tests {
         let picker = Rc::new(Picker::new(
             groups.to_vec(),
             Some(0),
-            Arc::new(move |index| {
+            Arc::new(move |index, allow_cab| {
                 count.fetch_add(1, Ordering::SeqCst);
-                format!("KB{}\nAvailable", index + 1)
+                let mode = if allow_cab { "MSU first" } else { "MSU only" };
+                format!("KB{}\n{mode}", index + 1)
             }),
         ));
         ACTIVE.set(Some(picker.clone()));
@@ -750,8 +777,8 @@ mod tests {
             };
             assert_eq!(contents(), NOT_QUERIED);
             assert_eq!(calls.load(Ordering::SeqCst), 0);
-            assert!(!confirmed(hwnd, Choice::Plan).allow_cab);
-            assert!(!confirmed(hwnd, Choice::Manual(0, vec![0])).allow_cab);
+            assert!(confirmed(hwnd, Choice::Plan).allow_cab);
+            assert!(confirmed(hwnd, Choice::Manual(0, vec![0])).allow_cab);
             // BM_CLICK relies on activation. Simulate the same checked state
             // and BN_CLICKED notifications without activating a hidden dialog.
             let notify = |id| {
@@ -764,25 +791,32 @@ mod tests {
             };
             assert_ne!(CheckDlgButton(hwnd, FIRST, BST_CHECKED), 0);
             notify(FIRST);
-            notify(QUERY);
-            assert_eq!(IsWindowEnabled(GetDlgItem(hwnd, QUERY)), 0);
-            assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, IDOK)), 0);
-            for _ in 0..200 {
-                SendMessageW(hwnd, WM_TIMER, POLL, 0);
-                if picker.can_query(0) {
-                    break;
+            let run_query = |expected: &str| {
+                notify(QUERY);
+                assert_eq!(IsWindowEnabled(GetDlgItem(hwnd, QUERY)), 0);
+                assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, IDOK)), 0);
+                for _ in 0..200 {
+                    SendMessageW(hwnd, WM_TIMER, POLL, 0);
+                    if picker.can_query(0) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            assert_eq!(contents(), "KB1\r\nAvailable");
+                assert_eq!(contents(), expected);
+                assert_eq!(IsDlgButtonChecked(hwnd, FIRST), BST_CHECKED);
+                assert!(picker.choice.take().is_none());
+            };
+            run_query("KB1\r\nMSU first");
+            assert_eq!(IsDlgButtonChecked(hwnd, ALLOW_CAB), BST_CHECKED);
+            assert_ne!(CheckDlgButton(hwnd, ALLOW_CAB, BST_UNCHECKED), 0);
+            notify(ALLOW_CAB);
+            assert_eq!(contents(), NOT_QUERIED);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert_eq!(IsDlgButtonChecked(hwnd, FIRST), BST_CHECKED);
             assert!(picker.choice.take().is_none());
-            assert_eq!(IsDlgButtonChecked(hwnd, ALLOW_CAB), BST_UNCHECKED);
-            assert_ne!(CheckDlgButton(hwnd, ALLOW_CAB, BST_CHECKED), 0);
-            notify(ALLOW_CAB);
-            assert!(picker.choice.take().is_none());
-            assert!(confirmed(hwnd, Choice::Plan).allow_cab);
-            assert!(confirmed(hwnd, Choice::Manual(0, vec![0])).allow_cab);
+            assert!(!confirmed(hwnd, Choice::Plan).allow_cab);
+            assert!(!confirmed(hwnd, Choice::Manual(0, vec![0])).allow_cab);
+            run_query("KB1\r\nMSU only");
             SendDlgItemMessageW(hwnd, SYSTEM, CB_SETCURSEL, 1, 0);
             SendMessageW(
                 hwnd,
@@ -795,7 +829,7 @@ mod tests {
             assert_eq!(IsDlgButtonChecked(hwnd, ALLOW_CAB), BST_UNCHECKED);
             assert_eq!(IsWindowEnabled(GetDlgItem(hwnd, IDOK)), 0);
             assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, QUERY)), 0);
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
         }
     }
 
@@ -803,7 +837,7 @@ mod tests {
     fn manual_controls_are_present_with_or_without_a_local_plan() {
         let without = template(None, 9);
         let with = template(Some("KB5143584"), MIN_FONT);
-        assert_eq!(without[2] & 0xffff, ROWS as u32 + 10);
+        assert_eq!(without[2] & 0xffff, ROWS as u32 + 11);
         assert_eq!(with[2] & 0xffff, (without[2] & 0xffff) + 3);
     }
 }

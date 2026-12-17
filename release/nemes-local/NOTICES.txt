@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.2
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.3
 
 基线来源 / Baseline source
 --------------------------
@@ -9,6 +9,14 @@ The built-in baseline uses the 2026-12-16 snapshot of Microsoft's December 2026
 MSRC CVRF data. Verify any later superseding updates separately.
 
 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
+
+安装范围 / Installation scope
+-----------------------------
+查询与下载默认不安装补丁。仅在用户明确确认后，图形版才会通过 Windows DISM
+安装通过校验且适用于本机的 CAB。程序不会自动重启，也不会更改更新源。
+Queries and downloads do not install patches by default. The desktop app uses
+Windows DISM to install verified, locally applicable CABs only after explicit
+confirmation. It never reboots automatically or changes the update source.
 
 参考项目与许可 / References and licenses
 ----------------------------------------

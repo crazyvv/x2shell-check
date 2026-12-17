@@ -1196,6 +1196,7 @@ try {
 }
 & (Join-Path $PSScriptRoot 'nemes-iis-updates.ps1')
 & (Join-Path $PSScriptRoot 'nemes-downloads.ps1')
+& (Join-Path $PSScriptRoot 'nemes-install.ps1')
 & (Join-Path $PSScriptRoot 'nemes-wsus.ps1')
 & (Join-Path $PSScriptRoot 'nemes-events.ps1')
 & (Join-Path $PSScriptRoot 'nemes-traces.ps1')

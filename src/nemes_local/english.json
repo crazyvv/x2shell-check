@@ -1,5 +1,5 @@
 {
-  "WSUS 仅返回可核验的 CAB，默认仅下载 MSU。如需备包，请显式允许 CAB": "WSUS only returned a pinned CAB. Downloads default to MSU. Opt in to stage a CAB.",
+  "WSUS 仅返回可核验的 CAB。已选择仅下载 MSU，未下载 CAB": "WSUS returned only a pinned CAB. MSU-only mode skipped the CAB.",
   "已返回匹配地址，尚未下载或校验文件": "Matching URL returned. File not downloaded or verified.",
   "已实时查询 WSUS，未下载文件": "WSUS queried. No files downloaded.",
   "已列出所需补丁，尚未下载": "Required packages listed. Download has not started.",
@@ -7,7 +7,7 @@
   "离线自查，未配置下载": "Offline check. No download configuration.",
   "请检查 WSUS 地址、传输选项或本地补丁目录": "Check the WSUS address, transport options or local package folder.",
   "无需下载补丁包": "No downloads needed.",
-  "所需包均已核验，未执行安装": "Required packages verified. No installation performed.",
+  "所需补丁包均已核验": "Required packages verified.",
   "部分补丁包未就绪，请按明细复核": "Some packages are unavailable. Review the details.",
   "适用性或安装证据不足，未下载": "Applicability or installation evidence is incomplete. No download.",
   "WSUS 查询失败，请核对内网地址、证书和服务权限": "WSUS query failed. Check the internal address, certificate and service permissions.",

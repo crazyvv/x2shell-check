@@ -91,7 +91,7 @@ fn fragment<T>(xml: &str, parse: impl FnOnce(Node<'_, '_>) -> Result<T>) -> Resu
     parse(root)
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Relations {
     supersedes: Vec<String>,
     child: Option<Identity>,
@@ -268,6 +268,7 @@ impl Target {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Cached {
     key: Identity,
     links: Relations,
@@ -299,16 +300,33 @@ fn out_of_scope(reply: Node<'_, '_>) -> Result<HashSet<u32>> {
     Ok(ids)
 }
 
+enum Page {
+    More,
+    Complete,
+    Stopped(MetadataIssue),
+}
+
+#[derive(Default, Debug)]
+pub(in super::super) struct Discovery {
+    pub(in super::super) updates: Vec<LiveUpdate>,
+    pub(in super::super) direct: HashMap<String, String>,
+    pub(in super::super) issues: Vec<(&'static str, MetadataIssue)>,
+}
+
 fn page(
     reply: Node<'_, '_>,
     cache: &mut BTreeMap<u32, Cached>,
     target: Target,
     requested: &HashSet<String>,
-) -> Result<bool> {
-    for id in out_of_scope(reply)? {
-        cache.remove(&id);
+) -> Result<Page> {
+    let revoked = out_of_scope(reply)?;
+    for id in &revoked {
+        cache.remove(id);
     }
+    let mut seen = HashSet::new();
     let mut added = 0;
+    let mut returned = false;
+    let truncated = boolean(reply, "Truncated")?;
     for field in ["ChangedUpdates", "NewUpdates"] {
         let Some(rows) = optional(reply, field)? else {
             continue;
@@ -319,6 +337,10 @@ fn page(
                 "Unexpected WSUS revision row"
             );
             let id = positive(text(row, "ID")?)?;
+            ensure!(
+                !revoked.contains(&id) && seen.insert(id),
+                "Conflicting WSUS revision in page"
+            );
             let leaf = boolean(row, "IsLeaf")?;
             let deployed = match optional(row, "Deployment")? {
                 Some(d) => matches!(text(d, "Action")?, "Install" | "OptionalInstall" | "Bundle"),
@@ -332,14 +354,10 @@ fn page(
                 entry.deployed = deployed;
                 continue;
             }
-            ensure!(
-                !cache.contains_key(&id),
-                "Invalid WSUS page or repeated revision"
-            );
-            ensure!(
-                cache.len() < MAX_CACHE,
-                TransportError("SOAP_SYNC_LIMIT", 0)
-            );
+            returned = true;
+            if cache.len() >= MAX_CACHE && !cache.contains_key(&id) {
+                return Ok(Page::Stopped(MetadataIssue::CacheLimit));
+            }
             let entry = fragment(text(row, "Xml")?, |root| {
                 let key = identity(required(root, "UpdateIdentity")?)?;
                 let links = relations(root)?;
@@ -358,28 +376,35 @@ fn page(
                     selected,
                 })
             })?;
-            cache.insert(id, entry);
-            added += 1;
+            if let Some(previous) = cache.get(&id) {
+                ensure!(previous == &entry, "Conflicting repeated WSUS revision");
+            } else {
+                cache.insert(id, entry);
+                added += 1;
+            }
         }
     }
-    ensure!(
-        cache.values().filter(|e| e.selected).count() <= MAX_REQUESTED,
-        TransportError("SOAP_SYNC_LIMIT", 0)
-    );
-    let truncated = boolean(reply, "Truncated")?;
-    ensure!(!truncated || added > 0, "Incomplete WSUS page");
-    Ok(added == 0)
+    // §3.1.5.7: a non-truncated page with *new* revisions still needs
+    // another round of non-leaf evaluation. Stop at the first replay instead
+    // of exhausting the budget when WSUS ignores the supplied cache.
+    Ok(if added > 0 {
+        Page::More
+    } else if truncated || returned {
+        Page::Stopped(MetadataIssue::NoProgress)
+    } else {
+        Page::Complete
+    })
 }
 
 fn synchronize(
     session: &mut Session<'_, impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>>,
     target: Target,
     requested: &HashSet<String>,
-) -> Result<BTreeMap<u32, Cached>> {
-    let mut cache = BTreeMap::<u32, Cached>::new();
+    cache: &mut BTreeMap<u32, Cached>,
+) -> Result<Option<MetadataIssue>> {
     for _ in 0..MAX_PAGES {
         let (mut installed, mut other) = (String::new(), String::new());
-        for (id, entry) in &cache {
+        for (id, entry) in cache.iter() {
             let list = if entry.installed && !entry.leaf {
                 &mut installed
             } else {
@@ -393,14 +418,15 @@ fn synchronize(
             <OtherCachedUpdateIDs>{other}</OtherCachedUpdateIDs>\
             <SkipSoftwareSync>false</SkipSoftwareSync></parameters>"
         );
-        let complete = session.request("SyncUpdates", &request, |reply| {
-            page(reply, &mut cache, target, requested)
-        })?;
-        if complete {
-            return Ok(cache);
+        match session.request("SyncUpdates", &request, |reply| {
+            page(reply, cache, target, requested)
+        })? {
+            Page::More => (),
+            Page::Complete => return Ok(None),
+            Page::Stopped(reason) => return Ok(Some(reason)),
         }
     }
-    Err(anyhow::Error::new(TransportError("SOAP_SYNC_LIMIT", 0)).context(Phase("SyncUpdates")))
+    Ok(Some(MetadataIssue::PageLimit))
 }
 
 fn article(root: Node<'_, '_>) -> Result<Option<String>> {
@@ -430,6 +456,14 @@ fn article(root: Node<'_, '_>) -> Result<Option<String>> {
     Ok(kb)
 }
 
+fn self_contained(node: Node<'_, '_>) -> bool {
+    node.attribute("PatchingType")
+        .is_none_or(|p| p == "SelfContained")
+        && node
+            .attribute("DigestAlgorithm")
+            .is_none_or(|a| a == "SHA1")
+}
+
 fn files(root: Node<'_, '_>, locations: &HashMap<String, String>) -> Result<Vec<LiveFile>> {
     let mut result = Vec::new();
     let Some(list) = optional(root, "Files")? else {
@@ -442,13 +476,7 @@ fn files(root: Node<'_, '_>, locations: &HashMap<String, String>) -> Result<Vec<
         );
         // Differential content and unsupported digest algorithms are not
         // stand-alone packages. Never promote them based on the extension.
-        if node
-            .attribute("PatchingType")
-            .is_some_and(|p| p != "SelfContained")
-            || node
-                .attribute("DigestAlgorithm")
-                .is_some_and(|a| a != "SHA1")
-        {
+        if !self_contained(node) {
             continue;
         }
         let name = node
@@ -516,7 +544,12 @@ struct Records {
 }
 
 impl Records {
-    fn receive(&mut self, reply: Node<'_, '_>, requests: &[Query<'_>]) -> Result<()> {
+    fn receive(
+        &mut self,
+        reply: Node<'_, '_>,
+        requests: &[Query<'_>],
+        pins: &HashSet<&str>,
+    ) -> Result<()> {
         let locations = file_locations(reply)?;
         let excluded = out_of_scope(reply)?;
         let Some(rows) = optional(reply, "Updates")? else {
@@ -548,6 +581,17 @@ impl Records {
         }
         for (id, xml) in fragments {
             fragment(&xml, |root| {
+                // A digest-only location cannot override explicit evidence
+                // that the corresponding bytes are a differential payload.
+                if !pins.is_empty()
+                    && let Some(list) = optional(root, "Files")?
+                {
+                    for file in list.children().filter(Node::is_element) {
+                        if file.attribute("Digest").is_some_and(|d| pins.contains(d)) {
+                            ensure!(self_contained(file), "Conflicting WSUS payload type");
+                        }
+                    }
+                }
                 let identity = optional(root, "UpdateIdentity")?
                     .map(identity)
                     .transpose()?;
@@ -644,13 +688,12 @@ fn fetch(
     session: &mut Session<'_, impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>>,
     queries: &[Query<'_>],
     pinned: &HashMap<Identity, Vec<String>>,
-) -> Result<(Vec<LiveUpdate>, HashMap<String, String>)> {
-    let mut direct = HashMap::new();
-    if queries.len() > MAX_REQUESTED {
-        return Err(
-            anyhow::Error::new(TransportError("SOAP_SYNC_LIMIT", 0)).context(Phase("SyncUpdates"))
-        );
-    }
+) -> Result<Discovery> {
+    let mut result = Discovery::default();
+    ensure!(
+        queries.len() <= MAX_REQUESTED,
+        "Too many WSUS metadata queries"
+    );
     let mut records = Records::default();
     let max = session.connect()?;
     for chunk in queries.chunks(max) {
@@ -682,17 +725,24 @@ fn fetch(
             )?;
         }
         params.push_str("</infoTypes>");
-        session.request(method, &params, |reply| {
-            records.receive(reply, chunk)?;
+        let pins = chunk
+            .iter()
+            .filter_map(|q| pinned.get(q.key()))
+            .flatten()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        let response = session.request(method, &params, |reply| {
+            records.receive(reply, chunk, &pins)?;
             // FileLocations may be returned without Core/UpdateIdentity. A
             // pinned digest in this batch identifies bytes, never a deployment.
-            if !pinned.is_empty() && out_of_scope(reply)?.is_empty() {
+            if !pins.is_empty() && out_of_scope(reply)?.is_empty() {
                 let urls = file_locations(reply)?;
-                for digest in chunk.iter().filter_map(|q| pinned.get(q.key())).flatten() {
+                for &digest in &pins {
                     if let Some(url) = urls.get(digest) {
                         ensure!(
-                            direct
-                                .insert(digest.clone(), url.clone())
+                            result
+                                .direct
+                                .insert(digest.to_owned(), url.clone())
                                 .is_none_or(|old| old == *url),
                             "Conflicting WSUS locations"
                         );
@@ -700,20 +750,32 @@ fn fetch(
                 }
             }
             Ok(())
-        })?;
+        });
+        if let Err(err) = response {
+            // A later unsupported/oversized batch must not discard previously
+            // bound files. All other failures still abort the entire session.
+            if (!result.direct.is_empty() || !records.rows.is_empty())
+                && let Some(issue) = metadata_fallback(&err)
+            {
+                result.issues.push(issue);
+                break;
+            }
+            return Err(err);
+        }
     }
-    Ok((records.finish(), direct))
+    result.updates = records.finish();
+    Ok(result)
 }
 
 impl<F> Session<'_, F>
 where
     F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
 {
-    pub(crate) fn extended_by_id(
+    pub(in super::super) fn extended_by_id(
         &mut self,
         identities: &[(String, u32)],
         pinned: &HashMap<Identity, Vec<String>>,
-    ) -> Result<(Vec<LiveUpdate>, HashMap<String, String>)> {
+    ) -> Result<Discovery> {
         if identities.is_empty() {
             return Ok(Default::default());
         }
@@ -732,14 +794,15 @@ where
         fetch(self, &queries, pinned)
     }
 
-    pub(crate) fn discover(
+    pub(in super::super) fn discover(
         &mut self,
         update_ids: &[String],
         build: u64,
         server: bool,
-    ) -> Result<Vec<LiveUpdate>> {
+    ) -> Result<Discovery> {
+        let mut result = Discovery::default();
         if update_ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(result);
         }
         ensure!(
             update_ids.len() <= MAX_REQUESTED && build > 0,
@@ -749,7 +812,15 @@ where
             .iter()
             .map(|id| guid(id))
             .collect::<Result<HashSet<_>>>()?;
-        let cache = synchronize(self, Target { build, server }, &requested)?;
+        let mut cache = BTreeMap::new();
+        match synchronize(self, Target { build, server }, &requested, &mut cache) {
+            Ok(Some(reason)) => result.issues.push(("SyncUpdates", reason)),
+            Ok(None) => (),
+            Err(err) => match metadata_fallback(&err) {
+                Some(issue) => result.issues.push(issue),
+                None => return Err(err),
+            },
+        }
         let mut targets = HashSet::new();
         let mut children = HashSet::<&Identity>::new();
         for entry in cache
@@ -759,13 +830,33 @@ where
             ensure!(targets.insert(&entry.key), "Ambiguous WSUS revision");
             children.extend(entry.links.child.iter());
         }
-        let queries = cache
+        let mut queries = cache
             .iter()
             .filter(|(_, e)| e.deployed && (e.selected || children.contains(&e.key)))
             .map(|(id, e)| Query::Local(*id, e))
             .collect::<Vec<_>>();
-        let (mut updates, _) = fetch(self, &queries, &HashMap::new())?;
-        updates.retain(|u| targets.contains(&(u.id.clone(), u.revision)));
-        Ok(updates)
+        // On an incomplete scan, retain already observed deployments and
+        // direct replacement hints. Prefer requested identities to hints.
+        if queries.len() > MAX_REQUESTED {
+            queries.sort_by_key(|q| !requested.contains(&q.key().0));
+            queries.truncate(MAX_REQUESTED);
+            result
+                .issues
+                .push(("GetExtendedUpdateInfo", MetadataIssue::TargetLimit));
+        }
+        match fetch(self, &queries, &HashMap::new()) {
+            Ok(mut fetched) => {
+                fetched
+                    .updates
+                    .retain(|u| targets.contains(&(u.id.clone(), u.revision)));
+                result.updates = fetched.updates;
+                result.issues.extend(fetched.issues);
+            }
+            Err(err) => match metadata_fallback(&err) {
+                Some(issue) => result.issues.push(issue),
+                None => return Err(err),
+            },
+        }
+        Ok(result)
     }
 }
