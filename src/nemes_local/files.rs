@@ -63,6 +63,35 @@ fn decoded(part: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn request_signal(uri: &str, query: &str) -> Option<&'static str> {
+    inspect_request(uri, query, false)
+}
+
+// Microsoft's Sentinel hunt for CVE-2026-105519 uses broad OR conditions.
+// For unattended triage require independent signals in the same log record.
+// Neither a normal session marker nor a resource handler alone is suspicious.
+static RESOURCE: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]webresource\.axd(?:[/\\?]|$)"));
+
+fn unusual_iis_request(path: &str, suffix: &str, query: &str) -> bool {
+    static COOKIELESS: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]\(x\("));
+    static PARENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]\.\.(?:[/\\?]|$)"));
+    let marker = COOKIELESS.is_match(path);
+    let parent = PARENT.is_match(path);
+    if marker && parent {
+        return true;
+    }
+    // A query can corroborate a suspicious stem. Never combine unrelated
+    // parameters, or mistake search terms on an ordinary page for a path.
+    if !RESOURCE.is_match(path) {
+        return false;
+    }
+    [suffix, query].into_iter().any(|raw| {
+        decoded(raw)
+            .split('&')
+            .any(|part| (marker || COOKIELESS.is_match(part)) && (parent || PARENT.is_match(part)))
+    })
+}
+
+fn inspect_request(uri: &str, query: &str, log_record: bool) -> Option<&'static str> {
     static DOT: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:^|[/\\])\.{2,}\s*[/\\]"));
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"/\([XS]\("));
     static WINSXS: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]winsxs[/\\]"));
@@ -79,7 +108,11 @@ pub(super) fn request_signal(uri: &str, query: &str) -> Option<&'static str> {
     let uri = uri.split_once('#').map_or(uri, |(path, _)| path);
     let (stem, suffix) = uri.split_once('?').unwrap_or((uri, ""));
     // The overwhelming majority of requests need no decoding or regex work.
-    if stem.is_ascii() && !stem.contains(['%', '"']) && !stem.contains("..") {
+    if stem.is_ascii()
+        && !stem.contains(['%', '"'])
+        && !stem.contains("..")
+        && !(log_record && (stem.contains('(') || RESOURCE.is_match(stem)))
+    {
         return None;
     }
     let path = decoded(stem);
@@ -94,9 +127,12 @@ pub(super) fn request_signal(uri: &str, query: &str) -> Option<&'static str> {
         {
             return Some("路径中存在多项运行时编译异常特征");
         }
-        if (dot && TOKEN.is_match(&path)) || ((dot || quote) && WINSXS.is_match(&path)) {
-            return Some("异常路径组合特征");
-        }
+    }
+    if log_record && unusual_iis_request(&path, suffix, query) {
+        return Some("CVE-2026-105519 可疑请求组合，需对照 IIS 错误与授权日志复核");
+    }
+    if (dot && TOKEN.is_match(&path)) || ((dot || quote) && WINSXS.is_match(&path)) {
+        return Some("异常路径组合特征");
     }
     None
 }
@@ -742,7 +778,7 @@ fn read_log(
         stats.days.insert(row.utc.date());
         stats.first = Some(stats.first.map_or(row.utc, |v| v.min(row.utc)));
         stats.last = Some(stats.last.map_or(row.utc, |v| v.max(row.utc)));
-        if let Some(rule) = request_signal(row.uri, row.query) {
+        if let Some(rule) = inspect_request(row.uri, row.query, true) {
             let location = if tail {
                 "尾部片段".to_string()
             } else {
@@ -1126,6 +1162,55 @@ mod tests {
         assert!(request_signal("/note%22%0Atext", "-").is_some());
         assert_eq!(decoded("a%2520b"), "a b");
         assert_eq!(decoded("bad%ZZ"), "bad%ZZ");
+    }
+
+    #[test]
+    fn iis_log_correlations_require_more_than_a_handler_or_a_session() {
+        let handler = "/assets/WebResource.axd";
+        for (stem, query) in [
+            (handler, "d=data&t=987"),
+            (handler, "test=/(X(label"),
+            (handler, "folder=/../"),
+            (handler, "test=/(X(label&folder=/../"),
+            ("/(X(ordinary))/WebResource.axd", "d=data&t=987"),
+            ("/lookup", "text=/WebResource.axd/(X(label/../"),
+            ("/assets/otherWebResource.axd", "test=/(X(label/../"),
+            ("/normal.aspx", "text=%22Sample%22%0Atext"),
+        ] {
+            assert_eq!(inspect_request(stem, query, true), None);
+        }
+        // Inert, incomplete markers in synthetic log fields only.
+        let text = "test=/(x(label/%252E%252E/";
+        let rule = inspect_request(handler, text, true).unwrap();
+        assert!(rule.contains("CVE-2026-105519"));
+        let full = format!("{handler}?{text}");
+        assert_eq!(inspect_request(&full, "", true), Some(rule));
+        assert_eq!(request_signal(&full, ""), None);
+        assert_eq!(inspect_request("/(X(label/..", "fixture", true), Some(rule));
+    }
+
+    #[test]
+    fn iis_log_preserves_only_request_location_and_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut scan = Scan::new(Default::default(), PathBuf::from(r"C:\Windows"));
+        let stamp = (scan.until - chrono::Duration::minutes(1)).format("%F %T");
+        fs::write(
+            temp.path().join("sample.log"),
+            format!("#Fields: date time cs-uri-stem cs-uri-query sc-status\n{stamp} /WebResource.axd d=ordinary 200\n{stamp} /WebResource.axd test=/(X(redact-me/../ 200\n"),
+        ).unwrap();
+        logs(&mut scan, "IISLog", vec![temp.path().to_owned()]);
+        assert_eq!(scan.data["Counts"]["Request"], 1);
+        assert_eq!(scan.data["Counts"]["Incident"], 0);
+        assert_eq!(scan.data["Findings"][0]["Details"]["Status"], "200");
+        assert!(
+            scan.data["Findings"][0]["Rule"]
+                .as_str()
+                .unwrap()
+                .contains("CVE-2026-105519")
+        );
+        let translation = scan.data["Findings"][0]["RuleEn"].as_str().unwrap();
+        assert!(translation.is_ascii() && translation.contains("CVE-2026-105519"));
+        assert!(!scan.data.to_string().contains("redact-me"));
     }
 
     #[test]

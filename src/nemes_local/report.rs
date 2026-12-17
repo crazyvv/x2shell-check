@@ -67,6 +67,50 @@ const EVIDENCE_FIELDS: &[(&str, &str)] = &[
     ("已知恶意文件数", "MaliciousFileCount"),
 ];
 
+// Keep legacy fields scoped to Framework. Append two explicitly scoped sets
+// so CSV consumers never have to infer which reboot or KB a rating describes.
+const CHECKS: &[(&str, &str, &str)] = &[
+    ("框架", "Framework", "CVE-2026-142748"),
+    ("IIS", "IIS", "CVE-2026-105519"),
+];
+
+// Chinese and English summary suffixes followed by the two decision keys.
+const CHECK_FIELDS: &[(&str, &str, &str, &str)] = &[
+    ("漏洞编号", "CVE", "CVE", "CVE"),
+    ("补丁状态", "PatchState", "PatchState", "PatchState"),
+    (
+        "补丁状态说明",
+        "PatchDescription",
+        "PatchStateZh",
+        "PatchStateEn",
+    ),
+    ("重启验证", "Restart", "Restart", "Restart"),
+    (
+        "重启验证说明",
+        "RestartDescription",
+        "RestartZh",
+        "RestartEn",
+    ),
+    ("适用KB", "ApplicableKBs", "ApplicableKBs", "ApplicableKBs"),
+    ("实装KB", "EvidenceKBs", "EvidenceKBs", "EvidenceKBs"),
+    ("修复基线", "Minimum", "Minimum", "Minimum"),
+    ("实际版本", "ObservedVersion", "Version", "Version"),
+    ("建议", "Advice", "Advice", "AdviceEn"),
+];
+
+const PLAN_FIELDS: &[(&str, &str, &str)] = &[
+    ("常规补丁组合", "StandardKBs", "KBs"),
+    ("常规补丁数量", "StandardKBCount", "Count"),
+];
+const PLAN_TITLE: &str = "双漏洞常规补丁组合（含 IIS，非缺失清单） / Standard package set for both CVEs including IIS, for reference only";
+
+fn standard_packages(summary: &Value) -> String {
+    match summary["StandardKBs"].as_str() {
+        Some(kbs) if !kbs.is_empty() => format!("{} · {kbs}", text(&summary["StandardKBCount"])),
+        _ => "未匹配 / No baseline".to_owned(),
+    }
+}
+
 fn text(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
@@ -108,6 +152,24 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
         for &(_, en) in fields {
             headers.push(format!("EN_{en}"));
             values.push(csv_cell(&data["SummaryEn"][en]));
+        }
+    }
+    for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
+        for &(zh, key, _) in CHECKS {
+            for &(zh_suffix, en_suffix, _, _) in CHECK_FIELDS {
+                let name = if prefix.is_empty() {
+                    format!("{zh}{zh_suffix}")
+                } else {
+                    format!("{key}{en_suffix}")
+                };
+                headers.push(format!("{prefix}{name}"));
+                values.push(csv_cell(&data[language][name]));
+            }
+        }
+        for &(zh, en, _) in PLAN_FIELDS {
+            let name = if prefix.is_empty() { zh } else { en };
+            headers.push(format!("{prefix}{name}"));
+            values.push(csv_cell(&data[language][name]));
         }
     }
     csv.write_record(headers)?;
@@ -339,6 +401,24 @@ fn add_summary(data: &mut Value) {
             english[key] = summary[zh].clone();
         }
     }
+    for &(zh, key, cve) in CHECKS {
+        let check = &decision[key];
+        for &(zh_suffix, en_suffix, zh_field, en_field) in CHECK_FIELDS {
+            let value = |field: &str| {
+                if field == "CVE" {
+                    json!(cve)
+                } else {
+                    check[field].clone()
+                }
+            };
+            summary[format!("{zh}{zh_suffix}")] = value(zh_field);
+            english[format!("{key}{en_suffix}")] = value(en_field);
+        }
+    }
+    for &(zh, en, key) in PLAN_FIELDS {
+        summary[zh] = decision["Plan"][key].clone();
+        english[en] = summary[zh].clone();
+    }
     data["Summary"] = summary;
     data["SummaryEn"] = english;
     for (table, field, translated) in [
@@ -563,12 +643,16 @@ const HOST_INFO: Columns = &[
     ("PendingDescription", "标志说明", "Flag details"),
     ("DiskVersion", "磁盘版本", "On-disk version"),
     ("LoadedVersion", "加载版本", "Loaded version"),
-    ("ApplicableKBs", "适用更新", "Applicable KBs"),
-    ("DetectedKBs", "已覆盖的基线 KB", "Covered baseline KBs"),
+    ("ApplicableKBs", ".NET 适用更新", ".NET applicable KBs"),
+    (
+        "DetectedKBs",
+        ".NET 已覆盖的基线 KB",
+        ".NET covered baseline KBs",
+    ),
     (
         "UndetectedKBs",
-        "未核实的基线 KB",
-        "Unverified baseline KBs",
+        ".NET 未核实的基线 KB",
+        ".NET unverified baseline KBs",
     ),
     ("ToolVersion", "工具版本", "Tool version"),
     (
@@ -670,6 +754,54 @@ const MODULES: Columns = &[
     ),
 ];
 
+// Keep both update timelines in their own tables, even for a shared package.
+fn update_tables(data: &Value, key: &str, title: &str) -> String {
+    let entries = rows(&data[key]);
+    let mut out = table(data, key, title, entries, UPDATES);
+    if !entries.is_empty() {
+        out.push_str(&table(
+            data,
+            key,
+            "更新事件与本机日期 / Update events and local dates",
+            entries,
+            UPDATE_EVENTS,
+        ));
+    }
+    out
+}
+
+fn check_details(data: &Value) -> String {
+    let mut out = String::new();
+    for &(zh, key, cve) in CHECKS {
+        let cell = |title: &str, a: &str, b: &str| {
+            let value = pair(
+                &text(&data["Summary"][format!("{zh}{a}")]),
+                &text(&data["SummaryEn"][format!("{key}{b}")]),
+            );
+            format!("<div><dt>{title}</dt><dd>{value}</dd></div>")
+        };
+        let component = if key == "IIS" {
+            "Windows IIS"
+        } else {
+            ".NET Framework"
+        };
+        out.push_str(&format!(
+            "<h2>{cve} · {component}</h2><dl class='comparison'>"
+        ));
+        out.push_str(&cell("适用 KB / Applicable KBs", "适用KB", "ApplicableKBs"));
+        out.push_str(&cell("实装 KB / Observed KBs", "实装KB", "EvidenceKBs"));
+        out.push_str(&cell("修复基线 / Fixed version", "修复基线", "Minimum"));
+        out.push_str(&cell(
+            "实际版本 / Observed version",
+            "实际版本",
+            "ObservedVersion",
+        ));
+        out.push_str(&cell("处置建议 / Next steps", "建议", "Advice"));
+        out.push_str("</dl>");
+    }
+    out
+}
+
 fn html(data: &Value) -> String {
     let summary = &data["SummaryEn"];
     let exit = summary["ExitCode"].as_u64().unwrap_or(3);
@@ -719,7 +851,17 @@ fn html(data: &Value) -> String {
         css = include_str!("report.css"),
         color = color,
         host = escape(&text(&summary["Host"])),
-        cve = escape(&text(&summary["CVE"])),
+        iis_patch = pair(
+            &text(&data["Summary"]["IIS补丁状态说明"]),
+            &text(&summary["IISPatchDescription"])
+        ),
+        iis_patch_code = escape(&text(&summary["IISPatchState"])),
+        iis_restart = pair(
+            &text(&data["Summary"]["IIS重启验证说明"]),
+            &text(&summary["IISRestartDescription"])
+        ),
+        iis_restart_code = escape(&text(&summary["IISRestart"])),
+        os_version = pair(&text(&summary["IISObservedVersion"]), ""),
         time = escape(&time),
         days = escape(&text(&summary["LookbackDays"])),
         risk = summary_pair(data, "Risk"),
@@ -740,6 +882,8 @@ fn html(data: &Value) -> String {
         coverage = summary_pair(data, "CoverageDescription"),
         count = summary["FindingCount"].as_u64().unwrap_or_default(),
         gaps = rows(&data["GapGuide"]).len(),
+        plan_title = PLAN_TITLE,
+        plan = escape(&standard_packages(summary)),
         advice = summary_pair(data, "Advice"),
         signals = field_list(SIGNALS, |key| summary_pair(data, key)),
         findings = table(
@@ -760,20 +904,17 @@ fn html(data: &Value) -> String {
                 .map_or_else(|| pair("未采集", "Not collected"), |n| n.to_string())
         }),
         gap_guide = section("GapGuide", "采集缺口 / Coverage gaps", GAP_GUIDE),
-        updates = section(
+        check_details = check_details(data),
+        updates = update_tables(
+            data,
             "Updates",
-            "更新与重启依据 / Update and reboot evidence",
-            UPDATES
+            ".NET Framework · 更新与重启依据 / Update and reboot evidence",
         ),
-        update_events = if rows(&data["Updates"]).is_empty() {
-            String::new()
-        } else {
-            section(
-                "Updates",
-                "更新事件与本机日期 / Update events and local dates",
-                UPDATE_EVENTS,
-            )
-        },
+        iis_updates = update_tables(
+            data,
+            "IISUpdates",
+            "Windows IIS · 更新与重启依据 / Update and reboot evidence",
+        ),
         disk = section("Disk", "磁盘文件 / System.Web.dll on disk", DISK),
         workers = section("Workers", "运行中的工作进程 / Active IIS workers", WORKERS),
         logs = section("Logs", "日志回溯 / Request logs", LOGS),
@@ -807,15 +948,31 @@ pub(super) fn console(data: &Value) -> String {
             text(&en["ExitCode"])
         ),
         format!(
-            "补丁状态 / Patch status  {}  {}",
+            "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  {}  {}",
             text(&en["PatchState"]),
             value("补丁状态说明", "PatchDescription")
+        ),
+        format!(
+            "  整机重启 / Server reboot  {}  {}",
+            text(&en["Restart"]),
+            value("重启验证说明", "RestartDescription")
+        ),
+        format!(
+            "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  {}  {}",
+            text(&en["IISPatchState"]),
+            value("IIS补丁状态说明", "IISPatchDescription")
+        ),
+        format!(
+            "  整机重启 / Server reboot  {}  {}",
+            text(&en["IISRestart"]),
+            value("IIS重启验证说明", "IISRestartDescription")
         ),
         format!(
             "需复核线索 / Findings  {}    采集缺口 / Coverage gaps  {}",
             text(&en["FindingCount"]),
             text(&en["GapTypes"])
         ),
+        format!("{PLAN_TITLE}  {}", standard_packages(en)),
         format!("处置建议  {}", text(&zh["建议"])),
         format!("Next steps  {}", text(&en["Advice"])),
         format!(
@@ -826,11 +983,6 @@ pub(super) fn console(data: &Value) -> String {
         format!(
             "磁盘组件 / On-disk component  {}",
             value("组件状态说明", "ComponentDescription")
-        ),
-        format!(
-            "整机重启 / Server reboot  {}  {}",
-            text(&en["Restart"]),
-            value("重启验证说明", "RestartDescription")
         ),
         format!(
             "加载版本 / Loaded version  {}",
@@ -966,6 +1118,94 @@ mod tests {
     }
 
     #[test]
+    fn both_checks_keep_their_own_update_and_reboot_evidence() -> Result<()> {
+        let mut data = json!({
+            "Restart":"VERIFIED",
+            "LabelsZh":{"Restart":{"VERIFIED":"已确认重启"}},
+            "LabelsEn":{"Restart":{"VERIFIED":"Reboot verified"}},
+            "Decision":{
+                "Risk":"较高","RiskEn":"Elevated","ExitCode":4,
+                "PatchState":"PATCHED","PatchStateZh":"已核实","PatchStateEn":"Verified",
+                "Advice":"需重启","AdviceEn":"Reboot required",
+                "Plan":{"KBs":"KB5137282, KB5143580","Count":2},
+                "Framework":{
+                    "PatchState":"PATCHED","PatchStateZh":"已核实","PatchStateEn":"Verified",
+                    "Restart":"VERIFIED","RestartZh":"已确认重启","RestartEn":"Reboot verified",
+                    "ApplicableKBs":"KB5137282","EvidenceKBs":"KB5137282",
+                    "Minimum":"4.8.9366.0","Version":"4.8.9366.0",
+                    "Advice":"保留报告","AdviceEn":"Keep this report"
+                },
+                "IIS":{
+                    "PatchState":"PATCHED_PENDING_RESTART","PatchStateZh":"待整机重启","PatchStateEn":"Reboot needed",
+                    "Restart":"PENDING","RestartZh":"更新晚于本次启动","RestartEn":"Installed after boot",
+                    "ApplicableKBs":"KB5143580","EvidenceKBs":"KB5143580",
+                    "Minimum":"10.0.26100.34034","Version":"10.0.26100.34034",
+                    "Advice":"核对系统更新","AdviceEn":"Check Windows updates"
+                }
+            },
+            "Updates":[{"KB":"KB5137282","BootRelation":"BEFORE_BOOT"}],
+            "IISUpdates":[{"KB":"KB5143580","BootRelation":"AFTER_BOOT","EventKB":"<unsafe>"}]
+        });
+        add_summary(&mut data);
+        let page = html(&data);
+        let first = page.split("</section>").next().unwrap();
+        let terminal = console(&data);
+        for value in [
+            "Elevated",
+            "CVE-2026-142748",
+            "CVE-2026-105519",
+            "VERIFIED",
+            "PATCHED_PENDING_RESTART",
+            "PENDING",
+            "Reboot needed",
+            "更新晚于本次启动",
+            PLAN_TITLE,
+            "2 · KB5137282, KB5143580",
+        ] {
+            assert!(first.contains(value) && terminal.contains(value), "{value}");
+        }
+        for value in [
+            "KB5137282",
+            "KB5143580",
+            "BEFORE_BOOT",
+            "AFTER_BOOT",
+            "&lt;unsafe&gt;",
+            "Keep this report",
+            "Check Windows updates",
+            "云安全中心",
+            "41000616",
+            "httpRuntime",
+            "WAF",
+        ] {
+            assert!(page.contains(value), "{value}");
+        }
+        assert!(!page.contains("<unsafe>"));
+        let mut bytes = Vec::new();
+        write_csv(&data, &mut bytes)?;
+        let row: std::collections::HashMap<String, String> =
+            csv::Reader::from_reader(bytes.as_slice())
+                .deserialize()
+                .next()
+                .unwrap()?;
+        assert_eq!(row["EN_Risk"], "Elevated");
+        assert_eq!(row["EN_FrameworkRestart"], "VERIFIED");
+        assert_eq!(row["EN_IISRestart"], "PENDING");
+        assert_eq!(row["框架实装KB"], "KB5137282");
+        assert_eq!(row["IIS实装KB"], "KB5143580");
+        assert_eq!(row["EN_IISObservedVersion"], "10.0.26100.34034");
+        assert_eq!(row["EN_FrameworkAdvice"], "Keep this report");
+        assert_eq!(row["EN_IISAdvice"], "Check Windows updates");
+        assert_eq!(row["EN_StandardKBs"], "KB5137282, KB5143580");
+        assert_eq!(row["常规补丁数量"], "2");
+        data["Decision"]["Plan"] = json!({"KBs":"","Count":null});
+        add_summary(&mut data);
+        for output in [html(&data), console(&data)] {
+            assert!(output.contains("未匹配 / No baseline"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn bilingual_outputs_agree_and_escape_untrusted_values() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let mut data = json!({
@@ -1015,7 +1255,13 @@ mod tests {
         assert_eq!(headers.get(2 * FIELDS.len()), Some("组件状态"));
         let row: std::collections::HashMap<String, String> =
             reader.deserialize().next().unwrap()?;
-        assert_eq!(row.len(), 2 * (FIELDS.len() + EVIDENCE_FIELDS.len()));
+        assert_eq!(
+            row.len(),
+            2 * (FIELDS.len()
+                + EVIDENCE_FIELDS.len()
+                + CHECKS.len() * CHECK_FIELDS.len()
+                + PLAN_FIELDS.len())
+        );
         assert_eq!(row["主机"], "' =1+1");
         assert_eq!(row["EN_Host"], row["主机"]);
         assert_eq!(row["EN_Advice"], report["Decision"]["AdviceEn"]);

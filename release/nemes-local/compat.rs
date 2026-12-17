@@ -3,6 +3,7 @@ use crate::{
     Update,
     nemes_local::{Assessment, Options},
     open_report, stage_name, start_check,
+    ui::{GUIDE_EN, GUIDE_ZH, PLAN_TITLE, cve_views, plan_text},
 };
 use anyhow::{Result, anyhow};
 use std::{
@@ -53,17 +54,31 @@ fn summary(check: &Assessment) -> String {
             )
     };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
+    let [framework, iis] = cve_views(&check.data);
+    let brief = |view: &crate::ui::CveView<'_>| {
+        format!(
+            "{}\r\n{}\r\n{}     {}\r\n重启 / Reboot    {}",
+            view.title,
+            view.patch(),
+            view.applicable(),
+            view.evidence(),
+            view.reboot()
+        )
+    };
     format!(
-        "结果 / Result    {}      退出码 / Exit code    {}\r\n\
-         主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\
-         回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\r\n\
-         补丁 / Patch    {}\r\n\
-         磁盘组件 / On-disk components    {}\r\n\
-         重启 / Restart    {}\r\n\
-         加载版本 / Loaded version    {}\r\n\
+        "综合结论 / Overall    {}      退出码 / Exit code    {}\r\n\
+         主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\r\n\
+         {}\r\n\r\n{}\r\n\r\n\
+         建议 / Advice\r\n{}\r\n{}\r\n\r\n\
+         {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
          入侵线索 / Incident assessment    {}\r\n\
          采集覆盖 / Coverage    {}\r\n\r\n\
-         建议 / Advice\r\n{}\r\n{}\r\n\r\n\
+         {PLAN_TITLE}\r\n{}\r\n\r\n\
+         {}\r\n{}\r\n{}\r\n\
+         .NET 磁盘组件 / On-disk components    {}\r\n\
+         .NET 加载版本 / Loaded version    {}\r\n\r\n\
+         {}\r\n{}\r\n{}\r\n\r\n\
+         回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\
          线索 / Indicators    请求 / Requests {}    进程 / Processes {}    WebShell {}    文件 / Files {}\r\n\
          持久化等 / Persistence and other {}    关联线索 / Correlated {}    采集缺口类型 / Gap types {}\r\n\
          普通清单 / Inventory {}    日志覆盖 / Log coverage    {}\r\n\r\n\
@@ -75,16 +90,23 @@ fn summary(check: &Assessment) -> String {
         check.code,
         en["Host"].as_str().unwrap_or("—"),
         pair("Web服务安装", "WebServiceInstalled"),
-        en["LookbackDays"],
-        pair("W3C日志配置", "W3CLogging"),
-        pair("补丁状态说明", "PatchDescription"),
-        state("ComponentState"),
-        pair("重启验证说明", "RestartDescription"),
-        state("RuntimeState"),
-        state("IncidentState"),
-        state("CoverageState"),
+        brief(&framework),
+        brief(&iis),
         zh["建议"].as_str().unwrap_or("—"),
         en["Advice"].as_str().unwrap_or("—"),
+        state("IncidentState"),
+        state("CoverageState"),
+        plan_text(&check.data),
+        framework.title,
+        framework.versions(),
+        framework.advice(),
+        state("ComponentState"),
+        state("RuntimeState"),
+        iis.title,
+        iis.versions(),
+        iis.advice(),
+        en["LookbackDays"],
+        pair("W3C日志配置", "W3CLogging"),
         n("Request"),
         n("Process"),
         n("WebShell"),
@@ -285,9 +307,10 @@ pub(super) fn launch() -> Result<i32> {
                  点击“回溯”切换 7、14、30、90 天，点击“开始扫描”或按 Enter。\r\n\
                  Select Days to cycle through 7, 14, 30 or 90 days. Click Start scan or press Enter.\r\n\r\n\
                  检查范围 / Scope\r\n\
-                 核对 IIS、.NET 补丁与整机重启记录，排查近 {days} 天的入侵线索。\r\n\
-                 Check IIS, .NET updates and reboot history, then review the past {days} days\r\n\
-                 for signs of intrusion.\r\n\r\n\
+                 CVE-2026-142748   ·   .NET Framework\r\n\
+                 CVE-2026-105519   ·   Windows IIS\r\n\
+                 分别核对补丁和整机重启记录，排查近 {days} 天的入侵线索。\r\n\
+                 Verify each update and reboot. Review the past {days} days for signs of intrusion.\r\n\r\n\
                  本机报告 / Local reports\r\n\
                  扫描离线运行，不更改系统配置。每次扫描的报告保存在程序旁的独立子目录中。\r\n\
                  The scan runs offline and leaves system settings unchanged.\r\n\
@@ -423,5 +446,52 @@ pub(super) fn launch() -> Result<i32> {
                 DispatchMessageW(&msg);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn both_verdicts_precede_advice_and_keep_separate_evidence() {
+        let report = Assessment {
+            code: 4,
+            folder: "reports".into(),
+            data: json!({
+                "Summary":{"等级":"较高"},
+                "SummaryEn":{"Risk":"Elevated"},
+                "Decision":{
+                    "Plan":{"Count":2,"KBs":"KB5137299, KB5143579"},
+                    "Framework":{
+                        "PatchStateZh":"已修复","PatchStateEn":"Patched",
+                        "RestartZh":"已验证","RestartEn":"Verified",
+                        "ApplicableKBs":"KB5137299","EvidenceKBs":"KB5137299"
+                    },
+                    "IIS":{
+                        "PatchStateZh":"待重启","PatchStateEn":"Pending reboot",
+                        "RestartZh":"尚未重启","RestartEn":"Reboot required",
+                        "ApplicableKBs":"KB5143579","EvidenceKBs":"KB5143899"
+                    }
+                }
+            }),
+        };
+        let display = summary(&report);
+        assert!(display.contains("Package count    2     ·     KB5137299, KB5143579"));
+        assert!(
+            plan_text(&json!({"Decision":{"Plan":{"Count":null,"KBs":""}}}))
+                .contains("Baseline unverified")
+        );
+        let overview = display.split_once("建议 / Advice").unwrap().0;
+        assert!(overview.starts_with("综合结论 / Overall    较高 / Elevated"));
+        let (framework, iis) = overview.split_once("CVE-2026-105519").unwrap();
+        assert!(framework.contains("CVE-2026-142748") && framework.contains("已修复 / Patched"));
+        assert!(framework.contains("KB5137299") && framework.contains("已验证 / Verified"));
+        assert!(!framework.contains("KB5143579") && !iis.contains("KB5137299"));
+        assert!(iis.contains("KB5143579") && iis.contains("KB5143899"));
+        assert!(
+            iis.contains("待重启 / Pending reboot") && iis.contains("尚未重启 / Reboot required")
+        );
     }
 }
