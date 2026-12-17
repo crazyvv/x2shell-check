@@ -20,6 +20,10 @@ Test-RejectedPath 'C:\path:stream'
 Test-RejectedPath 'D:\folder\con.txt'
 Test-RejectedPath 'relative\file'
 
+$manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../release/nemes-local/Cargo.toml') -Raw -Encoding UTF8
+$version=[regex]::Match($manifest,'(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+Assert-Result (New-Check).ToolVersion $version 'PowerShell report version matches the standalone package'
+
 $usage=& $checkPath -Help | Out-String -Width 180
 Assert-Result ($usage -match 'Lookback days / 回溯') $true 'help includes parallel parameter notes'
 Assert-Result ($usage -match 'Exit codes / 退出码') $true 'help includes exit codes'
@@ -64,6 +68,7 @@ Assert-Result (Get-NetLine 533325) '4.8.1' 'release'
     function Read-Registry($Key) {
         if ($Key.EndsWith('\v3.5')) { return @{Install=1} }
         if ($Key.EndsWith('\v4\Full')) { return $profile4 }
+        if ($Key.EndsWith('\v4\Client')) { return $null }
         throw 'Unexpected registry access'
     }
     function Resolve-LocalPath($Path,[switch]$AllowMissing) { $Path }
@@ -87,7 +92,8 @@ Assert-Result (Get-NetLine 533325) '4.8.1' 'release'
         if ($version2) { Assert-Result ($r.Disk.CLR -contains '2') $true 'CLR 2 collected' }
         if ($version4) { Assert-Result ($r.Disk.CLR -contains '4') $true 'CLR 4 collected' }
         $r.Restart='VERIFIED'
-        $r.Updates=@([pscustomobject]@{ KB='KB5137289'; Found=$true })
+        $kb=if ($expected4 -eq '未安装') { 'KB5137290' } else { 'KB5137289' }
+        $r.Updates=@([pscustomobject]@{ KB=$kb; Found=$true })
         $r.Decision=Get-Decision $r
         Assert-Result $r.Decision.PatchState $expectedPatch "mixed .NET $version2 / $version4"
         if ($expected4 -eq '4.0') {
@@ -101,7 +107,7 @@ Assert-Result (Get-NetLine 533325) '4.8.1' 'release'
     }
     $legacy=@{Install=1;Version='4.0.30319'}
     Test-MixedHost $legacy '2.0.50727.9077' '4.0.30319.1' '4.0' UNKNOWN
-    Test-MixedHost @{Install=0;Version='4.0.30319'} '2.0.50727.9077' $null '未知或早于 4.6.2' UNKNOWN
+    Test-MixedHost @{Install=0;Version='4.0.30319'} '2.0.50727.9077' $null '未安装' PATCHED
     Test-MixedHost @{Install=1} '2.0.50727.9077' '4.0.30319.1' '未知或早于 4.6.2' UNKNOWN
     $modern=@{Install=1;Version='4.0.30319';Release=528049}
     Test-MixedHost $modern '2.0.50727.9077' '4.8.4813.0' '4.8' PATCHED
@@ -109,6 +115,74 @@ Assert-Result (Get-NetLine 533325) '4.8.1' 'release'
     Test-MixedHost $modern '2.0.50727.9077' '4.8.4812.0' '4.8' VULNERABLE_UNPATCHED
     Test-MixedHost $modern $null '4.8.4813.0' '4.8' UNKNOWN
     Test-MixedHost $modern '2.0.50727.9077' $null '4.8' UNKNOWN
+}
+
+# Branch selection depends on the installed CLR, not the presence of a leftover file.
+# 按已安装的分支核实 DLL，未启用的 3.5 目录可能仍有残留文件。
+foreach ($item in @(
+    @(14393,3,'KB5134786'), @(17763,2,'KB5137290'), @(20348,3,'KB5137287'), @(26100,3,'KB5137282'),
+    @(19044,1,'KB5137288'), @(19045,1,'KB5137288'), @(26100,1,'KB5137282'), @(26200,1,'KB5137282'),
+    @(26300,1,'KB5137299'), @(28000,1,'KB5138063')
+)) {
+    $b=Get-Baseline $item[0] $item[1] '未安装' $true
+    Assert-Result ($b.KBs -join ',') $item[2] "3.5-only KB $($item[0])"
+    Assert-Result $b.CLR4 '' 'no CLR4 minimum on a 3.5-only host'
+    Assert-Result (Get-Baseline $item[0] $item[1] '未知' $true) $null 'unknown 4.x must not assume 3.5-only'
+    Assert-Result (Get-Baseline $item[0] $item[1] '未安装' $false) $null 'no .NET baseline when both branches are absent'
+}
+& {
+    function Read-Registry($Key) {
+        if ($Key.EndsWith('\v3.5')) { if ($deny35) { throw 'denied' }; return $v35state }
+        if ($Key.EndsWith('\v4\Full')) { if ($deny4) { throw 'denied' }; return $v4state }
+        if ($Key.EndsWith('\v4\Client')) { return $clientState }
+        throw 'Unexpected registry access'
+    }
+    function Resolve-LocalPath($Path,[switch]$AllowMissing) { $Path }
+    function Test-Path($LiteralPath,$PathType,$ErrorAction) {
+        if ($PathType -ne 'Leaf') { return $false }
+        if ($LiteralPath -match '\\v2\.0\.50727\\') { return $true }
+        if ($denyPath) { throw 'denied' }
+        return [bool]$v4file
+    }
+    function Get-DllVersion($Path) {
+        if ($Path -match '\\v2\.0\.50727\\') { return '2.0.50727.9192' }
+        return '4.8.4813.0'
+    }
+    function Read-TestFramework($v35state,$v4state,$clientState,[switch]$deny35,[switch]$deny4,[switch]$denyPath,[switch]$v4file) {
+        $r=New-Check
+        $r.Build=20348; $r.ProductType=3; $r.Elevated=$true
+        Get-FrameworkEvidence
+        Get-DiskEvidence
+        $r
+    }
+    $r=Read-TestFramework
+    Assert-Result $r.FrameworkInstalled $false 'both profiles confirmed absent'
+    Assert-Result $r.Restart 'NOT_APPLICABLE' 'no .NET restart needed'
+    Assert-Result $r.Disk.Count 0 'no CLR inspected'
+    Assert-Result $r.Gaps.Count 0 'no missing DLL warning'
+    $r=Read-TestFramework @{Install=1}
+    Assert-Result $r.Net4Installed $false 'absent CLR4 confirmed independently'
+    Assert-Result ($r.Disk.CLR -contains '2' -and $r.Disk.CLR -notcontains '4') $true 'only CLR2 inspected'
+    Assert-Result $r.Gaps.Count 0 'no missing CLR4 warning'
+    $r=Read-TestFramework @{Install=0} @{Install=1;Release=528049} -v4file
+    Assert-Result ($r.Disk.CLR -contains '4' -and $r.Disk.CLR -notcontains '2') $true 'skip stale files from inactive CLR2'
+    Assert-Result $r.Gaps.Count 0 'no disabled CLR2 warning'
+    foreach ($uncertain in @(
+        (Read-TestFramework -deny35), (Read-TestFramework -deny4), (Read-TestFramework -denyPath),
+        (Read-TestFramework -v4file), (Read-TestFramework -clientState @{Install=1}),
+        (Read-TestFramework -v4state @{Install=0;Release=528049}), (Read-TestFramework -v35state @{})
+    )) {
+        Assert-Result $uncertain.FrameworkInstalled $null 'unreadable or conflicting profiles remain unknown'
+        Assert-Result ($uncertain.Gaps.Count -gt 0) $true 'explain inconclusive framework evidence'
+        Assert-Result $uncertain.Restart 'UNKNOWN' 'unverified absence cannot waive reboot'
+    }
+    $r=Read-TestFramework @{Install=1} -deny4
+    Assert-Result $r.Net35 $true '4.x failure does not hide 3.5'
+    Assert-Result $r.Baseline $null 'cannot select 3.5-only with unknown CLR4'
+    $r=Read-TestFramework
+    Resolve-WorkerFramework ([pscustomobject]@{ Module='C:\System.Web.ni.dll'; PathVersion='4.8.4813.0' })
+    Assert-Result $r.FrameworkInstalled $null 'observed loaded CLR4 overrides apparent absence'
+    Assert-Result $r.Restart 'UNKNOWN' 'loaded CLR4 prevents a reboot waiver'
 }
 function Set-VerifiedIisUpdate($Data) {
     $Data.Build=17763; $Data.ProductType=3; $Data.UBR=9625
@@ -323,6 +397,21 @@ Assert-Result (Get-WorkerRow 50 $start 'C:\System.Web.ni.dll' '4.8.4813.0' $load
     $observed=$start.AddSeconds(1)
     Get-LiveProcesses
     Assert-Result $r.Workers[1].State UNKNOWN 'PID changed owners between process enumeration and module inspection'
+
+    $r=New-Check
+    $r.IISInstalled=$r.WebRoleInstalled=$r.WebServiceInstalled=$r.Elevated=$true
+    $r.FrameworkInstalled=$r.Net4Installed=$false; $r.Net35Known=$true
+    $r.Restart='NOT_APPLICABLE'
+    function Get-Process($Id,$ErrorAction) {
+        [pscustomobject]@{ProcessName='w3wp';StartTime=$start;Modules=@([pscustomobject]@{ModuleName='iiscore.dll'})}
+    }
+    Get-LiveProcesses
+    Assert-Result $r.Workers[0].State NOT_APPLICABLE 'native IIS worker has no applicable .NET module'
+    Assert-Result $r.Gaps.Count 0 'native worker without .NET does not need a module version'
+    function Get-Process($Id,$ErrorAction) { throw 'access denied' }
+    Get-LiveProcesses
+    Assert-Result $r.Workers[1].State UNKNOWN 'worker access failure must not imply no module'
+    Assert-Result ($r.Gaps.Keys -like 'Worker | *').Count 1 'worker access failure is preserved'
 }
 Assert-Result (Get-RequestSignal '/images/site.png') $null 'benign path'
 Assert-Result (Get-RequestSignal '/(S(example))/page.aspx') $null 'plain session token'

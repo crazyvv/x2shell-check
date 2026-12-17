@@ -63,8 +63,8 @@ if ($Standalone) {
         Assert-Test ($pe.ReadUInt16() -eq 2) 'IMAGE_SUBSYSTEM_WINDOWS_GUI'
     } finally { $pe.Dispose() }
     Write-Host 'PASS  Windows x64 GUI subsystem / 已确认 Windows x64 图形子系统'
-    # Address Enter only to the launched process's window, even on a noninteractive runner.
-    # 仅向本次启动的窗口发送回车，不依赖桌面焦点或系统级键盘输入。
+    # Address controls and shortcuts only to the launched process, even on a noninteractive runner.
+    # 仅操作本次启动的窗口，不依赖桌面焦点或系统级键盘输入。
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -89,45 +89,66 @@ public static class NemesWindow {
         uint pid;
         return GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == expectedPid;
     }
-    public static bool CheckDaysButton(IntPtr hwnd, uint expectedPid, bool click, string caption) {
-        const uint BM_CLICK = 0x00F5, WM_GETTEXT = 0x000D, SMTO_ABORTIFHUNG = 2;
-        IntPtr button = GetDlgItem(hwnd, 15);
+    private const uint BM_CLICK = 0x00F5, WM_GETTEXT = 0x000D, SMTO_ABORTIFHUNG = 2;
+    private static IntPtr Button(IntPtr hwnd, uint expectedPid, int id, bool enabled) {
+        IntPtr button = GetDlgItem(hwnd, id);
         var kind = new StringBuilder(32);
         if (button == IntPtr.Zero || !OwnedBy(button, expectedPid) || !IsWindowVisible(button) ||
-            !IsWindowEnabled(button) || GetClassName(button, kind, kind.Capacity) == 0 ||
-            !kind.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase)) return false;
+            IsWindowEnabled(button) != enabled || GetClassName(button, kind, kind.Capacity) == 0 ||
+            !kind.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero;
+        return button;
+    }
+    private static string ReadText(IntPtr control, int capacity) {
+        var text = new StringBuilder(capacity);
+        UIntPtr result;
+        return SendMessageTimeout(control, WM_GETTEXT, new IntPtr(text.Capacity), text,
+            SMTO_ABORTIFHUNG, 1000, out result) == IntPtr.Zero ? "" : text.ToString();
+    }
+    public static bool CheckDaysButton(IntPtr hwnd, uint expectedPid, bool click, string caption) {
+        IntPtr button = Button(hwnd, expectedPid, 15, true);
+        if (button == IntPtr.Zero) return false;
         // The real button sends its own click notification. Allow the UI thread to update its label.
         if (click && !PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero)) return false;
         for (int i = 0; i < 40; i++) {
-            var text = new StringBuilder(64);
-            UIntPtr result;
-            if (SendMessageTimeout(button, WM_GETTEXT, new IntPtr(text.Capacity), text,
-                SMTO_ABORTIFHUNG, 1000, out result) == IntPtr.Zero) return false;
-            if (text.ToString() == caption) return true;
+            string text = ReadText(button, 64);
+            if (text.Length == 0) return false;
+            if (text == caption) return true;
             System.Threading.Thread.Sleep(50);
         }
         return false;
     }
+    public static bool CheckReportButton(IntPtr hwnd, uint expectedPid, bool click) {
+        IntPtr button = Button(hwnd, expectedPid, 11, click);
+        if (button == IntPtr.Zero || ReadText(button, 128) != "生成并查看报告 / Generate and view report")
+            return false;
+        return !click || PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+    }
+    public static bool CheckFolderButton(IntPtr hwnd, uint expectedPid, bool enabled) {
+        return Button(hwnd, expectedPid, 12, enabled) != IntPtr.Zero;
+    }
     // Check the launched app's summary without copying host details into the CI log.
     public static bool HasDualResult(IntPtr hwnd, uint expectedPid) {
-        const uint WM_GETTEXT = 0x000D, SMTO_ABORTIFHUNG = 2;
         IntPtr body = GetDlgItem(hwnd, 10);
         if (body == IntPtr.Zero || !OwnedBy(body, expectedPid) || !IsWindowVisible(body)) return false;
-        var text = new StringBuilder(4096);
-        UIntPtr result;
-        if (SendMessageTimeout(body, WM_GETTEXT, new IntPtr(text.Capacity), text,
-            SMTO_ABORTIFHUNG, 1000, out result) == IntPtr.Zero) return false;
-        string value = text.ToString();
+        string value = ReadText(body, 8192);
         return value.Contains("综合结论") && value.Contains("Overall") &&
-               value.Contains("CVE-2026-142748") && value.Contains("CVE-2026-105519");
+               value.Contains("CVE-2026-142748") && value.Contains("CVE-2026-105519") &&
+               value.Contains("本机适用 / Applicable KBs") && value.Contains("已安装 / Installed KBs") &&
+               value.Contains("需补装 / Missing KBs") && value.Contains("待核实 / Unverified KBs");
     }
-    public static bool PressEnter(IntPtr hwnd, uint expectedPid) {
+    private static bool PressKey(IntPtr hwnd, uint expectedPid, int key, int scanCode) {
         if (!OwnedBy(hwnd, expectedPid)) return false;
         const uint WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101;
-        var enter = new IntPtr(0x0D);
-        // Repeat once with scan code 0x1C. Key-up also sets the previous and transition bits.
-        return PostMessage(hwnd, WM_KEYDOWN, enter, new IntPtr(0x001C0001)) &&
-               PostMessage(hwnd, WM_KEYUP, enter, new IntPtr(0xC01C0001L));
+        // Repeat once. Key-up also sets the previous and transition bits.
+        long state = (scanCode << 16) | 1;
+        return PostMessage(hwnd, WM_KEYDOWN, new IntPtr(key), new IntPtr(state)) &&
+               PostMessage(hwnd, WM_KEYUP, new IntPtr(key), new IntPtr(state | 0xC0000000L));
+    }
+    public static bool PressEnter(IntPtr hwnd, uint expectedPid) {
+        return PressKey(hwnd, expectedPid, 0x0D, 0x1C);
+    }
+    public static bool PressF8(IntPtr hwnd, uint expectedPid) {
+        return PressKey(hwnd, expectedPid, 0x77, 0x42);
     }
 }
 
@@ -194,7 +215,95 @@ public static class NemesGraphics {
     Write-Host "Interactive desktop / 交互桌面 $([Environment]::UserInteractive)"
 }
 
-function Wait-GuiResult([Diagnostics.Process]$App, [int]$ExistingReports) {
+function Test-NativeScanProcesses([Diagnostics.Process]$Run, [long]$Before) {
+    # Wait for the audit provider to flush and correlate by PID. The image
+    # can be recorded under a different volume prefix than the launch path.
+    $seen=$false
+    $imageSeen=$false
+    $pidSeen=$false
+    $filter="*[System[(EventID=4688) and (EventRecordID > $before)]]"
+    for ($attempt=0;$attempt -lt 12;$attempt++) {
+        Start-Sleep -Milliseconds 500
+        $records=@(Get-WinEvent -LogName Security -FilterXPath $filter -MaxEvents 2000 -ErrorAction SilentlyContinue)
+        Assert-Test ($records.Count -lt 2000) 'process audit window was not truncated'
+        foreach ($record in $records) {
+            $fields=@{}
+            foreach ($field in ([xml]$record.ToXml()).Event.EventData.Data) { $fields[$field.Name]=$field.InnerText }
+            $sameImage=[IO.Path]::GetFileName($fields.NewProcessName) -eq [IO.Path]::GetFileName($exe)
+            $samePid=[Convert]::ToInt64($fields.NewProcessId,16) -eq $run.Id
+            if ($sameImage) { $imageSeen=$true }
+            if ($samePid) { $pidSeen=$true }
+            if ($sameImage -and $samePid) { $seen=$true }
+            Assert-Test ([Convert]::ToInt64($fields.ProcessId,16) -ne $run.Id -and
+                $fields.ParentProcessName -ne $exe) 'the native scanner must not start child processes'
+        }
+        if ($seen -and $attempt -ge 3) { break }
+    }
+    Assert-Test $seen "Security 4688 captured the native scanner (records=$($records.Count), image=$imageSeen, pid=$pidSeen)"
+    Write-Host 'PASS  Native scan ran with empty search paths and no child processes / 原生 EXE 扫描阶段未启动子进程'
+}
+
+function Get-NewReportFolder([string]$Destination, [string[]]$Prior, [switch]$AllowMissing) {
+    $dirs=@([IO.Directory]::GetDirectories($Destination,'NemesIIS-*') | Where-Object { $_ -notin $Prior })
+    if ($AllowMissing -and !$dirs.Count) { return }
+    Assert-Test ($dirs.Count -eq 1) 'exactly one new result directory'
+    return $dirs[0]
+}
+
+function Assert-NoGuiExport([string[]]$Prior) {
+    $entries=[IO.Directory]::GetFileSystemEntries($exeFolder)
+    Assert-Test ($entries.Count -eq (1 + $Prior.Count) -and $entries -contains $exe -and
+        !@($Prior | Where-Object { $_ -notin $entries }).Count -and
+        [IO.Directory]::GetFileSystemEntries($working).Count -eq 0) 'no GUI report files or directories before explicit export'
+}
+
+function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compat, [string[]]$Prior, [long]$Before) {
+    Assert-NoGuiExport $Prior
+    if ($Compat) {
+        Assert-Test ([NemesWindow]::CheckFolderButton($Window,$App.Id,$false)) 'Win32 folder button stays disabled for an in-memory result'
+    }
+
+    # Audit only the scan. The explicit report action may launch a registered browser.
+    # 在点击按钮前核对扫描阶段的子进程。用户请求查看报告后，系统可能启动浏览器。
+    if ($Before) { Test-NativeScanProcesses $App $Before }
+    else { Start-Sleep -Seconds 1 }
+    Assert-NoGuiExport $Prior
+    $exportUtc=[datetimeoffset]::UtcNow
+    if ($Compat) {
+        Assert-Test ([NemesWindow]::CheckReportButton($Window,$App.Id,$true)) 'click the enabled Win32 Generate and view report button'
+    } else {
+        # GPUI draws its own controls without child HWNDs.
+        Assert-Test ([NemesWindow]::PressF8($Window,$App.Id)) 'invoke Generate and view report via F8 in GPUI'
+    }
+    # Wait for all three files and let the app handle the shell response. No browser is required.
+    # 等待报告写入完成，留出处理打开请求的时间。测试机无需安装默认浏览器。
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $ready=$false
+    while (!$App.HasExited -and $timer.Elapsed.TotalSeconds -lt 30) {
+        $folder=Get-NewReportFolder $exeFolder $Prior -AllowMissing
+        if ($folder -and [IO.File]::Exists((Join-Path $folder 'report.html')) -and
+            [IO.File]::Exists((Join-Path $folder 'result.json')) -and [IO.File]::Exists((Join-Path $folder 'summary.csv')) -and
+            (!$Compat -or [NemesWindow]::CheckFolderButton($Window,$App.Id,$true))) {
+            $ready=$true
+            break
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    Assert-Test $ready 'report action publishes all three files in one new folder and enables the Win32 folder button'
+    Start-Sleep -Seconds 1
+    try { $scan=[IO.File]::ReadAllText((Join-Path $folder 'result.json')) | ConvertFrom-Json }
+    catch { throw 'Unable to parse the exported GUI scan JSON' }
+    Assert-Test ($scan.FinishedUtc -and ([datetimeoffset]$scan.FinishedUtc) -le $exportUtc.AddMilliseconds(100)) 'export uses the already completed scan'
+    $App.Refresh()
+    Assert-Test (!$App.HasExited -and $App.MainWindowHandle -eq $Window -and
+        $App.MainWindowTitle -ceq "NemesIIS Local | Result $($scan.Decision.ExitCode)") 'report action preserves the result window and verdict'
+    $html=[IO.File]::ReadAllText((Join-Path $folder 'report.html'))
+    $when=([datetimeoffset]$scan.StartUtc).UtcDateTime.ToString('yyyy-MM-dd HH:mm:ss',[cultureinfo]::InvariantCulture)
+    Assert-Test ($html.Contains("<time>$when UTC") -and $html.TrimEnd().EndsWith('</html>')) 'complete HTML belongs to this scan'
+    Write-Host 'PASS  GUI kept results in memory and exported all three files on request / 图形窗口仅在用户请求后导出本次扫描的三份报告'
+}
+
+function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Before) {
     # Keep the process handle open to retain ExitCode on Windows PowerShell 5.1.
     # 等待本次启动的窗口显示结果，再发出正常关闭请求并核对退出码。
     $null=$App.Handle
@@ -221,7 +330,10 @@ function Wait-GuiResult([Diagnostics.Process]$App, [int]$ExistingReports) {
                     if (!$hasHardwareDevice) {
                         Assert-Test ($class.ToString() -ceq 'NemesIISLocalCompat') 'without a local hardware adapter the GUI must use the Win32 window'
                     }
-                    if ($class.ToString() -ceq 'NemesIISLocalCompat') {
+                    $compat=($class.ToString() -ceq 'NemesIISLocalCompat')
+                    if ($compat) {
+                        Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'Win32 report button is disabled before scanning'
+                        Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
                         $click=$false
                         foreach ($days in 30,90,7,14,30) {
                             Assert-Test ([NemesWindow]::CheckDaysButton($window,$App.Id,$click,"回溯 / Days $days")) "Win32 lookback button shows $days days"
@@ -236,8 +348,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [int]$ExistingReports) {
                         $App.Refresh()
                         Assert-Test (!$App.HasExited -and $App.MainWindowHandle -eq $window -and
                             $App.MainWindowTitle -ceq 'NemesIIS Local | Ready') 'GUI remains ready before user input'
-                        Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq (1 + $ExistingReports) -and
-                            [IO.Directory]::GetFileSystemEntries($working).Count -eq 0) 'no reports created before Start scan'
+                        Assert-NoGuiExport $Prior
                     }
                     Write-Host 'PASS  GUI waits for Start scan / 图形窗口等待开始扫描，未生成报告'
                     $requestedUtc=[datetimeoffset]::UtcNow
@@ -245,15 +356,17 @@ function Wait-GuiResult([Diagnostics.Process]$App, [int]$ExistingReports) {
                 } elseif ($requestedUtc -and $title -ceq 'NemesIIS Local | Ready' -and
                         [datetimeoffset]::UtcNow -gt $requestedUtc.AddSeconds(30)) {
                     throw 'GUI remained idle after Enter'
-                } elseif (!$requestedUtc -and $title -clike 'NemesIIS Local | Scanning*') {
-                    throw 'GUI started scanning before user input'
+                } elseif ($title -clike 'NemesIIS Local | Scanning*') {
+                    if (!$requestedUtc) { throw 'GUI started scanning before user input' }
+                    Assert-NoGuiExport $Prior
                 } elseif ($title -cmatch '^NemesIIS Local \| Result ([012456])$') {
                     $code=[int]$Matches[1]
                     Assert-Test ($requestedUtc -and $App.MainWindowHandle -eq $window) 'same GUI window displays a result after Start scan'
-                    if ($class.ToString() -ceq 'NemesIISLocalCompat') {
-                        Assert-Test ([NemesWindow]::HasDualResult($window,$App.Id)) 'Win32 result shows both CVEs and the overall decision'
+                    if ($compat) {
+                        Assert-Test ([NemesWindow]::HasDualResult($window,$App.Id)) 'Win32 result shows both CVEs, the overall decision and the host KB plan'
                         Write-Host 'PASS  Win32 dual results and overall verdict / 兼容窗口展示两个漏洞及综合结论'
                     }
+                    Test-GuiReport $App $window $compat $Prior $Before
                     Assert-Test ($App.CloseMainWindow()) 'GUI accepted a normal close request'
                     Assert-Test ($App.WaitForExit(20000)) 'GUI exited after closing the main window'
                     Assert-Test ($App.ExitCode -eq $code) 'GUI result agrees with process exit code'
@@ -275,6 +388,56 @@ function Wait-GuiResult([Diagnostics.Process]$App, [int]$ExistingReports) {
 
 function Assert-English([string]$Value, [string]$Field) {
     Assert-Test (![string]::IsNullOrWhiteSpace($Value) -and $Value -notmatch '[\u3400-\u9fff]') "$Field translated into English"
+}
+
+function Test-HostPlan($Report, $Csv, [string]$Overview) {
+    $plan=$Report.Decision.Plan
+    $keys=@{常规补丁组合='KBs'; 常规补丁数量='Count'; 已安装KB='CoveredKBs'
+        需补装KB='MissingKBs'; 需补装数量='MissingCount'; 待核实KB='UnverifiedKBs'}
+    foreach ($zh in $keys.Keys) {
+        $field=$keys[$zh]
+        $name=if ($field -eq 'KBs') { 'StandardKBs' } elseif ($field -eq 'Count') { 'StandardKBCount' } else { $field }
+        Assert-Test ($plan.PSObject.Properties[$field] -and $Report.SummaryEn.PSObject.Properties[$name] -and
+            $Report.Summary.PSObject.Properties[$zh] -and $Report.Summary.$zh -ceq $plan.$field -and
+            $Report.SummaryEn.$name -ceq $plan.$field -and $Csv.$zh -ceq [string]$plan.$field -and
+            $Csv.('EN_'+$name) -ceq [string]$plan.$field) "$field in the host decision, JSON summary and CSV"
+    }
+    foreach ($heading in '本机适用 / Applicable KBs','已安装 / Installed KBs','需补装 / Missing KBs','待核实 / Unverified KBs') {
+        Assert-Test ($Overview.Contains($heading)) "first screen shows $heading"
+    }
+    foreach ($list in $plan.KBs,$plan.CoveredKBs,$plan.MissingKBs,$plan.UnverifiedKBs) {
+        if ($list) { Assert-Test ($Overview.Contains($list)) 'first screen lists actual package IDs for this host' }
+    }
+    # Both runner images have .NET 4.x. The IIS update joins the plan only for an installed Web service.
+    # 两种实机镜像均有 .NET 4.x。仅当 Web 服务已安装时，才将 IIS 更新列入本机补丁清单。
+    $expected=@($Report.Baseline.KBs)
+    if ($Report.WebServiceInstalled -eq $true) { $expected+=$Report.IISBaseline.KBs }
+    Assert-Test ($plan.KBs -ceq ($expected -join ', ')) 'the plan includes only applicable server updates'
+    if ($null -ne $plan.Count) {
+        Assert-Test ($plan.Count -eq $expected.Count) 'applicable KB count matches the host'
+    }
+    $missing=@($plan.MissingKBs -split ', ' | Where-Object { $_ })
+    if ($plan.UnverifiedKBs -or $null -eq $plan.Count) {
+        Assert-Test ($null -eq $plan.MissingCount) 'unknown coverage cannot be displayed as zero missing updates'
+    } else {
+        Assert-Test ($plan.MissingCount -eq $missing.Count) 'confirmed missing count matches the missing KB list'
+    }
+    $covered=@($plan.CoveredKBs -split ', ' | Where-Object { $_ })
+    $unverified=@($plan.UnverifiedKBs -split ', ' | Where-Object { $_ })
+    Assert-Test (($covered.Count + $missing.Count + $unverified.Count) -eq $expected.Count) 'each applicable server package has a single outcome'
+    foreach ($row in @($Report.Updates)+@($Report.IISUpdates)) {
+        $reliable=(!$row.Incomplete -and !$row.EvidenceConflict)
+        $old=if ($row.KB -in $Report.IISBaseline.KBs) { $Report.Decision.IIS.PatchState -eq 'VULNERABLE_UNPATCHED' }
+            else { $Report.Disk.State -contains 'OLD' }
+        if ($reliable -and $row.Found -and $row.CurrentState -eq 'INSTALLED' -and
+            (!$row.Hotpatch -or $Report.Decision.IIS.Restart -eq 'NOT_REQUIRED')) {
+            Assert-Test ($row.EvidenceKB -cin $covered -and $row.KB -cnotin $missing) 'installed package identity retained without a duplicate missing KB'
+        } elseif ($reliable -and $row.Found -eq $false -and $old) {
+            Assert-Test ($row.KB -cin $missing) 'missing update requires outdated components and conclusive inventory evidence'
+        } else {
+            Assert-Test ($row.KB -cin $unverified) 'unconfirmed update remains visible for review'
+        }
+    }
 }
 
 function Test-CveResults($Report, $Csv, [string]$Overview) {
@@ -312,29 +475,26 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
     }
     Assert-Test ($d.Framework.PatchState -ceq $d.PatchState -and $d.Framework.Restart -ceq $Report.Restart) 'original patch/reboot fields stay scoped to .NET'
     Assert-Test ($Report.UBR -eq $osRevision) 'UBR matches the live server registry'
-    Assert-Test ($d.IIS.Version -ceq "10.0.$($os.BuildNumber).$osRevision") 'IIS check uses the actual OS build and UBR'
     $kb=if ($os.BuildNumber -eq '20348') { 'KB5143584' } else { 'KB5143580' }
-    $minimum=if ($os.BuildNumber -eq '20348') { '10.0.20348.6019' } else { '10.0.26100.34034' }
-    Assert-Test ($Report.IISBaseline.Minimum -ceq $minimum -and $Report.IISBaseline.KBs.Count -eq 1 -and
-        $Report.IISBaseline.KBs[0] -ceq $kb) 'server IIS baseline, distinct from Windows client and .NET updates'
-    Assert-Test ($Report.IISUpdates.Count -eq 1 -and $Report.IISUpdates[0].KB -ceq $kb -and
-        $Report.Updates.KB -notcontains $kb) 'one separate Windows update record for the server'
-    # Server 2022/2025 use distinct packages even if IIS is currently absent.
-    # 此组合是修复基线参考，不是本机缺失更新数量。
-    if ($Report.Baseline.KBs.Count) {
-        $packages=$d.Plan.KBs -split ',\s*'
-        Assert-Test ($d.Plan.Count -eq 2 -and $packages.Count -eq 2 -and $packages -ccontains $kb -and
-            $packages -ccontains $Report.Baseline.KBs[0]) 'dual-CVE reference lists two distinct standard packages'
-        Assert-Test ($Report.SummaryEn.StandardKBs -ceq $d.Plan.KBs -and $Csv.EN_StandardKBs -ceq $d.Plan.KBs -and
-            $Report.SummaryEn.StandardKBCount -eq 2 -and $Csv.EN_StandardKBCount -ceq '2') 'standard package set in JSON and CSV'
-    }
-    $row=$Report.IISUpdates[0]
-    $hotpatch=($os.BuildNumber -eq '26100' -and $row.EvidenceKB -eq 'KB5143588')
-    if ($hotpatch) { $minimum='10.0.26100.33922' }
-    Assert-Test ($d.IIS.Minimum -ceq $minimum -and $d.IIS.ApplicableKBs -ceq $kb) 'only a registered hotpatch can change the IIS floor'
+    Test-HostPlan $Report $Csv $Overview
     if (Test-VerifiedWebAbsence $Report) {
-        Assert-Test ($d.IIS.PatchState -ceq 'NOT_APPLICABLE' -and $d.IIS.Restart -ceq 'NOT_APPLICABLE') 'absent Web Server requires no IIS-specific reboot'
+        Assert-Test ($Report.PSObject.Properties['IISBaseline'] -and $null -eq $Report.IISBaseline -and
+            $Report.IISUpdates -is [array] -and $Report.IISUpdates.Count -eq 0) 'no IIS baseline or IIS update lookup without the Web service'
+        Assert-Test ($d.IIS.PatchState -ceq 'NOT_APPLICABLE' -and $d.IIS.Restart -ceq 'NOT_APPLICABLE' -and
+            $Report.IISRestart -ceq 'NOT_APPLICABLE') 'absent Web Server requires no IIS-specific reboot'
+        Assert-Test ($d.IIS.ApplicableKBs -ceq '' -and $d.IIS.EvidenceKBs -ceq '' -and !$Overview.Contains($kb)) 'absent IIS cannot recommend the Windows package'
+        Assert-Test ($d.Plan.Count -eq 1 -and $d.Plan.KBs -ceq $Report.Baseline.KBs[0]) 'only the .NET package applies without IIS'
     } elseif ($Report.WebServiceInstalled -eq $true) {
+        Assert-Test ($d.IIS.Version -ceq "10.0.$($os.BuildNumber).$osRevision") 'IIS check uses the actual OS build and UBR'
+        $minimum=if ($os.BuildNumber -eq '20348') { '10.0.20348.6019' } else { '10.0.26100.34034' }
+        Assert-Test ($Report.IISBaseline.Minimum -ceq $minimum -and $Report.IISBaseline.KBs.Count -eq 1 -and
+            $Report.IISBaseline.KBs[0] -ceq $kb) 'server IIS baseline, distinct from Windows client and .NET updates'
+        Assert-Test ($Report.IISUpdates.Count -eq 1 -and $Report.IISUpdates[0].KB -ceq $kb -and
+            $Report.Updates.KB -notcontains $kb -and $d.Plan.Count -eq 2) 'separate .NET and Windows packages for the installed server'
+        $row=$Report.IISUpdates[0]
+        $hotpatch=($os.BuildNumber -eq '26100' -and $row.EvidenceKB -eq 'KB5143588')
+        if ($hotpatch) { $minimum='10.0.26100.33922' }
+        Assert-Test ($d.IIS.Minimum -ceq $minimum -and $d.IIS.ApplicableKBs -ceq $kb) 'only a registered hotpatch can change the IIS floor'
         Assert-Test ($d.IIS.PatchState -cnotin 'NOT_APPLICABLE','PATCHED_STALE_WORKER') 'IIS check applies independently of logging and .NET workers'
         $lowest=if ($os.BuildNumber -eq '20348') { 6019 } else { 33922 }
         if ($osRevision -lt $lowest -and !$row.Found -and !$row.Incomplete -and !$row.EvidenceConflict) {
@@ -361,8 +521,8 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
     # Check the four separate decisions against the published JSON, CSV and first screen.
     # 四项判定分别核对，不从综合等级反推补丁或入侵状态。
     $allowed=@{
-        Component=@('FIXED','OLD','UNKNOWN')
-        Runtime=@('FIXED','OLD','UNKNOWN','NO_WORKER')
+        Component=@('FIXED','OLD','UNKNOWN','NOT_APPLICABLE')
+        Runtime=@('FIXED','OLD','UNKNOWN','NO_WORKER','NOT_APPLICABLE')
         Incident=@('CORRELATED','MALICIOUS_FILE','REVIEW','ATTEMPT','INCOMPLETE','NO_INDICATORS')
         Coverage=@('LIMITED','COMPLETE')
     }
@@ -504,13 +664,15 @@ function Test-VerifiedWebAbsence($Report) {
     # The parent IIS-WebServerRole may remain enabled for management tools alone.
     # 父功能可能仅因管理组件保留，单独核实服务、Web 服务器子功能和工作进程。
     return ($Report.WebServiceInstalled -eq $false -and $Report.WebRoleInstalled -eq $false -and
-        $Report.IISInstalled -is [bool] -and @($Report.Workers).Count -eq 0 -and
-        $Report.IISEvidence -notcontains 'Windows 功能 IIS-WebServer')
+        $Report.IISInstalled -is [bool] -and @($Report.Workers).Count -eq 0 -and $Report.Elevated -and
+        !@($Report.GapGuide | Where-Object Area -eq 'Worker').Count)
 }
 
 function Assert-PatchedPass($Decision, [string]$RiskEn) {
     Assert-Test ($Decision.Framework.PatchState -ceq 'PATCHED' -and $Decision.Framework.Restart -ceq 'VERIFIED' -and
         $Decision.IIS.PatchState -ceq 'NOT_APPLICABLE') 'verified .NET remediation and IIS inapplicability are distinct'
+    Assert-Test ($Decision.Plan.MissingCount -eq 0 -and !$Decision.Plan.UnverifiedKBs -and
+        $Decision.Plan.CoveredKBs -ceq $Decision.Framework.EvidenceKBs) 'all applicable .NET packages are covered and no IIS packages are required'
     Assert-Test ($Decision.PatchState -eq 'PATCHED' -and $Decision.ExitCode -eq 0 -and
         $Decision.Risk -ceq '通过' -and $RiskEn -ceq 'Pass') 'patched host with verified IIS absence and no alerts must pass'
 }
@@ -542,7 +704,8 @@ function Test-PatchedReplay([string]$JsonPath) {
     # 仅在内存副本中模拟 DLL 达标、更新后整机重启、无告警。保留其他采集缺口和普通清单。
     $beforeBoot=[datetimeoffset]::Parse($sample.BootUtc).UtcDateTime.AddDays(-1).ToString('o')
     $sample.Updates=@(foreach ($kb in $sample.Baseline.KBs) {
-        [pscustomobject]@{KB=$kb; Found=$true; InstalledUtc=$beforeBoot; Precision='Event19'}
+        [pscustomobject]@{KB=$kb; EvidenceKB=$kb; CurrentState='INSTALLED'; Found=$true
+            Incomplete=$false; EvidenceConflict=$false; InstalledUtc=$beforeBoot; Precision='Event19'}
     })
     $sample.Restart=Get-RestartState $sample.Updates $sample.BootUtc $sample.Pending
     foreach ($dll in $sample.Disk) {
@@ -656,11 +819,12 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     $prior=@()
     if ($dest -eq $exeFolder) { $prior=@([IO.Directory]::GetDirectories($dest,'NemesIIS-*')) }
     Write-Host "Checking $Scenario via $Entry"
-    $auditNative=($Entry -eq 'EXE' -and $Scenario -eq 'page-compiled')
-    if ($auditNative) {
+    $before=0
+    if ($Entry -eq 'EXE' -and $Scenario -eq 'page-compiled') {
         # Use the Security log's own sequence number. Event timestamps can
         # round to a different boundary than the StartTime filter.
         $before=(Get-WinEvent -LogName Security -MaxEvents 1).RecordId
+        Assert-Test ($before -gt 0) 'process audit start record available'
     }
     $savedPath=$env:PATH
     $savedModules=$env:PSModulePath
@@ -680,7 +844,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
             $launch.NoNewWindow=$true
         }
         $run=Start-Process @launch
-        if ($gui) { $requestedUtc=Wait-GuiResult $run $prior.Count }
+        if ($gui) { $requestedUtc=Wait-GuiResult $run $prior $before }
     } finally {
         $env:PATH=$savedPath
         $env:PSModulePath=$savedModules
@@ -688,42 +852,14 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
         Assert-Test ($defenderBefore.Status -ceq $defenderAfter.Status -and
             $defenderBefore.StartType -ceq $defenderAfter.StartType) "$Entry left Defender service state and startup type unchanged"
     }
-    if ($auditNative) {
-        # Wait for the audit provider to flush and correlate by PID. The image
-        # can be recorded under a different volume prefix than the launch path.
-        $seen=$false
-        $imageSeen=$false
-        $pidSeen=$false
-        $filter="*[System[(EventID=4688) and (EventRecordID > $before)]]"
-        for ($attempt=0;$attempt -lt 12;$attempt++) {
-            Start-Sleep -Milliseconds 500
-            $records=@(Get-WinEvent -LogName Security -FilterXPath $filter -MaxEvents 2000 -ErrorAction SilentlyContinue)
-            Assert-Test ($records.Count -lt 2000) 'process audit window was not truncated'
-            foreach ($record in $records) {
-                $fields=@{}
-                foreach ($field in ([xml]$record.ToXml()).Event.EventData.Data) { $fields[$field.Name]=$field.InnerText }
-                $sameImage=[IO.Path]::GetFileName($fields.NewProcessName) -eq [IO.Path]::GetFileName($exe)
-                $samePid=[Convert]::ToInt64($fields.NewProcessId,16) -eq $run.Id
-                if ($sameImage) { $imageSeen=$true }
-                if ($samePid) { $pidSeen=$true }
-                if ($sameImage -and $samePid) { $seen=$true }
-                Assert-Test ([Convert]::ToInt64($fields.ProcessId,16) -ne $run.Id -and
-                    $fields.ParentProcessName -ne $exe) 'the native scanner must not start child processes'
-            }
-            if ($seen -and $attempt -ge 3) { break }
-        }
-        Assert-Test $seen "Security 4688 captured the native scanner (records=$($records.Count), image=$imageSeen, pid=$pidSeen)"
-        Write-Host 'PASS  Native EXE ran with empty search paths and no child processes / 原生 EXE 未启动子进程'
-    }
+    if ($before -and !$gui) { Test-NativeScanProcesses $run $before }
     Assert-Test ($run.ExitCode -in 0,1,2,4,5,6) "$Entry exited with $($run.ExitCode) in $Scenario"
     Assert-Test ([IO.Directory]::GetFileSystemEntries($working).Count -eq 0) 'no reports in the launch directory'
-    $dirs=@(Get-ChildItem -LiteralPath $dest -Directory -Filter 'NemesIIS-*' | Where-Object { $_.FullName -notin $prior })
-    Assert-Test ($dirs.Count -eq 1) 'exactly one new result directory'
+    $folder=Get-NewReportFolder $dest $prior
     if ($dest -eq $exeFolder) {
         Assert-Test ([IO.Directory]::GetFileSystemEntries($exeFolder).Count -eq (2 + $prior.Count)) 'only EXE and its report directories'
         Write-Host 'PASS  Standalone EXE default report beside executable / 默认报告位于独立 EXE 同级子目录'
     }
-    $folder=$dirs[0].FullName
     Assert-Test ([IO.Directory]::GetFileSystemEntries($folder).Count -eq 3) 'exactly three report files'
     foreach ($name in 'result.json','report.html','summary.csv') {
         Assert-Test ((Get-Item -LiteralPath (Join-Path $folder $name)).Length -gt 0) "$name generated"
@@ -733,6 +869,8 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     catch { throw 'Unable to parse report JSON' }
     Test-DefenderReport $report $defenderBefore
     Assert-Test ($report.Build -eq [int]$os.BuildNumber -and $report.Elevated -eq $true) 'native OS collection succeeded'
+    Assert-Test ($report.FrameworkInstalled -eq $true -and $report.Net4Installed -eq $true -and
+        $report.Net35Known -eq $true) 'server .NET 4.x detected and .NET 3.5 status verified'
     Assert-Test ($report.ToolVersion -and $report.ToolVersion -ceq $report.SummaryEn.ToolVersion) 'report and summary tool versions agree'
     if (!$gui) {
         $console=[IO.File]::ReadAllText("$log.out")
@@ -813,6 +951,9 @@ function Invoke-HostChecks([string]$Scenario) {
         foreach ($key in 'PatchState','Restart','ApplicableKBs','EvidenceKBs') {
             Assert-Test ($direct.Decision.$check.$key -ceq $native.Decision.$check.$key) "PS1 and EXE agree on $check $key"
         }
+    }
+    foreach ($key in 'KBs','Count','CoveredKBs','MissingKBs','MissingCount','UnverifiedKBs') {
+        Assert-Test ($direct.Decision.Plan.$key -ceq $native.Decision.Plan.$key) "PS1 and EXE agree on the host plan $key"
     }
     Write-Host "PASS  $Scenario PS1 and EXE agree / 两种入口结论与退出码一致"
     return $direct,$native

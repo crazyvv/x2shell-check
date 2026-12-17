@@ -1,9 +1,9 @@
 //! Standard Win32 controls for desktops without a usable hardware renderer.
 use crate::{
     Update,
-    nemes_local::{Assessment, Options},
+    nemes_local::{Assessment, Options, package_lines},
     open_report, stage_name, start_check,
-    ui::{GUIDE_EN, GUIDE_ZH, PLAN_TITLE, cve_views, plan_text},
+    ui::{GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, cve_views},
 };
 use anyhow::{Result, anyhow};
 use std::{
@@ -55,6 +55,9 @@ fn summary(check: &Assessment) -> String {
     };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
     let [framework, iis] = cve_views(&check.data);
+    let packages = package_lines(en)
+        .map(|(title, value)| format!("{title}    {value}"))
+        .join("\r\n");
     let brief = |view: &crate::ui::CveView<'_>| {
         format!(
             "{}\r\n{}\r\n{}     {}\r\n重启 / Reboot    {}",
@@ -69,11 +72,11 @@ fn summary(check: &Assessment) -> String {
         "综合结论 / Overall    {}      退出码 / Exit code    {}\r\n\
          主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\r\n\
          {}\r\n\r\n{}\r\n\r\n\
+         {packages}\r\n\r\n\
          建议 / Advice\r\n{}\r\n{}\r\n\r\n\
          {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
          入侵线索 / Incident assessment    {}\r\n\
          采集覆盖 / Coverage    {}\r\n\r\n\
-         {PLAN_TITLE}\r\n{}\r\n\r\n\
          {}\r\n{}\r\n{}\r\n\
          .NET 磁盘组件 / On-disk components    {}\r\n\
          .NET 加载版本 / Loaded version    {}\r\n\r\n\
@@ -96,7 +99,6 @@ fn summary(check: &Assessment) -> String {
         en["Advice"].as_str().unwrap_or("—"),
         state("IncidentState"),
         state("CoverageState"),
-        plan_text(&check.data),
         framework.title,
         framework.versions(),
         framework.advice(),
@@ -118,7 +120,11 @@ fn summary(check: &Assessment) -> String {
         pair("日志覆盖", "LogCoverage"),
         defender("DefenderService"),
         defender("DefenderLive"),
-        check.folder.display()
+        check
+            .folder
+            .as_ref()
+            .map(|folder| folder.display().to_string())
+            .unwrap_or_else(|| "尚未保存 / Not saved".to_owned())
     )
 }
 
@@ -165,7 +171,7 @@ fn set_text(hwnd: HWND, text: &str) {
     }
 }
 
-struct Window(HWND, HFONT);
+struct Window(HWND, HFONT, HFONT);
 impl Drop for Window {
     fn drop(&mut self) {
         // Child controls must stop using the font before it is freed.
@@ -173,6 +179,9 @@ impl Drop for Window {
             DestroyWindow(self.0);
             if !self.1.is_null() {
                 DeleteObject(self.1);
+            }
+            if !self.2.is_null() {
+                DeleteObject(self.2);
             }
         }
     }
@@ -248,7 +257,23 @@ pub(super) fn launch() -> Result<i32> {
             0,
             w!("Segoe UI"),
         );
-        let _window = Window(hwnd, font);
+        let button_font = CreateFontW(
+            -px(15),
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            0,
+            0,
+            w!("Segoe UI"),
+        );
+        let _window = Window(hwnd, font, button_font);
         let control = |id: usize, label: &str, x: i32, width: i32| -> Result<HWND> {
             let (kind, extra, style, y, height) = if id == 10 {
                 (
@@ -283,6 +308,11 @@ pub(super) fn launch() -> Result<i32> {
             if child.is_null() {
                 return Err(io::Error::last_os_error().into());
             }
+            let font = if id == 10 || button_font.is_null() {
+                font
+            } else {
+                button_font
+            };
             if !font.is_null() {
                 SendMessageW(child, WM_SETFONT, font as usize, 0);
             }
@@ -291,11 +321,11 @@ pub(super) fn launch() -> Result<i32> {
         let body = control(10, "", 16, 792)?;
         let mut days = Options::default().days;
         let days_label = |n: u32| format!("回溯 / Days {n}");
-        let scan = control(13, "开始扫描 / Start scan", 16, 174)?;
-        let lookback = control(15, &days_label(days), 198, 132)?;
-        let report = control(11, "报告 / Open report", 338, 175)?;
-        let folder = control(12, "目录 / Open folder", 521, 171)?;
-        let exit = control(14, "退出 / Exit", 700, 108)?;
+        let scan = control(13, "开始扫描 / Start scan", 16, 169)?;
+        let lookback = control(15, &days_label(days), 190, 118)?;
+        let report = control(11, REPORT_BUTTON, 313, 312)?;
+        let folder = control(12, "目录 / Folder", 630, 99)?;
+        let exit = control(14, "退出 / Exit", 734, 74)?;
         EnableWindow(report, 0);
         EnableWindow(folder, 0);
         let ready = |days: u32| {
@@ -312,9 +342,9 @@ pub(super) fn launch() -> Result<i32> {
                  分别核对补丁和整机重启记录，排查近 {days} 天的入侵线索。\r\n\
                  Verify each update and reboot. Review the past {days} days for signs of intrusion.\r\n\r\n\
                  本机报告 / Local reports\r\n\
-                 扫描离线运行，不更改系统配置。每次扫描的报告保存在程序旁的独立子目录中。\r\n\
-                 The scan runs offline and leaves system settings unchanged.\r\n\
-                 Each scan saves reports in a new folder next to the application."
+                 扫描结果仅保留在内存。点击“生成并查看报告”或按 F8 后才会保存 HTML、JSON 和 CSV。\r\n\
+                 Results stay in memory until you choose to export them.\r\n\
+                 Click Generate and view report or press F8 to save HTML, JSON and CSV."
                 ),
             );
         };
@@ -370,7 +400,7 @@ pub(super) fn launch() -> Result<i32> {
                 SendMessageW(body, EM_SETSEL, 0, 0);
                 SendMessageW(body, EM_SCROLLCARET, 0, 0);
                 EnableWindow(report, result.is_ok() as i32);
-                EnableWindow(folder, result.is_ok() as i32);
+                EnableWindow(folder, 0);
                 EnableWindow(scan, 1);
                 EnableWindow(lookback, 1);
                 EnableWindow(exit, 1);
@@ -415,15 +445,24 @@ pub(super) fn launch() -> Result<i32> {
                     }
                     state = State::Scanning(start_check(days));
                 } else if (source == folder || source == report)
-                    && let State::Finished(Ok(check)) = &state
-                    && let Err(err) = open_report(&check.folder, source == folder)
+                    && let State::Finished(Ok(check)) = &mut state
                 {
-                    MessageBoxW(
-                        hwnd,
-                        wide(&format!("{err:#}")).as_ptr(),
-                        w!("无法打开 / Could not open"),
-                        MB_ICONERROR,
-                    );
+                    let folder_only = source == folder;
+                    let result = check
+                        .report_path(folder_only)
+                        .and_then(|path| open_report(&path, folder_only));
+                    EnableWindow(folder, check.folder.is_some() as i32);
+                    let mut text = summary(check);
+                    if let Err(err) = result {
+                        text = format!("{err:#}\r\n\r\n{text}");
+                    }
+                    set_text(body, &text);
+                    SendMessageW(body, EM_SETSEL, 0, 0);
+                    SendMessageW(body, EM_SCROLLCARET, 0, 0);
+                }
+            } else if msg.message == WM_KEYDOWN && msg.wParam == VK_F8 as usize {
+                if msg.lParam & (1 << 30) == 0 && IsWindowEnabled(report) != 0 {
+                    SendMessageW(report, BM_CLICK, 0, 0);
                 }
             } else if msg.message == WM_KEYDOWN
                 && msg.wParam == VK_RETURN as usize
@@ -458,10 +497,10 @@ mod tests {
     fn both_verdicts_precede_advice_and_keep_separate_evidence() {
         let report = Assessment {
             code: 4,
-            folder: "reports".into(),
+            folder: None,
             data: json!({
                 "Summary":{"等级":"较高"},
-                "SummaryEn":{"Risk":"Elevated"},
+                "SummaryEn":{"Risk":"Elevated","StandardKBCount":2,"StandardKBs":"KB5137299, KB5143579","MissingCount":0,"CoveredKBs":"KB5137299, KB5143899"},
                 "Decision":{
                     "Plan":{"Count":2,"KBs":"KB5137299, KB5143579"},
                     "Framework":{
@@ -478,12 +517,10 @@ mod tests {
             }),
         };
         let display = summary(&report);
-        assert!(display.contains("Package count    2     ·     KB5137299, KB5143579"));
-        assert!(
-            plan_text(&json!({"Decision":{"Plan":{"Count":null,"KBs":""}}}))
-                .contains("Baseline unverified")
-        );
-        let overview = display.split_once("建议 / Advice").unwrap().0;
+        assert!(display.contains("本机适用 / Applicable KBs    2 · KB5137299, KB5143579"));
+        assert!(display.contains("需补装 / Missing KBs    0 · 无 / None"));
+        assert!(display.contains("已安装 / Installed KBs    KB5137299, KB5143899"));
+        let overview = display.split_once("需补装 / Missing KBs").unwrap().0;
         assert!(overview.starts_with("综合结论 / Overall    较高 / Elevated"));
         let (framework, iis) = overview.split_once("CVE-2026-105519").unwrap();
         assert!(framework.contains("CVE-2026-142748") && framework.contains("已修复 / Patched"));

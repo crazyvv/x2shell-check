@@ -102,13 +102,46 @@ const PLAN_FIELDS: &[(&str, &str, &str)] = &[
     ("常规补丁组合", "StandardKBs", "KBs"),
     ("常规补丁数量", "StandardKBCount", "Count"),
 ];
-const PLAN_TITLE: &str = "双漏洞常规补丁组合（含 IIS，非缺失清单） / Standard package set for both CVEs including IIS, for reference only";
+// Keep the original CSV positions, including the two standard-plan columns.
+// Append coverage and remediation fields after both language blocks.
+const ACTION_FIELDS: &[(&str, &str, &str)] = &[
+    ("已安装KB", "CoveredKBs", "CoveredKBs"),
+    ("需补装KB", "MissingKBs", "MissingKBs"),
+    ("需补装数量", "MissingCount", "MissingCount"),
+    ("待核实KB", "UnverifiedKBs", "UnverifiedKBs"),
+];
 
-fn standard_packages(summary: &Value) -> String {
-    match summary["StandardKBs"].as_str() {
-        Some(kbs) if !kbs.is_empty() => format!("{} · {kbs}", text(&summary["StandardKBCount"])),
-        _ => "未匹配 / No baseline".to_owned(),
-    }
+pub(crate) fn package_lines(summary: &Value) -> [(&'static str, String); 4] {
+    let list = |key: &str| summary[key].as_str().filter(|s| !s.is_empty());
+    let counted = |key, count: &str| match (summary[count].as_u64(), list(key)) {
+        (Some(0), None) => "0 · 无 / None".to_owned(),
+        (Some(n), Some(ids)) => format!("{n} · {ids}"),
+        (_, Some(ids)) => format!("{ids} · 数量待核实 / Count unverified"),
+        _ => "数量待核实 / Count unverified".to_owned(),
+    };
+    let partial = summary["StandardKBCount"].is_null() || summary["MissingCount"].is_null();
+    let covered = list("CoveredKBs").unwrap_or(if partial {
+        "未确认 / Unconfirmed"
+    } else {
+        "无 / None"
+    });
+    let unverified = list("UnverifiedKBs").unwrap_or(if partial {
+        "范围待核实 / Scope unverified"
+    } else {
+        "无 / None"
+    });
+    [
+        (
+            "需补装 / Missing KBs",
+            counted("MissingKBs", "MissingCount"),
+        ),
+        (
+            "本机适用 / Applicable KBs",
+            counted("StandardKBs", "StandardKBCount"),
+        ),
+        ("已安装 / Installed KBs", covered.to_owned()),
+        ("待核实 / Unverified KBs", unverified.to_owned()),
+    ]
 }
 
 fn text(v: &Value) -> String {
@@ -167,6 +200,13 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
             }
         }
         for &(zh, en, _) in PLAN_FIELDS {
+            let name = if prefix.is_empty() { zh } else { en };
+            headers.push(format!("{prefix}{name}"));
+            values.push(csv_cell(&data[language][name]));
+        }
+    }
+    for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
+        for &(zh, en, _) in ACTION_FIELDS {
             let name = if prefix.is_empty() { zh } else { en };
             headers.push(format!("{prefix}{name}"));
             values.push(csv_cell(&data[language][name]));
@@ -240,7 +280,7 @@ fn version_state<'a>(
     }
 }
 
-fn add_summary(data: &mut Value) {
+pub(super) fn add_summary(data: &mut Value) {
     let gaps = rows(&data["GapGuide"]);
     let gap = |areas: &[&str]| {
         gaps.iter()
@@ -278,24 +318,35 @@ fn add_summary(data: &mut Value) {
             .collect::<Vec<_>>()
             .join(",")
     };
-    let disk = version_state(
-        rows(&data["Disk"]),
-        gap(&["DLL"]),
-        "低于基线",
-        "未核实",
-        "达到基线",
-    );
-    let loaded = version_state(
-        rows(&data["Workers"]),
-        gap(&["Worker"]),
-        "发现旧版本",
-        "未见运行中的 w3wp",
-        "已见达标加载记录",
-    );
+    let disk = if data["Decision"]["ComponentState"] == "NOT_APPLICABLE" {
+        "不适用"
+    } else {
+        version_state(
+            rows(&data["Disk"]),
+            gap(&["DLL"]),
+            "低于基线",
+            "未核实",
+            "达到基线",
+        )
+    };
+    let loaded = if data["Decision"]["RuntimeState"] == "NOT_APPLICABLE" {
+        "不适用"
+    } else {
+        version_state(
+            rows(&data["Workers"]),
+            gap(&["Worker"]),
+            "发现旧版本",
+            "未见运行中的 w3wp",
+            "已见达标加载记录",
+        )
+    };
     let decision = &data["Decision"];
     let labels = &data["LabelsZh"];
     let service = data["W3SVC"].as_str().unwrap_or("未知");
-    let restart = data["Restart"].as_str().unwrap_or("UNKNOWN");
+    let restart = decision["Framework"]["Restart"]
+        .as_str()
+        .or_else(|| data["Restart"].as_str())
+        .unwrap_or("UNKNOWN");
     let flags: Vec<_> = rows(&data["Pending"]).iter().map(text).collect();
     let flag_labels: Vec<_> = flags
         .iter()
@@ -312,7 +363,11 @@ fn add_summary(data: &mut Value) {
     summary["IIS"] = json!(data["IIS"]);
     summary["W3SVC"] = json!(service);
     summary["ASPNET"] = json!(data["AspNet"]);
-    summary["Net35"] = json!(data["Net35"]);
+    summary["Net35"] = if data["Net35Known"] == false {
+        Value::Null
+    } else {
+        data["Net35"].clone()
+    };
     summary["Net4"] = json!(data["Net4"]);
     summary["适用KB"] = json!(
         rows(&data["Baseline"]["KBs"])
@@ -348,9 +403,18 @@ fn add_summary(data: &mut Value) {
     summary["退出码"] = json!(decision["ExitCode"]);
     summary["工具版本"] = json!(data["ToolVersion"]);
     summary["补丁状态说明"] = json!(decision["PatchStateZh"]);
-    summary["重启验证说明"] = json!(labels["Restart"][restart].as_str().unwrap_or("未核实"));
+    summary["重启验证说明"] = json!(
+        decision["Framework"]["RestartZh"]
+            .as_str()
+            .or_else(|| labels["Restart"][restart].as_str())
+            .unwrap_or("未核实")
+    );
     summary["W3SVC说明"] = json!(labels["W3SVC"][service].as_str().unwrap_or(service));
-    summary["Net35说明"] = json!(presence(&data["Net35"], "检出安装记录", "未检出安装记录"));
+    summary["Net35说明"] = json!(presence(
+        &summary["Net35"],
+        "检出安装记录",
+        "未检出安装记录"
+    ));
     summary["待重启标志说明"] = json!(flag_labels.join("、"));
     summary["IIS组件"] = json!(presence(&data["IISInstalled"], "已检出", "未检出"));
     summary["Web服务安装"] = json!(presence(&data["WebServiceInstalled"], "已安装", "未安装"));
@@ -374,6 +438,9 @@ fn add_summary(data: &mut Value) {
             ("Risk", _) => decision["RiskEn"].clone(),
             ("Advice", _) => decision["AdviceEn"].clone(),
             ("PatchDescription", _) => decision["PatchStateEn"].clone(),
+            ("RestartDescription", _) if decision["Framework"]["RestartEn"].is_string() => {
+                decision["Framework"]["RestartEn"].clone()
+            }
             ("Host" | "OperatingSystem", _) | (_, None) => v.clone(),
             ("PendingDescription" | "IISEvidence", Some(s)) => {
                 json!(s.split('、').map(super::en).collect::<Vec<_>>().join(", "))
@@ -415,7 +482,7 @@ fn add_summary(data: &mut Value) {
             english[format!("{key}{en_suffix}")] = value(en_field);
         }
     }
-    for &(zh, en, key) in PLAN_FIELDS {
+    for &(zh, en, key) in PLAN_FIELDS.iter().chain(ACTION_FIELDS) {
         summary[zh] = decision["Plan"][key].clone();
         english[en] = summary[zh].clone();
     }
@@ -757,6 +824,14 @@ const MODULES: Columns = &[
 // Keep both update timelines in their own tables, even for a shared package.
 fn update_tables(data: &Value, key: &str, title: &str) -> String {
     let entries = rows(&data[key]);
+    let scope = if key == "IISUpdates" {
+        "IIS"
+    } else {
+        "Framework"
+    };
+    if entries.is_empty() && data["Decision"][scope]["PatchState"] == "NOT_APPLICABLE" {
+        return String::new();
+    }
     let mut out = table(data, key, title, entries, UPDATES);
     if !entries.is_empty() {
         out.push_str(&table(
@@ -861,7 +936,10 @@ fn html(data: &Value) -> String {
             &text(&summary["IISRestartDescription"])
         ),
         iis_restart_code = escape(&text(&summary["IISRestart"])),
-        os_version = pair(&text(&summary["IISObservedVersion"]), ""),
+        os_version = match (data["Build"].as_u64(), data["UBR"].as_u64()) {
+            (Some(build), Some(ubr)) if build != 0 => format!("10.0.{build}.{ubr}"),
+            _ => pair(&text(&summary["IISObservedVersion"]), ""),
+        },
         time = escape(&time),
         days = escape(&text(&summary["LookbackDays"])),
         risk = summary_pair(data, "Risk"),
@@ -882,8 +960,15 @@ fn html(data: &Value) -> String {
         coverage = summary_pair(data, "CoverageDescription"),
         count = summary["FindingCount"].as_u64().unwrap_or_default(),
         gaps = rows(&data["GapGuide"]).len(),
-        plan_title = PLAN_TITLE,
-        plan = escape(&standard_packages(summary)),
+        plan = package_lines(summary)
+            .into_iter()
+            .map(|(label, list)| {
+                format!(
+                    "<div><small>{label}</small><strong>{}</strong></div>",
+                    escape(&list)
+                )
+            })
+            .collect::<String>(),
         advice = summary_pair(data, "Advice"),
         signals = field_list(SIGNALS, |key| summary_pair(data, key)),
         findings = table(
@@ -972,7 +1057,9 @@ pub(super) fn console(data: &Value) -> String {
             text(&en["FindingCount"]),
             text(&en["GapTypes"])
         ),
-        format!("{PLAN_TITLE}  {}", standard_packages(en)),
+        package_lines(en)
+            .map(|(label, list)| format!("{label}  {list}"))
+            .join("\n"),
         format!("处置建议  {}", text(&zh["建议"])),
         format!("Next steps  {}", text(&en["Advice"])),
         format!(
@@ -1015,8 +1102,7 @@ pub(super) fn console(data: &Value) -> String {
 }
 
 /// The caller validates and creates a dedicated directory for this run.
-pub(super) fn write(data: &mut Value, folder: &Path) -> Result<()> {
-    add_summary(data);
+pub(super) fn write(data: &Value, folder: &Path) -> Result<()> {
     let create = |name: &str| {
         File::create_new(folder.join(name))
             .with_context(|| format!("无法创建报告 / Cannot create {name}"))
@@ -1030,9 +1116,69 @@ pub(super) fn write(data: &mut Value, folder: &Path) -> Result<()> {
     Ok(())
 }
 
+// All three files belong to one immutable assessment. Only expose the final
+// directory once every file has been closed successfully.
+#[cfg(any(feature = "desktop", test))]
+pub(super) fn publish(data: &Value, destination: &Path) -> Result<()> {
+    let parent = destination.parent().context("No report parent")?;
+    let staging = tempfile::Builder::new()
+        .prefix(".export-")
+        .tempdir_in(parent)?;
+    write(data, staging.path())?;
+    anyhow::ensure!(
+        !destination.try_exists()?,
+        "报告目录已存在 / Report folder already exists"
+    );
+    std::fs::rename(staging.path(), destination)?;
+    // Relinquish the old path so the guard cannot remove a subsequently created folder.
+    let _ = staging.keep();
+    Ok(())
+}
+
+// Do not hand a replaced local HTML file to the default browser on repeat clicks.
+#[cfg(any(feature = "desktop", test))]
+pub(super) fn matches_html(data: &Value, path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let meta = path.symlink_metadata()?;
+    let page = html(data);
+    if !meta.is_file() || meta.len() != page.len() as u64 {
+        return Ok(false);
+    }
+    let mut contents = Vec::new();
+    File::open(path)?
+        .take(meta.len() + 1)
+        .read_to_end(&mut contents)?;
+    Ok(contents == page.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepare_in_memory_then_publish_together() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let target = folder.path().join("result");
+        let path = target.join("report.html");
+        let mut data = json!({"Host":"SCAN-ONE", "Decision":{"Risk":"通过","RiskEn":"Pass"}});
+        add_summary(&mut data);
+        assert_eq!(data["SummaryEn"]["Host"], "SCAN-ONE");
+        assert_eq!(std::fs::read_dir(folder.path())?.count(), 0);
+        publish(&data, &target)?;
+        assert_eq!(std::fs::read_dir(folder.path())?.count(), 1);
+        assert_eq!(std::fs::read_dir(&target)?.count(), 3);
+        assert!(matches_html(&data, &path)?);
+        let saved: Value = serde_json::from_reader(File::open(target.join("result.json"))?)?;
+        assert_eq!(saved, data);
+        assert!(std::fs::read_to_string(target.join("summary.csv"))?.contains("SCAN-ONE"));
+        let page = std::fs::read_to_string(&path)?;
+        std::fs::write(&path, page.replace("SCAN-ONE", "SCAN-TWO"))?;
+        assert!(!matches_html(&data, &path)?);
+        assert!(publish(&data, &target).is_err());
+        assert_eq!(std::fs::read_dir(folder.path())?.count(), 1);
+        assert!(std::fs::read_to_string(&path)?.contains("SCAN-TWO"));
+        Ok(())
+    }
 
     #[test]
     fn defender_settings_and_historical_events_are_separate() {
@@ -1127,7 +1273,8 @@ mod tests {
                 "Risk":"较高","RiskEn":"Elevated","ExitCode":4,
                 "PatchState":"PATCHED","PatchStateZh":"已核实","PatchStateEn":"Verified",
                 "Advice":"需重启","AdviceEn":"Reboot required",
-                "Plan":{"KBs":"KB5137282, KB5143580","Count":2},
+                "Plan":{"KBs":"KB5137282, KB5143580","Count":2,"CoveredKBs":"KB5137282, KB5143580",
+                    "MissingKBs":"","MissingCount":0,"UnverifiedKBs":""},
                 "Framework":{
                     "PatchState":"PATCHED","PatchStateZh":"已核实","PatchStateEn":"Verified",
                     "Restart":"VERIFIED","RestartZh":"已确认重启","RestartEn":"Reboot verified",
@@ -1159,7 +1306,11 @@ mod tests {
             "PENDING",
             "Reboot needed",
             "更新晚于本次启动",
-            PLAN_TITLE,
+            "本机适用 / Applicable KBs",
+            "已安装 / Installed KBs",
+            "需补装 / Missing KBs",
+            "待核实 / Unverified KBs",
+            "0 · 无 / None",
             "2 · KB5137282, KB5143580",
         ] {
             assert!(first.contains(value) && terminal.contains(value), "{value}");
@@ -1197,12 +1348,55 @@ mod tests {
         assert_eq!(row["EN_IISAdvice"], "Check Windows updates");
         assert_eq!(row["EN_StandardKBs"], "KB5137282, KB5143580");
         assert_eq!(row["常规补丁数量"], "2");
-        data["Decision"]["Plan"] = json!({"KBs":"","Count":null});
+        assert_eq!(row["EN_CoveredKBs"], "KB5137282, KB5143580");
+        assert_eq!(row["EN_MissingCount"], "0");
+        assert_eq!(row["需补装KB"], "");
+        data["Decision"]["Plan"] = json!({"KBs":"KB5137282","Count":null,
+            "MissingCount":null,"UnverifiedKBs":"KB5137282"});
         add_summary(&mut data);
         for output in [html(&data), console(&data)] {
-            assert!(output.contains("未匹配 / No baseline"));
+            assert!(output.contains("数量待核实 / Count unverified"));
+            assert!(!output.contains("0 · 无 / None"));
         }
+        assert!(data["SummaryEn"]["MissingCount"].is_null());
+        let lines = package_lines(&data["SummaryEn"]);
+        assert_eq!(lines[3].1, "KB5137282");
+        assert!(lines[1].1.contains("KB5137282"));
         Ok(())
+    }
+
+    #[test]
+    fn package_plan_distinguishes_absence_and_incomplete_evidence() {
+        let mut data = json!({
+            "Build":20348, "UBR":6000, "Net35":false, "Net35Known":true,
+            "Decision":{
+                "ComponentState":"NOT_APPLICABLE",
+                "Framework":{"PatchState":"NOT_APPLICABLE", "Restart":"NOT_APPLICABLE"},
+                "IIS":{"PatchState":"NOT_APPLICABLE", "Restart":"NOT_APPLICABLE"},
+                "Plan":{"Count":0,"KBs":"","CoveredKBs":"","MissingKBs":"","MissingCount":0,"UnverifiedKBs":""}
+            }
+        });
+        add_summary(&mut data);
+        let page = html(&data);
+        let first = page.split("</section>").next().unwrap();
+        assert_eq!(first.matches("0 · 无 / None").count(), 2);
+        assert!(first.contains("10.0.20348.6000"));
+        assert!(!page.contains("Update and reboot evidence"));
+        assert!(!page.contains("KB5143581"));
+        assert_eq!(data["SummaryEn"]["DiskVersion"], "Not applicable");
+        assert_eq!(data["SummaryEn"]["Restart"], "NOT_APPLICABLE");
+
+        data["Net35Known"] = json!(false);
+        data["Decision"]["Plan"] = json!({"KBs":"KB5137287, KB5143584","Count":null,
+            "MissingCount":null,"MissingKBs":"KB5137287","UnverifiedKBs":"KB5143584<unsafe>","CoveredKBs":""});
+        add_summary(&mut data);
+        assert!(data["SummaryEn"]["Net35"].is_null());
+        assert_eq!(data["Summary"]["Net35说明"], "待核实");
+        let page = html(&data);
+        let first = page.split("</section>").next().unwrap();
+        assert!(first.contains("KB5137287 · 数量待核实 / Count unverified"));
+        assert!(first.contains("KB5143584&lt;unsafe&gt;"));
+        assert!(!first.contains("<unsafe>"));
     }
 
     #[test]
@@ -1221,7 +1415,8 @@ mod tests {
                 "Advice": "核实", "AdviceEn": "Review \"A\", B & C"
             }
         });
-        write(&mut data, folder.path())?;
+        add_summary(&mut data);
+        write(&data, folder.path())?;
         let read = |name| std::fs::read_to_string(folder.path().join(name));
         let report: Value = serde_json::from_str(&read("result.json")?)?;
         for &(zh, en) in FIELDS.iter().chain(EVIDENCE_FIELDS) {
@@ -1260,13 +1455,14 @@ mod tests {
             2 * (FIELDS.len()
                 + EVIDENCE_FIELDS.len()
                 + CHECKS.len() * CHECK_FIELDS.len()
-                + PLAN_FIELDS.len())
+                + PLAN_FIELDS.len()
+                + ACTION_FIELDS.len())
         );
         assert_eq!(row["主机"], "' =1+1");
         assert_eq!(row["EN_Host"], row["主机"]);
         assert_eq!(row["EN_Advice"], report["Decision"]["AdviceEn"]);
         // Opening files exclusively prevents overwriting any previous collection.
-        assert!(write(&mut data, folder.path()).is_err());
+        assert!(write(&data, folder.path()).is_err());
         Ok(())
     }
 }

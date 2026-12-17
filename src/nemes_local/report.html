@@ -17,8 +17,8 @@
 <a href="#signals"><small>需复核线索 / Findings</small><strong class="metric">{count}</strong></a>
 <a href="#gaps"><small>采集缺口 / Coverage gaps</small><strong class="metric">{gaps}</strong></a></div>
 </div>
+<div class="plan">{plan}</div>
 <div class="action"><b>处置建议 / Next steps</b>{advice}</div>
-<div class="plan"><small>{plan_title}</small><strong>{plan}</strong></div>
 <div class="checks">
 <div><small>IIS Web 服务 / IIS web service</small><strong>{web}</strong><code>W3SVC　{service}</code></div>
 <div data-state="{component_code}"><small>磁盘组件 / On-disk component</small><strong>{component}</strong><code>System.Web.dll</code></div>
@@ -74,8 +74,8 @@
 <h2>手动修复方案 / Manual remediation</h2>
 <div class="note">
 <p>先保全可疑主机证据，优先处理公网服务、Exchange 和 SharePoint。备份应用和数据，按系统版本与每个 .NET 分支核对上方 KB，再通过 Windows Update 或微软离线安装包安装缺失更新。同步更新部署镜像和模板。<span lang="en">Preserve evidence on suspicious hosts first. Prioritize internet-facing services, Exchange and SharePoint. Back up applications and data. Match KBs to the OS and each .NET branch, install missing updates through Windows Update or Microsoft offline packages, and refresh deployment images and templates.</span></p>
-<p>分别核对 12 月 8 日 .NET 更新和 12 月 10 日 Windows 带外更新或已确认的替代包。14393 上 KB5143581 可覆盖 KB5134786，但 .NET 4.8 仍需 KB5137295 或其适用替代更新。<span lang="en">Check the December 8 .NET update and December 10 Windows out-of-band update separately, including verified replacements. On build 14393, KB5143581 covers KB5134786. .NET 4.8 still requires KB5137295 or an applicable superseding update.</span></p>
-<p>常规补丁组合按安装 IIS 的场景列出，已由经核实的替代更新或适用热补丁覆盖的 KB 无需重复安装。<span lang="en">The standard package set assumes IIS is installed. Skip any KB already covered by a verified superseding update or applicable hotpatch.</span></p>
+<p>按已安装的 .NET Framework 分支核对 12 月 8 日更新。仅在安装 IIS Web 服务时核对 12 月 10 日 Windows 带外更新。已确认的替代更新可计入覆盖范围。同一更新可修复两项时，补装清单只列一次。<span lang="en">Check the December 8 update for each installed .NET Framework branch. Check the December 10 Windows out-of-band update for IIS only when the IIS web service is installed. Verified replacements count toward coverage. A single update that fixes both issues appears only once in the missing list.</span></p>
+<p>先核实本机安装的组件，只补装“需补装”中列出的更新。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看两项检查的版本和重启结论。<span lang="en">Check the installed components and install only the KBs under Missing KBs. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for both checks.</span></p>
 <p>常规更新可一并安装后整机重启一次。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Install all applicable regular updates, then perform a full reboot. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
 </div>
 <h2>临时缓解措施（无法立即升级时） / Temporary mitigations · CVE-2026-142748</h2>

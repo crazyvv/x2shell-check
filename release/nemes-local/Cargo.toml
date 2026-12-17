@@ -1,6 +1,6 @@
 [package]
 name = "nemes-local"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -26,6 +26,7 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 gpui = { version = "=0.3.0", default-features = false }
@@ -47,8 +48,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi", "Win32_System_LibraryLoader",
 ] }
 
-[dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 strip = true

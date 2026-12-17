@@ -1,7 +1,7 @@
 //! The window presents the same assessment as the exported report. No risk rules live here.
 use crate::{
     EXIT, Update,
-    nemes_local::{Assessment, Options},
+    nemes_local::{Assessment, Options, package_lines},
     open_report, stage_name, start_check,
 };
 use gpui::{
@@ -222,19 +222,9 @@ impl CveView<'_> {
     }
 }
 
-pub(super) const GUIDE_ZH: &str = "打开报告查看阿里云安全中心、手动修复和临时缓解指引。";
-pub(super) const GUIDE_EN: &str = "Open the report for Alibaba Cloud Security Center, manual patching and temporary mitigation guidance.";
-pub(super) const PLAN_TITLE: &str = "双漏洞常规补丁组合（含 IIS，非缺失清单） / Standard packages for both CVEs including IIS, for reference only";
-
-pub(super) fn plan_text(data: &Value) -> String {
-    let plan = &data["Decision"]["Plan"];
-    match (plan["Count"].as_u64(), plan["KBs"].as_str()) {
-        (Some(count), Some(kbs)) if !kbs.is_empty() => {
-            format!("补丁包数量 / Package count    {count}     ·     {kbs}")
-        }
-        _ => "基线待核实 / Baseline unverified".to_owned(),
-    }
-}
+pub(super) const REPORT_BUTTON: &str = "生成并查看报告 / Generate and view report";
+pub(super) const GUIDE_ZH: &str = "按 F8 导出 HTML、JSON 和 CSV，查看修复与缓解指引。";
+pub(super) const GUIDE_EN: &str = "Press F8 to save all three files and view remediation guidance.";
 
 fn status_tone(code: &Value) -> u32 {
     match code.as_str() {
@@ -399,13 +389,23 @@ impl Dashboard {
             }
             Action::Scan => self.begin(window, cx),
             Action::Open(folder) => {
-                if let Phase::Complete(check) = &self.phase {
+                if let Phase::Complete(check) = &mut self.phase {
                     // Shell handlers may pump Windows messages. Release the view borrow first.
-                    let path = check.folder.clone();
+                    let path = match check.report_path(folder) {
+                        Ok(path) => path,
+                        Err(err) => {
+                            self.notice = format!("{err:#}");
+                            cx.notify();
+                            return;
+                        }
+                    };
                     cx.spawn(async move |this, cx| {
                         if let Err(err) = open_report(&path, folder) {
                             let _ = this.update(cx, |view, cx| {
-                                view.notice = format!("{err:#}");
+                                if matches!(&view.phase, Phase::Complete(check)
+                                    if check.folder.as_deref() == Some(path.as_path()) || check.folder.as_deref() == path.parent()) {
+                                    view.notice = format!("{err:#}");
+                                }
                                 cx.notify();
                             });
                         }
@@ -414,10 +414,10 @@ impl Dashboard {
                 }
             }
             Action::Copy => {
-                if let Phase::Complete(check) = &self.phase {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        check.folder.display().to_string(),
-                    ));
+                if let Phase::Complete(check) = &self.phase
+                    && let Some(folder) = &check.folder
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(folder.display().to_string()));
                     self.notice = "已复制报告目录 / Report path copied".into();
                 }
             }
@@ -512,7 +512,7 @@ impl Dashboard {
         let scope = col().px_6().pb_6().gap_3()
             .child(bold("日志与文件回溯范围 / Log and file lookback", 14., INK))
             .child(choices)
-            .child(label("每次扫描在程序旁新建报告目录，保存 HTML、CSV 和 JSON。\nEach scan saves HTML, CSV and JSON in a new folder beside the EXE.", 13., MUTED));
+            .child(label("扫描结果仅保留在窗口中。点击“生成并查看报告”后才会保存 HTML、JSON 和 CSV。\nResults stay in memory until you choose to export HTML, JSON and CSV.", 13., MUTED));
         let actions = row()
             .border_t_1()
             .border_color(rgb(LINE))
@@ -590,6 +590,12 @@ impl Dashboard {
         let data = &check.data;
         let decision = &data["Decision"];
         let tone = color(check.code);
+        let [(missing, required), _, _, (review, uncertain)] = package_lines(&data["SummaryEn"]);
+        let missing_color = match decision["Plan"]["MissingCount"].as_u64() {
+            Some(0) => INK,
+            Some(_) => RED,
+            None => OCHRE,
+        };
         panel()
             .overflow_hidden()
             .child(
@@ -606,6 +612,11 @@ impl Dashboard {
                             .child(bold(text(&decision["RiskEn"]), 17., tone)),
                     )
                     .children(cve_views(data).map(|view| view.column())),
+            )
+            .child(
+                metric_row()
+                    .child(metric(missing, required, missing_color))
+                    .child(metric(review, uncertain, INK)),
             )
             .child(
                 col()
@@ -660,7 +671,12 @@ impl Dashboard {
         }
         let mut cards = panel().child(tabs);
         if self.tab == Tab::Updates {
-            cards = cards.child(metric_row().child(metric(PLAN_TITLE, plan_text(data), INK)));
+            let [_, (applicable, kbs), (covered, installed), _] = package_lines(&data["SummaryEn"]);
+            cards = cards.child(
+                metric_row()
+                    .child(metric(applicable, kbs, INK))
+                    .child(metric(covered, installed, INK)),
+            );
         }
         let fields: &[(&str, &str, &str)] = match self.tab {
             Tab::Host => &[
@@ -893,7 +909,7 @@ impl Render for Dashboard {
                 12.,
                 0xb6cbd9,
             ));
-        let compact = window.viewport_size().width < px(820.);
+        let compact = window.viewport_size().width < px(850.);
         let mut footer = row()
             .flex_wrap()
             .gap(px(if compact { 4. } else { 8. }))
@@ -907,11 +923,23 @@ impl Render for Dashboard {
         if matches!(self.phase, Phase::Complete(_) | Phase::Failed(_)) {
             footer = footer
                 .child(self.button(
-                    format!("回溯 / Days    {}    ↻", self.days),
+                    if compact {
+                        format!("回溯 / Days {}", self.days)
+                    } else {
+                        format!("回溯 / Days    {}    ↻", self.days)
+                    },
                     Action::Days,
                     cx,
                 ))
-                .child(self.button("重新检查 / Rescan", Action::Scan, cx))
+                .child(self.button(
+                    if compact {
+                        "复扫 / Rescan"
+                    } else {
+                        "重新检查 / Rescan"
+                    },
+                    Action::Scan,
+                    cx,
+                ))
                 .child(div().flex_1());
         }
         match &self.phase {
@@ -934,7 +962,7 @@ impl Render for Dashboard {
                 content = content.child(panel().p_6().gap_3()
                     .child(bold("自查失败 / Check failed", 24., RED))
                     .child(label(error, 15., INK))
-                    .child(label("请检查管理员权限，并将程序解压到可写的本机固定盘目录后重试。\nCheck administrator access and retry from a writable folder on a fixed local drive.", 14., MUTED)));
+                    .child(label("请检查管理员权限和系统访问权限。\nCheck administrator access and system permissions.", 14., MUTED)));
             }
             Phase::Complete(check) => {
                 let data = &check.data;
@@ -954,16 +982,28 @@ impl Render for Dashboard {
                     )
                     .child(self.overview(check))
                     .child(label(format!("{GUIDE_ZH}  {GUIDE_EN}"), 13., MUTED))
-                    .child(self.evidence(data, cx))
-                    .child(label(
-                        format!("报告目录 / Report folder    {}", check.folder.display()),
+                    .child(self.evidence(data, cx));
+                if let Some(folder) = &check.folder {
+                    content = content.child(label(
+                        format!("报告目录 / Report folder    {}", folder.display()),
                         13.,
                         MUTED,
                     ));
-                footer = footer
-                    .child(self.button("复制路径 / Copy path", Action::Copy, cx))
-                    .child(self.button("目录 / Folder", Action::Open(true), cx))
-                    .child(self.button("打开报告 / Open report", Action::Open(false), cx));
+                    footer = footer
+                        .child(self.button(
+                            if compact {
+                                "复制 / Copy"
+                            } else {
+                                "复制路径 / Copy path"
+                            },
+                            Action::Copy,
+                            cx,
+                        ))
+                        .child(self.button("目录 / Folder", Action::Open(true), cx));
+                } else {
+                    footer = footer.child(label("尚未保存 / Not saved", 13., MUTED));
+                }
+                footer = footer.child(self.button(REPORT_BUTTON, Action::Open(false), cx));
             }
         }
         col()
@@ -979,6 +1019,14 @@ impl Render for Dashboard {
                             && event.keystroke.modifiers == Default::default() =>
                     {
                         this.act(Action::Scan, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "f8" if matches!(this.phase, Phase::Complete(_))
+                        && !event.is_held
+                        && event.keystroke.modifiers == Default::default() =>
+                    {
+                        this.act(Action::Open(false), window, cx);
                         cx.stop_propagation();
                         return;
                     }

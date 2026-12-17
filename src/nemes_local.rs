@@ -9,6 +9,9 @@ mod persistence;
 mod process;
 mod report;
 
+#[cfg(feature = "desktop")]
+pub(super) use report::package_lines;
+
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use locale::{en, labels};
@@ -46,7 +49,8 @@ pub(super) struct Options {
     #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().days, value_parser = clap::value_parser!(u32).range(1..=365)))]
     pub(super) days: u32,
     /// 报告父目录，默认 EXE 所在目录 / Report parent, defaults to the EXE directory
-    #[cfg_attr(not(feature = "desktop"), arg(long, value_parser = local_path))]
+    #[cfg(not(feature = "desktop"))]
+    #[arg(long, value_parser = local_path)]
     pub(super) output_directory: Option<PathBuf>,
     /// 附加网站根目录，可重复 / Extra site directory (repeatable)
     #[cfg_attr(not(feature = "desktop"), arg(long, value_parser = local_path))]
@@ -75,6 +79,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             days: 30,
+            #[cfg(not(feature = "desktop"))]
             output_directory: None,
             web_root: Vec::new(),
             log_path: Vec::new(),
@@ -89,8 +94,47 @@ impl Default for Options {
 
 pub(super) struct Assessment {
     pub data: Value,
-    pub folder: PathBuf,
+    #[cfg(feature = "desktop")]
+    pub folder: Option<PathBuf>,
     pub code: i32,
+}
+
+#[cfg(feature = "desktop")]
+impl Assessment {
+    pub(super) fn report_path(&mut self, folder_only: bool) -> Result<PathBuf> {
+        if folder_only {
+            let path = self.folder.as_deref().context("尚未导出 / Not exported")?;
+            return safe_path(path, false).context("报告目录不可用 / Report folder unavailable");
+        }
+        let exe = env::current_exe()?;
+        let parent = exe
+            .parent()
+            .context("无法确定报告目录 / Cannot determine report folder")?;
+        self.export(parent).context("无法保存报告，请检查目录权限和磁盘空间 / Cannot save reports. Check folder permissions and free space")
+    }
+
+    fn export(&mut self, parent: &Path) -> Result<PathBuf> {
+        // Neither the directory nor the files are needed for displaying results.
+        // Recheck every component at click time, including previous exports.
+        if let Some(folder) = &self.folder {
+            let path = safe_path(&folder.join("report.html"), true)?;
+            if path.try_exists()?
+                && report::matches_html(&self.data, &path)?
+                && safe_path(&folder.join("summary.csv"), true)?.is_file()
+                && safe_path(&folder.join("result.json"), true)?.is_file()
+            {
+                return Ok(path);
+            }
+        }
+        let parent = safe_path(parent, false)?;
+        let folder = parent.join(report_name(
+            self.data["Host"].as_str().unwrap_or("localhost"),
+        ));
+        report::publish(&self.data, &folder)?;
+        let path = safe_path(&folder.join("report.html"), false)?;
+        self.folder = Some(folder);
+        Ok(path)
+    }
 }
 
 fn drive(path: &Path) -> Option<u8> {
@@ -230,7 +274,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.2.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.3.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -436,10 +480,11 @@ impl Scan {
         progress(1);
         self.data["DefenderService"] = json!(persistence::defender_service());
         let events = events::collect(self);
-        host::collect(self, &events);
+        let host = host::inventory(self);
         progress(2);
         iis::collect(self);
         process::collect(self, &events);
+        host::collect_updates(self, &events, host);
         drop(events);
         if !self.expired() {
             persistence::collect(self)
@@ -469,10 +514,7 @@ impl Scan {
     }
 }
 
-fn report_folder(parent: &Path, host: &str) -> Result<PathBuf> {
-    let parent = safe_path(parent, true)?;
-    fs::create_dir_all(&parent)?;
-    let parent = safe_path(&parent, false)?;
+fn report_name(host: &str) -> String {
     let clean: String = host
         .chars()
         .take(64)
@@ -484,16 +526,24 @@ fn report_folder(parent: &Path, host: &str) -> Result<PathBuf> {
             }
         })
         .collect();
-    let folder = parent.join(format!(
+    format!(
         "NemesIIS-{clean}-{}-{:08x}",
         Utc::now().format("%Y%m%dT%H%M%SZ"),
         rand::random::<u32>()
-    ));
+    )
+}
+
+#[cfg(any(not(feature = "desktop"), test))]
+fn report_folder(parent: &Path, host: &str) -> Result<PathBuf> {
+    let parent = safe_path(parent, true)?;
+    fs::create_dir_all(&parent)?;
+    let parent = safe_path(&parent, false)?;
+    let folder = parent.join(report_name(host));
     fs::create_dir(&folder)?;
     safe_path(&folder, false)
 }
 
-/// Collect local evidence and write reports. Progress callbacks run synchronously
+/// Collect local evidence and prepare the in-memory assessment. Progress callbacks run synchronously
 /// before host, IIS, file, and report processing respectively.
 pub(super) fn assess(options: Options, mut progress: impl FnMut(u8)) -> Result<Assessment> {
     ensure!(
@@ -510,6 +560,24 @@ pub(super) fn assess(options: Options, mut progress: impl FnMut(u8)) -> Result<A
             && (30..=3600).contains(&options.time_limit_seconds),
         "自查参数超出范围 / Check options are out of range"
     );
+    let mut scan = Scan::new(options, windows_directory()?);
+    scan.collect(&mut progress);
+    progress(4);
+    let mut data = scan.data;
+    report::add_summary(&mut data);
+    let code = data["Decision"]["ExitCode"]
+        .as_i64()
+        .context("缺少退出码 / Missing exit code")? as i32;
+    Ok(Assessment {
+        data,
+        #[cfg(feature = "desktop")]
+        folder: None,
+        code,
+    })
+}
+
+#[cfg(not(feature = "desktop"))]
+fn execute(options: Options) -> Result<i32> {
     let exe = env::current_exe()?;
     let parent = options
         .output_directory
@@ -517,26 +585,16 @@ pub(super) fn assess(options: Options, mut progress: impl FnMut(u8)) -> Result<A
         .or_else(|| exe.parent())
         .context("无法确定报告目录 / Cannot determine report folder")?;
     let parent = safe_path(parent, true)?;
-    let mut scan = Scan::new(options, windows_directory()?);
-    scan.collect(&mut progress);
-    progress(4);
-    let mut data = scan.data;
-    let folder = report_folder(&parent, data["Host"].as_str().unwrap_or("localhost"))?;
-    report::write(&mut data, &folder)?;
-    let code = data["Decision"]["ExitCode"]
-        .as_i64()
-        .context("缺少退出码 / Missing exit code")? as i32;
-    Ok(Assessment { data, folder, code })
-}
-
-#[cfg(not(feature = "desktop"))]
-fn execute(options: Options) -> Result<i32> {
-    let Assessment { data, folder, code } = assess(options, |stage| match stage {
-        1 => println!("[1/3] 系统、事件与更新 / Host, events and updates"),
-        2 => println!("[2/3] IIS、工作进程和持久化 / IIS, workers and persistence"),
+    let Assessment { data, code } = assess(options, |stage| match stage {
+        1 => println!("[1/3] 系统、事件与 .NET / Host, events and .NET"),
+        2 => println!(
+            "[2/3] IIS、工作进程、适用更新与持久化 / IIS, workers, applicable updates and persistence"
+        ),
         3 => println!("[3/3] 访问日志与文件 / Request logs and files"),
         _ => {}
     })?;
+    let folder = report_folder(&parent, data["Host"].as_str().unwrap_or("localhost"))?;
+    report::write(&data, &folder)?;
     println!("{}", report::console(&data));
     println!(
         "报告目录 / Report folder  {}\nreport.html   summary.csv   result.json",
@@ -561,6 +619,18 @@ mod tests {
     use super::*;
     #[cfg(not(feature = "desktop"))]
     use clap::Parser;
+
+    #[test]
+    fn tool_version_tracks_the_standalone_package_in_both_builds() {
+        // The command-line EngineVersion tracks the main crate independently.
+        let manifest = include_str!("../release/nemes-local/Cargo.toml");
+        let version = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("version = "))
+            .unwrap();
+        let scan = Scan::new(Options::default(), PathBuf::new());
+        assert_eq!(scan.data["ToolVersion"], version.trim_matches('"'));
+    }
 
     #[cfg(not(feature = "desktop"))]
     #[test]
@@ -676,7 +746,9 @@ mod tests {
             dll["State"] = json!(host::version_state(fixed, &baseline));
         }
         for update in data["Updates"].as_array_mut().unwrap() {
-            *update = json!({"KB": update["KB"], "Found": true, "InstalledUtc":boot - chrono::Duration::days(1),
+            *update = json!({"KB": update["KB"], "EvidenceKB":update["KB"], "Found": true,
+                "CurrentState":"INSTALLED","EvidenceConflict":false,"Incomplete":false,
+                "InstalledUtc":boot - chrono::Duration::days(1),
                 "BootRelation":"BEFORE_BOOT","Precision":"Event19"});
         }
         data["Restart"] = json!("VERIFIED");
@@ -691,9 +763,12 @@ mod tests {
             .retain(|f| f["Kind"] == "Inventory");
         data["Decision"] = decision::decide(&data);
         assert_eq!(data["Decision"]["PatchState"], "PATCHED");
+        assert_eq!(data["Decision"]["IIS"]["PatchState"], "NOT_APPLICABLE");
+        assert_eq!(data["Decision"]["Plan"]["MissingCount"], 0);
         assert_eq!(data["Decision"]["ExitCode"], 0);
         let folder = tempfile::tempdir().unwrap();
-        report::write(&mut data, folder.path()).unwrap();
+        report::add_summary(&mut data);
+        report::write(&data, folder.path()).unwrap();
         assert_eq!(data["Summary"]["等级"], "通过");
         assert_eq!(data["SummaryEn"]["Risk"], "Pass");
         let html = fs::read_to_string(folder.path().join("report.html")).unwrap();
@@ -701,6 +776,38 @@ mod tests {
         assert!(overview.contains("通过") && overview.contains("Pass"));
         let csv = fs::read_to_string(folder.path().join("summary.csv")).unwrap();
         assert!(csv.contains("\"通过\"") && csv.contains("\"Pass\""));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn desktop_export_only_on_request_and_once_per_scan() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let assessment = || {
+            let mut data = json!({"Host":"example", "Decision":{"Risk":"通过","RiskEn":"Pass"}});
+            report::add_summary(&mut data);
+            Assessment {
+                data,
+                code: 0,
+                folder: None,
+            }
+        };
+        let mut check = assessment();
+        assert!(check.report_path(true).is_err());
+        assert_eq!(fs::read_dir(root.path())?.count(), 0);
+        assert!(check.export(&root.path().join("no-such-parent")).is_err());
+        assert!(check.folder.is_none());
+        let first = check.export(root.path())?;
+        assert_eq!(check.export(root.path())?, first);
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        assert_eq!(fs::read_dir(check.report_path(true)?)?.count(), 3);
+        fs::write(&first, "externally modified")?;
+        assert_ne!(check.export(root.path())?, first);
+        assert_eq!(fs::read_to_string(&first)?, "externally modified");
+        let mut next = assessment();
+        assert!(next.folder.is_none());
+        assert_ne!(next.export(root.path())?, first);
+        assert_eq!(fs::read_dir(root.path())?.count(), 3);
+        Ok(())
     }
 
     #[test]

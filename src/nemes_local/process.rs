@@ -112,6 +112,11 @@ fn web_modules(pid: u32) -> io::Result<Vec<String>> {
     // SAFETY: snap remains live and row has the size required by Module32FirstW/NextW.
     unsafe {
         let mut found = Module32FirstW(h, &mut row);
+        if found == 0 {
+            // A running worker has at least its executable. An empty snapshot
+            // cannot confirm that it has no loaded System.Web modules.
+            return Err(io::Error::last_os_error());
+        }
         while found != 0 {
             if web_dll(&wide(&row.szModule)) {
                 let path = wide(&row.szExePath);
@@ -635,6 +640,41 @@ fn missing_module(s: &mut Scan, pid: u32, started: Option<DateTime<Utc>>) {
     );
 }
 
+// A real System.Web module contradicts a negative registration. Leave the
+// branch unresolved rather than deriving a servicing release from its path.
+fn check_loaded_branch(s: &mut Scan, entry: &Value) {
+    let observed = |prefix: &str| {
+        ["PathVersion", "LoadVersion"].iter().any(|&field| {
+            entry[field]
+                .as_str()
+                .is_some_and(|versions| versions.split(',').any(|v| v.starts_with(prefix)))
+        })
+    };
+    let clr2 = observed("2.");
+    let clr4 = observed("4.");
+    let absent = s.data["FrameworkInstalled"] == false;
+    let unknown_version = absent && !clr2 && !clr4;
+    let conflict2 = clr2 && s.data["Net35Known"] == true && s.data["Net35"] == false;
+    let conflict4 = clr4 && s.data["Net4Installed"] == false;
+    if !absent && !conflict2 && !conflict4 {
+        return;
+    }
+    if unknown_version || conflict2 {
+        s.data["Net35Known"] = json!(false);
+    }
+    if unknown_version || conflict4 {
+        s.data["Net4Installed"] = Value::Null;
+        s.data["Net4"] = json!("未知");
+        // The in-box CLR 2 package was selected assuming 4.x was absent.
+        s.data["Baseline"] = Value::Null;
+    }
+    if absent {
+        s.data["FrameworkInstalled"] = Value::Null;
+        s.data["Restart"] = json!("UNKNOWN");
+    }
+    s.gap("Host", "已加载的 System.Web 模块与 .NET 安装记录不一致");
+}
+
 fn live(s: &mut Scan, history: &mut History<'_>) {
     let rows = match processes() {
         Ok(rows) if !rows.is_empty() => rows,
@@ -695,9 +735,24 @@ fn live(s: &mut Scan, history: &mut History<'_>) {
                 history.children.push(obs);
             }
         }
-        let paths = web_modules(pid).unwrap_or_default();
-        if paths.is_empty() {
+        let Ok(paths) = web_modules(pid) else {
             missing_module(s, pid, Some(started));
+            continue;
+        };
+        if paths.is_empty() {
+            if s.data["FrameworkInstalled"] == false {
+                s.push(
+                    "Workers",
+                    json!({
+                        "WorkerPID":pid, "StartedUtc":started, "Module":"未加载 System.Web 模块",
+                        "PathVersion":null, "LoadVersion":null, "State":"NOT_APPLICABLE",
+                        "Sysmon7":null, "ConflictingVersions":false
+                    }),
+                );
+            } else {
+                missing_module(s, pid, Some(started));
+            }
+            continue;
         }
         for path in paths {
             let current = dll_version(Path::new(&path));
@@ -718,6 +773,7 @@ fn live(s: &mut Scan, history: &mut History<'_>) {
                 &history.worker_pids,
                 &s.data,
             );
+            check_loaded_branch(s, &entry);
             if entry["ConflictingVersions"] == true {
                 s.gap("Worker", "同一工作进程和模块路径有相互矛盾的加载版本");
             } else if entry["State"] == "UNKNOWN" {
@@ -772,6 +828,30 @@ fn report(s: &mut Scan, history: History<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loaded_module_overrides_absence_but_does_not_supply_a_release() {
+        let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+        scan.data["Net35Known"] = json!(true);
+        scan.data["Net4Installed"] = json!(false);
+        scan.data["FrameworkInstalled"] = json!(false);
+        scan.data["Restart"] = json!("NOT_APPLICABLE");
+        check_loaded_branch(&mut scan, &json!({"PathVersion":"4.8.4813.0"}));
+        assert!(scan.data["Net4Installed"].is_null());
+        assert_eq!(scan.data["Net4"], "未知");
+        assert_eq!(scan.data["Net35Known"], true);
+        assert!(scan.data["FrameworkInstalled"].is_null());
+        assert_eq!(scan.data["Restart"], "UNKNOWN");
+        assert_eq!(scan.data["GapGuide"][0]["Area"], "Host");
+
+        scan.data["Net4Installed"] = json!(true);
+        scan.data["FrameworkInstalled"] = json!(true);
+        check_loaded_branch(&mut scan, &json!({"LoadVersion":"2.0.50727.9192"}));
+        assert_eq!(scan.data["Net35Known"], false);
+        assert_eq!(scan.data["Net4Installed"], true);
+        assert_eq!(scan.data["FrameworkInstalled"], true);
+        assert_eq!(scan.data["GapGuide"][0]["Count"], 2);
+    }
 
     #[test]
     fn ordinary_compilation_and_tool_names_do_not_raise_process_alerts() {

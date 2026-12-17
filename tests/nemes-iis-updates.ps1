@@ -46,16 +46,25 @@ function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
         $ev
     }
 }
-function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='2026-12-12',$line='4.8.1',$eventKB='',[switch]$failCbs) {
+function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='2026-12-12',$line='4.8.1',$eventKB='',
+                          [switch]$failCbs,[switch]$NoIis,[switch]$NoNet35,[switch]$NoFramework) {
     $reads=@{QFE=0; CBS=0; WU=0}
     $r=New-Check
     $r.BootUtc='2026-12-14T13:00:00Z'
     $r.StartUtc='2026-12-15T12:00:00Z'
     $r.Build=$build; $r.ProductType=$product; $r.UBR=$ubr
-    $r.Baseline=Get-Baseline $build $product $line $true
+    $r.Elevated=$true
+    $r.WebServiceInstalled=$r.IISInstalled=$r.WebRoleInstalled=(!$NoIis)
+    $r.Net35Known=$true
+    $r.Net35=!$NoFramework -and !$NoNet35
+    $r.Net4=if ($NoFramework) { '未安装' } else { $line }
+    $r.Net4Installed=$r.Net4 -ne '未安装'
+    $r.FrameworkInstalled=$r.Net35 -or $r.Net4Installed
+    $r.Baseline=Get-Baseline $build $product $r.Net4 $r.Net35
     Get-UpdateEvidence
-    Assert-OsUpdate ($reads.QFE -eq 1 -and $reads.CBS -eq 1 -and $reads.WU -eq 1) 'inventory and update history read only once'
-    Assert-OsUpdate ($r.IISUpdates.Count -eq 1) 'one selected Windows update'
+    $expectedReads=[int](!$NoIis -or $null -ne $r.Baseline)
+    Assert-OsUpdate ($reads.QFE -eq $expectedReads -and $reads.CBS -eq $expectedReads -and $reads.WU -eq $expectedReads) 'only read inventory once when updates apply'
+    Assert-OsUpdate ($r.IISUpdates.Count -eq [int](!$NoIis)) 'select a Windows update only with IIS'
     $r
 }
 $onlyNet=Read-TestUpdates 'KB5137299' 10251
@@ -91,21 +100,44 @@ Assert-OsUpdate ($legacy.Restart -eq 'VERIFIED' -and $legacy.IISRestart -eq 'VER
 $mixed=Read-TestUpdates 'KB5143581' 9784 14393 3 -line '4.8'
 Assert-OsUpdate ($mixed.Restart -eq 'UNKNOWN' -and $mixed.IISRestart -eq 'VERIFIED' -and
     $mixed.Updates.Count -eq 2 -and !$mixed.Updates[0].Found) '2016 needs separate 4.8 registration'
+$none=Read-TestUpdates @() 9783 14393 3 -NoIis -NoFramework
+Assert-OsUpdate (!$none.Baseline -and !$none.IISBaseline -and $none.Restart -eq 'NOT_APPLICABLE' -and
+    $none.IISRestart -eq 'NOT_APPLICABLE' -and !$none.Updates.Count) 'no installed component, no update inventory'
+$only35=Read-TestUpdates 'KB5143581' 9784 14393 3 -line '未安装' -NoIis
+Assert-OsUpdate (!$only35.IISBaseline -and !$only35.IISUpdates.Count -and $only35.IISRestart -eq 'NOT_APPLICABLE' -and
+    $only35.Updates[0].KB -eq 'KB5134786' -and $only35.Updates[0].EvidenceKB -eq 'KB5143581' -and
+    $only35.Restart -eq 'VERIFIED') 'Windows package can still prove CLR2 coverage without an IIS requirement'
+$only4=Read-TestUpdates 'KB5137295' 9783 14393 3 -line '4.8' -NoIis -NoNet35
+Assert-OsUpdate ($only4.Updates.Count -eq 1 -and $only4.Updates[0].KB -eq 'KB5137295' -and
+    $only4.Restart -eq 'VERIFIED' -and !$only4.IISBaseline) '2016, no 3.5 or IIS'
+$onlyIis=Read-TestUpdates 'KB5143584' 6019 20348 3 -NoFramework
+Assert-OsUpdate (!$onlyIis.Baseline -and !$onlyIis.Updates.Count -and $onlyIis.Restart -eq 'NOT_APPLICABLE' -and
+    $onlyIis.IISRestart -eq 'VERIFIED') 'IIS without .NET only checks the OS package'
 Write-Host 'PASS  IIS Windows update evidence / IIS 系统补丁证据测试通过'
 
 # Exercise the same registration, decision and package-plan cases in both engines.
 foreach ($case in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nemes-dual.json') -Encoding UTF8 -Raw | ConvertFrom-Json)) {
-    $r=Read-TestUpdates $case.installed $case.ubr $case.build $case.product -line $case.net
-    $r.Net35=$true; $r.Net4=$case.net
-    $r.WebServiceInstalled=$r.IISInstalled=$r.WebRoleInstalled=(!$case.noIis)
-    $r.Elevated=$true; $r.AspNet='有相关配置'
-    foreach ($v in $r.Baseline.CLR2,$r.Baseline.CLR4) { $r.Disk.Add((Get-VersionResult $v $r.Baseline)) }
+    $day=if ($case.undated) { '' } elseif ($case.postBootKB) { '2026-12-14' } else { '2026-12-12' }
+    $r=Read-TestUpdates $case.installed $case.ubr $case.build $case.product -line $case.net -qfeDay $day -eventKB $case.postBootKB `
+        -NoIis:([bool]$case.noIis) -NoNet35:([bool]$case.noNet35) -NoFramework:([bool]$case.noFramework) -failCbs:([bool]$case.failCbs)
+    if (!$case.noIis -and !$case.noFramework) { $r.AspNet='有相关配置' }
+    foreach ($clr in '2','4') {
+        if (!$r.Baseline -or ($clr -eq '2' -and !$r.Net35) -or ($clr -eq '4' -and !$r.Net4Installed)) { continue }
+        $v=if ($case."old$clr") { $case."old$clr" } else { $r.Baseline."CLR$clr" }
+        $r.Disk.Add([pscustomobject]@{CLR=$clr;Version=$v;State=(Get-VersionResult $v $r.Baseline).State})
+    }
     if ($case.gap) { Add-Gap $case.gap 'test' }
     if ($case.incident) { $r.Counts.Incident=1 }
     $d=Get-Decision $r
     Assert-OsUpdate ($d.Framework.PatchState -eq $case.netStatus -and $d.IIS.PatchState -eq $case.iisStatus -and
         $d.ExitCode -eq $case.exit) "$($case.name) got $($d.Framework.PatchState) $($d.IIS.PatchState) $($d.ExitCode)"
-    Assert-OsUpdate ($d.Plan.KBs -ceq $case.plan -and $d.Plan.Count -eq ($case.plan -split ', ').Count) "$($case.name) standard KBs"
+    foreach ($key in 'KBs','Count','CoveredKBs','MissingKBs','MissingCount','UnverifiedKBs') {
+        $expected=$case.plan.$key
+        $actual=$d.Plan.$key
+        Assert-OsUpdate (($null -eq $actual) -eq ($null -eq $expected) -and $actual -ceq $expected) "$($case.name) $key expected [$expected], got [$actual]"
+    }
+    if ($case.noIis) { Assert-OsUpdate (!$d.IIS.ApplicableKBs -and !$d.IIS.EvidenceKBs) "$($case.name) no IIS KB" }
+    if ($case.noFramework) { Assert-OsUpdate (!$d.Framework.ApplicableKBs -and !$d.Framework.EvidenceKBs) "$($case.name) no Framework KB" }
     if ($case.restart) { Assert-OsUpdate ($d.IIS.Restart -eq $case.restart) "$($case.name) reboot" }
     foreach ($check in $d.Framework,$d.IIS) {
         Assert-OsUpdate ($check.AdviceEn -cmatch '^[ -~]+$' -and $check.PatchStateEn -cmatch '^[ -~]+$' -and
