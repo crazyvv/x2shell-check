@@ -106,7 +106,7 @@ pub(crate) fn wsus_origin(input: &str) -> Result<String> {
         .to_ascii_lowercase();
     ensure!(
         origin_parts(&origin).is_some(),
-        "请填写内网 WSUS HTTPS 地址，例如 https://wsus.corp.example:8531 / Enter an internal WSUS HTTPS origin with an optional port."
+        "请填写内网 WSUS HTTPS 地址 / Enter an internal WSUS HTTPS address."
     );
     Ok(origin.strip_suffix(":443").unwrap_or(&origin).to_owned())
 }

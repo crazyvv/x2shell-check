@@ -59,7 +59,7 @@ struct Expected<'a> {
 
 impl Expected<'_> {
     fn filename(self) -> Option<String> {
-        if self.size > MAX_SIZE || (self.sha1.is_empty() && self.sha256.is_empty()) {
+        if !(1..=MAX_SIZE).contains(&self.size) || self.sha256.is_empty() {
             return None;
         }
         for (digest, len) in [(self.sha1, 40), (self.sha256, 64)] {
@@ -69,12 +69,7 @@ impl Expected<'_> {
                 return None;
             }
         }
-        let digest = if self.sha256.is_empty() {
-            self.sha1
-        } else {
-            self.sha256
-        };
-        Some(format!("{}.msu", digest.to_ascii_uppercase()))
+        Some(format!("{}.msu", self.sha256.to_ascii_uppercase()))
     }
 }
 
@@ -242,11 +237,7 @@ fn check_digests(source: &mut impl Read, expected: Expected<'_>) -> Outcome<Stri
         }
     }
     let measured = hex::encode_upper(sha256.finalize());
-    if length == 0
-        || (expected.size != 0 && length != expected.size)
-        || (!expected.sha256.is_empty() && !measured.eq_ignore_ascii_case(expected.sha256))
-        || (expected.sha1.is_empty() && expected.sha256.is_empty())
-    {
+    if length == 0 || length != expected.size || !measured.eq_ignore_ascii_case(expected.sha256) {
         return Err(HASH_ERROR);
     }
     if let Some(hash) = sha1
@@ -260,7 +251,7 @@ fn check_digests(source: &mut impl Read, expected: Expected<'_>) -> Outcome<Stri
 fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Outcome<String> {
     check_handle(file, false)?;
     let length = file.metadata().map_err(|_| FAILED)?.len();
-    if !(1..=MAX_SIZE).contains(&length) || (expected.size != 0 && length != expected.size) {
+    if !(1..=MAX_SIZE).contains(&length) || length != expected.size {
         return Err(HASH_ERROR);
     }
     file.rewind().map_err(|_| FAILED)?;
@@ -697,7 +688,7 @@ impl Response {
         match self {
             Self::Soap if (1..=MAX_SOAP).contains(&n) => Ok(Some(n)),
             Self::Package(size) if (1..=MAX_SIZE).contains(&n) => {
-                if size != 0 && n != size {
+                if n != size {
                     Err(HASH_ERROR)
                 } else {
                     Ok(Some(n))
@@ -842,17 +833,12 @@ mod tests {
             sha256: &sha256,
             size: 3,
         };
-        let legacy = Expected {
-            sha256: "",
-            size: 0,
-            ..both
-        };
+        let sha1_only = Expected { sha256: "", ..both };
         assert_eq!(both.filename(), Some(format!("{sha256}.msu")));
-        assert_eq!(
-            legacy.filename(),
-            Some(format!("{}.msu", sha1.to_ascii_uppercase()))
-        );
-        for expected in [both, legacy, Expected { sha1: "", ..both }] {
+        assert!(sha1_only.filename().is_none());
+        assert!(Expected { size: 0, ..both }.filename().is_none());
+        assert_eq!(check_digests(&mut &b"abc"[..], sha1_only), Err(HASH_ERROR));
+        for expected in [both, Expected { sha1: "", ..both }] {
             assert_eq!(
                 check_digests(&mut &b"abc"[..], expected),
                 Ok(sha256.clone())
@@ -879,7 +865,6 @@ mod tests {
             ),
             Err(HASH_ERROR)
         );
-        assert!(Expected { sha1: "", ..legacy }.filename().is_none());
         assert!(
             Expected {
                 sha1: "123",
@@ -893,7 +878,7 @@ mod tests {
     #[test]
     fn soap_and_package_framing_have_separate_bounds() {
         let soap = Response::Soap;
-        let package = Response::Package(0);
+        let package = Response::Package(MAX_SIZE);
         assert_eq!(soap.length(None, Some("chunked")), Ok(None));
         assert_eq!(soap.length(Some("4194304"), None), Ok(Some(MAX_SOAP)));
         assert_eq!(package.length(Some("8589934592"), None), Ok(Some(MAX_SIZE)));
@@ -1021,7 +1006,7 @@ mod tests {
                     size: 0,
                     ..expected
                 },
-                "SIGNATURE_ERROR",
+                HASH_ERROR,
             ),
             (expected, "SIGNATURE_ERROR"),
         ] {

@@ -1553,7 +1553,7 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
         Read-NemesSoapChunks $tls $Destination $clock $header $offset $used
         return
     }
-    # Require one bounded Content-Length for MSUs, even with no published size.
+    # Require one bounded Content-Length for MSUs.
     if ($null -eq $length -or $length -lt 1 -or $length -gt 8GB -or ($Soap -and $length -gt 4MB)) { throw 'FAILED' }
     $total=[long]($used-$offset)
     if (($Size -and $length -ne $Size) -or $total -gt $length) {
@@ -1661,6 +1661,9 @@ function Assert-NemesPackageDirectory([string]$Directory) {
         ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and $Directory -cnotmatch '\A[A-Za-z]:\\[^:]*\z')) {
         throw 'FAILED'
     }
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        $null=Resolve-LocalPath $Directory -AllowMissing
+    }
     $paths=[Collections.Generic.Stack[string]]::new()
     $part=[IO.DirectoryInfo]::new($Directory)
     while ($part) { $paths.Push($part.FullName); $part=$part.Parent }
@@ -1681,14 +1684,13 @@ function Assert-NemesPackageDirectory([string]$Directory) {
 function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1) {
     $temporary=$null
     try {
-        if ((!$Sha1 -and !$Sha256) -or ($Sha1 -and $Sha1 -cnotmatch '\A[0-9A-Fa-f]{40}\z') -or
-            ($Sha256 -and $Sha256 -cnotmatch '\A[0-9A-Fa-f]{64}\z') -or
-            $Size -lt 0 -or $Size -gt 8GB -or !(Test-NemesTransferUrl $Url $PinnedIp)) {
+        if (($Sha1 -and $Sha1 -cnotmatch '\A[0-9A-Fa-f]{40}\z') -or
+            $Sha256 -cnotmatch '\A[0-9A-Fa-f]{64}\z' -or
+            $Size -lt 1 -or $Size -gt 8GB -or !(Test-NemesTransferUrl $Url $PinnedIp)) {
             throw 'FAILED'
         }
         Assert-NemesPackageDirectory $Directory
-        $key=if ($Sha256) { $Sha256 } else { $Sha1 }
-        $name=$key.ToUpperInvariant()+'.msu'
+        $name=$Sha256.ToUpperInvariant()+'.msu'
         $final=[IO.Path]::Combine($Directory,$name)
         $path=$final
         $state='CACHED'
@@ -1707,7 +1709,7 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
         # Hold a read lock across hashing and trust verification, for both new and cached files.
         $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         try {
-            if ($stream.Length -lt 1 -or $stream.Length -gt 8GB -or ($Size -and $stream.Length -ne $Size)) { throw 'HASH_ERROR' }
+            if ($stream.Length -ne $Size) { throw 'HASH_ERROR' }
             # SHA-1 identifies the requested WSUS file. Always measure SHA-256 as well,
             # compare every published digest and require Microsoft trust independently.
             $sha=[Security.Cryptography.SHA256]::Create()
@@ -1721,7 +1723,7 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
                 }
                 [void]$sha.TransformFinalBlock($block,0,0)
                 $actual=[BitConverter]::ToString($sha.Hash).Replace('-','')
-                if ($Sha256 -and $actual -ne $Sha256) { throw 'HASH_ERROR' }
+                if ($actual -ne $Sha256) { throw 'HASH_ERROR' }
                 if ($identity) {
                     [void]$identity.TransformFinalBlock($block,0,0)
                     if ([BitConverter]::ToString($identity.Hash).Replace('-','') -ne $Sha1) { throw 'HASH_ERROR' }
@@ -2066,7 +2068,12 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent) {
         if (!$Data.Elevated -or !(Test-NemesX64) -or $Data.ProductType -notin 1,2,3) { return $result }
         $result.State='CONFIG_ERROR'
         if (![IO.Path]::IsPathRooted($Parent)) { return $result }
-        $directory=Join-Path $Parent 'Packages'
+        # The report destination can be elsewhere. Check the package drive independently before DNS.
+        # 报告可另存，查询 WSUS 之前须独立核对补丁目录所在的固定磁盘。
+        $directory=[IO.Path]::Combine($Parent,'Packages')
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            $directory=Resolve-LocalPath $directory -AllowMissing
+        }
         $result.State='REVIEW'
         $covered=@(Split-NemesKBs $plan.CoveredKBs)
         $unverified=@(Split-NemesKBs $plan.UnverifiedKBs)

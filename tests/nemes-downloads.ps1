@@ -110,15 +110,14 @@ function Test-DownloadTransfers {
         $outcome=Invoke-NemesTransfer $testPackages $url $Digest $Bytes '' $Identity
         Assert-Download ($outcome.State -ceq $Expected) "cache expected $Expected, got $($outcome.State)"
         if ($Expected -in 'CACHED','VERIFIED') {
-            $key=if ($Digest) { $Digest } else { $Identity }
-            $name=$key.ToUpperInvariant()+'.msu'
+            $name=$Digest.ToUpperInvariant()+'.msu'
             $file=[IO.Path]::Combine($testPackages,$name)
             Assert-Download ($outcome.File -ceq $name -and $outcome.SHA256 -ceq $digest256 -and
                 (Get-TestDigest ([IO.File]::ReadAllBytes($file))) -ceq $digest256) 'filename, measured SHA-256 and saved bytes'
         } else { Assert-Download (!$outcome.File -and !$outcome.SHA256) 'invalid artifact is not advertised' }
     }
     Test-Transfer SIGNATURE_ERROR
-    Test-Transfer SIGNATURE_ERROR '' 0 $digest1
+    Test-Transfer FAILED '' $payload.Length $digest1
     Assert-Download (![IO.Directory]::GetFileSystemEntries($testPackages).Count) 'no unsigned artifacts retained'
     if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         # Invoke the compiled verifier directly as well. A failing Add-Type must not count as verification.
@@ -144,26 +143,26 @@ function Test-DownloadTransfers {
             return ($traffic.Mode -ne 'untrusted')
         }
         $before=$traffic.Count
-        Test-Transfer FAILED '' 0
+        Test-Transfer FAILED '' $payload.Length $digest1
+        Test-Transfer FAILED $digest256 0 $digest1
         Test-Transfer FAILED 'bad digest'
         Test-Transfer FAILED '' 0 'bad identity'
         Test-Transfer FAILED $digest256 (8GB+1)
         Assert-Download ($before -eq $traffic.Count) 'invalid metadata rejected before transfer'
         Test-Transfer HASH_ERROR ('a'*64)
         Test-Transfer HASH_ERROR $digest256 ($payload.Length+1)
-        Test-Transfer HASH_ERROR '' 0 ('b'*40)
-        Test-Transfer HASH_ERROR $digest256 0 ('b'*40)
-        Test-Transfer HASH_ERROR ('a'*64) 0 $digest1
+        Test-Transfer HASH_ERROR $digest256 $payload.Length ('b'*40)
+        Test-Transfer HASH_ERROR ('a'*64) $payload.Length $digest1
         $traffic.Mode='interrupted'
         Test-Transfer FAILED
         $traffic.Mode='missing'
         Test-Transfer MISSING
         Assert-Download (!$traffic.Checks -and ![IO.Directory]::GetFileSystemEntries($testPackages).Count) 'integrity and transport failures discard partial files before trust checks'
         $traffic.Mode='normal'
-        Test-Transfer VERIFIED $digest256.ToLowerInvariant() 0 $digest1
+        Test-Transfer VERIFIED $digest256.ToLowerInvariant() $payload.Length $digest1
         $before=$traffic.Count
         Test-Transfer CACHED
-        Test-Transfer HASH_ERROR $digest256 0 ('b'*40)
+        Test-Transfer HASH_ERROR $digest256 $payload.Length ('b'*40)
         $traffic.Mode='untrusted'
         Test-Transfer SIGNATURE_ERROR
         Assert-Download ($traffic.Checks -eq 3) 'recheck signature on each valid cache hit'
@@ -173,15 +172,13 @@ function Test-DownloadTransfers {
             [IO.Directory]::GetFileSystemEntries($testPackages).Count -eq 1 -and
             [IO.File]::ReadAllBytes($cached)[0] -eq 0) 'corrupt cache never fetched again or overwritten'
         $traffic.Mode='normal'
-        Test-Transfer VERIFIED '' 0 $digest1.ToLowerInvariant()
-        $before=$traffic.Count
-        Test-Transfer CACHED '' 0 $digest1
-        Assert-Download ($before -eq $traffic.Count -and $traffic.Checks -eq 5) 'verify cached WSUS identity and measure SHA-256 again'
+        Test-Transfer FAILED '' $payload.Length $digest1
+        Assert-Download ($before -eq $traffic.Count -and $traffic.Checks -eq 3) 'a WSUS identity alone cannot authorize another download'
         foreach ($bad in 'not an update',"MSWIM`0`0","MSWIM`0`0x","MSWIM`0x`0","MSWIMx`0`0") {
             $payload=[Text.Encoding]::ASCII.GetBytes($bad)
             Test-Transfer FAILED (Get-TestDigest $payload) $payload.Length
         }
-        Assert-Download ([IO.Directory]::GetFileSystemEntries($testPackages).Count -eq 2) 'reject invalid containers even with matching digest and mock signature'
+        Assert-Download ([IO.Directory]::GetFileSystemEntries($testPackages).Count -eq 1) 'reject invalid containers even with matching digest and mock signature'
         $payload=[Text.Encoding]::ASCII.GetBytes("MSWIM`0`0`0simulated wrapped package")
         $digest256=Get-TestDigest $payload
         Test-Transfer VERIFIED

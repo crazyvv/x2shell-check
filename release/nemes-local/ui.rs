@@ -226,7 +226,7 @@ impl CveView<'_> {
 }
 
 pub(super) const WSUS_BUTTON: &str = "WSUS 地址 / WSUS";
-pub(super) const WSUS_NOTE: &str = "只下载，不安装或重启 / Download only. No install or reboot.";
+pub(super) const WSUS_NOTE: &str = "只下载，不安装或重启 / Download only. No reboot.";
 
 pub(super) fn wsus_status(url: &str) -> &str {
     if url.is_empty() {
@@ -531,6 +531,11 @@ impl Dashboard {
 
     fn wsus_settings(&self, cx: &mut Context<Self>) -> Div {
         let value = wsus_status(&self.wsus_url);
+        let title = if matches!(self.phase, Phase::Idle) {
+            value.to_owned()
+        } else {
+            format!("下次扫描 / Next scan    {value}")
+        };
         row()
             .flex_1()
             .min_w_0()
@@ -541,7 +546,7 @@ impl Dashboard {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(bold(format!("下次扫描 / Next scan    {value}"), 14., INK).truncate())
+                    .child(bold(title, 14., INK).truncate())
                     .child(label(WSUS_NOTE, 13., MUTED)),
             )
     }

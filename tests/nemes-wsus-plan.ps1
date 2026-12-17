@@ -128,6 +128,11 @@ foreach ($bad in 'http://wsus.corp.test','https://user@wsus.corp.test','https://
     Test-WsusPlan CONFIG_ERROR ''
     Assert-WsusPlan (!$scenario.Report.Server) 'invalid address not copied to report'
 }
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    Start-WsusPlan 20348 5800 'KB5143584'
+    $remote=Get-NemesDownloads $scenario.Data $scenario.Address '\\example.invalid\share' 6>$null
+    Assert-WsusPlan ($remote.State -ceq 'CONFIG_ERROR' -and !$scenario.Dns -and !$scenario.Requests) 'reject a network package folder before WSUS lookup'
+}
 Start-WsusPlan 26100 9999 ''
 Test-WsusPlan REVIEW ''
 $scenario.Data.Decision.Plan.MissingCount=0
