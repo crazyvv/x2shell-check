@@ -293,9 +293,9 @@ x2shell-check collect > host-report.json
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
-下载 [NemesIIS Local v2.4.1](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.1) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。请将独立版与同名的完整版分开存放。
+下载 [NemesIIS Local v2.4.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.2) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。请将独立版与同名的完整版分开存放。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.4.1](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.1). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell.
+Download the Windows x64 ZIP from [NemesIIS Local v2.4.2](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.2). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell.
 
 扫描完成后，首屏显示综合结论、处置建议及两个 CVE 各自的补丁状态，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。
 
@@ -313,7 +313,7 @@ To keep the results, select **Generate and view report** or press **F8** on the 
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
-[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.4.1 变更 / Review and changes](design/nemes-local/REVIEW.md)
+[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.4.2 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -363,9 +363,18 @@ scripts/
 
 #### 内网下载 / WSUS downloads
 
-**图形版仅在点击“下载补丁”后连接 WSUS。** GPUI 和 Win32 的扫描和复查始终离线，在本机列出确认缺失的 KB 和必要前置包。扫描前后均可点击 **WSUS 地址**，输入可信的内网 HTTPS 地址（例如 `https://wsus.corp.example:8531`），再点 **应用**。地址仅在本次运行有效，设置或清空地址都不会联网。扫描完成、有可下载项且已设置地址时，点击 **下载补丁** 即可在后台下载。
+**图形版可直接下载补丁，无需先扫描。** GPUI 和 Win32 空闲时都能打开 **下载补丁**，即使本机检查通过或上次下载已完成。未设置地址时会先弹出 **WSUS 地址**。在上方输入内网 IPv4 或完整域名，下方实时显示协议、地址和端口。输入 `192.168.1.1` 即可补全为 `https://192.168.1.1:8531`，也可指定其他 HTTPS 端口。点击 **应用** 后，地址仅在本次运行有效。
 
-**The desktop app contacts WSUS only when you select Download patches.** In GPUI and Win32, scans and rescans always run offline and list confirmed missing KBs and required prerequisites locally. Before or after scanning, select **WSUS**, enter a trusted intranet HTTPS address such as `https://wsus.corp.example:8531` and select **Apply**. Setting or clearing this session's address makes no network request. After a scan, **Download patches** starts a background download when an address is set and eligible packages are available.
+**The desktop app lets you download patches without scanning.** In GPUI and Win32, **Download patches** is available whenever the app is idle, even after a pass or a completed download. If needed, the **WSUS** dialog opens first. Enter a private IPv4 address or fully qualified domain name in the top field. The protocol, host and port appear below as you type. The app expands `192.168.1.1` to `https://192.168.1.1:8531` and honors an explicit HTTPS port. **Apply** keeps the address for this session.
+
+| 下载方式 / Action | 如何选包 | Packages |
+| --- | --- | --- |
+| **下载所选 / Download selected** | 选择目标系统及内部版本号，勾选需要的 KB。前置包需单独勾选。即使本机已安装或不适用，也可为其他主机备包。 | Choose the target OS and build, then select the exact KBs, including any prerequisites. You can prepare packages for another host regardless of local installation or applicability. |
+| **下载缺项 / Download missing** | 本机扫描有可下载的缺项时可用。重新核对安装记录，跳过已覆盖的更新，按需获取缺失补丁和必要前置包。 | Available when a scan identifies eligible missing updates. The app rechecks local records, skips covered updates and retrieves missing packages and required prerequisites. |
+
+扫描、填写地址和选择 KB 均离线。只有确认以上任一下载操作才会查询 WSUS。手动选包不改变本机补丁清单或安全结论，也不会自动生成报告。
+
+Scans, address entry and package selection stay offline. Only confirming a download starts a WSUS query. Manual selections leave the host plan and verdict unchanged and never trigger report export.
 
 **PowerShell 和完整版命令行** 仍在指定地址后自动下载，省略地址即离线检查。运行前请替换示例地址。
 
@@ -389,9 +398,9 @@ Only RFC 1918 private IPv4 addresses are supported. Files must use HTTPS on the 
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.4.1 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.4.2 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.4.1 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.4.2 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 

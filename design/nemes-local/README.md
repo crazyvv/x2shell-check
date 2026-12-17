@@ -1,10 +1,10 @@
 # NemesIIS Local · Windows 桌面版 / Desktop edition
 
-[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.1) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.2) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.4.1 的首屏同时显示综合结论、CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.4.2 的首屏同时显示综合结论、CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.4.1 shows the overall verdict and both CVEs together. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.4.2 shows the overall verdict and both CVEs together. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“WSUS 地址”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -20,17 +20,39 @@ Approve elevation and choose a lookback of 7, 14, 30 or 90 days. Click **Start s
 
 ## 可选的 WSUS 下载 / Optional WSUS downloads
 
-**开始扫描** 和 **重新检查** 始终离线。GPUI 和 Win32 都会在本机列出确认缺失的 KB 和必要的前置包。导出报告中的 `PLANNED` 表示该项已列入计划，尚未下载。
+GPUI 和 Win32 窗口空闲时，**下载补丁** 始终可用。无需先扫描。即使本机未检出漏洞或上次已显示 `READY`，也可以为其他服务器下载补丁。
 
-**Start scan** and **Rescan** always run offline. GPUI and Win32 list confirmed missing KBs and required prerequisites locally. In an exported report, `PLANNED` means the checker has identified a package and has yet to download it.
+In GPUI and Win32, **Download patches** is available whenever the window is idle. You can prepare packages for another server before scanning, after a clean scan or after a previous download returned `READY`.
 
-1. 扫描前后均可点击 **WSUS 地址**，输入可信的内网地址（例如 `https://wsus.corp.example:8531`），点击 **应用**。**取消** 保留原地址，**清空** 删除地址。这些操作都不会联网，设置仅本次运行有效。
+### 设置地址 / Set the address
 
-   Before or after a scan, select **WSUS**, enter a trusted internal address such as `https://wsus.corp.example:8531` and select **Apply**. **Cancel** keeps the previous address. **Clear** removes it. These actions make no network requests. The setting lasts for this session.
+点击 **WSUS 地址**。如果尚未设置地址，点击 **下载补丁** 也会打开地址窗口。上方一行可输入私网 IPv4、完整域名或完整 HTTPS 地址，下方三栏实时更新。省略协议时补全 `https`，省略端口时补全 `8531`。
 
-2. 扫描完成、有可下载项且已设置地址时，**下载补丁** 按钮才可用。点击后程序在后台查询 WSUS 并下载。服务器可能记录主机名和客户端 ID。
+Select **WSUS**. **Download patches** opens the same dialog if no server is set. Enter a private IPv4 address, fully qualified domain name or full HTTPS origin in the top field. The three fields below update as you type. The defaults are `https` and port `8531`.
 
-   **Download patches** becomes available after a completed scan finds eligible packages and a server address is set. Select it to query WSUS and download in the background. WSUS may log the hostname and client ID.
+| 输入 / Input | 协议 / Protocol | 地址 / Host | 端口 / Port |
+| --- | --- | --- | --- |
+| `192.168.1.1` | `https` | `192.168.1.1` | `8531` |
+| `wsus.corp.example` | `https` | `wsus.corp.example` | `8531` |
+| `https://wsus.corp.example:8443` | `https` | `wsus.corp.example` | `8443` |
+
+**应用** 仅保存到本次运行，**取消** 保留原地址，**清空** 删除地址。`192.1.1.1` 可预览，但不在 RFC 1918 私网范围内，无法应用。
+
+**Apply** keeps the address for this session. **Cancel** preserves the previous address and **Clear** removes it. The dialog can preview `192.1.1.1`, but this IP is outside the RFC 1918 private ranges and cannot be applied.
+
+### 选择下载方式 / Choose packages
+
+- **下载所选** 可按目标系统和 Build 勾选具体 KB，包括本机已安装或不适用的补丁。请自行勾选所需前置包。程序仅获取所选包，不自动追加前置包或改用替代包。
+
+  **Download selected** retrieves the exact KBs you check for the target system and build, even if already installed or inapplicable here. Select any required prerequisites yourself. The app makes no automatic additions or substitutions.
+
+- **下载缺项** 仅在本机扫描有可下载的缺项时显示。程序复核安装记录，跳过已覆盖的更新，下载仍缺失的补丁和必要前置包。`PLANNED` 表示已列入计划、尚未下载。
+
+  **Download missing** appears when the local scan finds eligible missing updates. The app rechecks installation records, skips covered updates and downloads outstanding updates and required prerequisites. `PLANNED` means a package is still awaiting download.
+
+只有确认下载才会查询 WSUS。扫描、复查、设置地址、选包和取消均离线。WSUS 可能记录主机名和客户端 ID。下载不改变本机适用性判定或漏洞结论。
+
+Only confirming a download queries WSUS. Scanning, rescanning, editing the address, selecting packages and canceling stay offline. WSUS may log the hostname and client ID. Downloads leave the host's applicability checks and security verdict unchanged.
 
 程序只从同一 HTTPS 主机和端口获取支持的完整 MSU。校验通过后保存在 EXE 旁的 `Packages` 中。下载不修改更新源、不安装、不重启，也不会自动导出报告。详见[地址限制与结果判读](../../release/nemes-local/START-HERE.txt)。
 
@@ -44,9 +66,9 @@ The app retrieves supported full MSUs over HTTPS from the same host and port. It
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.4.1 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.4.2 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.4.1 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.4.2 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

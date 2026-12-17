@@ -16,6 +16,8 @@ mod address;
 #[path = "../release/nemes-local/compat.rs"]
 mod compat;
 mod nemes_local;
+#[path = "../release/nemes-local/picker.rs"]
+mod picker;
 #[path = "../release/nemes-local/platform.rs"]
 mod platform;
 #[path = "../release/nemes-local/ui.rs"]
@@ -58,10 +60,62 @@ fn stage_name(stage: u8) -> &'static str {
 }
 
 fn choose_wsus(current: &str) -> Result<Option<String>> {
-    address::prompt(current)?
-        .as_deref()
-        .map(nemes_local::wsus_origin)
-        .transpose()
+    address::prompt(current)
+}
+
+enum DownloadRequest {
+    Missing(serde_json::Value),
+    Manual(nemes_local::Selection),
+}
+
+// No scan, verdict or report is needed for an explicit catalog download.
+fn choose_download(
+    input: Option<serde_json::Value>,
+    wsus_url: &mut String,
+) -> Result<Option<Receiver<DownloadUpdate>>> {
+    if wsus_url.is_empty() {
+        let Some(url) = choose_wsus("")? else {
+            return Ok(None);
+        };
+        if url.is_empty() {
+            return Ok(None);
+        }
+        *wsus_url = url;
+    }
+    let catalog = nemes_local::catalog_groups();
+    let preferred = input
+        .as_ref()
+        .and_then(|data| catalog.iter().position(|g| g.matches(data)));
+    let groups: Vec<_> = catalog
+        .iter()
+        .map(|g| picker::Group {
+            label: g.label.clone(),
+            items: g.labels(),
+        })
+        .collect();
+    let missing = input
+        .as_ref()
+        .filter(|data| data["MissingPlanAvailable"] == true)
+        .and_then(|data| data["Decision"]["Plan"]["MissingKBs"].as_str());
+    let request = match picker::prompt(&groups, preferred, missing)? {
+        None => return Ok(None),
+        Some(picker::Choice::Plan) => {
+            DownloadRequest::Missing(input.context("没有扫描结果 / Scan unavailable")?)
+        }
+        Some(picker::Choice::Manual(group, indices)) => {
+            let group = catalog
+                .get(group)
+                .context("请选择系统版本 / Select a Windows version")?;
+            DownloadRequest::Manual(group.select(&indices)?)
+        }
+    };
+    start_download(request, wsus_url).map(Some)
+}
+
+fn standalone_status(value: &serde_json::Value) -> String {
+    let mut data = serde_json::json!({"Downloads": value});
+    nemes_local::summarize_downloads(&mut data);
+    nemes_local::download_lines(&data)
 }
 
 enum DownloadUpdate {
@@ -70,25 +124,32 @@ enum DownloadUpdate {
 }
 
 // Only the two Download buttons reach this worker. Never give a scan a server URL.
-fn start_download(check: &Assessment, wsus_url: &str) -> Result<Receiver<DownloadUpdate>> {
-    ensure!(
-        check.can_download(),
-        "没有可下载的补丁 / No packages available to download"
-    );
+fn start_download(request: DownloadRequest, wsus_url: &str) -> Result<Receiver<DownloadUpdate>> {
+    if let DownloadRequest::Missing(input) = &request {
+        ensure!(
+            input["MissingPlanAvailable"] == true,
+            "没有可下载的缺项 / No missing packages available"
+        );
+    }
     let origin = nemes_local::wsus_origin(wsus_url)?;
     ensure!(
         !origin.is_empty(),
         "请先填写 WSUS 地址 / Enter a WSUS address first"
     );
-    let input = check.download_input();
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
         .name("wsus-download".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(|| {
-                nemes_local::download_packages(&input, &origin, |progress| {
-                    let _ = sender.send(DownloadUpdate::Progress(progress));
-                })
+                let progress = |message| {
+                    let _ = sender.send(DownloadUpdate::Progress(message));
+                };
+                match request {
+                    DownloadRequest::Missing(input) => {
+                        nemes_local::download_packages(&input, &origin, progress)
+                    }
+                    DownloadRequest::Manual(selection) => selection.download(&origin, progress),
+                }
             })
             .map_err(|_| anyhow!("下载意外中止 / Download interrupted unexpectedly"));
             let _ = sender.send(DownloadUpdate::Finished(result));

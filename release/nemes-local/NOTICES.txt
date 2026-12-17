@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.1
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.2
 
 基线来源 / Baseline source
 --------------------------

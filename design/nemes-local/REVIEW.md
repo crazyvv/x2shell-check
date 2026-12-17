@@ -4,17 +4,31 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.4.2 手动选包与地址预览 / Manual selection and address preview
+
+[GPUI](../../release/nemes-local/ui.rs) 和 [Win32](../../release/nemes-local/compat.rs) 共用[地址窗口](../../release/nemes-local/address.rs)和[选包窗口](../../release/nemes-local/picker.rs)。复核两个窗口时分别检查以下场景。
+
+[GPUI](../../release/nemes-local/ui.rs) and [Win32](../../release/nemes-local/compat.rs) share the [address dialog](../../release/nemes-local/address.rs) and [package picker](../../release/nemes-local/picker.rs). Check these scenarios in both interfaces.
+
+| 场景 / Scenario | 预期结果 | Expected behavior |
+| --- | --- | --- |
+| 按钮 / Button | 未扫描、未检出漏洞、上次下载为 `READY` 时，空闲窗口仍能打开“下载补丁”。未填地址时先打开地址窗口。 | **Download patches** works when idle, including before scanning, after a pass or after `READY`. An unset server opens the address dialog first. |
+| 地址 / Address | 输入 `192.168.1.1` 或完整域名，核对下方协议 `https`、地址和端口 `8531`。显式端口优先。`192.1.1.1` 可预览但不能应用。 | Enter `192.168.1.1` or a fully qualified domain name. Check the live preview of `https`, the host and port `8531`. An explicit port wins. `192.1.1.1` can be previewed but cannot be applied. |
+| 手动选包 / Manual selection | 核对目标系统及 Build，仅请求勾选的 KB。前置包可单选。已安装或本机不适用的更新也可选择。 | **Download selected** requests the exact KBs checked for the target OS and build. Prerequisites can be selected separately. Local installation and applicability do not filter manual choices. |
+| 本机缺项 / Missing updates | 仅扫描确认有可下载项时提供“下载缺项”。复核安装记录和前置条件，跳过已覆盖的更新。 | **Download missing** is offered for an actionable scan plan. Recheck installation records and prerequisites, and skip covered updates. |
+| 离线与报告 / Offline and reporting | 仅确认下载才查询 WSUS。取消选包、修改地址、扫描和复查均离线。下载不改写 `Decision.Plan`、风险、重启证据或退出码，不自动导出报告。 | Only a confirmed download queries WSUS. Canceling, editing the address and scanning stay offline. Downloads preserve `Decision.Plan`, risk, reboot evidence and the exit code. Report export remains explicit. |
+
 ## 2.4.1 独立下载按钮 / Separate download button
 
-[GPUI](../../release/nemes-local/ui.rs) 和 [Win32](../../release/nemes-local/compat.rs) 在本机生成补丁及前置包计划。扫描、复查和设置地址均不连接 WSUS。存在可下载项时，`Downloads.State` 为 `PLANNED`，待下载项的 `State` 也为 `PLANNED`。完成扫描并设置地址后，点击 **下载补丁** 才会在后台发起查询。下载不安装补丁、不重启、不修改更新源。若要保存下载结果，需再次导出，原报告保留。PowerShell 和完整版命令行仍在明确指定地址后自动下载。
+扫描在本机生成补丁及前置包计划。有可下载项时，`Downloads.State` 和各待下载项的 `State` 为 `PLANNED`。自 2.4.2 起，**下载补丁** 打开选包窗口。PowerShell 和完整版命令行仍在明确指定地址后自动下载本机缺项。
 
-[GPUI](../../release/nemes-local/ui.rs) and [Win32](../../release/nemes-local/compat.rs) plan packages and prerequisites locally. Scanning, rescanning and setting an address never contact WSUS. When packages are eligible, `Downloads.State` and each pending download's `State` are `PLANNED`. After the scan, set the address if needed and select **Download patches** to start a background query. The client leaves the update source unchanged and never installs or reboots. Export again to save the download results while preserving the prior report. PowerShell and the full CLI still download automatically when explicitly given a WSUS address.
+Scans plan packages and prerequisites locally. With eligible packages, `Downloads.State` and the `State` of each item awaiting download are `PLANNED`. From 2.4.2, **Download patches** opens the picker. PowerShell and the full CLI still download missing updates automatically when explicitly given a WSUS address.
 
 ## 2.4.0 直接查询内网 WSUS / Direct intranet WSUS queries
 
-所有入口[默认离线](../../README.md#内网下载--wsus-downloads)。启用后仅以 `Decision.Plan.MissingKBs` 为起点，按系统版本、产品类型及[内置目录](../../src/nemes_local/wsus-catalog.json)核对替代包与前置包。重新读取 QFE 和 CBS，必要时检查系统修订号或服务堆栈版本。已满足的前置条件跳过下载，待核实或失败的前置项会阻止对应包下载。下载结果独立记录，不改写漏洞判定、重启证据或退出码。
+所有入口[默认离线](../../README.md#内网下载--wsus-downloads)。**下载缺项** 以 `Decision.Plan.MissingKBs` 为起点，按系统版本、产品类型及[内置目录](../../src/nemes_local/wsus-catalog.json)核对替代包与前置包。重新读取 QFE 和 CBS，必要时检查系统修订号或服务堆栈版本。已满足的前置条件跳过下载，待核实或失败的前置项会阻止对应包下载。**下载所选** 按指定 KB 精确匹配内置目录，不自动添加前置包或替代包。
 
-All editions [default to offline](../../README.md#内网下载--wsus-downloads). When enabled, downloads start from `Decision.Plan.MissingKBs`. The [embedded catalog](../../src/nemes_local/wsus-catalog.json) identifies replacements and dependencies by Windows build and product. The tool rechecks QFE and CBS and, where relevant, the OS revision or servicing stack. Satisfied prerequisites need no download. An uncertain or failed prerequisite blocks its dependent package. Download status leaves the verdict, reboot evidence and exit code unchanged.
+All editions [default to offline](../../README.md#内网下载--wsus-downloads). **Download missing** starts from `Decision.Plan.MissingKBs`. The [embedded catalog](../../src/nemes_local/wsus-catalog.json) identifies replacements and dependencies by Windows build and product. The tool rechecks QFE and CBS and, where relevant, the OS revision or servicing stack. Satisfied prerequisites need no download. An uncertain or failed prerequisite blocks its dependent package. **Download selected** matches exact catalog entries without automatically adding prerequisites or substitutions.
 
 [WSUS 客户端](../../src/nemes_local/wsus.rs)按 MS-WUSP §3.1.5.2–4、§3.1.5.10 依次调用 `GetConfig`、`GetAuthorizationCookie`、`GetCookie` 和 `GetFileLocations`。只用内置摘要查询位置。服务器可能记录主机名和客户端 ID。沿用有效的 `SusClientId`，否则生成临时 UUID。程序不调用 WUA、不改更新策略、不注册计算机、不上报扫描结果。文件来源、大小、摘要和微软签名由[下载模块](../../src/nemes_local/transfer.rs)核验。
 

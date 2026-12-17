@@ -2,7 +2,7 @@
 use crate::{
     DownloadUpdate, EXIT, Update,
     nemes_local::{Assessment, Options, download_lines, package_lines},
-    open_report, stage_name, start_check, start_download,
+    open_report, stage_name, start_check,
 };
 use gpui::{
     ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, ScrollHandle,
@@ -60,13 +60,32 @@ enum Phase {
     Failed(String),
 }
 
+impl Phase {
+    fn title(&self) -> String {
+        match self {
+            Self::Idle => "NemesIIS Local | Ready".into(),
+            Self::Running(_) => "NemesIIS Local | Scanning".into(),
+            Self::Complete(check) => format!("NemesIIS Local | Result {}", check.code),
+            Self::Failed(_) => "NemesIIS Local | Error".into(),
+        }
+    }
+
+    fn download_input(&self) -> Option<Value> {
+        match self {
+            Self::Complete(check) => Some(check.download_input()),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Dashboard {
     phase: Phase,
     tab: Tab,
     days: u32,
     wsus_url: String,
-    choosing_wsus: bool,
+    in_dialog: bool,
     downloading: bool,
+    standalone_result: Option<String>,
     started: Instant,
     seconds: u64,
     notice: String,
@@ -306,14 +325,7 @@ fn color(code: i32) -> u32 {
 
 impl Dashboard {
     fn busy(&self) -> bool {
-        self.choosing_wsus || self.downloading || matches!(self.phase, Phase::Running(_))
-    }
-
-    fn enabled(&self, action: Action) -> bool {
-        !self.busy()
-            && (!matches!(action, Action::Download)
-                || (!self.wsus_url.is_empty()
-                    && matches!(&self.phase, Phase::Complete(check) if check.can_download())))
+        self.in_dialog || self.downloading || matches!(self.phase, Phase::Running(_))
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -327,14 +339,15 @@ impl Dashboard {
         });
         // Opening the window must not collect evidence or create a report.
         window.focus(&focus, cx);
-        window.set_window_title("NemesIIS Local | Ready");
+        window.set_window_title(&Phase::Idle.title());
         Self {
             phase: Phase::Idle,
             tab: Tab::Host,
             days: Options::default().days,
             wsus_url: String::new(),
-            choosing_wsus: false,
+            in_dialog: false,
             downloading: false,
+            standalone_result: None,
             started: Instant::now(),
             seconds: 0,
             notice: String::new(),
@@ -349,10 +362,11 @@ impl Dashboard {
         self.started = Instant::now();
         self.seconds = 0;
         self.phase = Phase::Running(0);
+        self.standalone_result = None;
         self.tab = Tab::Host;
         self.notice.clear();
         EXIT.store(3, Ordering::Relaxed);
-        window.set_window_title("NemesIIS Local | Scanning");
+        window.set_window_title(&self.phase.title());
         let updates = start_check(self.days);
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -380,15 +394,12 @@ impl Dashboard {
                         Update::Packages(plan) => this.notice = plan,
                         Update::Finished(Ok(check)) => {
                             EXIT.store(check.code, Ordering::Relaxed);
-                            window.set_window_title(&format!(
-                                "NemesIIS Local | Result {}",
-                                check.code
-                            ));
                             this.phase = Phase::Complete(check);
+                            window.set_window_title(&this.phase.title());
                         }
                         Update::Finished(Err(err)) => {
-                            window.set_window_title("NemesIIS Local | Error");
                             this.phase = Phase::Failed(format!("{err:#}"));
+                            window.set_window_title(&this.phase.title());
                         }
                     }
                     cx.notify();
@@ -403,23 +414,34 @@ impl Dashboard {
     }
 
     fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Phase::Complete(check) = &self.phase else {
-            return;
-        };
-        let updates = match start_download(check, &self.wsus_url) {
-            Ok(updates) => updates,
-            Err(err) => {
-                self.notice = format!("{err:#}");
-                return;
-            }
-        };
+        let input = self.phase.download_input();
+        let mut url = self.wsus_url.clone();
+        self.in_dialog = true;
         window.focus(&self.focus, cx);
-        self.downloading = true;
-        self.notice =
-            "正在核对缺失补丁和前置包 / Checking missing updates and prerequisites".into();
-        window.set_window_title("NemesIIS Local | Downloading");
-        // Keep the assessment and any exported files intact until a new result arrives.
+        // Native dialogs pump window messages. Release GPUI borrows before opening
+        // the address prompt or package picker, including for a pre-scan download.
         cx.spawn_in(window, async move |this, cx| {
+            let choice = crate::choose_download(input, &mut url);
+            let Ok(Some(updates)) = this.update_in(cx, |this, window, cx| {
+                this.in_dialog = false;
+                this.wsus_url = url;
+                cx.notify();
+                match choice {
+                    Ok(Some(updates)) => {
+                        this.downloading = true;
+                        this.notice = "正在准备补丁包 / Preparing packages".into();
+                        window.set_window_title("NemesIIS Local | Downloading");
+                        Some(updates)
+                    }
+                    Ok(None) => None,
+                    Err(err) => {
+                        this.notice = format!("{err:#}");
+                        None
+                    }
+                }
+            }) else {
+                return;
+            };
             loop {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
                 let update = match updates.try_recv() {
@@ -434,18 +456,21 @@ impl Dashboard {
                         DownloadUpdate::Progress(message) => this.notice = message,
                         DownloadUpdate::Finished(result) => {
                             this.downloading = false;
-                            if let Phase::Complete(check) = &mut this.phase {
-                                window.set_window_title(&format!("NemesIIS Local | Result {}", check.code));
-                                match result {
-                                    Ok(value) => {
-                                        check.apply_downloads(value);
-                                        this.scroll.set_offset(Default::default());
-                                        this.notice = download_lines(&check.data)
-                                            .lines().next().unwrap_or_default().into();
-                                    }
-                                    Err(err) => this.notice = format!("{err:#}"),
+                            window.set_window_title(&this.phase.title());
+                            this.notice = match (&mut this.phase, result) {
+                                (Phase::Complete(check), Ok(value)) => {
+                                    check.apply_downloads(value);
+                                    this.scroll.set_offset(Default::default());
+                                    download_lines(&check.data)
+                                        .lines().next().unwrap_or_default().into()
                                 }
-                            }
+                                (_, Ok(value)) => {
+                                    this.standalone_result = Some(crate::standalone_status(&value));
+                                    this.scroll.set_offset(Default::default());
+                                    String::new()
+                                }
+                                (_, Err(err)) => format!("{err:#}"),
+                            };
                         }
                     }
                     cx.notify();
@@ -459,10 +484,12 @@ impl Dashboard {
     }
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.enabled(action) {
+        if self.busy() {
             return;
         }
-        self.notice.clear();
+        if !matches!(action, Action::Download) {
+            self.notice.clear();
+        }
         match action {
             Action::View(tab) => {
                 self.tab = tab;
@@ -480,7 +507,7 @@ impl Dashboard {
                 );
             }
             Action::Wsus => {
-                self.choosing_wsus = true;
+                self.in_dialog = true;
                 let current = self.wsus_url.clone();
                 window.focus(&self.focus, cx);
                 // The native modal loop can dispatch GPUI messages. Never hold the view
@@ -488,7 +515,7 @@ impl Dashboard {
                 cx.spawn(async move |this, cx| {
                     let choice = crate::choose_wsus(&current);
                     let _ = this.update(cx, |view, cx| {
-                        view.choosing_wsus = false;
+                        view.in_dialog = false;
                         match choice {
                             Ok(Some(url)) => view.wsus_url = url,
                             Ok(None) => {}
@@ -515,7 +542,7 @@ impl Dashboard {
                     cx.spawn(async move |this, cx| {
                         if let Err(err) = open_report(&path, folder) {
                             let _ = this.update(cx, |view, cx| {
-                                if !view.downloading && matches!(&view.phase, Phase::Complete(check)
+                                if !view.busy() && matches!(&view.phase, Phase::Complete(check)
                                     if check.folder.as_deref() == Some(path.as_path()) || check.folder.as_deref() == path.parent()) {
                                     view.notice = format!("{err:#}");
                                 }
@@ -551,7 +578,7 @@ impl Dashboard {
             || (matches!(action, Action::Scan) && matches!(self.phase, Phase::Failed(_)));
         let selected = matches!(action, Action::View(tab) if self.tab == tab)
             || matches!(action, Action::Lookback(days) if self.days == days);
-        let enabled = self.enabled(action);
+        let enabled = !self.busy();
         let (fg, bg, edge, hover) = if !enabled {
             (MUTED, 0xeff3f6, LINE, 0xeff3f6)
         } else if primary {
@@ -609,23 +636,15 @@ impl Dashboard {
         let value = wsus_status(&self.wsus_url);
         let hint = match &self.phase {
             _ if self.downloading => "正在下载并校验 / Downloading and verifying",
-            Phase::Complete(check) if check.data["Downloads"]["State"] == "READY" => {
-                "补丁包已就绪 / Packages ready"
-            }
-            Phase::Complete(check) if !check.can_download() => {
-                "暂无可下载项 / No eligible downloads"
-            }
-            Phase::Complete(_) if self.wsus_url.is_empty() => "请先填写地址 / Set a WSUS address",
-            Phase::Complete(check)
-                if matches!(
-                    check.data["Downloads"]["State"].as_str(),
-                    Some("INCOMPLETE" | "CONFIG_ERROR" | "WSUS_ERROR")
-                ) =>
-            {
-                "核对详情后可重试 / Check details and retry"
-            }
-            Phase::Complete(_) => WSUS_NOTE,
-            _ => "扫描后可手动下载 / Scan first to download",
+            Phase::Complete(check) => match check.data["Downloads"]["State"].as_str() {
+                Some("PLANNED") => WSUS_NOTE,
+                Some("READY") => "补丁已备好，可另选 / Ready. Choose more packages.",
+                Some("INCOMPLETE" | "CONFIG_ERROR" | "WSUS_ERROR") => {
+                    "核对详情后可重试 / Check details and retry"
+                }
+                _ => "可手动选包下载 / Choose packages manually",
+            },
+            _ => "可直接选包 / No scan required",
         };
         row()
             .flex_1()
@@ -673,7 +692,7 @@ impl Dashboard {
                 .child(bold("本机安全自查 / Local security check", 23., INK))
                 .child(row().rounded_full().px_3().py_1().gap_2().bg(rgb(ICE))
                     .child(div().size(px(7.)).bg(rgb(TEAL)).rounded_full())
-                    .child(bold("就绪 / Ready", 13., TEAL))))
+                    .child(bold(if self.downloading { "下载中 / Downloading" } else { "就绪 / Ready" }, 13., TEAL))))
             .child(label("分别核对 .NET Framework 和 Windows IIS 的补丁与重启记录，排查可疑请求、进程和文件。", 15., INK))
             .child(label("Check .NET Framework and Windows IIS updates and reboots separately. Review suspicious requests, processes and files.", 14., MUTED));
         let scope = col()
@@ -1089,7 +1108,10 @@ impl Render for Dashboard {
             .border_t_1()
             .border_color(rgb(LINE));
         let mut content = col().gap_3().p_4();
-        if matches!(self.phase, Phase::Complete(_) | Phase::Failed(_)) {
+        // Manual downloads have a scrollable result, but no security verdict or report.
+        let welcome = matches!(self.phase, Phase::Idle) && self.standalone_result.is_none();
+        let controls = !welcome && !matches!(self.phase, Phase::Running(_));
+        if controls {
             footer = footer
                 .child(self.button(
                     if compact {
@@ -1101,7 +1123,9 @@ impl Render for Dashboard {
                     cx,
                 ))
                 .child(self.button(
-                    if compact {
+                    if matches!(self.phase, Phase::Idle) {
+                        "开始扫描 / Start scan"
+                    } else if compact {
                         "复扫 / Rescan"
                     } else {
                         "重新检查 / Rescan"
@@ -1112,9 +1136,15 @@ impl Render for Dashboard {
                 .child(div().flex_1());
         }
         match &self.phase {
-            Phase::Idle => {
+            Phase::Idle if welcome => {
                 let top = ((window.viewport_size().height - px(480.)) * 0.35).max(px(16.));
                 content = content.pt(top).child(self.welcome(cx));
+            }
+            Phase::Idle => {
+                content = content.child(label(
+                    "本机尚未扫描。点击“开始扫描”检查本机。 / Not scanned. Select Start scan to check this device.",
+                    14., MUTED,
+                ));
             }
             Phase::Running(stage) => {
                 content = content.child(self.progress(*stage));
@@ -1187,6 +1217,23 @@ impl Render for Dashboard {
                 footer = footer.child(self.button(REPORT_BUTTON, Action::Open(false), cx));
             }
         }
+        if let Some(result) = &self.standalone_result {
+            content = content.child(
+                panel()
+                    .p_4()
+                    .gap_3()
+                    .child(bold("手动下载 / Manual download", 18., INK))
+                    .child(label(
+                        if self.downloading {
+                            "正在下载并校验 / Downloading and verifying"
+                        } else {
+                            result
+                        },
+                        14.,
+                        INK,
+                    )),
+            );
+        }
         col()
             .id("dashboard")
             .track_focus(&self.focus)
@@ -1238,22 +1285,19 @@ impl Render for Dashboard {
             .when(!self.notice.is_empty(), |view| {
                 view.child(label(&self.notice, 13., INK).bg(rgb(ICE)).px_4().py_2())
             })
-            .when(
-                matches!(self.phase, Phase::Complete(_) | Phase::Failed(_)),
-                |v| {
-                    v.child(
-                        row()
-                            .flex_shrink_0()
-                            .bg(rgb(0xf8fafc))
-                            .border_t_1()
-                            .border_color(rgb(LINE))
-                            .px_4()
-                            .py_2()
-                            .child(self.wsus_settings(cx)),
-                    )
-                },
-            )
-            .when(!matches!(self.phase, Phase::Idle), |v| v.child(footer))
+            .when(controls, |v| {
+                v.child(
+                    row()
+                        .flex_shrink_0()
+                        .bg(rgb(0xf8fafc))
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .px_4()
+                        .py_2()
+                        .child(self.wsus_settings(cx)),
+                )
+            })
+            .when(!welcome, |v| v.child(footer))
     }
 }
 
@@ -1266,6 +1310,22 @@ mod tests {
         assert_eq!(wsus_status(""), "离线 / Offline");
         let origin = "https://wsus.example.test:8531";
         assert_eq!(wsus_status(origin), origin);
+    }
+
+    #[test]
+    fn manual_download_uses_scan_context_only_when_available() {
+        for phase in [Phase::Idle, Phase::Failed("error".into())] {
+            assert!(phase.download_input().is_none());
+        }
+        for state in ["PLANNED", "NOT_NEEDED", "READY", "REVIEW"] {
+            let phase = Phase::Complete(Assessment {
+                data: json!({"Downloads":{"State":state},"Build":20348}),
+                folder: None,
+                code: 0,
+            });
+            assert_eq!(phase.download_input().unwrap()["Build"], 20348);
+            assert_eq!(phase.title(), "NemesIIS Local | Result 0");
+        }
     }
 
     #[test]

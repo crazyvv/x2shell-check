@@ -14,10 +14,10 @@ mod transfer;
 mod wsus;
 
 #[cfg(feature = "desktop")]
-pub(super) use downloads::{run as download_packages, wsus_origin};
+pub(super) use downloads::{Selection, catalog_groups, run as download_packages, wsus_origin};
 
 #[cfg(feature = "desktop")]
-pub(super) use report::{download_lines, package_lines};
+pub(super) use report::{download_lines, package_lines, summarize_downloads};
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
@@ -114,23 +114,33 @@ pub(super) struct Assessment {
 
 #[cfg(feature = "desktop")]
 impl Assessment {
-    pub(super) fn can_download(&self) -> bool {
-        downloads::actionable(&self.data["Downloads"])
+    fn can_download_missing(&self) -> bool {
+        let prior = &self.data["Downloads"];
+        if prior["Mode"] == "MANUAL" {
+            prior["MissingPlanAvailable"] == true
+        } else {
+            downloads::actionable(prior)
+        }
     }
 
     // Keep logs and host findings out of the worker. Only the fields needed
     // for a fresh local KB inventory and the WSUS query cross this boundary.
     pub(super) fn download_input(&self) -> Value {
-        let mut input = json!({"Decision": {"Plan": self.data["Decision"]["Plan"]}});
+        let mut input = json!({"Decision": {"Plan": self.data["Decision"]["Plan"]},"MissingPlanAvailable":self.can_download_missing()});
         for key in ["Host", "Elevated", "Build", "ProductType", "UBR"] {
             input[key] = self.data[key].clone();
         }
         input
     }
 
-    pub(super) fn apply_downloads(&mut self, downloads: Value) {
+    pub(super) fn apply_downloads(&mut self, mut downloads: Value) {
+        // A manually selected package may be for another OS. Keep the local
+        // plan available until the operator explicitly runs it or rescans.
+        if downloads["Mode"] == "MANUAL" {
+            downloads["MissingPlanAvailable"] = json!(self.can_download_missing());
+        }
         self.data["Downloads"] = downloads;
-        report::add_summary(&mut self.data);
+        report::summarize_downloads(&mut self.data);
         // An earlier export is a snapshot. Do not mutate it or silently
         // reopen it as if it contained the new package results.
         self.folder = None;
@@ -309,7 +319,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.4.1","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.4.2","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -839,19 +849,32 @@ mod tests {
                 "Decision":{"Risk":"高危","RiskEn":"High risk","ExitCode":1,
                 "Plan":{"MissingKBs":"KB5143584","MissingCount":1}}}),
         };
+        report::add_summary(&mut check.data);
         check.apply_downloads(
             json!({"State":"PLANNED","Items":[{"KB":"KB5143584","State":"PLANNED"}]}),
         );
-        assert!(check.can_download());
+        assert!(check.can_download_missing());
         let input = check.download_input();
         assert_eq!(input["Decision"]["Plan"], check.data["Decision"]["Plan"]);
         assert!(input.get("Findings").is_none());
-        assert!(crate::start_download(&check, "").is_err());
-        assert!(crate::start_download(&check, "http://wsus.example.test").is_err());
+        assert!(
+            crate::start_download(crate::DownloadRequest::Missing(check.download_input()), "")
+                .is_err()
+        );
+        assert!(
+            crate::start_download(
+                crate::DownloadRequest::Missing(check.download_input()),
+                "http://wsus.example.test"
+            )
+            .is_err()
+        );
 
         // The worker must recheck eligibility before attempting any network I/O.
         let server = "https://wsus.example.test";
-        let receiver = crate::start_download(&check, server)?;
+        let receiver = crate::start_download(
+            crate::DownloadRequest::Missing(check.download_input()),
+            server,
+        )?;
         let crate::DownloadUpdate::Finished(outcome) =
             receiver.recv_timeout(std::time::Duration::from_secs(5))?
         else {
@@ -862,12 +885,28 @@ mod tests {
         let decision = check.data["Decision"].clone();
         let first = check.export(root.path())?;
         let snapshot = fs::read(&first)?;
+        for _ in 0..2 {
+            check.apply_downloads(
+                json!({"Mode":"MANUAL","State":"READY","Target":"Windows Server 2019",
+                "Items":[{"KB":"KB5143582","State":"CACHED"}]}),
+            );
+            assert!(check.can_download_missing());
+            assert_eq!(check.data["Decision"], decision);
+            assert_eq!(check.data["SummaryEn"]["MissingKBs"], "KB5143584");
+            assert!(report::download_lines(&check.data).contains("Windows Server 2019"));
+        }
         assert!(String::from_utf8_lossy(&snapshot).contains("Awaiting download"));
         check.apply_downloads(json!({"State":"READY","Server":server,
             "Items":[{"KB":"KB5143584","State":"VERIFIED","File":"package.msu"}]}));
         assert!(check.folder.is_none());
-        assert!(!check.can_download());
-        assert!(crate::start_download(&check, server).is_err());
+        assert!(!check.can_download_missing());
+        assert!(
+            crate::start_download(
+                crate::DownloadRequest::Missing(check.download_input()),
+                server
+            )
+            .is_err()
+        );
         assert_eq!(check.code, 1);
         assert_eq!(check.data["Decision"], decision);
         assert_eq!(check.data["SummaryEn"]["DownloadState"], "READY");
