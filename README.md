@@ -293,13 +293,13 @@ x2shell-check collect > host-report.json
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
-下载 [NemesIIS Local v2.4.3](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.3) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。请将独立版与同名的完整版分开存放。
+下载 [NemesIIS Local v2.5.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.5.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。请将独立版与同名的完整版分开存放。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.4.3](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.3). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell.
+Download the Windows x64 ZIP from [NemesIIS Local v2.5.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.5.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell.
 
-扫描完成后，首屏显示综合结论、处置建议及两个 CVE 各自的补丁状态，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。
+扫描完成后，首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。
 
-After the scan, the overview shows the overall verdict, next steps and a separate patch assessment for each CVE. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window.
+After the scan, the overview shows the overall verdict and next steps, with separate remediation and exploitation indicators for each CVE. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Switch between Host, Updates, Findings and Gaps. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window.
 
 **独立版仅在导出时写入报告。** 扫描完成后，结果仅保留在内存中，可直接在窗口查看。未导出就重新扫描或退出会丢弃本次结果。已下载的补丁包会保留。检查不修改系统配置或上传报告。
 
@@ -313,7 +313,7 @@ To keep the results, select **Generate and view report** or press **F8** on the 
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
-[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.4.3 变更 / Review and changes](design/nemes-local/REVIEW.md)
+[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.5.0 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -367,9 +367,13 @@ scripts/
 
 **The desktop app lets you download patches without scanning.** In GPUI and Win32, **Download patches** is available whenever the app is idle, even after a pass or a completed download. If needed, the **WSUS** dialog opens first. Use the internal fully qualified domain name (FQDN) covered by the certificate's Subject Alternative Name (SAN). The app previews `wsus.corp.example` as `https://wsus.corp.example:8531` and defaults to port `8530` for `http://wsus.corp.example`. Explicit ports take precedence. With HTTPS, a private IP requires a matching IP entry in the SAN.
 
-在地址窗口中，可点击 **测试连接**。程序按所选协议仅调用 `GetConfig`，不发送本机名称或客户端 ID，不下载文件。测试成功表示已读到 WSUS 配置。后续授权和文件可用性需在下载时验证。点击 **应用** 仅保存本次运行的地址。
+**改用 HTTPS 8531** 和 **改用 HTTP 8530** 保留主机名，只修改输入框中的协议和端口，并清除之前的测试结果和传输例外。请按内网实际绑定手动选择。程序不会自动尝试另一端口或协议。
 
-Select **Test connection** in the address dialog to call only `GetConfig` over the selected protocol. The test omits the client hostname and client ID and downloads no files. Success confirms that WSUS returned its configuration. Authorization and file availability are checked during download. **Apply** keeps the address for this session.
+**Use HTTPS 8531** and **Use HTTP 8530** keep the host, edit the protocol and port, and reset previous test results and transport exceptions. Choose the binding configured by your administrator. The app never tests another port or switches protocol automatically.
+
+在地址窗口点击 **测试连接**，程序先对所填私网 IPv4 或该域名固定的一个私网 IPv4 和指定端口测试 TCP 连接，超时 8 秒。连通后仅向同一地址调用 `GetConfig`，不发送本机名称或客户端 ID，不下载文件。TCP 可达只能确认端口接受连接。`GetConfig` 成功表示可读取配置，授权与文件可用性仍需下载时验证。点击 **应用** 仅保存本次运行的设置。
+
+**Test connection** first checks TCP on the specified private IPv4 or one pinned private IPv4 for the hostname, using the chosen port and an eight-second timeout. On success it calls only `GetConfig` on the same endpoint, omitting the client hostname and ID and downloading no files. TCP reachability means the port accepted a connection. A successful `GetConfig` confirms configuration access. Authorization and file availability are checked during download. **Apply** keeps settings for this session.
 
 | 地址 / Origin | 可用文件来源 | Permitted file sources |
 | --- | --- | --- |
@@ -436,13 +440,26 @@ When a download query fails, both Rust and PowerShell provide `Downloads.Diagnos
 
 | 信号 / Signal | 检查项 | What to check |
 | --- | --- | --- |
-| DNS、WinHTTP | 12007 核对内网解析，12029 或 12002 核对协议、端口、监听和防火墙。`DNS_PIN` 说明 WinHTTP 无法固定解析地址。 | For 12007 check internal DNS. For 12029 or 12002 check the protocol, port, listener and firewall. `DNS_PIN` means WinHTTP could not pin the resolved address. |
+| TCP / DNS | `TCP_REFUSED` 或 `TCP_TIMEOUT` 时核对监听、路由和防火墙。WinHTTP 12007 核对内网解析。`DNS_PIN` 说明 WinHTTP 无法固定解析地址。 | For `TCP_REFUSED` or `TCP_TIMEOUT` check the listener, route and firewall. For WinHTTP 12007 check internal DNS. `DNS_PIN` means WinHTTP could not pin the resolved address. |
+| HTTPS 8530 · 12175 | 8530 常用明文 HTTP。先核对该端口是否绑定 TLS，再手动选择正确协议。跳过证书校验无法启用 TLS。 | Port 8530 commonly serves plain HTTP. Check whether that port has a TLS binding and select the configured protocol manually. Skipping certificate checks cannot enable TLS. |
+| HTTPS 8531 · 12002 | 查看 `TransportPhase` 或 `Operation`。连接或发送阶段核对绑定、TLS、证书域名和防火墙。等待响应阶段核对 `WsusPool`、`ClientWebService` 及 IIS 日志。SOAP 响应超时为 60 秒，超时本身无法确定原因。 | Check `TransportPhase` or `Operation`. For connect or send timeouts check the binding, TLS, certificate name and firewall. For response timeouts check `WsusPool`, `ClientWebService` and IIS logs. The SOAP response timeout is 60 seconds. A timeout alone cannot identify the cause. |
 | `TLS_CERT_CN_INVALID` | 证书名称不匹配。若填了 IP，请改填证书 SAN 覆盖的完整域名。 | The certificate name does not match. If you entered an IP, try the FQDN on the certificate SAN. |
 | `TLS` / WinHTTP 12175 | 安全连接失败，具体原因还需核实。核对 HTTPS 绑定、证书 SAN、有效期、内网 CA 信任链和两端时钟。 | The secure connection failed. Check HTTPS bindings, certificate SAN and validity dates, the internal CA trust chain and both clocks. |
 | HTTP 401 / 403 / 404 / 503 | 401、403 核对客户端接口的身份验证和访问权限。404 核对 WSUS 站点绑定和虚拟目录。503 核对 `WsusPool` 状态。 | For 401 or 403 check client service authentication and permissions. For 404 check the WSUS site bindings and virtual directories. For 503 check `WsusPool`. |
 | SOAP | 按阶段核对 `GetConfig` 配置、`GetAuthorizationCookie` 授权、`GetCookie` 会话或 `GetFileLocations` 文件位置服务。HTTP 500 如附 SOAP 错误码，请同时核对该码。 | Check `GetConfig` for configuration, `GetAuthorizationCookie` for authorization, `GetCookie` for session issues or `GetFileLocations` for file lookup. For HTTP 500 also review any SOAP fault code. |
+| `NO_LOCATION` | 查询成功但未返回候选摘要的位置，按摘要检查允许的内容库地址也只收到 404 或 410。核对产品、分类、同步、审批和缓存。 | No candidate digest had an advertised location. The allowed store checks returned only 404 or 410. Check product, classification, synchronization, approval and cached content. |
+| `ACCESS_DENIED` | 文件请求返回 401 或 403。请管理员核对内容目录访问权限和 SSL 要求。 | File retrieval returned 401 or 403. Ask the administrator to check content permissions and SSL requirements. |
+| `MISSING` | WSUS 已返回文件地址，该地址返回 404 或 410。核对文件是否缓存及路径是否有效。 | WSUS provided a file URL that returned 404 or 410. Check the cached file and advertised path. |
 | `HTTP_CONTENT_DISABLED` | HTTPS 查询成功，WSUS 返回同主机 HTTP 8530 的文件地址。若可接受明文风险，可勾选 **允许同机 HTTP 8530 下载** 后重试。 | The HTTPS query succeeded and WSUS returned an HTTP file on port 8530 of the same host. If you accept the plaintext risk, enable **Allow HTTP content on port 8530** and retry. |
 | `SOURCE_REJECTED` | 文件地址超出允许范围。核对完整 MSU 的协议、主机、端口和路径。其他来源请走企业更新流程。 | The file URL is outside the allowed scope. Check the full MSU's protocol, host, port and path. Use your enterprise update process for other sources. |
+
+**已知 KB 查不到文件时**，以 [KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299) 为例，当前[内置目录](src/nemes_local/wsus-catalog.json)对 Windows 11 26H2（Build 26300）只有一个 x64 完整 MSU，覆盖适用的 .NET Framework 3.5 和 4.8.1。请管理员核对 WSUS 产品 `Windows 11, version 26H2`、分类 `Security Updates`、同步和内容缓存。可按 UpdateID `556e7fdd-6b2b-432a-a4ae-380165dabd0e` 核对条目。内置目录条目不能证明内网已缓存文件。
+
+**When a known KB has no file location**, check the exact package. For [KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299), the [embedded catalog](src/nemes_local/wsus-catalog.json) lists one full x64 MSU for Windows 11 26H2 (build 26300), covering applicable .NET Framework 3.5 and 4.8.1 components. Ask the administrator to check the `Windows 11, version 26H2` product, `Security Updates` classification, synchronization and cached content. Look up UpdateID `556e7fdd-6b2b-432a-a4ae-380165dabd0e`. A catalog entry alone cannot confirm local availability.
+
+[MS-WUSP §3.1.5.10 附注 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) 说明 WSUS 如何按摘要存储文件。仅当 `GetFileLocations` 成功却没有返回候选摘要的位置时，两版才按内置文件摘要核对同源 WSUS 内容库。只有推导地址返回 404 或 410，才会继续检查已明确允许的同主机 HTTP 8530 或其他适用摘要。已返回的地址被拒、授权失败或校验失败时均不改走其他来源。可查看 `Downloads.Items[]` 下的 `LocationSource`、`ContentSHA1` 和 `ContentProtocol`。SHA-1 用于定位文件。
+
+[MS-WUSP §3.1.5.10, note 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) describes how WSUS stores files by digest. Both editions check the same-origin WSUS content store by built-in digest only when `GetFileLocations` succeeds without a location for any candidate digest. Only a 404 or 410 at a derived location permits another check on explicitly allowed same-host HTTP 8530 or another eligible digest. A rejected advertised URL, authorization failure or verification failure stops the lookup for that item. Inspect `LocationSource`, `ContentSHA1` and `ContentProtocol` in `Downloads.Items[]`. SHA-1 identifies the file for lookup.
 
 所有模式均禁止自动降级、跨主机和重定向，保持更新策略不变，并核对补丁大小、SHA-256 和微软签名。
 
@@ -452,9 +469,9 @@ In every mode, the client blocks automatic downgrades, cross-host requests and r
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.4.3 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.5.0 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.4.3 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.5.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -564,9 +581,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 #### 如何判读 / Read the results
 
-从 v2.2.0 起，两个版本在首屏分列两项判定。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.5.0 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-Both editions have shown separate results for each CVE since v2.2.0. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.5.0 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
@@ -579,9 +596,26 @@ Both editions have shown separate results for each CVE since v2.2.0. **Check the
 | `IncidentState` | `CORRELATED` 关联行为、`MALICIOUS_FILE` 已知哈希、`REVIEW` 主机线索、`ATTEMPT` 仅可疑请求、`INCOMPLETE` 审计证据不足、`NO_INDICATORS` 范围内未发现。These indicate correlated activity, a known hash, host findings, suspicious requests only, insufficient audit data, or no findings in scope. |
 | `CoverageState` | `LIMITED` 有采集缺口，`COMPLETE` 本次范围内未记录缺口。Check `GapGuide` for limitations. Complete coverage applies only to the configured scope. |
 
-普通清单不计入线索。对同一有效工作进程标识，先去重，再按顺序核对编译、页面程序集加载和独立异常子进程。单次普通编译、重复事件、同一编译器兼任异常子进程均不能组成紧急关联。请求、脚本内容和文件时间单独命中需要复核。ASP.NET 1309 可补充 W3C 之外的请求记录。Defender 检测、处置、失败及相关排除项变更分别记录。站点脚本检查区分注释与可执行区，编译缓存检查虚拟路径，报告不包含请求参数或脚本正文。
+##### 按漏洞复核利用迹象 / Review exploitation indicators by CVE
 
-Inventory is excluded from findings. Correlation requires distinct, ordered events for the same verified IIS worker. Review requests, script matches and file timestamps in context. ASP.NET 1309 can supplement W3C logs. The checker separates Defender detections, actions, failures and relevant exclusion changes. It distinguishes code from comments, checks compilation metadata and omits request parameters and script contents from reports.
+分别查看 `Decision.Framework` 和 `Decision.IIS` 的 `PatchState`、`IncidentState`、`CoverageState` 和 `IncidentAdvice`。**补丁已生效的主机仍可能有历史线索。** `ATTEMPT` 仅表示可疑请求，`REVIEW` 表示需要人工核对。`CORRELATED` 表示多项证据符合紧急复核条件。请立即保全日志、进程和文件，独立核实执行结果、访问授权及入侵路径。
+
+Review `PatchState`, `IncidentState`, `CoverageState` and `IncidentAdvice` in both `Decision.Framework` and `Decision.IIS`. **Patched hosts may still show earlier activity.** `ATTEMPT` means suspicious requests only. `REVIEW` calls for investigation. `CORRELATED` warrants urgent review. Preserve logs, process evidence and files immediately. Independently verify execution, authorization and the entry point.
+
+| 判定 / Check | 证据与限制 | Evidence and limits |
+| --- | --- | --- |
+| CVE-2026-142748 · .NET | W3C、HTTPERR 和 ASP.NET 1309 补充请求证据。紧急关联要求同一有效 Sysmon 工作进程 GUID 在 60 秒内依次出现三次去重的 VB 编译、`App_Web_*.dll` 页面程序集加载及独立异常子进程。适用不同业务页面。单次正常编译或单独加载不会触发紧急关联。 | W3C, HTTPERR and ASP.NET 1309 can supply request evidence. Urgent correlation requires three distinct VB compiler starts, an `App_Web_*.dll` page assembly load and a separate suspicious child, in order within 60 seconds under one valid Sysmon worker GUID. This covers different application pages. A normal compile or load alone cannot trigger it. |
+| CVE-2026-105519 · IIS | 紧急关联要求可疑匿名敏感资源请求、相关 Defender 家族记录、异常子进程及命中公开指标的外联。子进程与外联须指向同一工作进程 PID。单次故障、DNS 查询或成功响应均不足以证明授权绕过。 | Urgent correlation requires a suspicious anonymous request for a sensitive resource, a relevant Defender family event, a suspicious child and an outbound connection matching a published indicator. The child and connection must identify the same worker PID. An isolated failure, DNS lookup or successful response cannot establish a bypass. |
+| 敏感资源 / Sensitive resources | 仅对命中组合特征的 W3C 请求核对方法、响应状态和用户字段。路径只提供提示。配置资源命中时核实响应内容、实际授权和 MachineKey 影响。工具没有读取响应正文或密钥。 | For matched W3C requests the checker reviews method, response status and user fields. Paths are hints. Verify actual access, response content and potential MachineKey exposure separately. The checker does not inspect response bodies or keys. |
+| 历史记录 / History | 区分 Defender 检测、处置及失败，IIS 进程崩溃、WER 与 WAS 故障。离线比对 Sysmon 3、22 和 Security 5156 的域名、目标 IP 和进程。DNS 查询不能说明已建立连接，其他进程命中仅列清单。 | Review Defender detection, action and failure events alongside IIS crashes, Windows Error Reporting and WAS faults. Sysmon 3 and 22 and Security 5156 provide historical domain, IP and process fields for offline matching. DNS alone cannot confirm a connection. Matches from other processes are inventory only. |
+
+`RequestCount` 按漏洞计数。一条请求同时命中两项时，主机 `Counts.Request` 只计一次。`WeakCount` 仅统计孤立特征。`CorrelationCount` 汇总请求后 120 秒内的相关记录、300 秒内的可疑落地文件、任务、排除项变更或载荷告警，以及专项强关联标记。它不代表独立攻击次数。`EvidenceRefs` 和 `Links` 提供索引及时间示例。`Decision.HostLinks` 另列主机行为之间的关联。时间相近无法证明同一请求导致后续行为。
+
+`RequestCount` is per CVE. A request matching both counts once in the host's `Counts.Request`. `WeakCount` records isolated markers only. `CorrelationCount` includes relevant events within 120 seconds of a request, suspicious files, tasks, exclusion changes or payload alerts within 300 seconds, and a strong correlation flag. Several matches can relate to one event. Use `EvidenceRefs` and `Links` for references and sample times, and `Decision.HostLinks` for separate host activity. Timing alone cannot establish causation.
+
+程序在截断报告明细前统计证据。每类最多保留 2,048 个时间点，超过后计数继续累加，同时标注 `TraceScope` 缺口。缺少 W3C、Sysmon 或 Defender 时继续核查其余证据。`LIMITED` 表示覆盖受限，`NO_INDICATORS` 仅限本次范围。普通清单和弱特征本身不提高风险。站点脚本检查区分注释与可执行区，编译缓存检查虚拟路径，报告不包含请求参数或脚本正文。详见[关联条件与限制](design/nemes-local/REVIEW.md)。
+
+Evidence is counted before report details are truncated. Each signal retains up to 2,048 timestamps. Further observations still increment totals and add a `TraceScope` gap. If W3C, Sysmon or Defender is unavailable, the checker uses the remaining evidence. `LIMITED` indicates gaps. `NO_INDICATORS` applies only to this scope. Inventory and weak markers alone do not raise risk. The checker distinguishes code from comments, checks compilation metadata and omits request parameters and script contents from reports. See [correlation criteria and limits](design/nemes-local/REVIEW.md).
 
 在文件读取预算内，程序将近期程序文件、编译清单和受检页面的 SHA-256 与[微软公布的四个样本](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/#december-15-update-indicators-of-compromise-iocs)离线比对。精确匹配要立即保全证据，另行核实执行记录与入侵途径。超出单文件或总读取限制的内容未核验。
 

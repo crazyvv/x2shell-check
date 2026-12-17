@@ -347,6 +347,7 @@ struct Scan {
     log_roots: Vec<PathBuf>,
     other_roots: Vec<(PathBuf, String)>,
     inventory_slots: Vec<usize>,
+    traces: decision::Evidence,
     data: Value,
 }
 
@@ -355,7 +356,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.4.3","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.5.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -405,6 +406,7 @@ impl Scan {
             log_roots: vec![],
             other_roots: vec![],
             inventory_slots: vec![],
+            traces: decision::Evidence::default(),
             data,
         }
     }
@@ -459,6 +461,18 @@ impl Scan {
         at: Option<DateTime<Utc>>,
         details: Value,
     ) {
+        if !details["Signal"].is_null() || matches!(kind, "WebShell" | "File" | "MaliciousFile") {
+            self.traces.observe(
+                kind,
+                &details,
+                at.map(|t| {
+                    (
+                        t.timestamp_millis(),
+                        t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    )
+                }),
+            );
+        }
         let counter = &mut self.data["Counts"][kind];
         *counter = json!(counter.as_u64().unwrap_or_default() + 1);
         let max = self.options.max_findings as usize;
@@ -591,7 +605,14 @@ impl Scan {
             self.gap("HashScope", "部分近期程序超过 8 MiB，未核对其哈希");
         }
         self.data["FinishedUtc"] = json!(Utc::now());
-        self.data["Decision"] = decision::decide(&self.data);
+        if self.traces.limited {
+            self.gap(
+                "TraceScope",
+                "单类证据超过 2048 条，计数保留，部分时序无法关联",
+            );
+        }
+        self.traces.sort();
+        self.data["Decision"] = decision::evaluate(&self.data, &self.traces);
     }
 }
 

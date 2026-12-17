@@ -1,5 +1,8 @@
 //! Read Defender via SCM/registry only. CIM is used for scheduled tasks, never for Defender.
-use super::Scan;
+use super::{
+    Scan,
+    process::{staged_alias, staged_program, suspicious_arguments},
+};
 use serde_json::json;
 use std::{
     collections::HashSet,
@@ -82,11 +85,12 @@ pub(super) fn defender_service() -> &'static str {
 
 fn sensitive_exclusions(paths: &[String], processes: &[String], extensions: &[String]) -> bool {
     processes.iter().any(|p| {
-        p.trim()
-            .trim_matches('"')
-            .rsplit(['\\', '/'])
-            .next()
-            .is_some_and(|s| s.eq_ignore_ascii_case("w3wp.exe"))
+        staged_alias(p.trim().trim_matches('"'))
+            || p.trim()
+                .trim_matches('"')
+                .rsplit(['\\', '/'])
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("w3wp.exe"))
     }) || extensions.iter().any(|ext| {
         matches!(
             ext.trim()
@@ -99,10 +103,12 @@ fn sensitive_exclusions(paths: &[String], processes: &[String], extensions: &[St
     }) || paths.iter().any(|p| {
         let normalized = p.trim().replace('/', "\\").to_ascii_lowercase();
         let path = normalized.trim_end_matches('*').trim_end_matches('\\');
-        (path.len() == 2
-            && path.as_bytes()[0].is_ascii_alphabetic()
-            && path.ends_with(':')
-            && normalized.contains('\\'))
+        staged_alias(path)
+            || path.split('\\').any(|dir| dir == "temporary asp.net files")
+            || (path.len() == 2
+                && path.as_bytes()[0].is_ascii_alphabetic()
+                && path.ends_with(':')
+                && normalized.contains('\\'))
             || [r"\inetpub\wwwroot", r"\windows\temp", r"\users\public"]
                 .iter()
                 .any(|dir| path.ends_with(dir))
@@ -229,12 +235,13 @@ fn defender(
     let [paths, processes, extensions] = result
         .groups
         .map(|group| group.into_iter().collect::<Vec<_>>());
-    let counts =
+    let mut counts =
         json!({"Paths":paths.len(),"Processes":processes.len(),"Extensions":extensions.len()});
     s.data["DefenderLive"] = json!("READ");
     s.data["DefenderExclusions"] = counts.clone();
     if !paths.is_empty() || !processes.is_empty() || !extensions.is_empty() {
         let (category, rule) = if sensitive_exclusions(&paths, &processes, &extensions) {
+            counts["Signal"] = json!("Exclusion");
             (
                 "Defender",
                 "Defender 排除范围涉及站点、工作进程、脚本类型或敏感目录",
@@ -252,28 +259,66 @@ fn sensitive_action(command: &str, arguments: &str) -> bool {
         .trim_matches('"')
         .replace('/', "\\")
         .to_ascii_lowercase();
-    let sensitive = |text: &str| {
-        [r"\temp\", r"\users\public\", r"\inetpub\wwwroot\"]
-            .iter()
-            .any(|path| text.contains(path))
-    };
-    if sensitive(&command) {
+    if staged_program(&command) {
         return true;
     }
     let name = command.rsplit('\\').next().unwrap_or("");
-    if !matches!(
-        name.strip_suffix(".exe").unwrap_or(name),
-        "powershell" | "pwsh" | "cmd" | "cscript" | "wscript" | "mshta"
-    ) {
+    let launcher = name.strip_suffix(".exe").unwrap_or(name);
+    matches!(
+        launcher,
+        "powershell"
+            | "pwsh"
+            | "powershell_ise"
+            | "cmd"
+            | "cscript"
+            | "wscript"
+            | "mshta"
+            | "rundll32"
+            | "regsvr32"
+            | "certutil"
+            | "bitsadmin"
+    ) && suspicious_arguments(name, arguments, false)
+}
+
+// Parse only direct Exec actions. Do not copy task XML, credentials or raw
+// arguments into evidence. Registration metadata and comments are not actions.
+pub(super) fn suspicious_task_xml(xml: &str) -> bool {
+    if xml.is_empty() || xml.len() > 256 * 1024 {
         return false;
     }
-    let args = arguments.to_ascii_lowercase();
-    sensitive(&args)
-        || args.contains("http://")
-        || args.contains("https://")
-        || args
-            .split_whitespace()
-            .any(|token| matches!(token, "-enc" | "-encodedcommand"))
+    let Ok(doc) = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 16_384,
+            ..Default::default()
+        },
+    ) else {
+        return false;
+    };
+    let root = doc.root_element();
+    let ns = root.tag_name().namespace();
+    if root.tag_name().name() != "Task"
+        || !matches!(
+            ns,
+            None | Some("http://schemas.microsoft.com/windows/2004/02/mit/task")
+        )
+    {
+        return false;
+    }
+    root.children()
+        .filter(|n| n.tag_name().namespace() == ns && n.tag_name().name() == "Actions")
+        .flat_map(|a| a.children())
+        .filter(|n| n.tag_name().namespace() == ns && n.tag_name().name() == "Exec")
+        .any(|exec| {
+            let field = |name| {
+                exec.children()
+                    .find(|n| n.tag_name().namespace() == ns && n.tag_name().name() == name)
+                    .and_then(|n| n.text())
+                    .unwrap_or_default()
+            };
+            sensitive_action(field("Command"), field("Arguments"))
+        })
 }
 
 fn inspect_task(s: &mut Scan, row: &IWbemClassWrapper) -> Option<()> {
@@ -312,7 +357,7 @@ fn inspect_task(s: &mut Scan, row: &IWbemClassWrapper) -> Option<()> {
                 "计划任务从敏感目录执行或通过解释器调用可疑参数",
                 &format!("{folder}{name}"),
                 None,
-                json!(null),
+                json!({"Signal":"Task"}),
             );
             break;
         }
@@ -452,6 +497,58 @@ mod tests {
         assert!(sensitive_exclusions(
             &[r"D:\inetpub\wwwroot\*".into()],
             &[],
+            &[]
+        ));
+    }
+
+    #[test]
+    fn separate_task_actions_from_descriptions_and_script_arguments() {
+        let action = r"<Exec><Command>C:\ProgramData\fixture\dllhost.exe</Command></Exec>";
+        let xml = format!("<Task><Actions>{action}</Actions></Task>");
+        assert!(suspicious_task_xml(&xml));
+        assert!(suspicious_task_xml(&xml.replace(
+            "<Task>",
+            r#"<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">"#
+        )));
+        assert!(suspicious_task_xml(
+            r"<Task><Actions><Exec><Command>cmd.exe</Command><Arguments>/c %TEMP%\fixture.cmd</Arguments></Exec></Actions></Task>"
+        ));
+        assert!(!suspicious_task_xml(&format!("<!DOCTYPE Task>{xml}")));
+        assert!(!suspicious_task_xml(&format!(
+            "<Task><RegistrationInfo>{action}</RegistrationInfo></Task>"
+        )));
+        assert!(!suspicious_task_xml(
+            &xml.replace("<Task>", r#"<Task xmlns="urn:other">"#)
+        ));
+        assert!(!sensitive_action(
+            r"C:\Users\member\AppData\Local\Vendor\Update.exe",
+            ""
+        ));
+        let maintenance = r"-File C:\Users\member\AppData\Vendor\rollup.ps1";
+        assert!(!sensitive_action("powershell", maintenance));
+        assert!(suspicious_arguments("powershell", maintenance, true));
+        assert!(sensitive_action(
+            "powershell",
+            r"-File C:\Users\member\AppData\Local\Temp\fixture.ps1"
+        ));
+        assert!(!sensitive_action(r"C:\Windows\System32\dllhost.exe", ""));
+        assert!(!sensitive_action(r"C:\ProgramData\Vendor\update.exe", ""));
+        assert!(!sensitive_action(
+            "cmd.exe",
+            "/c echo https://example.invalid"
+        ));
+        assert!(!sensitive_action(
+            "powershell",
+            r"-File D:\Deploy\rollup.ps1 -Out C:\Temp\report.ps1"
+        ));
+        assert!(sensitive_exclusions(
+            &[r"D:\Framework\Temporary ASP.NET Files\x".into()],
+            &[],
+            &[]
+        ));
+        assert!(sensitive_exclusions(
+            &[],
+            &[r"C:\ProgramData\fixture\dllhost.exe".into()],
             &[]
         ));
     }

@@ -43,13 +43,61 @@ foreach ($case in $fixtures.cases) {
         if ($actual -ne $case.$field) { throw "$($case.name) $field got $actual, expected $($case.$field)" }
     }
     if (($r.Findings | ConvertTo-Json -Depth 6) -match 'private-fixture-marker') { throw 'Command line disclosure' }
+    $leads=@($r.Findings | Where-Object { $_.Details.Signal -eq 'CompileLead' })
+    if ($leads.Count -ne [int][bool]$case.lead) { throw "$($case.name) wrong number of compile leads" }
+    if ($case.lead -and ($leads[0].Kind -ne 'Inventory' -or !$leads[0].Details[$case.lead] -or
+        $leads[0].Details.WorkerPID -ne 800 -or $leads[0].Details.CVE -ne 'CVE-2026-142748')) {
+        throw "$($case.name) weak compile lead is missing its context"
+    }
+    foreach ($hit in $r.Findings | Where-Object Kind -eq Process) {
+        if ($hit.Details.Signal -ne 'Child' -or !$hit.Details.ChildPID) { throw "Child event missing evidence details" }
+    }
     if ($case.incident) {
         $hit=$r.Findings | Where-Object Kind -eq Incident
-        if ($hit.Details.CompilerRecords -ne 'Sysmon1 #11, Sysmon1 #12, Sysmon1 #13' -or
+        if ($hit.Details.Signal -ne 'CompileChain' -or $hit.Details.CVE -ne 'CVE-2026-142748' -or
+            $hit.Details.WorkerGuid -ne $fixtures.worker -or $hit.Details.WorkerPID -ne 800 -or $hit.Details.ChildPID -ne 119 -or
+            $hit.Details.CompilerRecords -ne 'Sysmon1 #11, Sysmon1 #12, Sysmon1 #13' -or
             $hit.Details.ImageRecord -ne 'Sysmon7 #16' -or $hit.Details.ChildRecord -ne 'Sysmon1 #19' -or
             $hit.Details.WindowStartUtc -ne $start.ToString('o') -or $hit.Utc -ne $start.AddSeconds(60).ToString('o')) {
             throw 'Incident evidence references or times do not match'
         }
+    }
+}
+# Synthetic task data, never registered or executed.
+# 仅解析模拟的任务数据，不注册或执行任务。
+& {
+    $action='<Exec><Command>C:\ProgramData\fixture\dllhost.exe</Command></Exec>'
+    $xml="<Task><Actions>$action</Actions></Task>"
+    $ns='xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"'
+    foreach ($sample in $xml,($xml.Replace('<Task>',"<Task $ns>")),
+        '<Task><Actions><Exec><Command>cmd.exe</Command><Arguments>/c %TEMP%\fixture.cmd</Arguments></Exec></Actions></Task>') {
+        if (!(Test-TaskXml $sample)) { throw 'Task action missed' }
+    }
+    foreach ($sample in "<Task><RegistrationInfo>$action</RegistrationInfo></Task>",
+        '<Task><Actions><Exec><Command>C:\Windows\System32\dllhost.exe</Command></Exec></Actions></Task>',
+        '<Task><Actions><Exec><Command>powershell</Command><Arguments>-File D:\Deploy\rollup.ps1 -Out C:\Temp\report.ps1</Arguments></Exec></Actions></Task>',
+        '<Task><Actions><Exec><Command>cmd.exe</Command><Arguments>/c echo https://example.invalid</Arguments></Exec></Actions></Task>',
+        '<Task><Actions><Exec><Command>C:\ProgramData\Vendor\update.exe</Command></Exec></Actions></Task>',
+        ('<!DOCTYPE Task>' + $xml), ($xml.Replace('<Task>','<Task xmlns="urn:other">')), '<Task>') {
+        if (Test-TaskXml $sample) { throw 'Unrelated content or unsafe task XML accepted' }
+    }
+    $maintenance='-File C:\Users\member\AppData\Vendor\rollup.ps1'
+    if ((Test-TaskAction 'C:\Users\member\AppData\Local\Vendor\Update.exe' '') -or
+        (Test-TaskAction powershell $maintenance) -or !(Test-ChildArguments powershell $maintenance) -or
+        !(Test-TaskAction powershell '-File C:\Users\member\AppData\Local\Temp\fixture.ps1')) {
+        throw 'User-local maintenance tasks must remain distinct from IIS children and temporary scripts'
+    }
+    $r=New-Check
+    $r.DefenderService='RUNNING'
+    function Get-DefenderServiceState { 'RUNNING' }
+    function Read-DefenderRegistry { @{ExclusionPath=@('D:\Framework\Temporary ASP.NET Files\private-fixture-marker')} }
+    function Get-ScheduledTask($ErrorAction) {
+        [pscustomobject]@{TaskName='review'; Actions=@(@{Execute='C:\ProgramData\fixture\dllhost.exe';Arguments='private-fixture-marker'})}
+    }
+    Get-OtherEvidence
+    if ($r.Counts.Persistence -ne 1 -or $r.Counts.Defender -ne 1 -or $r.Findings[0].Details.Signal -ne 'Exclusion' -or
+        $r.Findings[1].Details.Signal -ne 'Task' -or ($r.Findings | ConvertTo-Json -Depth 6) -match 'private-fixture-marker') {
+        throw 'Unexpected persistence evidence or private fields exported'
     }
 }
 # Replay placeholder fields through the channel filter without contacting Windows.

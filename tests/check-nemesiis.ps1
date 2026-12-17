@@ -889,20 +889,27 @@ try {
             [pscustomobject]@{HotFixID='KB5143582';InstalledOn=[datetime]'2026-12-10'}
         }
         function Get-CbsInventory($Inventory) {}
-        function Get-WinEvent($FilterHashtable,$LogName,[switch]$Oldest,$MaxEvents,$ErrorAction) {
+        function Get-WinEvent($FilterHashtable,$FilterXPath,$LogName,[switch]$Oldest,$MaxEvents,$ErrorAction) {
             if ($Oldest) { return [pscustomobject]@{TimeCreated=$now.AddDays(-2)} }
+            if ($FilterXPath) {
+                Assert-Result ($FilterXPath -match 'EventID=5156' -and $FilterXPath -match 'DestAddress') $true 'WFP fixed target filter'
+                return
+            }
             $id=[int]@($FilterHashtable.Id)[0]
-            if ($id -notin 19,1,7,4688) { return }
+            if ($id -notin 19,1,7,4688,3,22,5156) { return }
             $t=if ($id -eq 19) { [datetime]'2026-12-09T15:00:00Z' } else { $now }
             $e=[pscustomobject]@{Id=$id;TimeCreated=$t; RecordId=7}
             $e | Add-Member ScriptMethod ToXml {
                 $fields=switch ($this.Id) {
                     1 { '<Data Name="ParentImage">C:\test.exe</Data><Data Name="Image">C:\sample.exe</Data>' }
+                    3 { '<Data Name="Initiated">true</Data><Data Name="DestinationIp">192.0.2.1</Data>' }
+                    22 { '<Data Name="QueryName">example.invalid</Data>' }
                     7 { '<Data Name="Image">C:\test.exe</Data><Data Name="ImageLoaded">C:\sample.dll</Data>' }
                     4688 { '<Data Name="ParentProcessName">C:\test.exe</Data><Data Name="NewProcessName">C:\sample.exe</Data>' }
                     19 { '<Data Name="Title">KB5137289</Data>' }
                 }
-                "<Event><EventData>$fields</EventData></Event>"
+                $provider=if ($this.Id -in 3,22) { '<System><Provider Name="Microsoft-Windows-Sysmon"/></System>' }
+                "<Event>$provider<EventData>$fields</EventData></Event>"
             }
             return $e
         }
@@ -921,7 +928,10 @@ try {
         Assert-Result $obj.Counts.Inventory 1 'ordinary inventory does not alter the overall rating'
         Assert-Result $obj.Updates[0].Precision Event19 'WU timestamp'
         Assert-Result $obj.Logs.Count 2 'both logs'
-        Assert-Result $obj.Channels.Count 6 'six audit checks including ASP.NET application events'
+        Assert-Result $obj.Channels.Count 11 'eleven audit checks including IIS faults and historical network indicators'
+        foreach ($name in 'IISFault','WAS','Sysmon3','Sysmon22','Security5156') {
+            Assert-Result ($obj.Channels.Name -contains $name) $true "$name event channel"
+        }
         Assert-Result ($obj.Channels.Name -contains 'ASPNET1309') $true 'ASP.NET event channel'
         Assert-Result $obj.Decision.PatchState PATCHED 'patch coverage'
         Assert-Result $obj.Decision.PatchStateZh '补丁与整机重启已核实' 'patch meaning'
@@ -1188,6 +1198,7 @@ try {
 & (Join-Path $PSScriptRoot 'nemes-downloads.ps1')
 & (Join-Path $PSScriptRoot 'nemes-wsus.ps1')
 & (Join-Path $PSScriptRoot 'nemes-events.ps1')
+& (Join-Path $PSScriptRoot 'nemes-traces.ps1')
 & (Join-Path $PSScriptRoot 'nemes-files.ps1')
 Write-Output "NemesIIS offline tests passed / 离线测试通过（$script:checks 项断言）。"
 & (Join-Path $PSScriptRoot 'nemes-wsus-plan.ps1')

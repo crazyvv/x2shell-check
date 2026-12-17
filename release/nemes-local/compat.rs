@@ -71,12 +71,29 @@ fn summary(check: &Assessment) -> String {
         .join("\r\n");
     let brief = |view: &crate::ui::CveView<'_>| {
         format!(
-            "{}\r\n{}\r\n{}     {}\r\n重启 / Reboot    {}",
+            "{}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}\r\n补丁 / Patch    {}\r\n{}     {}\r\n重启 / Reboot    {}",
             view.title,
+            view.incident(),
+            view.requests(),
+            view.coverage(),
             view.patch(),
             view.applicable(),
             view.evidence(),
             view.reboot()
+        )
+    };
+    let host = crate::ui::host_timeline(&check.data).map_or_else(String::new, |lines| {
+        format!(
+            "主机行为时间线 / Host activity timeline\r\n{}\r\n\r\n",
+            lines.replace('\n', "\r\n")
+        )
+    });
+    let investigation = |view: &crate::ui::CveView<'_>| {
+        format!(
+            "{}\r\n证据索引 / References    {}\r\n排查建议 / Investigation    {}",
+            view.indicators().replace('\n', "\r\n"),
+            view.refs(),
+            view.investigation()
         )
     };
     format!(
@@ -88,11 +105,13 @@ fn summary(check: &Assessment) -> String {
          {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
          入侵线索 / Incident assessment    {}\r\n\
          采集覆盖 / Coverage    {}\r\n\r\n\
-         {}\r\n{}\r\n{}\r\n\
+         {}\r\n{}\r\n{}\r\n{}\r\n\
          .NET 磁盘组件 / On-disk components    {}\r\n\
          .NET 加载版本 / Loaded version    {}\r\n\r\n\
-         {}\r\n{}\r\n{}\r\n\r\n\
-         回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\
+         {}\r\n{}\r\n{}\r\n{}\r\n\r\n\
+         两项可能共享证据。可疑请求本身无法确认利用成功。\r\n\
+         Evidence may overlap. A suspicious request alone cannot establish exploitation.\r\n\r\n\
+         {host}回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\
          线索 / Indicators    请求 / Requests {}    进程 / Processes {}    WebShell {}    文件 / Files {}\r\n\
          持久化等 / Persistence and other {}    关联线索 / Correlated {}    采集缺口类型 / Gap types {}\r\n\
          普通清单 / Inventory {}    日志覆盖 / Log coverage    {}\r\n\r\n\
@@ -113,11 +132,13 @@ fn summary(check: &Assessment) -> String {
         framework.title,
         framework.versions(),
         framework.advice(),
+        investigation(&framework),
         state("ComponentState"),
         state("RuntimeState"),
         iis.title,
         iis.versions(),
         iis.advice(),
+        investigation(&iis),
         en["LookbackDays"],
         pair("W3C日志配置", "W3CLogging"),
         n("Request"),
@@ -125,7 +146,7 @@ fn summary(check: &Assessment) -> String {
         n("WebShell"),
         n("File") + n("MaliciousFile"),
         n("Persistence") + n("Account") + n("Defender"),
-        n("Incident"),
+        pair("入侵关联线索", "CorrelatedIndicators"),
         en["GapTypes"],
         n("Inventory"),
         pair("日志覆盖", "LogCoverage"),
@@ -721,11 +742,15 @@ mod tests {
                     "Framework":{
                         "PatchStateZh":"已修复","PatchStateEn":"Patched",
                         "RestartZh":"已验证","RestartEn":"Verified",
+                        "IncidentStateZh":"高度疑似入侵","IncidentStateEn":"Likely compromise","RequestCount":7,
+                        "CorrelationCount":2,"EvidenceRefs":"Sysmon #112",
                         "ApplicableKBs":"KB5137299","EvidenceKBs":"KB5137299"
                     },
                     "IIS":{
                         "PatchStateZh":"待重启","PatchStateEn":"Pending reboot",
                         "RestartZh":"尚未重启","RestartEn":"Reboot required",
+                        "IncidentStateZh":"仅见可疑请求","IncidentStateEn":"Requests only","RequestCount":4,
+                        "CoverageStateZh":"有缺口","CoverageStateEn":"Partial coverage","CorrelationCount":0,
                         "ApplicableKBs":"KB5143579","EvidenceKBs":"KB5143899"
                     }
                 }
@@ -740,6 +765,13 @@ mod tests {
         let (framework, iis) = overview.split_once("CVE-2026-105519").unwrap();
         assert!(framework.contains("CVE-2026-142748") && framework.contains("已修复 / Patched"));
         assert!(framework.contains("KB5137299") && framework.contains("已验证 / Verified"));
+        assert!(
+            framework.contains("高度疑似入侵 / Likely compromise")
+                && framework.contains("Requests  7")
+        );
+        assert!(iis.contains("仅见可疑请求 / Requests only") && iis.contains("Requests  4"));
+        assert!(iis.contains("有缺口 / Partial coverage") && !iis.contains("Likely compromise"));
+        assert!(display.contains("Sysmon #112"));
         assert!(!framework.contains("KB5143579") && !iis.contains("KB5137299"));
         assert!(iis.contains("KB5143579") && iis.contains("KB5143899"));
         assert!(

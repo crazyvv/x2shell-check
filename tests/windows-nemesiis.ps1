@@ -214,6 +214,26 @@ public static class NemesWindow {
             ReadText(GetDlgItem(dialog, 105), 32) == port &&
             Button(dialog, pid, 1, valid) != IntPtr.Zero && ConnectionControls(dialog, pid, valid, protocol == "https");
     }
+    // Use only the address presets. Never click Test connection. The editor
+    // change must be visible, the preview updated and any TLS opt-ins reset.
+    private static bool ApplyPreset(IntPtr dialog, uint pid, string host, bool https) {
+        int id = https ? 111 : 112;
+        string protocol = https ? "https" : "http";
+        string port = https ? "8531" : "8530";
+        string expected = protocol + "://" + host + ":" + port;
+        if (!Click(dialog, pid, id)) return false;
+        for (int i=0; i<40; i++) {
+            System.Threading.Thread.Sleep(50);
+            if (ReadText(GetDlgItem(dialog, 101), 320) == expected &&
+                ReadText(GetDlgItem(dialog, 103), 32) == protocol &&
+                ReadText(GetDlgItem(dialog, 104), 256) == host &&
+                ReadText(GetDlgItem(dialog, 105), 32) == port &&
+                Button(dialog, pid, 1, true) != IntPtr.Zero &&
+                Button(dialog, pid, id, false) != IntPtr.Zero &&
+                ConnectionControls(dialog, pid, true, https)) return true;
+        }
+        return false;
+    }
     public static bool SetWsus(IntPtr hwnd, uint expectedPid, bool clear) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 16, WsusDialog);
         if (dialog == IntPtr.Zero || !ConnectionControls(dialog, expectedPid, clear, true)) return false;
@@ -225,6 +245,17 @@ public static class NemesWindow {
         // Apply only a reserved .test name. Preview both private and non-private examples offline.
         return Preview(dialog, expectedPid, "10.20.30.40", "10.20.30.40", "8531", true) &&
             Preview(dialog, expectedPid, "https://192.1.1.1:8531", "192.1.1.1", "8531", false) &&
+            Button(dialog, expectedPid, 111, false) != IntPtr.Zero &&
+            Button(dialog, expectedPid, 112, false) != IntPtr.Zero &&
+            Preview(dialog, expectedPid, "https://10.20.30.40:8530", "10.20.30.40", "8530", true) &&
+            ToggleOptions(dialog, expectedPid) &&
+            ReadText(GetDlgItem(dialog, 106), 320).Contains("8530 usually serves HTTP") &&
+            ApplyPreset(dialog, expectedPid, "10.20.30.40", true) &&
+            ToggleOptions(dialog, expectedPid) &&
+            ApplyPreset(dialog, expectedPid, "10.20.30.40", false) &&
+            Preview(dialog, expectedPid, "http://wsus.example.test:8531", "wsus.example.test", "8531", true, "http") &&
+            ReadText(GetDlgItem(dialog, 106), 320).Contains("8531 usually serves HTTPS") &&
+            ApplyPreset(dialog, expectedPid, "wsus.example.test", true) &&
             Preview(dialog, expectedPid, "https://10.20.30.40:8443", "10.20.30.40", "8443", true) &&
             // Editing the address must clear both opt-ins. HTTP has neither HTTPS option.
             ToggleOptions(dialog, expectedPid) &&
@@ -530,6 +561,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'a canceled download creates no scan result'
                         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the WSUS dialog preserves update policy'
                         Write-Host 'PASS  WSUS preview, HTTPS and port 8531 defaults, manual selection before scan / WSUS 实时预览、自动补全和扫描前选包'
+                        Write-Host 'PASS  WSUS binding warnings and explicit HTTPS 8531 / HTTP 8530 presets / 协议端口提醒、手动切换和例外重置，未联网'
                         Write-Host "PASS  Local build $($os.BuildNumber) recommended, HTTP 8530 preview and HTTPS options reset / 本机推荐、HTTP 8530 预览与 HTTPS 选项复位，未联网"
                         $click=$false
                         foreach ($days in 30,90,7,14,30) {
@@ -674,7 +706,7 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
         $card=$Overview.Substring($start,$end-$start)
         Assert-Test ($check.PatchState -cin 'PATCHED','VULNERABLE_UNPATCHED','PATCHED_PENDING_RESTART','PATCHED_STALE_WORKER','UNKNOWN','NOT_APPLICABLE') "$id patch code"
         Assert-Test ($check.Restart -cin 'VERIFIED','PENDING','UNKNOWN','NOT_APPLICABLE','NOT_REQUIRED') "$id restart code"
-        foreach ($field in 'PatchState','Restart') {
+        foreach ($field in 'PatchState','Restart','IncidentState','CoverageState') {
             $zh=$check.($field+'Zh')
             $en=$check.($field+'En')
             Assert-English $en "$id $field"
@@ -683,7 +715,11 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
         }
         Assert-Test ($check.Advice -match '[\u3400-\u9fff]') "$id Chinese advice"
         Assert-English $check.AdviceEn "$id advice"
+        Assert-English $check.IncidentAdviceEn "$id investigation advice"
+        Assert-Test ($check.IncidentAdvice -match '[\u3400-\u9fff]') "$id Chinese investigation advice"
         $fields=@{CVE=$id; PatchState=$check.PatchState; Restart=$check.Restart; Advice=$check.AdviceEn
+            IncidentState=$check.IncidentState; CoverageState=$check.CoverageState; IncidentAdvice=$check.IncidentAdviceEn
+            RequestCount=$check.RequestCount; CorrelationCount=$check.CorrelationCount; FollowOnCount=$check.FollowOnCount
             ApplicableKBs=$check.ApplicableKBs; EvidenceKBs=$check.EvidenceKBs; Minimum=$check.Minimum; ObservedVersion=$check.Version}
         foreach ($field in $fields.Keys) {
             $name=$key+$field
@@ -773,7 +809,8 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
     # Compare each scan with its own evidence. Live events may arrive between the two runs.
     # 两次采集之间可能出现新事件，分别核对各自的入侵线索与判定。
     Assert-Test (($d.IncidentState -in 'INCOMPLETE','NO_INDICATORS') -eq ($findings -eq 0)) 'incident state agrees with finding counts'
-    if ($Report.Counts.Incident -or $Report.Counts.MaliciousFile) {
+    $correlated='CORRELATED' -in $d.Framework.IncidentState,$d.IIS.IncidentState
+    if ($Report.Counts.Incident -or $Report.Counts.MaliciousFile -or $correlated) {
         Assert-Test ($d.ExitCode -eq 5 -and $d.IncidentState -in 'CORRELATED','MALICIOUS_FILE') 'incident evidence requires emergency review'
     }
     if ($Report.Disk.State -contains 'OLD') {
@@ -794,8 +831,9 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
         $clears=@($Report.Findings | Where-Object { $_.Kind -eq 'Persistence' -and $_.Rule -match '事件 1102$' }).Count
         Write-Host "Review counts / 复核计数  $($summary -join ' ')  privilegedGroupAdds=$groupAdds  logClears=$clears"
     }
-    if ($findings -gt 0 -and !$Report.Counts.Incident -and !$Report.Counts.MaliciousFile) {
-        $expected=if ($findings -eq $Report.Counts.Request) { 'ATTEMPT' } else { 'REVIEW' }
+    if ($findings -gt 0 -and !$Report.Counts.Incident -and !$Report.Counts.MaliciousFile -and !$correlated) {
+        $review='REVIEW' -in $d.Framework.IncidentState,$d.IIS.IncidentState
+        $expected=if ($findings -eq $Report.Counts.Request -and !$review) { 'ATTEMPT' } else { 'REVIEW' }
         Assert-Test ($d.IncidentState -ceq $expected) 'request-only and host findings are distinct'
     }
     Write-Host "Update status / 更新状态  patch=$($d.PatchState)  reboot=$($Report.Restart)"

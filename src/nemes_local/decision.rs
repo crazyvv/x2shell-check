@@ -1,5 +1,8 @@
 //! Keep patch evidence, reboot evidence and incident triage separate.
+#[path = "incident.rs"]
+mod incident;
 use super::{en, labels};
+pub(super) use incident::Evidence;
 use serde_json::{Value, json};
 
 fn rows(value: &Value) -> &[Value] {
@@ -284,7 +287,12 @@ fn package_plan(data: &Value, patch: &str, iis: &Value) -> Value {
     })
 }
 
+#[cfg(test)]
 pub(super) fn decide(data: &Value) -> Value {
+    evaluate(data, &Evidence::default())
+}
+
+pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
     let disk = rows(&data["Disk"]);
     let workers = rows(&data["Workers"]);
     let updates = rows(&data["Updates"]);
@@ -360,11 +368,16 @@ pub(super) fn decide(data: &Value) -> Value {
         .sum();
     let web = data["WebServiceInstalled"].as_bool();
     let count = |kind: &str| counts[kind].as_u64().unwrap_or_default();
-    let incident = if count("Incident") > 0 {
+    let framework_trace = traces.assess(true, gaps);
+    let iis_trace = traces.assess(false, gaps);
+    let involves = |state: &str| {
+        framework_trace["IncidentState"] == state || iis_trace["IncidentState"] == state
+    };
+    let incident = if count("Incident") > 0 || involves("CORRELATED") {
         "CORRELATED"
     } else if count("MaliciousFile") > 0 {
         "MALICIOUS_FILE"
-    } else if signals > count("Request") {
+    } else if signals > count("Request") || involves("REVIEW") {
         "REVIEW"
     } else if signals > 0 {
         "ATTEMPT"
@@ -387,7 +400,15 @@ pub(super) fn decide(data: &Value) -> Value {
     let audit_gap = gaps.iter().any(|g| {
         !matches!(
             g["Area"].as_str(),
-            Some("HashScope" | "QueryScope" | "DefenderScope")
+            Some(
+                "HashScope"
+                    | "QueryScope"
+                    | "DefenderScope"
+                    | "NetworkScope"
+                    | "CrashScope"
+                    | "AuthScope"
+                    | "TraceScope"
+            )
         )
     });
     let (rank, code, advice) = if incident == "CORRELATED" {
@@ -580,6 +601,12 @@ pub(super) fn decide(data: &Value) -> Value {
     result["Plan"] = package_plan(data, patch, &iis);
     result["Framework"] = framework_result(data, patch, reboot);
     result["IIS"] = iis;
+    for (component, trace) in [("Framework", framework_trace), ("IIS", iis_trace)] {
+        if let Value::Object(fields) = trace {
+            result[component].as_object_mut().unwrap().extend(fields);
+        }
+    }
+    result["HostLinks"] = json!(traces.host_links());
     for (key, value) in [
         ("PatchState", patch),
         ("ComponentState", component),

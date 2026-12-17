@@ -50,6 +50,7 @@ pub(super) fn diagnostic(error: &anyhow::Error) -> Value {
     );
     let code = match (op, native) {
         ("HTTP", n) => format!("HTTP_{n}"),
+        (op, _) if op.starts_with("TCP_") => op.to_owned(),
         (op, _) if op.starts_with("SOAP_") || op.starts_with("DNS_") || op.starts_with("TLS_") => {
             op.to_owned()
         }
@@ -159,6 +160,56 @@ pub(super) fn diagnostic(error: &anyhow::Error) -> Value {
         ),
     };
     let mut d = json!({"Stage":stage,"Operation":op,"NativeCode":native,"Code":code,"Message":zh,"MessageEn":en});
+    d["Summary"] = json!(failure_line(&d));
+    d
+}
+
+// An exception to certificate validation does not enable TLS on an HTTP listener.
+// Preserve the OS error and avoid diagnosing a blocked port from a timeout alone.
+pub(super) fn endpoint_diagnostic(error: &anyhow::Error, origin: &str) -> Value {
+    let mut d = diagnostic(error);
+    let code = d["Code"].as_str().unwrap_or_default();
+    let op = d["Operation"].as_str().unwrap_or_default();
+    let (phase, zh, en) = if code.starts_with("TCP_") {
+        d["Stage"] = json!("TCP");
+        (
+            "TCP",
+            "无法建立 TCP 连接。核对目标端口的监听、路由和防火墙。WSUS 常用 HTTP 8530、HTTPS 8531。",
+            "TCP connection failed. Check listener, routing and firewall. WSUS typically uses HTTP 8530 or HTTPS 8531.",
+        )
+    } else if (matches!(code, "TLS" | "TLS_SECURITY_CHANNEL_ERROR")
+        || (code == "TIMEOUT" && op == "WinHttpSendRequest"))
+        && origin.starts_with("https://")
+        && origin.ends_with(":8530")
+    {
+        (
+            "TLS",
+            "8530 通常是 HTTP。跳过证书校验无法启用 TLS。核对绑定后选择 HTTP 8530 或 HTTPS 8531。",
+            "8530 usually serves HTTP. Skipping certificate checks cannot enable TLS. Verify the binding before choosing HTTP 8530 or HTTPS 8531.",
+        )
+    } else if code == "TIMEOUT"
+        && matches!(
+            op,
+            "WinHttpReceiveResponse" | "WinHttpReadData" | "WinHttpQueryDataAvailable"
+        )
+    {
+        (
+            "Response",
+            "已发送请求，等待 WSUS 响应超时。请核对 WsusPool、客户端 Web 服务及 IIS 日志。",
+            "The request was sent. WSUS response timed out. Check WsusPool, ClientWebService and IIS logs.",
+        )
+    } else if code == "TIMEOUT" && op == "WinHttpSendRequest" && origin.starts_with("https://") {
+        (
+            "Connect/TLS",
+            "连接、TLS 协商或发送超时。请核对 HTTPS 监听、证书域名、TLS 和防火墙。跳过证书校验不能解决端口超时。",
+            "Connect, TLS or send timed out. Check the HTTPS binding, DNS name, TLS and firewall. Skipping certificate checks cannot fix a port timeout.",
+        )
+    } else {
+        return d;
+    };
+    d["Message"] = json!(zh);
+    d["MessageEn"] = json!(en);
+    d["TransportPhase"] = json!(phase);
     d["Summary"] = json!(failure_line(&d));
     d
 }
@@ -820,6 +871,28 @@ mod tests {
             ("node", "</fileDigests>"),
         ] {
             assert!(locations(host, &[digest.to_owned()], |_, _, _| unreachable!()).is_err());
+        }
+    }
+
+    #[test]
+    fn timeout_and_tls_messages_follow_the_selected_endpoint() {
+        for (op, number, port, phase) in [
+            ("WinHttpSendRequest", 12002, 8531, "Connect/TLS"),
+            ("WinHttpReceiveResponse", 12002, 8531, "Response"),
+            ("WinHttpReceiveResponse", 12002, 8530, "Response"),
+            ("TLS_SECURITY_CHANNEL_ERROR", 12175, 8530, "TLS"),
+            ("TCP_TIMEOUT", 10060, 8531, "TCP"),
+        ] {
+            let d = endpoint_diagnostic(
+                &anyhow::Error::new(TransportError(op, number)),
+                &format!("https://wsus.example.test:{port}"),
+            );
+            assert_eq!(d["TransportPhase"], phase);
+            assert_eq!(d["NativeCode"], number);
+            assert!(d["MessageEn"].as_str().unwrap().is_ascii());
+            if phase == "TLS" {
+                assert!(d["MessageEn"].as_str().unwrap().contains("HTTP 8530"));
+            }
         }
     }
 }

@@ -129,4 +129,84 @@ Assert-Event ($r.Gaps['Security4688 | 部分进程创建事件缺少父进程名
     Get-AuditChannel Security4688 Security @(4688)
     Assert-Event ($r.Gaps['Security4688 | 事件通道未启用、为空或不可读'] -eq 1) 'unrelated channels retain their own gaps'
 }
+# Inert records only, using the exact event channels and structured schemas.
+# 只验证合成事件字段与通道，不发出 DNS 或网络请求。
+& {
+    $r=New-Check
+    foreach ($pair in @(
+        @('Exploit:Script/IISNemes.A!gen','DefenderFramework'),
+        @('Exploit:Win32/IISMemLeak.BT','DefenderIIS'),
+        @('Exploit:Script/IISLeak.A','DefenderIIS'),
+        @('IISAuthBypass','DefenderIIS'),
+        @('Worm:Win32/IISNemes.A','DefenderPayload'),
+        @('Trojan:Win64/Convagent.DA!MTB','DefenderPayload'),
+        @('Trojan:Win64/Convagent.DB!MTB','DefenderPayload'),
+        @('Behavior:Win32/SuspSharePointInstance.G','DefenderOther'),
+        @('Behavior:Win32/SharePointLoadShell.G','DefenderOther')
+    )) {
+        $before=$r.Counts.Defender
+        Read-AuditEvent 1116 $at @{ThreatName=$pair[0]} 11 Defender
+        Assert-Event ($r.Counts.Defender -eq ($before+1) -and $r.Findings[-1].Details.Signal -eq $pair[1]) "defender family $($pair[0])"
+    }
+    $before=$r.Counts.Defender
+    foreach ($other in 'IISLeakage','UnrelatedIISNemes','Trojan:Win64/Convagent.X') {
+        Read-AuditEvent 1116 $at @{ThreatName=$other} 12 Defender
+    }
+    Assert-Event ($r.Counts.Defender -eq $before -and !$r.Counts.Incident) 'family boundaries and no automatic compromise'
+    $r=New-Check
+    $fault='<Event><System><Provider Name="Application Error"/></System><EventData>'
+    $wer='<Event><System><Provider Name="Windows Error Reporting"/></System><EventData>'
+    $records=@(
+        New-Record 1000 ($fault+'<Data Name="AppName">w3wp.exe</Data><Data Name="ProcessId">0x2a</Data>'+$end)
+        New-Record 1000 ($fault+'<Data>W3WP.EXE</Data><Data>private</Data>'+$end)
+        New-Record 1000 ($fault+'<Data Name="AppName">normal.exe</Data><Data Name="ModuleName">w3wp.exe</Data>'+$end)
+        New-Record 1000 ($begin+'<Data Name="AppName">w3wp.exe</Data>'+$end)
+        New-Record 1001 ($wer+'<Data Name="EventName">APPCRASH</Data><Data Name="P1">w3wp.exe</Data>'+$end)
+        New-Record 1001 ($wer+'<Data/><Data>0</Data><Data>BEX64</Data><Data>private</Data><Data>0</Data><Data>w3wp.exe</Data>'+$end)
+        New-Record 1001 ($wer+'<Data Name="EventName">Other</Data><Data Name="P1">w3wp.exe</Data>'+$end)
+    )
+    Get-AuditChannel IISFault Application @(1000,1001)
+    Assert-Event ($r.Counts.Inventory -eq 4 -and $r.Findings[0].Details.WorkerPID -eq 42 -and !$r.Counts.Incident) 'only IIS crash identity and no automatic compromise'
+    $was='<Event><System><Provider Name="Microsoft-Windows-WAS"/></System><EventData>'
+    $records=foreach ($n in 5002,5009,5011) {
+        New-Record $n ($was+'<Data Name="AppPoolID">private</Data><Data Name="ProcessID">45</Data>'+$end)
+    }
+    Get-AuditChannel WAS System @(5002,5009,5011)
+    Assert-Event ($r.Counts.Inventory -eq 7 -and !$r.Findings[4].Details.WorkerPID -and $r.Findings[-1].Details.WorkerPID -eq 45) 'WAS failures and process identity'
+    Assert-Event (!@($r.Findings | Where-Object { $_.Details.Signal -ne 'Crash' }).Count) 'only dedicated crash records'
+    $network='<Event><System><Provider Name="Microsoft-Windows-Sysmon"/></System><EventData><Data Name="Image">C:\private\w3wp.exe</Data><Data Name="ProcessId">31</Data>'
+    $records=@(
+        New-Record 3 ($network+'<Data Name="Initiated">true</Data><Data Name="DestinationIp">103.169.206.73</Data>'+$end)
+        New-Record 3 ($network+'<Data Name="Initiated">false</Data><Data Name="DestinationIp">103.169.206.73</Data>'+$end)
+        New-Record 3 ($network+'<Data Name="Initiated">true</Data><Data Name="DestinationIp">103.169.206.74</Data>'+$end)
+        New-Record 3 ($network+'<Data Name="Initiated">true</Data><Data Name="DestinationHostname">i.zhzy999.net.</Data>'+$end)
+    )
+    Get-AuditChannel Sysmon3 Sysmon @(3)
+    Assert-Event ($r.Counts.Process -eq 2 -and $r.Findings[-1].Details.WorkerPID -eq 31) 'outbound destination only'
+    $records=@(
+        New-Record 22 ($network+'<Data Name="QueryName">I.JIANCAI008.COM.</Data>'+$end)
+        New-Record 22 ($network+'<Data Name="QueryName">i.jiancai008.com.private</Data>'+$end)
+        New-Record 22 ($network.Replace('w3wp.exe','another.exe')+'<Data Name="QueryName">i.vietnam852.com</Data>'+$end)
+        New-Record 22 ($network.Replace('Microsoft-Windows-Sysmon','Other')+'<Data Name="QueryName">x.trustx.cc</Data>'+$end)
+    )
+    Get-AuditChannel Sysmon22 Sysmon @(22)
+    Assert-Event ($r.Counts.Process -eq 3 -and $r.Findings[-1].Details.Signal -eq 'NetworkOther') 'exact DNS label and process association'
+    $fields=@{Provider='Microsoft-Windows-Security-Auditing';Direction='%%14592';DestAddress='::ffff:177.104.169.18';Application='\Device\private\w3wp.exe'}
+    Read-AuditEvent 5156 $at $fields 120 Security5156
+    $fields.Direction='%%14593'
+    Read-AuditEvent 5156 $at $fields 121 Security5156
+    Assert-Event ($r.Counts.Process -eq 4 -and $r.Findings[-1].Details.Signal -eq 'NetworkIOC') 'only outbound WFP permit'
+    $records=@()
+    Get-AuditChannel Sysmon3 Sysmon @(3)
+    Get-AuditChannel Sysmon22 Sysmon @(22)
+    Assert-Event ($r.Gaps.Count -eq 2 -and !@($r.Gaps.Keys | Where-Object { $_ -notlike 'NetworkScope *' }).Count) 'missing network events are scope limits'
+    $task='<Task><Actions><Exec><Command>C:\Temp\private.exe</Command></Exec></Actions></Task>'
+    $records=foreach ($n in 'TaskContent','TaskContentNew') {
+        New-Record 4702 ('<Event><EventData><Data Name="'+$n+'">'+[Security.SecurityElement]::Escape($task)+'</Data>'+$end)
+    }
+    Get-AuditChannel Account Security @(4702)
+    Assert-Event ($r.Counts.Persistence -eq 2 -and $r.Findings[-1].Details.Signal -eq 'Task') 'task change checked without retaining XML'
+    Assert-Event (($r.Findings | ConvertTo-Json -Depth 6) -notmatch 'private|Command|Device|AppPoolID') 'no raw user-controlled values in auxiliary findings'
+}
+
 Write-Output 'PASS  Offline event checks / 离线事件检查通过'

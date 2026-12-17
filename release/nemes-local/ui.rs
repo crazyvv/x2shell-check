@@ -136,6 +136,22 @@ fn pair(a: &Value, b: &Value) -> String {
 fn summary(data: &Value, zh: &str, en: &str) -> String {
     pair(&data["Summary"][zh], &data["SummaryEn"][en])
 }
+pub(super) fn host_timeline(data: &Value) -> Option<String> {
+    let zh = data["Summary"]["主机关联"].as_str().unwrap_or_default();
+    let en = data["SummaryEn"]["HostLinks"].as_str().unwrap_or_default();
+    if zh.is_empty() && en.is_empty() {
+        return None;
+    }
+    let lines = if zh.is_empty() || zh == en { en } else { zh };
+    let mut content = lines.replace(" | ", "\n");
+    if !en.is_empty() && en != lines {
+        content.push('\n');
+        content.push_str(&en.replace(" | ", "\n"));
+    }
+    content.push_str("\n时间相近不能单独归因。 / Timing alone cannot establish attribution.");
+    Some(content)
+}
+
 fn finding_count(data: &Value) -> u64 {
     data["Counts"]
         .as_object()
@@ -222,6 +238,56 @@ impl CveView<'_> {
         pair(&self.assessment["Advice"], &self.assessment["AdviceEn"])
     }
 
+    pub fn incident(&self) -> String {
+        pair(
+            &self.assessment["IncidentStateZh"],
+            &self.assessment["IncidentStateEn"],
+        )
+    }
+
+    pub fn coverage(&self) -> String {
+        pair(
+            &self.assessment["CoverageStateZh"],
+            &self.assessment["CoverageStateEn"],
+        )
+    }
+
+    pub fn requests(&self) -> String {
+        format!(
+            "可疑请求 / Requests  {}    关联 / Correlations  {}",
+            text(&self.assessment["RequestCount"]),
+            text(&self.assessment["CorrelationCount"])
+        )
+    }
+
+    pub fn indicators(&self) -> String {
+        let n = |key: &str| text(&self.assessment[key]);
+        format!(
+            "异常进程 / Processes  {}    IIS 异常退出 / IIS failures  {}    Defender  {}\n\
+            外联 / Network  {}    授权异常 / Authorization anomalies  {}    密钥风险 / Key exposure  {}\n\
+            后续行为 / Follow-on activity  {}    低置信度线索 / Low-confidence signals  {}",
+            n("ProcessCount"),
+            n("CrashCount"),
+            n("DefenderCount"),
+            n("NetworkCount"),
+            n("AuthCount"),
+            n("KeyExposureCount"),
+            n("FollowOnCount"),
+            n("WeakCount")
+        )
+    }
+
+    pub fn refs(&self) -> String {
+        text(&self.assessment["EvidenceRefs"])
+    }
+
+    pub fn investigation(&self) -> String {
+        pair(
+            &self.assessment["IncidentAdvice"],
+            &self.assessment["IncidentAdviceEn"],
+        )
+    }
+
     fn column(&self) -> Div {
         let tone = status_tone(&self.assessment["PatchState"]);
         col()
@@ -232,10 +298,25 @@ impl CveView<'_> {
             .border_l_1()
             .border_color(rgb(LINE))
             .child(bold(self.title, 13., INK))
-            .child(bold(text(&self.assessment["PatchStateZh"]), 16., tone))
-            .child(bold(text(&self.assessment["PatchStateEn"]), 14., tone))
-            .child(label(self.applicable(), 13., MUTED))
-            .child(label(self.evidence(), 13., INK))
+            .child(label("利用线索 / Exploitation indicators", 12., MUTED))
+            .child(bold(
+                self.incident(),
+                15.,
+                status_tone(&self.assessment["IncidentState"]),
+            ))
+            .child(label(self.requests(), 13., INK))
+            .child(label(
+                format!("审计 / Audit    {}", self.coverage()),
+                13.,
+                status_tone(&self.assessment["CoverageState"]),
+            ))
+            .child(
+                label("补丁状态 / Patch status", 12., MUTED)
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .pt_1(),
+            )
+            .child(bold(self.patch(), 14., tone))
             .child(label(
                 format!(
                     "重启    {}\nReboot    {}",
@@ -245,6 +326,8 @@ impl CveView<'_> {
                 13.,
                 status_tone(&self.assessment["Restart"]),
             ))
+            .child(label(self.applicable(), 13., MUTED))
+            .child(label(self.evidence(), 13., INK))
     }
 }
 
@@ -1110,6 +1193,32 @@ impl Dashboard {
             }
         }
         if self.tab == Tab::Findings {
+            for view in cve_views(data) {
+                cards = cards
+                    .child(
+                        metric_row()
+                            .child(metric(
+                                view.title,
+                                view.incident(),
+                                status_tone(&view.assessment["IncidentState"]),
+                            ))
+                            .child(metric(
+                                "审计覆盖 / Audit coverage",
+                                view.coverage(),
+                                status_tone(&view.assessment["CoverageState"]),
+                            )),
+                    )
+                    .child(item(
+                        "线索 / Indicators",
+                        format!("{}\n{}", view.requests(), view.indicators()),
+                    ))
+                    .child(item("证据索引 / References", view.refs()))
+                    .child(item("排查建议 / Investigation", view.investigation()));
+            }
+            cards = cards.child(label("两项可能共享证据。可疑请求本身无法确认利用成功。\nEvidence may overlap. A suspicious request alone cannot establish exploitation.",13.,MUTED).p_3());
+            if let Some(links) = host_timeline(data) {
+                cards = cards.child(item("主机行为时间线 / Host activity timeline", links));
+            }
             cards = cards.child(item(
                 "恶意哈希 / Hash matches",
                 text(&data["Counts"]["MaliciousFile"]),
@@ -1380,6 +1489,34 @@ impl Render for Dashboard {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn per_cve_evidence_never_uses_the_global_incident_or_fills_missing_counts() {
+        let data = json!({"Decision":{
+            "IncidentStateZh":"整机","IncidentStateEn":"Overall",
+            "Framework":{"IncidentStateZh":"疑似入侵","IncidentStateEn":"Likely compromise","RequestCount":7,"FollowOnCount":1,
+                "CorrelationCount":2,"CoverageStateZh":"完整","CoverageStateEn":"Complete","EvidenceRefs":"Sysmon #7"},
+            "IIS":{"IncidentStateZh":"仅见请求","IncidentStateEn":"Requests only","RequestCount":0,
+                "CorrelationCount":0,"AuthCount":1,"IncidentAdvice":"核对访问","IncidentAdviceEn":"Review access"}
+        }});
+        let [framework, iis] = cve_views(&data);
+        assert_eq!(framework.incident(), "疑似入侵 / Likely compromise");
+        assert_eq!(framework.refs(), "Sysmon #7");
+        assert_eq!(framework.coverage(), "完整 / Complete");
+        assert!(framework.requests().contains("Correlations  2"));
+        assert!(framework.indicators().contains("Follow-on activity  1"));
+        assert_eq!(iis.incident(), "仅见请求 / Requests only");
+        assert!(iis.requests().contains("Requests  0"));
+        assert!(iis.indicators().contains("Authorization anomalies  1"));
+        assert!(iis.indicators().contains("IIS failures  —"));
+        assert_eq!(iis.investigation(), "核对访问 / Review access");
+        assert_eq!(iis.coverage(), "—");
+        assert!(host_timeline(&data).is_none());
+        let host = json!({"Summary":{"主机关联":"子进程 → 任务"},"SummaryEn":{"HostLinks":"Child → Task"}});
+        let timeline = host_timeline(&host).unwrap();
+        assert!(timeline.contains("子进程 → 任务") && timeline.contains("Child → Task"));
+        assert!(timeline.contains("Timing alone cannot establish attribution"));
+    }
+
     #[test]
     fn wsus_status_distinguishes_offline_from_an_explicit_server() {
         assert_eq!(wsus_status(""), "离线 / Offline");

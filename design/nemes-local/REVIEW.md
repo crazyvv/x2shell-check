@@ -4,13 +4,71 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.5.0 双漏洞证据与 WSUS 排障 / Evidence by CVE and WSUS troubleshooting
+
+### 判定边界 / Assessment criteria
+
+Rust 和 PowerShell 首屏分别列出 `Decision.Framework` 和 `Decision.IIS` 的补丁状态与利用迹象。对照 [Rust 关联规则](../../src/nemes_local/incident.rs)与 [PowerShell](../../scripts/check-nemesiis.ps1) 复核以下条件。每项保留 `IncidentState`、`CoverageState`、`IncidentAdvice` 和证据索引，即使事件早于修复或当前组件已卸载也应查看。
+
+Rust and PowerShell show patch status and signs of exploitation separately for `Decision.Framework` and `Decision.IIS` on the first screen. Review the [Rust rules](../../src/nemes_local/incident.rs) and [PowerShell implementation](../../scripts/check-nemesiis.ps1) against the criteria below. Check each `IncidentState`, `CoverageState`, `IncidentAdvice` and evidence reference, including earlier activity on hosts since patched or decommissioned as web servers.
+
+| 核对项 / Check | 判定依据 | Evidence and limits |
+| --- | --- | --- |
+| 请求 / Requests | W3C、HTTPERR 以同一条记录内的组合特征筛查。ASP.NET 1309 可补充 .NET 请求。普通资源处理程序、单一会话标记或引号不会单独触发告警。 | Evaluate combinations within one W3C or HTTPERR record. ASP.NET 1309 adds .NET request evidence. Ordinary resource handlers, isolated session markers and isolated quotes alone do not raise an alert. |
+| .NET · CVE-2026-142748 | 同一有效 Sysmon 工作进程 GUID 内，60 秒内按顺序出现三次去重 VB 编译、任一业务页的 `App_Web_*.dll` 加载、独立异常子进程才构成强关联。重复记录、标识冲突、编译器兼作异常子进程均不满足。仅编译或加载后 10 秒内出现异常子进程，保留为复核线索。 | Strong evidence requires three distinct VB compiler launches, an `App_Web_*.dll` page assembly load across supported application pages, then an independent suspicious child, within 60 seconds on the same valid Sysmon worker GUID. Reject duplicates, conflicting identities or reuse of the compiler as the child. A suspicious child within 10 seconds of just compilation or a load warrants review. |
+| IIS · CVE-2026-105519 | 从可疑匿名敏感资源请求起 120 秒内，异常子进程后须出现已知目标的外联，两者指向同一非零工作进程 PID。另需在请求前 2 秒至请求后 120 秒内出现 IIS 专项 Defender 事件。DNS 查询、崩溃或单独 PID 均不能替代这些条件。 | Require suspicious anonymous access to a sensitive resource, followed by a suspicious child and then an outbound connection to a listed target within 120 seconds. The child and connection must identify the same nonzero worker PID. An IIS-specific Defender event must fall between two seconds before and 120 seconds after the request. DNS, crashes or a PID alone cannot substitute. |
+| 授权与密钥 / Access and keys | 仅针对可疑 W3C 记录核对敏感路径、GET、200 或 206、子状态为零或未记录。匿名用户增加授权线索，配置资源增加 MachineKey 间接风险。HTTPERR 不用于推断访问成功。 | For suspicious W3C entries check sensitive resource hints, GET, status 200 or 206 and zero or absent substatus. Anonymous access adds an authorization lead. Configuration resources indicate possible MachineKey risk. HTTPERR cannot establish application access. |
+| Defender | 初筛 1116 至 1119 的相关家族，区分检测、处置与失败。IISNemes 和 NemesIIS 属于 .NET 线索，IISMemLeak、IISLeak、IISAuthBypass 属于 IIS 线索。蠕虫型 IISNemes 和相关 Convagent 变体只提供载荷背景。 | Separate detections, actions and failures in events 1116–1119. IISNemes and NemesIIS are .NET leads. IISMemLeak, IISLeak and IISAuthBypass are IIS leads. Worm detections for IISNemes and selected Convagent variants supply payload context. |
+| 故障 / Failures | 核对来源和字段。Application Error 1000、WER 1001 限 IIS 工作进程故障，WAS 5002、5009、5011 提供应用池和进程状态。单独出现只列清单。 | Check providers and fields. Application Error 1000 and WER 1001 are limited to IIS worker failures. WAS 5002, 5009 and 5011 add pool and worker context. Isolated events remain inventory. |
+| 历史网络 / Network history | 离线核对 Sysmon 3 外联、22 域名查询与 Security 5156 出站许可中的目标字段。仅工作进程命中计入 IIS 相关网络线索。其他或未知进程命中列清单。 | Compare Sysmon 3 outbound, Sysmon 22 DNS and Security 5156 permitted outbound destination fields offline. Only worker matches contribute IIS-related network leads. Other or unknown processes remain inventory. |
+| 后续行为 / Later activity | 比对可疑落地文件、任务操作（4698、4702）、相关排除项变更（5007）和载荷告警。普通任务、计划变更或无时间的当前配置不能单独形成时序关联。 | Review suspicious files, task actions (4698, 4702), relevant exclusion changes (5007) and payload alerts. Ordinary maintenance and current settings without timestamps cannot establish a sequence. |
+
+**结论限制。** 强关联触发 `CORRELATED`。精确命中已知恶意哈希也需紧急复核。两者均需独立核实入侵路径。时间窗口无法证明请求、站点和写入进程属于同一事件。工作进程 PID 可能复用。路径名称不能代替真实 ACL，匿名字段也无法还原应用内会话。核实授权、响应内容和密钥影响需另取应用审计证据。程序不读取 MachineKey 或请求响应正文。
+
+**Limits.** Strong evidence produces `CORRELATED`. An exact known-malicious hash match also warrants urgent review. Investigate the entry point independently in either case. Timing cannot bind a request, site and writer to a single incident. Worker PIDs can be reused. Path names do not describe actual ACLs and anonymous fields cannot reconstruct application sessions. Check application audits for authorization, returned data and key exposure. The tool does not inspect MachineKey values or response bodies.
+
+### 如何核对计数 / How to reconcile counts
+
+| 字段 / Field | 计数方式 | Counting rule |
+| --- | --- | --- |
+| `RequestCount` · `WeakCount` | 同一记录命中两项时分别计入两项，主机 `Counts.Request` 只计一次。孤立弱特征仅汇总。 | A record matching both CVEs contributes once to each and once to the host request total. Isolated weak markers are counted only. |
+| `DefenderCount` · `CrashCount` | 统计专项 Defender 事件和 IIS 故障记录。多条记录可能来自同一次检测或故障。 | Counts relevant family events and IIS fault records. Multiple records may describe one detection or failure. |
+| `AuthCount` · `KeyExposureCount` | 统计上述授权与配置资源提示，两项可重叠。 | Counts the access and configuration indicators above. Both can apply to a single request. |
+| `ProcessCount` · `NetworkCount` | 按专项请求后 120 秒内的异常子进程和工作进程网络指标计数，网络包含 DNS。框架进程数取子进程匹配数和强弱编译关联总数的较大值。 | Counts suspicious children and worker network indicators, including DNS, within 120 seconds of a relevant request. The Framework process count uses the larger of matched children and total strong and partial compilation sequences. |
+| `FollowOnCount` · `CorrelationCount` | 前者为请求后 300 秒内的后续行为。后者合计前者、120 秒内的进程、网络、对应家族和专项编译或故障匹配，以及强关联标记（0 或 1）。 | Follow-on activity uses a 300-second window after a request. Correlations include those matches, 120-second matches for child, network, related family and compilation or crash evidence, and a strong-correlation flag (0 or 1). |
+| `EvidenceRefs` · `Links` · `Decision.HostLinks` | 每种时间关联保留首个匹配样例。主机层另列子进程、网络或载荷告警后 300 秒内的文件、任务或排除项关联。 | Keep the first example of each time match. Separately show host file, task and exclusion activity within 300 seconds of a child process, network match or payload alert. |
+
+同一专项、同一种时序关系内，重叠请求窗口对同一后续记录只计一次。不同类别和两项专项可能重叠。**计数不能换算成成功利用次数。** 时间索引在明细截断前建立。每类最多保留 2,048 个时间点，超过后总数继续累计并产生 `TraceScope`，关联可能遗漏。无时间记录不参与时间匹配。
+
+Overlapping requests count a later record once for each relationship within a CVE. Categories and CVEs can overlap. **Counts cannot measure successful exploits.** The timeline is built before report detail truncation. Each signal retains up to 2,048 timestamps. Further observations still count and produce a `TraceScope` gap. Some matches may be missed. Undated records cannot contribute to time matches.
+
+未安装 Sysmon、Defender 或未启用 W3C 时，仅依据剩余证据评估，缺失的证据不能当作未发生。`NetworkScope`、`CrashScope`、`AuthScope` 和 `TraceScope` 描述覆盖限制，本身不触发紧急结论。`Update`、`Boot` 和 `DLL` 缺口单独影响修复核实。两项专项分别考虑适用的审计缺口。
+
+When Sysmon, Defender or W3C is unavailable, assess the remaining sources and record gaps. Missing evidence cannot exclude prior activity. `NetworkScope`, `CrashScope`, `AuthScope` and `TraceScope` represent limitations and alone cannot trigger urgent review. `Update`, `Boot` and `DLL` gaps affect remediation evidence separately. Each CVE considers its relevant audit gaps.
+
+### WSUS 连接与文件 / WSUS connectivity and content
+
+- **测试连接 / Test connection** 仅对输入的私网 IP 或域名固定的一个私网 IPv4 和指定端口建立 TCP 连接，超时 8 秒。成功后调用同一地址的 `GetConfig`。**改用 HTTPS 8531** 和 **改用 HTTP 8530** 仅手动改写地址，重置传输例外，不会自动重试。
+
+  Test TCP only on the entered private IP or one pinned private IPv4 for the hostname and the selected port, with an eight-second timeout. Call `GetConfig` on the same endpoint after success. **Use HTTPS 8531** and **Use HTTP 8530** edit the address and clear exceptions without retrying.
+- **12175 / 12002** 在 HTTPS 8530 上遇到 12175，先核对 TLS 绑定。跳过证书验证无法启用 TLS。在 HTTPS 8531 上遇到 12002，区分连接、TLS 或发送超时及等待响应超时。SOAP 响应超时为 60 秒。请按阶段核对监听、防火墙、`WsusPool` 和 IIS 日志。
+
+  For 12175 on HTTPS 8530, verify the TLS binding. Skipping certificate checks cannot enable TLS. For 12002 on HTTPS 8531, distinguish connection, TLS or send timeouts from response timeouts. The SOAP response timeout is 60 seconds. Check the listener, firewall, `WsusPool` and IIS logs at the corresponding stage.
+- **[KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299)** 在[内置目录](../../src/nemes_local/wsus-catalog.json)中只有一个 x64 完整包。核对产品 `Windows 11, version 26H2`、分类 `Security Updates` 和 [UpdateID](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e)。检查同步、审批、实际缓存及访问权限。
+
+  The catalog contains one full x64 package for this KB. Check the product, classification and UpdateID above, then verify synchronization, approval, cached content and access.
+
+[MS-WUSP §3.1.5.10 附注 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) 说明 WSUS 如何按摘要存储文件。`GetFileLocations` 成功但没有提供候选项位置时，按内置摘要检查同源内容库。`LocationSource` 区分 `GET_FILE_LOCATIONS` 与 `WSUS_CONTENT`。只有推导地址返回 404 或 410 才能继续核对已显式允许的同机 HTTP 8530 或其他适用摘要。所有推导地址均返回 404 或 410 时记 `NO_LOCATION`。服务端明确提供的文件地址返回 404 或 410 时记 `MISSING`。文件请求返回 401 或 403 时记 `ACCESS_DENIED`。被拒的来源、授权失败和完整性失败均停止该项。`ContentSHA1` 用于定位，仍须通过大小、SHA-256 和微软签名校验。
+
+[MS-WUSP §3.1.5.10, note 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) describes the digest-based file layout. Check the same-origin store by embedded digest only after a successful `GetFileLocations` without a candidate location. `LocationSource` distinguishes `GET_FILE_LOCATIONS` from `WSUS_CONTENT`. Only 404 or 410 at a derived location permits another check on explicitly allowed same-host HTTP 8530 or another eligible digest. Expect `NO_LOCATION` if all derived locations return 404 or 410, `MISSING` if an advertised URL returns 404 or 410, and `ACCESS_DENIED` for file requests returning 401 or 403. A rejected source, authorization error or failed verification stops that item. `ContentSHA1` identifies the file. Size, SHA-256 and Microsoft signature checks remain mandatory.
+
 ## 2.4.3 WSUS 连接诊断与系统推荐 / WSUS diagnostics and system selection
 
 | 场景 / Scenario | 预期结果 | Expected behavior |
 | --- | --- | --- |
 | 本机系统 / Local OS | 未扫描时也按服务器或客户端及 Build 推荐系统。同为 26100 时区分 Server 2025 与 Windows 11。可切换，未匹配时手动选。初始 KB 均未勾选。 | Suggest the local product and build before a scan. Distinguish Server 2025 and Windows 11 on build 26100. Allow changes and require manual selection for an unknown build. Start with no KBs checked. |
 | 协议 / Protocol | 省略协议时默认 HTTPS 8531。显式 `http://` 默认 8530。手填端口优先。HTTP 模式不可勾选两项 HTTPS 选项。 | Default to HTTPS 8531. Explicit `http://` defaults to 8530. Preserve explicit ports. Disable both HTTPS options for HTTP. |
-| 测试连接 / Test connection | 两个窗口均由用户主动触发。按所选协议仅调用 `GetConfig`。不发送客户端主机名或 ID，不取授权 Cookie，不下载文件。 | Both windows require explicit input. Issue only `GetConfig` over the chosen protocol. Omit the client hostname and ID, authorization cookies and file downloads. |
+| 测试连接 / Test connection | 两个窗口均由用户主动触发。2.5.0 增加 TCP 测试后，仍仅调用 `GetConfig` 这一项 WSUS 接口。不发送客户端主机名或 ID，不取授权 Cookie，不下载文件。 | Both windows require explicit input. Since 2.5.0 a TCP check precedes `GetConfig`, still the only WSUS method used by the test. Omit the client hostname and ID, authorization cookies and file downloads. |
 | 证书 / Certificates | 默认验证名称和信任链。优先使用证书 SAN 覆盖的完整域名，核对内网 CA 和时钟。单独测试证书名称错误和过期。 | Validate names and trust by default. Prefer the FQDN covered by the certificate SAN. Check the internal CA and clocks. Test a name mismatch and an expired certificate separately. |
 | 跳过证书校验 / Skip certificate checks | 仅用户勾选后影响测试，应用后限当前地址和本次运行。编辑地址或重启程序后恢复校验。跳过校验不改变下载协议。 | The option affects the test only when explicitly selected. Apply scopes it to the current address and session. Editing or restarting restores validation. Skipping checks leaves the download protocol unchanged. |
 | PowerShell | 支持 `-WsusUrl http://wsus.corp.example:8530`。`-SkipWsusCertificateCheck` 和 `-AllowWsusHttpContent` 仅配合显式 HTTPS 地址使用。 | Test an explicit HTTP URL with `-WsusUrl`. Use `-SkipWsusCertificateCheck` or `-AllowWsusHttpContent` only with an explicit HTTPS URL. |

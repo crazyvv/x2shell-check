@@ -66,34 +66,65 @@ pub(super) fn request_signal(uri: &str, query: &str) -> Option<&'static str> {
     inspect_request(uri, query, false)
 }
 
-// Microsoft's Sentinel hunt for CVE-2026-105519 uses broad OR conditions.
-// For unattended triage require independent signals in the same log record.
-// Neither a normal session marker nor a resource handler alone is suspicious.
-static RESOURCE: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]webresource\.axd(?:[/\\?]|$)"));
+const FRAMEWORK: &str = "CVE-2026-142748";
+const IIS: &str = "CVE-2026-105519";
+const REQUEST_FRAMEWORK: &str = "路径中存在多项运行时编译异常特征";
+const REQUEST_IIS: &str = "CVE-2026-105519 可疑请求组合，需对照 IIS 错误与授权日志复核";
+const REQUEST_BOTH: &str = "同一请求包含两项漏洞相关特征，仅计一次，请复核";
+const REQUEST_PATH: &str = "异常路径组合特征";
 
-fn unusual_iis_request(path: &str, suffix: &str, query: &str) -> bool {
-    static COOKIELESS: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]\(x\("));
-    static PARENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]\.\.(?:[/\\?]|$)"));
-    let marker = COOKIELESS.is_match(path);
-    let parent = PARENT.is_match(path);
-    if marker && parent {
-        return true;
-    }
-    // A query can corroborate a suspicious stem. Never combine unrelated
-    // parameters, or mistake search terms on an ordinary page for a path.
-    if !RESOURCE.is_match(path) {
-        return false;
-    }
-    [suffix, query].into_iter().any(|raw| {
-        decoded(raw)
-            .split('&')
-            .any(|part| (marker || COOKIELESS.is_match(part)) && (parent || PARENT.is_match(part)))
-    })
+#[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    #[default]
+    Other,
+    Protected,
+    Configuration,
 }
 
-fn inspect_request(uri: &str, query: &str, log_record: bool) -> Option<&'static str> {
+// These route names are hints, not an ACL. No application configuration or
+// response contents are opened, and no requested path is stored.
+fn target(path: &str) -> Target {
+    static CONFIG: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"(?:^|[/\\])(?:web|machine)\.config$"));
+    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?:^|[/\\])(?:admin|private|protected|secure|app_data)(?:[/\\]|$)")
+    });
+    static LOGIN: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?:^|[/\\])(?:login|logon|sign-?in|logout|sign-?out|auth)(?:[/\\.]|$)")
+    });
+    static PAGE: LazyLock<Regex> = LazyLock::new(|| pattern(r"\.(?:aspx?|ashx|asmx|svc)$"));
+    static DIAGNOSTIC: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"(?:^|[/\\])(?:trace|elmah)\.axd$"));
+    if CONFIG.is_match(path) {
+        return Target::Configuration;
+    }
+    let leaf = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    if DIAGNOSTIC.is_match(path)
+        || (PRIVATE.is_match(path)
+            && !LOGIN.is_match(path)
+            && (!leaf.contains('.') || PAGE.is_match(leaf)))
+    {
+        return Target::Protected;
+    }
+    Target::Other
+}
+
+#[derive(Default)]
+struct RequestMatch {
+    rule: Option<&'static str>,
+    signal: &'static str,
+    target: Target,
+}
+
+// Microsoft's broad Sentinel hunt is narrowed to combinations within one
+// request. Aggregate weak markers, never alert on a resource handler alone.
+static RESOURCE: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]webresource\.axd(?:[/\\?]|$)"));
+
+fn classify_request(uri: &str, query: &str, log_record: bool) -> RequestMatch {
     static DOT: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:^|[/\\])\.{2,}\s*[/\\]"));
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"/\([XS]\("));
+    static COOKIELESS: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]\(x\("));
+    static PARENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]\.\.(?:[/\\?]|$)"));
     static WINSXS: LazyLock<Regex> = LazyLock::new(|| pattern(r"[/\\]winsxs[/\\]"));
     static QUOTE: LazyLock<Regex> = LazyLock::new(|| pattern(r#"[“”＂"]|%u(?:201c|201d|ff02)"#));
     static BREAK: LazyLock<Regex> =
@@ -102,39 +133,80 @@ fn inspect_request(uri: &str, query: &str, log_record: bool) -> Option<&'static 
         LazyLock::new(|| pattern(r"\bshared\s+sub\s+new\b|#end\s+externalsource\b"));
     static BEGIN_SUB: LazyLock<Regex> = LazyLock::new(|| pattern(r"\bshared\s+sub\b"));
     static END_SUB: LazyLock<Regex> = LazyLock::new(|| pattern(r"\bend\s+sub\b"));
+    let mut hit = RequestMatch::default();
     if uri.len() > MAX_LINE || query.len() > MAX_LINE {
-        return None;
+        return hit;
     }
     let uri = uri.split_once('#').map_or(uri, |(path, _)| path);
     let (stem, suffix) = uri.split_once('?').unwrap_or((uri, ""));
-    // The overwhelming majority of requests need no decoding or regex work.
     if stem.is_ascii()
         && !stem.contains(['%', '"'])
         && !stem.contains("..")
         && !(log_record && (stem.contains('(') || RESOURCE.is_match(stem)))
     {
-        return None;
+        return hit;
     }
     let path = decoded(stem);
     let dot = DOT.is_match(&path);
     let quote = QUOTE.is_match(&path);
     let newline = BREAK.is_match(&path);
-    if dot || quote || newline {
-        let text = format!("{}?{}&{}", path, decoded(suffix), decoded(query)).replace('+', " ");
-        if (quote && newline)
-            || VB.is_match(&text)
-            || (BEGIN_SUB.is_match(&text) && END_SUB.is_match(&text))
-        {
-            return Some("路径中存在多项运行时编译异常特征");
+    let compilation = (quote && newline)
+        || (dot && (quote || newline))
+        || ((dot || quote || newline) && {
+            let text = format!("{}?{}&{}", path, decoded(suffix), decoded(query)).replace('+', " ");
+            VB.is_match(&text) || (BEGIN_SUB.is_match(&text) && END_SUB.is_match(&text))
+        });
+    let mut iis = false;
+    if log_record {
+        let marker = COOKIELESS.is_match(&path);
+        let parent = PARENT.is_match(&path);
+        iis = marker && parent;
+        if marker || parent {
+            hit.signal = "WeakIIS";
+        } else if quote || newline {
+            hit.signal = "WeakFramework";
+        }
+        // Only a field carrying request indicators itself may identify a
+        // protected target. An unrelated query parameter is never evidence.
+        if RESOURCE.is_match(&path) {
+            for raw in [suffix, query] {
+                for field in decoded(raw).split('&') {
+                    let value = field.split_once('=').map_or(field, |(_, v)| v);
+                    let has_marker = COOKIELESS.is_match(value);
+                    let has_parent = PARENT.is_match(value);
+                    if !has_marker && !has_parent {
+                        continue;
+                    }
+                    hit.signal = "WeakIIS";
+                    if (marker || has_marker) && (parent || has_parent) {
+                        iis = true;
+                        hit.target = hit.target.max(target(value));
+                    }
+                }
+            }
         }
     }
-    if log_record && unusual_iis_request(&path, suffix, query) {
-        return Some("CVE-2026-105519 可疑请求组合，需对照 IIS 错误与授权日志复核");
+    let (signal, rule) = if compilation && iis {
+        ("RequestBoth", REQUEST_BOTH)
+    } else if iis {
+        ("RequestIIS", REQUEST_IIS)
+    } else if compilation {
+        ("RequestFramework", REQUEST_FRAMEWORK)
+    } else if (dot && TOKEN.is_match(&path)) || ((dot || quote) && WINSXS.is_match(&path)) {
+        ("RequestFramework", REQUEST_PATH)
+    } else {
+        return hit;
+    };
+    hit.rule = Some(rule);
+    hit.signal = signal;
+    if log_record {
+        hit.target = hit.target.max(target(&path));
     }
-    if (dot && TOKEN.is_match(&path)) || ((dot || quote) && WINSXS.is_match(&path)) {
-        return Some("异常路径组合特征");
-    }
-    None
+    hit
+}
+
+fn inspect_request(uri: &str, query: &str, log_record: bool) -> Option<&'static str> {
+    classify_request(uri, query, log_record).rule
 }
 
 // Two forward-only iterators bound the search even on very large pages.
@@ -538,6 +610,10 @@ fn inspect_file(
             "Area":area,"Size":md.len(),"CreatedUtc":created,"WrittenUtc":written,
             "SHA256":digest,"EmbeddedSigner":signer
         });
+        if kind == "File" && compiled {
+            details["Signal"] = json!("Compiled");
+            details["CVE"] = json!(FRAMEWORK);
+        }
         if let Some(line) = signal_line {
             details["SignalLine"] = json!(line);
         }
@@ -555,6 +631,8 @@ struct Columns {
     query: Option<usize>,
     status: Option<usize>,
     substatus: Option<usize>,
+    method: Option<usize>,
+    user: Option<usize>,
     missing_query: bool,
 }
 
@@ -582,6 +660,8 @@ impl Columns {
             query,
             status: index("sc-status"),
             substatus: index("sc-substatus"),
+            method: index("cs-method"),
+            user: index("cs-username"),
             missing_query: full_uri.is_none() && query.is_none(),
         })
     }
@@ -605,6 +685,8 @@ impl Columns {
             query: None,
             status: Some(uri + 1),
             substatus: None,
+            method: None,
+            user: None,
             missing_query: false,
         })
     }
@@ -614,6 +696,9 @@ impl Columns {
 struct LogStats {
     lines: u64,
     missing_query: u64,
+    missing_auth: u64,
+    weak_framework: u64,
+    weak_iis: u64,
     malformed: u64,
     bytes: u64,
     files: u64,
@@ -628,6 +713,8 @@ struct Record<'a> {
     query: &'a str,
     status: Option<&'a str>,
     substatus: Option<&'a str>,
+    get: Option<bool>,
+    anonymous: Option<bool>,
 }
 
 fn record(line: &str, columns: Option<Columns>, http_err: bool) -> Option<Record<'_>> {
@@ -672,6 +759,12 @@ fn record(line: &str, columns: Option<Columns>, http_err: bool) -> Option<Record
         },
         status,
         substatus,
+        get: c
+            .method
+            .and_then(|i| fields.get(i))
+            .filter(|&&m| m != "-")
+            .map(|m| m.eq_ignore_ascii_case("GET")),
+        anonymous: c.user.and_then(|i| fields.get(i)).map(|&name| name == "-"),
     })
 }
 
@@ -778,7 +871,34 @@ fn read_log(
         stats.days.insert(row.utc.date());
         stats.first = Some(stats.first.map_or(row.utc, |v| v.min(row.utc)));
         stats.last = Some(stats.last.map_or(row.utc, |v| v.max(row.utc)));
-        if let Some(rule) = inspect_request(row.uri, row.query, true) {
+        let hit = classify_request(row.uri, row.query, true);
+        if let Some(rule) = hit.rule {
+            let mut details = json!({"Status":row.status,"SubStatus":row.substatus,"Source":area,"Signal":hit.signal});
+            match hit.signal {
+                "RequestIIS" => details["CVE"] = json!(IIS),
+                "RequestFramework" => details["CVE"] = json!(FRAMEWORK),
+                _ => {}
+            }
+            // HTTPERR records are generated by HTTP.sys and do not establish
+            // application access. A 2xx response alone never proves disclosure.
+            if !http && (hit.signal != "RequestFramework" || hit.target != Target::Other) {
+                if row.anonymous.is_none() || row.get.is_none() || row.status.is_none() {
+                    stats.missing_auth += 1;
+                    details["AuthUnavailable"] = json!(true);
+                }
+                if row.get == Some(true)
+                    && matches!(row.status, Some("200" | "206"))
+                    && matches!(row.substatus, None | Some("0"))
+                    && hit.target != Target::Other
+                {
+                    if row.anonymous == Some(true) {
+                        details["AuthAnomaly"] = json!(true);
+                    }
+                    if hit.target == Target::Configuration {
+                        details["KeyExposure"] = json!(true);
+                    }
+                }
+            }
             let location = if tail {
                 "尾部片段".to_string()
             } else {
@@ -789,8 +909,12 @@ fn read_log(
                 rule,
                 &format!("{} ({location})", path.display()),
                 Some(row.utc.and_utc()),
-                json!({"Status":row.status,"SubStatus":row.substatus,"Source":area}),
+                details,
             );
+        } else if hit.signal == "WeakFramework" {
+            stats.weak_framework += 1;
+        } else if hit.signal == "WeakIIS" {
+            stats.weak_iis += 1;
         }
     }
     if input.get_ref().limit() != 0 && !s.expired() {
@@ -808,9 +932,38 @@ fn log_coverage(s: &mut Scan, area: &str, dir: &Path, stats: &LogStats) {
             "Type":area,"Directory":dir.to_string_lossy(),"Files":stats.files,"Bytes":stats.bytes,
             "Lines":stats.lines,"Malformed":stats.malformed,"FirstUtc":stats.first.map(stamp),
             "LastUtc":stats.last.map(stamp),"DaysSeen":stats.days.len(),
-            "MissingQueryField":stats.missing_query
+            "MissingQueryField":stats.missing_query, "MissingAuthField":stats.missing_auth,
+            "WeakFramework":stats.weak_framework, "WeakIIS":stats.weak_iis
         }),
     );
+    if stats.missing_auth > 0 {
+        s.gap(
+            "AuthScope",
+            "可疑请求缺少 W3C 用户、方法或状态字段，无法核实授权情况",
+        );
+    }
+    for (signal, occurrences, rule) in [
+        (
+            "WeakFramework",
+            stats.weak_framework,
+            "请求路径包含孤立引号或分隔符，仅汇总，不判为攻击",
+        ),
+        (
+            "WeakIIS",
+            stats.weak_iis,
+            "请求包含单一会话或路径特征，仅汇总，不判为攻击",
+        ),
+    ] {
+        if occurrences > 0 {
+            s.finding(
+                "Inventory",
+                rule,
+                &dir.to_string_lossy(),
+                None,
+                json!({"Signal":signal,"Occurrences":occurrences,"Source":area}),
+            );
+        }
+    }
     if stats.malformed > 0 {
         s.gap(area, "存在过长、缺少字段或不可解析的日志行")
     }
@@ -1187,6 +1340,94 @@ mod tests {
         assert_eq!(inspect_request(&full, "", true), Some(rule));
         assert_eq!(request_signal(&full, ""), None);
         assert_eq!(inspect_request("/(X(label/..", "fixture", true), Some(rule));
+    }
+
+    #[test]
+    fn log_classification_scopes_overlap_and_sensitive_parameters() {
+        // Inert labels in local fixtures, never sent to a server.
+        let mixed = classify_request("/(X(label/../note%22%0Atext", "", true);
+        assert_eq!(mixed.signal, "RequestBoth");
+        assert_eq!(mixed.rule, Some(REQUEST_BOTH));
+        assert_eq!(
+            classify_request("/note%22%0Atext", "", true).signal,
+            "RequestFramework"
+        );
+        let handler = "/assets/WebResource.axd";
+        let ordinary = classify_request(handler, "d=data&t=1", true);
+        assert!(ordinary.signal.is_empty());
+        for (params, target) in [
+            ("text=/(X(label/../data&term=/web.config", Target::Other),
+            ("text=/(X(label/../admin/signin.aspx", Target::Other),
+            ("text=/(X(label/../admin/images/logo.png", Target::Other),
+            ("text=/(X(label/../private/month.aspx", Target::Protected),
+            ("text=/(X(label/../web.config.bak", Target::Other),
+            ("text=/(X(label/../web.config", Target::Configuration),
+        ] {
+            let row = classify_request(handler, params, true);
+            assert_eq!(row.signal, "RequestIIS");
+            assert!(row.target == target);
+        }
+        assert_eq!(
+            classify_request("/note%22", "", true).signal,
+            "WeakFramework"
+        );
+        assert_eq!(
+            classify_request("/manual/../site", "", true).signal,
+            "WeakIIS"
+        );
+    }
+
+    #[test]
+    fn auth_review_requires_a_suspicious_request_and_anonymous_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut scan = Scan::new(Default::default(), PathBuf::from(r"C:\Windows"));
+        scan.since = scan.until - Days::new(1);
+        let stamp = (scan.until - chrono::Duration::minutes(1)).format("%F %T");
+        let mut body = String::from(
+            "#Fields: date time cs-method cs-username cs-uri-stem cs-uri-query sc-status sc-substatus\n",
+        );
+        for row in [
+            "GET - /admin/signin.aspx - 200 0",
+            "GET - /admin/home.aspx - 200 0",
+            "GET - /assets/WebResource.axd d=normal 200 0",
+            "GET - /machine.config - 200 0",
+            "GET - /note%22 - 200 0",
+            "GET - /note%22 - 200 0",
+            "GET - /manual/../site - 200 0",
+            "GET - /admin/note%22%0Atext - 200 0",
+            "GET redact-user /admin/note%22%0Atext - 200 0",
+            "GET - /note%22%0Atext/web.config - 403 0",
+            "HEAD - /note%22%0Atext/web.config - 200 0",
+            "GET - /note%22%0Atext/web.config - 200 1",
+            "GET - /WebResource.axd test=/(X(redact-param/../machine.config 206 0",
+            "GET - /(X(label/../note%22%0Atext - 200 0",
+        ] {
+            body.push_str(&format!("{stamp} {row}\n"));
+        }
+        body.push_str(&format!("#Fields: date time cs-method cs-uri-stem sc-status\n{stamp} GET /admin/note%22%0Atext 200\n"));
+        fs::write(temp.path().join("review.log"), body).unwrap();
+        logs(&mut scan, "IISLog", vec![temp.path().to_owned()]);
+        let rows = scan.data["Findings"].as_array().unwrap();
+        assert_eq!(scan.data["Counts"]["Request"], 8);
+        assert_eq!(scan.data["Counts"]["Inventory"], 2);
+        assert_eq!(scan.data["Counts"]["Incident"], 0);
+        assert_eq!(rows[0]["Details"]["AuthAnomaly"], true);
+        for row in &rows[1..=4] {
+            assert!(row["Details"]["AuthAnomaly"].is_null());
+            assert!(row["Details"]["KeyExposure"].is_null());
+        }
+        let config = &rows[5]["Details"];
+        assert_eq!(config["CVE"], IIS);
+        assert_eq!(config["AuthAnomaly"], true);
+        assert_eq!(config["KeyExposure"], true);
+        assert_eq!(rows[6]["Details"]["Signal"], "RequestBoth");
+        assert_eq!(rows[7]["Details"]["AuthUnavailable"], true);
+        assert!(rows[7]["Details"]["AuthAnomaly"].is_null());
+        assert_eq!(rows[8]["Details"]["Occurrences"], 2);
+        assert_eq!(rows[9]["Details"]["Occurrences"], 1);
+        assert_eq!(scan.data["Logs"][0]["MissingAuthField"], 1);
+        assert_eq!(scan.data["GapGuide"][0]["Area"], "AuthScope");
+        assert!(!scan.data["Findings"].to_string().contains("redact-"));
     }
 
     #[test]

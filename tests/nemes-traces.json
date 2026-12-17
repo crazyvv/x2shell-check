@@ -1,0 +1,308 @@
+[
+  {
+    "name": "no relevant indicators",
+    "steps": [],
+    "gaps": [], "host": "NO_INDICATORS", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "weak summaries and isolated crash are inventory",
+    "steps": [
+      {"Kind": "Inventory", "t": 0, "Signal": "WeakIIS", "Occurrences": 7},
+      {"Kind": "Inventory", "t": 0, "Signal": "WeakFramework", "Occurrences": 4},
+      {"Kind": "Inventory", "t": 0, "Signal": "Crash"}
+    ],
+    "gaps": [], "host": "NO_INDICATORS", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS", "WeakCount": 4},
+    "IIS": {"IncidentState": "NO_INDICATORS", "CrashCount": 1, "WeakCount": 7}
+  },
+  {
+    "name": "patch collection gaps are independent of attack signals",
+    "steps": [],
+    "gaps": ["Boot", "DLL", "Update"], "host": "NO_INDICATORS", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "missing IIS crash history",
+    "steps": [],
+    "gaps": ["CrashScope"], "host": "INCOMPLETE", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "INCOMPLETE"}
+  },
+  {
+    "name": "missing CLR image evidence",
+    "steps": [],
+    "gaps": ["Sysmon7", "ASPNET1309"], "host": "INCOMPLETE", "links": 0,
+    "Framework": {"IncidentState": "INCOMPLETE"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "request fields are incomplete",
+    "steps": [],
+    "gaps": ["QueryScope"], "host": "INCOMPLETE", "links": 0,
+    "Framework": {"IncidentState": "INCOMPLETE"},
+    "IIS": {"IncidentState": "INCOMPLETE"}
+  },
+  {
+    "name": "one shared request with separate attribution",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestBoth"}
+    ],
+    "gaps": [], "host": "ATTEMPT", "links": 0,
+    "Framework": {"IncidentState": "ATTEMPT", "RequestCount": 1},
+    "IIS": {"IncidentState": "ATTEMPT", "RequestCount": 1}
+  },
+  {
+    "name": "crash just before or too late",
+    "steps": [
+      {"Kind": "Inventory", "t": -1, "Signal": "Crash"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS"},
+      {"Kind": "Inventory", "t": 121, "Signal": "Crash"}
+    ],
+    "gaps": [], "host": "ATTEMPT", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "ATTEMPT", "CorrelationCount": 0}
+  },
+  {
+    "name": "out of order crash on boundary",
+    "steps": [
+      {"Kind": "Inventory", "t": 120, "Signal": "Crash"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "CorrelationCount": 1}
+  },
+  {
+    "name": "multiple nearby requests count the outcome once",
+    "steps": [
+      {"Kind": "Inventory", "t": 50, "Signal": "Crash"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS"},
+      {"Kind": "Request", "t": 10, "Signal": "RequestIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "ATTEMPT"},
+    "IIS": {"IncidentState": "REVIEW", "CorrelationCount": 1, "RequestCount": 2}
+  },
+  {
+    "name": "sensitive access is not proof of bypass",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "AuthCount": 1}
+  },
+  {
+    "name": "configuration risk is indirect",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework", "KeyExposure": true}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "REVIEW", "KeyExposureCount": 1},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "separate Defender framework alert",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS"},
+      {"Kind": "Defender", "t": 8, "Signal": "DefenderFramework"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "REVIEW", "DefenderCount": 1},
+    "IIS": {"IncidentState": "ATTEMPT", "DefenderCount": 0}
+  },
+  {
+    "name": "separate Defender IIS alert",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework"},
+      {"Kind": "Defender", "t": 8, "Signal": "DefenderIIS"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "ATTEMPT"},
+    "IIS": {"IncidentState": "REVIEW"}
+  },
+  {
+    "name": "no CVE attribution for generic payload or network alone",
+    "steps": [
+      {"Kind": "Defender", "t": 0, "Signal": "DefenderPayload"},
+      {"Kind": "Process", "t": 0, "Signal": "NetworkIOC"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "compile hint alone",
+    "steps": [
+      {"Kind": "Process", "t": 0, "Signal": "CompileLead"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "REVIEW"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "strong CLR compilation chain",
+    "steps": [
+      {"Kind": "Incident", "t": 0, "Signal": "CompileChain"}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "CORRELATED"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "compiled marker alone",
+    "steps": [
+      {"Kind": "File", "t": 0, "Signal": "Compiled"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "REVIEW"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "related host changes without CVE attribution",
+    "steps": [
+      {"Kind": "Process", "t": 1, "Signal": "Child"},
+      {"Kind": "WebShell", "t": 301},
+      {"Kind": "Persistence", "t": 10, "Signal": "Task"},
+      {"Kind": "Defender", "t": 50, "Signal": "Exclusion"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 3,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "request to later activity, 300s inclusive",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework"},
+      {"Kind": "WebShell", "t": 301},
+      {"Kind": "Persistence", "t": 300, "Signal": "Task"},
+      {"Kind": "Defender", "t": 25, "Signal": "Exclusion"},
+      {"Kind": "Defender", "t": 70, "Signal": "DefenderPayload"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 2,
+    "Framework": {"IncidentState": "REVIEW", "FollowOnCount": 3},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "late change not assigned to request",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS"},
+      {"Kind": "Persistence", "t": 301, "Signal": "Task"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "ATTEMPT"}
+  },
+  {
+    "name": "same worker outbound",
+    "steps": [
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "EventId": 3},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "CORRELATED", "NetworkCount": 1, "ProcessCount": 1}
+  },
+  {
+    "name": "WFP boundary",
+    "steps": [
+      {"Kind": "Process", "t": 120, "Signal": "NetworkIOC", "WorkerPID": 17, "EventId": 5156},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "CORRELATED", "NetworkCount": 1, "ProcessCount": 1}
+  },
+  {
+    "name": "DNS is not a connection",
+    "steps": [
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "EventId": 22},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "NetworkCount": 1, "ProcessCount": 1}
+  },
+  {
+    "name": "worker mismatch",
+    "steps": [
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 18, "EventId": 3},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "NetworkCount": 1, "ProcessCount": 1}
+  },
+  {
+    "name": "unknown worker",
+    "steps": [
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 0, "EventId": 3},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "NetworkCount": 1, "ProcessCount": 1}
+  },
+  {
+    "name": "wrong order",
+    "steps": [
+      {"Kind": "Process", "t": 20, "Signal": "NetworkIOC", "WorkerPID": 17, "EventId": 3},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "NetworkCount": 1, "ProcessCount": 1}
+  },
+  {
+    "name": "outside time window",
+    "steps": [
+      {"Kind": "Process", "t": 121, "Signal": "NetworkIOC", "WorkerPID": 17, "EventId": 3},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "NetworkCount": 0, "ProcessCount": 1}
+  },
+  {
+    "name": "unrelated alert",
+    "steps": [
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "EventId": 3},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderOther"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "AuthAnomaly": true}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "NetworkCount": 1, "ProcessCount": 1}
+  },
+  {
+    "name": "no sensitive resource",
+    "steps": [
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "EventId": 3},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17},
+      {"Kind": "Defender", "t": 4, "Signal": "DefenderIIS"},
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "NetworkCount": 1, "ProcessCount": 1}
+  }
+]

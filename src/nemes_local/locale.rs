@@ -111,6 +111,10 @@ pub(super) fn en(text: &str) -> String {
 
 pub(super) fn next_step(area: &str) -> &'static str {
     match area {
+        "TraceScope" => "缩短单次回溯时段，按时间窗口复查原始日志。",
+        "AuthScope" => "对照 W3C 方法、状态、用户字段和应用授权日志，不依据成功状态码推断绕过。",
+        "NetworkScope" => "对照 Sysmon 网络和 DNS 日志、安全事件 5156 及终端外联记录。",
+        "CrashScope" => "核对 Application Error、WER 和 WAS 的事件留存及应用池维护时间。",
         "Host" => "核对管理员权限、Windows 版本和 .NET 分支。旧系统请查微软支持范围。",
         "Update" | "Boot" => {
             "对照更新管理记录、替代更新与上次开机时间。仅回收应用池无法证明已整机重启。"

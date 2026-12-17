@@ -38,6 +38,8 @@ const FAILED: &str = "FAILED";
 const HASH_ERROR: &str = "HASH_ERROR";
 const MAX_SIZE: u64 = 8 << 30;
 const TIMEOUT_MS: i32 = 30_000;
+// An idle WSUS application pool may need to start before the first reply.
+const SOAP_TIMEOUT_MS: i32 = 60_000;
 const DEADLINE: Duration = Duration::from_secs(20 * 60);
 
 const MAX_SOAP: u64 = 4 << 20;
@@ -463,6 +465,7 @@ type HttpResult<T> = Result<T, TransportError>;
 fn package_failure(err: TransportError) -> &'static str {
     match err {
         TransportError("HTTP", 404 | 410) => "MISSING",
+        TransportError("HTTP", 401 | 403) => "ACCESS_DENIED",
         TransportError("SizeMismatch", _) => HASH_ERROR,
         _ => FAILED,
     }
@@ -659,7 +662,8 @@ fn prepare(
             ),
             "WinHttpOpen",
         )?;
-        if WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS) == 0 {
+        let receive_ms = if soap { SOAP_TIMEOUT_MS } else { TIMEOUT_MS };
+        if WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, receive_ms) == 0 {
             return Err(last_error("WinHttpSetTimeouts"));
         }
         session.option(WINHTTP_OPTION_CONNECT_RETRIES, 1)?;
@@ -968,7 +972,7 @@ fn receive_body(
         )
         .map_err(framing_error)?;
     let deadline = match kind {
-        Response::Soap => Duration::from_secs(30),
+        Response::Soap => Duration::from_millis(SOAP_TIMEOUT_MS as u64),
         Response::Package(_) => DEADLINE,
     };
     let mut remaining = length.unwrap_or(MAX_SOAP);
@@ -1197,7 +1201,13 @@ mod tests {
                 Err("MISSING")
             );
         }
-        for status in ["206", "302", "401", "403", "407", "429", "500", "503", ""] {
+        for status in ["401", "403"] {
+            assert_eq!(
+                check_status(status).map_err(package_failure),
+                Err("ACCESS_DENIED")
+            );
+        }
+        for status in ["206", "302", "407", "429", "500", "503", ""] {
             assert_eq!(check_status(status).map_err(package_failure), Err(FAILED));
         }
     }

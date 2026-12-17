@@ -8,7 +8,8 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, WPARAM},
+    Foundation::{HWND, LPARAM, RECT, WPARAM},
+    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Controls::{
@@ -30,6 +31,10 @@ const TEST: i32 = 107;
 const RESULT: i32 = 108;
 const SKIP: i32 = 109;
 const CONTENT: i32 = 110;
+const USE_HTTPS: i32 = 111;
+const USE_HTTP: i32 = 112;
+const SMALLER_DIALOG: isize = 113;
+const MIN_FONT: u16 = 6;
 const POLL: usize = 1;
 const TEST_LABEL: &str = "测试连接 / Test connection";
 const TEST_FAILED: &str = "连接测试中断，请重试。 / Connection test interrupted. Try again.";
@@ -38,9 +43,12 @@ const BUFFER: usize = LIMIT + 2; // NUL plus one extra unit to detect truncated 
 const DEFAULT_PORT: &str = "8531";
 const HTTP_PORT: &str = "8530";
 const INVALID: &str = "请输入内网 IPv4 或完整域名，可选端口。请勿添加路径或凭据。\r\nEnter a private IPv4 address or full domain name with an optional port. Omit paths and credentials.";
+const EMPTY_HINT: &str = "输入内网 IP 或完整域名，默认 HTTPS 8531。切换按钮只改地址，点击“测试连接”才会测试。\r\nEnter a private IP or DNS name. Default HTTPS 8531. Switches edit only. Click Test connection to connect.";
 const DEFAULTS: &str = "默认 HTTPS 和端口 8531。建议使用证书上的完整域名。仅本次运行有效。\r\nDefaults to HTTPS on port 8531. Use the full DNS name on the certificate. This session only.";
 const IP_HINT: &str = "默认 HTTPS 和端口 8531。IP 要与证书的 IP SAN 匹配。仅本次运行有效。\r\nDefaults to HTTPS on port 8531. The IP must match an IP SAN on the certificate. This session only.";
 const HTTP_HINT: &str = "HTTP 默认端口 8530，查询和下载均为明文，可能被篡改。仅本次运行有效。\r\nHTTP defaults to port 8530. Queries and downloads are unencrypted and may be altered. This session only.";
+const HTTPS_ON_8530: &str = "8530 通常用于 HTTP。若端口未启用 TLS，跳过证书校验也无效。请核对绑定后再测试。\r\n8530 usually serves HTTP. Skipping certificate checks cannot enable TLS. Check the binding before testing.";
+const HTTP_ON_8531: &str = "8531 通常用于 HTTPS。HTTP 会明文传输数据。请核对绑定后再测试。\r\n8531 usually serves HTTPS. HTTP sends plaintext. Check the binding before testing.";
 
 // Display the parts independently of eligibility, so a public IP can be
 // identified in the preview without accepting it as an update source.
@@ -99,6 +107,31 @@ impl Endpoint {
         })?;
         Ok(url)
     }
+
+    fn hint(&self, options: WsusOptions) -> &'static str {
+        // A WSUS admin can customize either binding. Warn about the common
+        // mismatch without changing the user's choice or trying a fallback.
+        match (self.protocol, self.port) {
+            ("https", 8530) => HTTPS_ON_8530,
+            ("http", 8531) => HTTP_ON_8531,
+            ("http", _) => HTTP_HINT,
+            _ if options.allow_http_content => {
+                "仅本次运行允许同一主机通过 HTTP 8530 明文下载。仍校验补丁签名。\r\nThis session allows unencrypted HTTP downloads from the same host on port 8530. Signatures are still checked."
+            }
+            _ if self.host.parse::<Ipv4Addr>().is_ok() => IP_HINT,
+            _ => DEFAULTS,
+        }
+    }
+
+    fn preset(&self, button: i32) -> Option<String> {
+        self.origin().ok()?;
+        let (protocol, port) = match button {
+            USE_HTTPS => ("https", DEFAULT_PORT),
+            USE_HTTP => ("http", HTTP_PORT),
+            _ => return None,
+        };
+        Some(format!("{protocol}://{}:{port}", self.host))
+    }
 }
 
 // Only the URL and transport settings cross the thread boundary. Editing either while
@@ -152,7 +185,7 @@ fn text(words: &mut Vec<u16>, s: &str) {
 
 // Standard DLGTEMPLATE followed by DWORD-aligned DLGITEMTEMPLATE records.
 // Coordinates are dialog units, so the dialog manager scales them with the font.
-fn template() -> Vec<u32> {
+fn template(font_size: u16) -> Vec<u32> {
     const BUTTON: u16 = 0x80;
     const EDIT: u16 = 0x81;
     const LABEL: u16 = 0x82;
@@ -167,12 +200,12 @@ fn template() -> Vec<u32> {
         0,
         0,
         390,
-        262,
+        236,
         0,
         0,
     ];
     text(&mut words, "WSUS 地址 / WSUS address");
-    words.push(9);
+    words.push(font_size);
     text(&mut words, "Segoe UI");
 
     let mut item = |kind: u16, id: i32, rect: [u16; 4], flags: u32, caption: &str| {
@@ -190,89 +223,100 @@ fn template() -> Vec<u32> {
     item(
         LABEL,
         -1,
-        [12, 6, 366, 11],
+        [12, 8, 160, 11],
         0,
-        "可信的 WSUS 地址 / Trusted WSUS address     https://wsus.example.com:8531",
+        "可信 WSUS 地址 / Trusted WSUS address",
     );
     item(
         EDIT,
         ADDRESS,
-        [12, 18, 366, 16],
+        [12, 24, 366, 16],
         WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
         "",
     );
+    // Keep the address first in the tab order. These shortcuts only edit it.
+    for (id, x, caption) in [
+        (USE_HTTPS, 176, "改用 / Use HTTPS 8531"),
+        (USE_HTTP, 279, "改用 / Use HTTP 8530"),
+    ] {
+        item(
+            BUTTON,
+            id,
+            [x, 4, 99, 17],
+            WS_TABSTOP | WS_DISABLED,
+            caption,
+        );
+    }
     for (id, x, width, caption) in [
         (PROTOCOL, 12, 80, "协议 / Protocol"),
         (HOST, 100, 204, "地址 / Host"),
         (PORT, 312, 66, "端口 / Port"),
     ] {
-        item(LABEL, -1, [x, 38, width, 11], 0, caption);
+        item(LABEL, -1, [x, 43, width, 10], 0, caption);
         item(
             EDIT,
             id,
-            [x, 50, width, 16],
+            [x, 53, width, 15],
             WS_BORDER | (ES_READONLY | ES_AUTOHSCROLL) as u32,
             "",
         );
     }
-    item(LABEL, HINT, [12, 69, 366, 28], 0, "");
+    item(LABEL, HINT, [12, 70, 366, 27], 0, "");
     item(
         BUTTON,
         SKIP,
-        [12, 97, 164, 15],
+        [12, 99, 164, 15],
         WS_TABSTOP | WS_DISABLED | BS_AUTOCHECKBOX as u32,
         "跳过证书校验 / Skip certificate checks",
     );
     item(
         LABEL,
         -1,
-        [180, 96, 198, 24],
+        [180, 97, 198, 19],
         0,
         "服务器可能被冒充。仍校验补丁签名。\r\nSpoofing risk. Signatures still checked.",
     );
     item(
         BUTTON,
         CONTENT,
-        [12, 119, 366, 15],
+        [12, 116, 366, 14],
         WS_TABSTOP | WS_DISABLED | BS_AUTOCHECKBOX as u32,
         "允许同机 HTTP 8530 下载 / Allow HTTP content on port 8530",
     );
     item(
         BUTTON,
         TEST,
-        [12, 145, 116, 19],
+        [12, 134, 116, 19],
         WS_TABSTOP | WS_DISABLED,
         TEST_LABEL,
     );
     item(
         LABEL,
         -1,
-        [136, 137, 242, 37],
+        [136, 134, 242, 20],
         0,
-        "仅测试 TLS（HTTPS）和 GetConfig。\r\n\
-         不发送计算机名或客户端 ID，不下载补丁。\r\n\
-         Checks TLS (HTTPS) and GetConfig only.\r\n\
-         No computer name, client ID or downloads.",
+        "仅测试连接和 GetConfig，无主机名、客户端 ID 或下载。\r\n\
+         GetConfig only. No host name, client ID or downloads.",
     );
     item(
         EDIT,
         RESULT,
-        [12, 176, 366, 54],
+        [12, 157, 366, 43],
         WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
         "",
     );
-    item(BUTTON, CLEAR, [12, 236, 74, 18], WS_TABSTOP, "清空 / Clear");
+    item(BUTTON, CLEAR, [12, 206, 74, 18], WS_TABSTOP, "清空 / Clear");
     item(
         BUTTON,
         IDOK,
-        [224, 236, 74, 18],
+        [224, 206, 74, 18],
         WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
         "应用 / Apply",
     );
     item(
         BUTTON,
         IDCANCEL,
-        [304, 236, 74, 18],
+        [304, 206, 74, 18],
         WS_TABSTOP,
         "取消 / Cancel",
     );
@@ -311,25 +355,24 @@ unsafe fn set(hwnd: HWND, id: i32, value: &str) {
     unsafe { SetDlgItemTextW(hwnd, id, wide.as_ptr()) };
 }
 
-unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
+unsafe fn address_text(hwnd: HWND) -> String {
     let mut buffer = [0; BUFFER];
     let len = unsafe { GetDlgItemTextW(hwnd, ADDRESS, buffer.as_mut_ptr(), BUFFER as i32) };
-    let input = String::from_utf16(&buffer[..len as usize]).unwrap_or_default();
-    let mut hint = DEFAULTS;
+    String::from_utf16(&buffer[..len as usize]).unwrap_or_default()
+}
+
+unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
+    let input = unsafe { address_text(hwnd) };
     let mut options = WsusOptions::default();
     // SAFETY: Synchronous calls to this dialog's live controls. No borrow
     // of the active test is held while Win32 dispatches nested messages.
     unsafe {
-        let origin = match Endpoint::parse(&input) {
+        let parsed = Endpoint::parse(&input);
+        let origin = match &parsed {
             Ok(endpoint) => {
                 set(hwnd, PROTOCOL, endpoint.protocol);
                 set(hwnd, HOST, &endpoint.host);
                 set(hwnd, PORT, &endpoint.port.to_string());
-                if endpoint.protocol == "http" {
-                    hint = HTTP_HINT;
-                } else if endpoint.host.parse::<Ipv4Addr>().is_ok() {
-                    hint = IP_HINT;
-                }
                 endpoint.origin()
             }
             Err(message) => {
@@ -337,7 +380,7 @@ unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
                 set(hwnd, PROTOCOL, if empty { "https" } else { "" });
                 set(hwnd, HOST, "");
                 set(hwnd, PORT, if empty { DEFAULT_PORT } else { "" });
-                Err(if empty { DEFAULTS } else { message })
+                Err(if empty { EMPTY_HINT } else { *message })
             }
         };
         let https = origin.as_ref().is_ok_and(|url| url.starts_with("https://"));
@@ -351,11 +394,19 @@ unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
                     allow_http_content: IsDlgButtonChecked(hwnd, CONTENT) == BST_CHECKED,
                 },
             );
-            if options.allow_http_content {
-                hint = "仅本次运行允许同一主机通过 HTTP 8530 明文下载。仍校验补丁签名。\r\nThis session allows unencrypted HTTP downloads from the same host on port 8530. Signatures are still checked.";
-            }
         }
-        set(hwnd, HINT, origin.as_ref().err().copied().unwrap_or(hint));
+        let hint = match (&origin, &parsed) {
+            (Ok(_), Ok(endpoint)) => endpoint.hint(options),
+            (Err(reason), _) | (_, Err(reason)) => reason,
+        };
+        set(hwnd, HINT, hint);
+        for id in [USE_HTTPS, USE_HTTP] {
+            let active = origin.as_ref().is_ok_and(|url| {
+                (id == USE_HTTPS && url.starts_with("https://") && url.ends_with(":8531"))
+                    || (id == USE_HTTP && url.starts_with("http://") && url.ends_with(":8530"))
+            });
+            EnableWindow(GetDlgItem(hwnd, id), (origin.is_ok() && !active) as i32);
+        }
         EnableWindow(GetDlgItem(hwnd, IDOK), origin.is_ok() as i32);
         let can_test = origin.is_ok() && PROBE.with_borrow(Option::is_none);
         EnableWindow(GetDlgItem(hwnd, TEST), can_test as i32);
@@ -416,11 +467,35 @@ unsafe fn poll_test(hwnd: HWND) {
     }
 }
 
-unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, _: LPARAM) -> isize {
+// Check the actual dialog size including the caption, after USER32 scales the
+// template. A high-DPI remote desktop may have very little usable height.
+unsafe fn oversized(hwnd: HWND) -> bool {
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut window = RECT::default();
+    // SAFETY: the dialog exists and both output structures are writable.
+    unsafe {
+        let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(display, &mut monitor) == 0 || GetWindowRect(hwnd, &mut window) == 0 {
+            return false;
+        }
+    }
+    let area = monitor.rcWork;
+    window.bottom - window.top > area.bottom - area.top
+        || window.right - window.left > area.right - area.left
+}
+
+unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
     // SAFETY: USER32 invokes this procedure synchronously on the dialog thread.
     unsafe {
         let action = match msg {
             WM_INITDIALOG => {
+                if lp > MIN_FONT as isize && oversized(hwnd) {
+                    EndDialog(hwnd, SMALLER_DIALOG);
+                    return 1;
+                }
                 SendDlgItemMessageW(hwnd, ADDRESS, EM_SETLIMITTEXT, LIMIT + 1, 0);
                 if let Some((current, options)) = INPUT.get() {
                     // WM_SETTEXT may send EN_CHANGE. Restore previously applied
@@ -461,6 +536,17 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, _: LPARAM) ->
             _ => return 0,
         };
         match action {
+            USE_HTTPS | USE_HTTP => {
+                if let Ok(endpoint) = Endpoint::parse(&address_text(hwnd))
+                    && let Some(url) = endpoint.preset(action)
+                {
+                    // Like a typed edit this sends EN_CHANGE synchronously,
+                    // clearing the previous result and both opt-ins. Only a
+                    // separate click on Test connection can start a request.
+                    set(hwnd, ADDRESS, &url);
+                }
+                return 1;
+            }
             ADDRESS | SKIP | CONTENT => {
                 PROBE.with_borrow_mut(|slot| {
                     if let Some(probe) = slot {
@@ -501,18 +587,26 @@ pub(crate) fn prompt(current: &str, settings: &mut WsusOptions) -> Result<Option
     if INPUT.get().is_some() {
         return Ok(None);
     }
-    let bytes = template();
     INPUT.set(Some((encode(current), settings_for(current, *settings))));
-    // SAFETY: the aligned template is retained for the entire modal loop. The active
-    // window belongs to this thread and USER32 restores it when the dialog closes.
-    let action = unsafe {
-        DialogBoxIndirectParamW(
-            GetModuleHandleW(null()),
-            bytes.as_ptr().cast(),
-            GetActiveWindow(),
-            Some(dialog),
-            0,
-        )
+    let mut font_size = 9;
+    let action = loop {
+        let bytes = template(font_size);
+        // SAFETY: the aligned template is retained for the entire modal loop. The active
+        // window belongs to this thread and USER32 restores it when the dialog closes.
+        let action = unsafe {
+            DialogBoxIndirectParamW(
+                GetModuleHandleW(null()),
+                bytes.as_ptr().cast(),
+                GetActiveWindow(),
+                Some(dialog),
+                font_size as isize,
+            )
+        };
+        if action != SMALLER_DIALOG || font_size == MIN_FONT {
+            break action;
+        }
+        // WM_INITDIALOG ends the oversized dialog before it becomes visible.
+        font_size -= 1;
     };
     // Drop the receiver without waiting on network I/O. A late completion
     // cannot touch a destroyed or newly opened dialog.
@@ -588,6 +682,42 @@ mod tests {
                 .origin()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn mismatched_bindings_are_preserved_until_the_operator_selects_a_preset() {
+        let exceptions = WsusOptions {
+            skip_certificate_check: true,
+            allow_http_content: true,
+        };
+        for (input, hint, host) in [
+            ("https://10.20.30.40:8530", HTTPS_ON_8530, "10.20.30.40"),
+            (
+                "http://wsus.example.test:8531",
+                HTTP_ON_8531,
+                "wsus.example.test",
+            ),
+        ] {
+            let endpoint = Endpoint::parse(input).unwrap();
+            assert_eq!(endpoint.hint(WsusOptions::default()), hint);
+            assert_eq!(endpoint.hint(exceptions), hint);
+            assert_eq!(
+                endpoint.preset(USE_HTTPS),
+                Some(format!("https://{host}:8531"))
+            );
+            assert_eq!(
+                endpoint.preset(USE_HTTP),
+                Some(format!("http://{host}:8530"))
+            );
+            assert_eq!(endpoint.origin().unwrap(), input);
+            assert!(endpoint.preset(TEST).is_none());
+        }
+        let custom = Endpoint::parse("https://wsus.example.test:8443").unwrap();
+        assert_eq!(custom.hint(WsusOptions::default()), DEFAULTS);
+        assert_eq!(custom.origin().unwrap(), "https://wsus.example.test:8443");
+        let invalid = Endpoint::parse("https://192.0.2.1:8530").unwrap();
+        assert!(invalid.preset(USE_HTTP).is_none());
+        assert!(invalid.preset(USE_HTTPS).is_none());
     }
 
     #[test]

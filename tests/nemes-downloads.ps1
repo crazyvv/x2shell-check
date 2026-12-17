@@ -41,6 +41,8 @@ Test-Response OK $ok -Size 0
 Test-Response HASH_ERROR $ok 'ab'
 Test-Response HASH_ERROR $ok 'abcd'
 Test-Response HASH_ERROR "HTTP/1.1 200 OK`r`nContent-Length: 4"
+Test-Response ACCESS_DENIED 'HTTP/1.1 401 Unauthorized'
+Test-Response ACCESS_DENIED 'HTTP/1.0 403 Forbidden'
 Test-Response MISSING 'HTTP/1.1 404 Not Found'
 Test-Response MISSING 'HTTP/1.0 410 Gone'
 Test-Response FAILED "HTTP/1.1 302 Found`r`nContent-Length: 3`r`nLocation: https://10.1.2.3/other.msu"
@@ -138,6 +140,7 @@ function Test-DownloadTransfers {
     function Receive-NemesPackage($Url,$Destination,$Size,$PinnedIp) {
         $traffic.Count++
         if ($traffic.Mode -eq 'missing') { throw 'MISSING' }
+        if ($traffic.Mode -eq 'forbidden') { throw 'ACCESS_DENIED' }
         if ($traffic.Mode -eq 'interrupted') { $Destination.WriteByte(1); throw 'synthetic read failure' }
         $Destination.Write($payload,0,$payload.Length)
     }
@@ -190,6 +193,8 @@ function Test-DownloadTransfers {
         Test-Transfer HASH_ERROR ('a'*64) $payload.Length $digest1
         $traffic.Mode='interrupted'
         Test-Transfer FAILED
+        $traffic.Mode='forbidden'
+        Test-Transfer ACCESS_DENIED
         $traffic.Mode='missing'
         Test-Transfer MISSING
         Assert-Download (!$traffic.Checks -and ![IO.Directory]::GetFileSystemEntries($testPackages).Count) 'integrity and transport failures discard partial files before trust checks'
