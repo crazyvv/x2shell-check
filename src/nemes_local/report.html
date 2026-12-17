@@ -18,6 +18,7 @@
 <a href="#gaps"><small>采集缺口 / Coverage gaps</small><strong class="metric">{gaps}</strong></a></div>
 </div>
 <div class="plan">{plan}</div>
+<div class="action">{packages}</div>
 <div class="action"><b>处置建议 / Next steps</b>{advice}</div>
 <div class="checks">
 <div><small>IIS Web 服务 / IIS web service</small><strong>{web}</strong><code>W3SVC　{service}</code></div>
@@ -68,7 +69,7 @@
 </section><section id="remediation">
 <h2>云安全中心漏洞修复 / Alibaba Cloud Security Center · CVE-2026-142748</h2>
 <div class="note">
-<p>本工具只读、离线运行。以下操作供管理员按需执行，未连接云端、发起探测或修改系统。<span lang="en">This offline check is read-only. The following steps are for administrators. The checker makes no cloud connections, sends no probes and changes no settings.</span></p>
+<p>默认离线。填写 WSUS 地址后可下载缺失的补丁包。下载不会安装补丁、更改更新源或重启。以下操作由管理员执行。<span lang="en">Offline by default. Enter a WSUS address to download missing packages. Downloading does not install patches, change update sources or reboot. The following steps are for administrators.</span></p>
 <p>在云安全中心选择资产地域，进入“风险治理 → 漏洞管理”。一键扫描时勾选应用漏洞，在任务管理中核对成功和失败的主机，再在应用漏洞中搜索 CVE-2026-142748。此项需手动修复。修复后复扫并设置周期扫描。<span lang="en">Select the asset region. In Risk Management → Vulnerability Management, include application vulnerabilities in the scan. Review successful and failed hosts in Task Management, then search for CVE-2026-142748 under Application Vulnerabilities. Apply the fix manually, rescan and schedule periodic checks.</span></p>
 </div>
 <h2>手动修复方案 / Manual remediation</h2>

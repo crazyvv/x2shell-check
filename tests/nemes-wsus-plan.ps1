@@ -1,0 +1,228 @@
+﻿#requires -Version 5.1
+# Use the embedded package catalog. Mock inventory, DNS, SOAP and file transfers.
+# 用脚本内置目录核对下载计划。模拟更新清单、域名解析、WSUS 和文件传输，不访问网络。
+$ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot '../scripts/check-nemesiis.ps1')
+
+function Assert-WsusPlan([bool]$Condition,[string]$Description) {
+    if (!$Condition) { throw "WSUS plan test failed / WSUS 下载计划测试失败 – $Description" }
+}
+function Get-HexDigest([string]$Digest) {
+    [BitConverter]::ToString([Convert]::FromBase64String($Digest)).Replace('-','')
+}
+
+# Both implementations must resolve identical KBs, file hashes, sizes and dependencies.
+# 对照 Rust 的目录核验每项 KB、文件标识与前置条件。相同 KB 可出现在不同产品和系统版本。
+$rustCatalog=Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $PSScriptRoot '../src/nemes_local/wsus-catalog.json') | ConvertFrom-Json
+Assert-WsusPlan ($NemesCatalog.Count -eq $rustCatalog.Count -and $rustCatalog.Count -gt 0) 'catalog size'
+$byProduct=@{}
+foreach ($pkg in $NemesCatalog) {
+    $key="$($pkg.Product)/$($pkg.Build)/$($pkg.KB)"
+    Assert-WsusPlan (!$byProduct.ContainsKey($key)) "unique package $key"
+    $byProduct[$key]=$pkg
+}
+foreach ($pkg in $rustCatalog) {
+    $key="$($pkg.Product)/$($pkg.Build)/$($pkg.KB)"
+    $embedded=$byProduct[$key]
+    Assert-WsusPlan ($null -ne $embedded) "missing package $key"
+    foreach ($field in 'Product','Build','KB','UpdateID','Digest','SHA256','Name','Size','Supersedes','MinimumUBR','MinimumSSU','Prerequisites') {
+        Assert-WsusPlan (($pkg.$field -join ',') -ceq ($embedded.$field -join ',')) "catalog $key $field"
+    }
+    $sha1=Get-HexDigest $pkg.Digest
+    Assert-WsusPlan ($pkg.KB -cmatch '^KB[0-9]{7}$' -and $pkg.Name -match ('-'+$pkg.KB+'-x64.*_'+$sha1+'\.msu$')) "KB, architecture and SHA-1 identity $key"
+    Assert-WsusPlan ($sha1.Length -eq 40 -and $pkg.SHA256 -cmatch '^[A-F0-9]{64}$' -and $pkg.Size -gt 0) "file metadata $key"
+    foreach ($related in @($pkg.Prerequisites)+@($pkg.Supersedes)) {
+        if ($related) { Assert-WsusPlan ($byProduct.ContainsKey("$($pkg.Product)/$($pkg.Build)/$related")) "same product and build $key $related" }
+    }
+}
+
+# Exercise the real QFE/CBS combiner before replacing the inventory function.
+# 先验证 QFE 和 CBS 登记的合并结果，待安装或待删除优先于已安装。
+& {
+    function Get-QfeInventory {
+        foreach ($kb in 'KB5900001','KB5900002','KB5900003','KB5900004','KB5900005') { [pscustomobject]@{HotFixID=$kb} }
+    }
+    function Get-CbsInventory($Inventory) {
+        foreach ($state in 0x60,0x70) { [pscustomobject]@{KB='KB5900002';CurrentState=$state} }
+        [pscustomobject]@{KB='KB5900003';CurrentState=0x05}
+        [pscustomobject]@{KB='KB5900004';CurrentState=0x40}
+        [pscustomobject]@{KB='KB5900006';CurrentState=0x70}
+    }
+    $snapshot=Get-PackageStates @('KB5900001','KB5900002','KB5900003','KB5900004','KB5900006','KB5900007')
+    Assert-WsusPlan ($snapshot.Count -eq 6 -and $snapshot.KB5900001 -eq 'INSTALLED' -and $snapshot.KB5900002 -eq 'PENDING' -and
+        $snapshot.KB5900003 -eq 'PENDING' -and $snapshot.KB5900004 -eq 'REVIEW' -and $snapshot.KB5900006 -eq 'INSTALLED' -and
+        $snapshot.KB5900007 -eq 'ABSENT') 'QFE, pending install/removal, staged, installed, unrelated and absent packages'
+}
+
+$scenario=@{}
+function Start-WsusPlan([int]$Build,$Ubr,[string]$Missing,[int]$ProductType=3) {
+    $scenario.Clear()
+    $scenario.Data=@{Host='WEB-01';Build=$Build;UBR=$Ubr;ProductType=$ProductType;Elevated=$true
+        Decision=@{Plan=@{MissingKBs=$Missing;CoveredKBs='';UnverifiedKBs=''}}}
+    $scenario.Address=' HTTPS://WSUS.CORP.TEST:443/ '
+    $scenario.Source='https://WSUS.CORP.TEST:443'
+    $scenario.Inventory=@{}
+    $scenario.Transfers=@()
+}
+function Test-NemesX64 { !$scenario.UnsupportedCpu }
+function Get-NemesSSU($Build) { $scenario.SSU }
+function Get-PackageStates([string[]]$KBs) {
+    if ($scenario.InventoryError) { throw 'test inventory unavailable' }
+    $snapshot=@{}
+    foreach ($kb in $KBs) {
+        $snapshot[$kb]=if ($scenario.Inventory.ContainsKey($kb)) { $scenario.Inventory[$kb] } else { 'ABSENT' }
+    }
+    $snapshot
+}
+function Resolve-NemesPrivateAddress($Name) {
+    $scenario.Dns++
+    if ($Name -cne 'wsus.corp.test' -or $scenario.DnsError) { throw 'test host denied' }
+    '10.20.30.40'
+}
+function Invoke-NemesPost($Origin,$PinnedIp,$Path,$Action,$Bytes) {
+    $scenario.Origin=$Origin
+    $scenario.Pin=$PinnedIp
+}
+function Get-NemesWsusLocations($ComputerName,$Digests,$Post) {
+    $scenario.Requests++
+    & $Post '/ClientWebService/Client.asmx' 'http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService/GetConfig' ([byte[]]@(1))
+    if ($scenario.SoapError) { throw 'test SOAP error' }
+    $lookup=[hashtable]::new([StringComparer]::Ordinal)
+    foreach ($digest in $Digests) {
+        $item=$rustCatalog | Where-Object { $_.Digest -ceq $digest } | Select-Object -First 1
+        if ($item.KB -notin $scenario.Omitted) { $lookup[$digest]=$scenario.Source+'/Content/1A/'+$item.Name }
+    }
+    return $lookup
+}
+function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1) {
+    $pkg=$rustCatalog | Where-Object { $Url.EndsWith('/'+$_.Name) } | Select-Object -First 1
+    $scenario.Transfers+=@($pkg.KB)
+    if (!$pkg -or $Sha256 -cne $pkg.SHA256 -or $Size -ne $pkg.Size -or $Sha1 -cne (Get-HexDigest $pkg.Digest) -or
+        $PinnedIp -cne $scenario.Pin -or !$Url.StartsWith($scenario.Origin+'/')) { throw 'unexpected transfer arguments' }
+    if ($pkg.KB -eq $scenario.FailKB) { return @{State=$scenario.Failure} }
+    $outcome=if ($scenario.Cached) { 'CACHED' } else { 'VERIFIED' }
+    @{State=$outcome;File=$Sha256+'.msu';SHA256=$Sha256}
+}
+function Test-WsusPlan([string]$Expected,[string]$States,[int]$Requests=0,[string]$Fetched='') {
+    $report=Get-NemesDownloads $scenario.Data $scenario.Address $PSScriptRoot 6>$null
+    $scenario.Report=$report
+    $name="$($scenario.Data.Build) $($scenario.Data.Decision.Plan.MissingKBs)"
+    Assert-WsusPlan ($report.State -ceq $Expected -and ($report.Items.State -join ',') -ceq $States) "$name expected $Expected [$States], got $($report.State) [$($report.Items.State -join ',')]"
+    Assert-WsusPlan ([int]$scenario.Requests -eq $Requests -and ($scenario.Transfers -join ',') -ceq $Fetched) "$name requests or transfers, expected [$Fetched]"
+    if ($Requests) { Assert-WsusPlan ($scenario.Origin -ceq $report.Server) "$name SOAP origin" }
+    elseif (!$scenario.DnsError) { Assert-WsusPlan (!$scenario.Dns) "$name unnecessary DNS" }
+    if ($report.Items.State -contains 'VERIFIED' -or $report.Items.State -contains 'CACHED') {
+        Assert-WsusPlan ($report.Directory -ceq (Join-Path $PSScriptRoot 'Packages')) "$name package folder"
+    } else { Assert-WsusPlan (!$report.Directory) "$name no verified files" }
+}
+
+# No user opt-in, no applicable package or insufficient evidence means no traffic.
+# 未提供地址、无需补装或缺少核验依据时，不应发起网络请求。
+Start-WsusPlan 17763 0 'KB5143582'
+$scenario.Address='  '
+Test-WsusPlan OFFLINE ''
+foreach ($bad in 'http://wsus.corp.test','https://user@wsus.corp.test','https://wsus.corp.test/path','https://wsus.corp.test//',
+    'https://wsus.corp.test?token=secret','https://wsus.corp.test:0','https://wsus.corp.test:01','https://wsus.corp.test:65536',
+    'https://8.8.8.8','https://127.0.0.1','https://10.0.0.01','https://169.254.169.254','https://wsus','https://wsus.0xff') {
+    $scenario.Address=$bad
+    Test-WsusPlan CONFIG_ERROR ''
+    Assert-WsusPlan (!$scenario.Report.Server) 'invalid address not copied to report'
+}
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    Start-WsusPlan 20348 5800 'KB5143584'
+    $remote=Get-NemesDownloads $scenario.Data $scenario.Address '\\example.invalid\share' 6>$null
+    Assert-WsusPlan ($remote.State -ceq 'CONFIG_ERROR' -and !$scenario.Dns -and !$scenario.Requests) 'reject a network package folder before WSUS lookup'
+}
+Start-WsusPlan 26100 9999 ''
+Test-WsusPlan REVIEW ''
+$scenario.Data.Decision.Plan.MissingCount=0
+Test-WsusPlan NOT_NEEDED ''
+Start-WsusPlan 26100 9999 'KB5137282'
+$scenario.Data.Elevated=$false
+Test-WsusPlan REVIEW ''
+$scenario.Data.Elevated=$true
+$scenario.UnsupportedCpu=$true
+Test-WsusPlan REVIEW ''
+$scenario.UnsupportedCpu=$false
+$scenario.InventoryError=$true
+Test-WsusPlan REVIEW ''
+Start-WsusPlan 26100 9999 'KB5143579' 3
+Test-WsusPlan INCOMPLETE 'UNSUPPORTED'
+Start-WsusPlan 20348 9999 'KB5143582'
+Test-WsusPlan INCOMPLETE 'UNSUPPORTED'
+Start-WsusPlan 20348 9999 'invalid'
+Test-WsusPlan REVIEW ''
+Start-WsusPlan 20348 9999 'KB5143584'
+$scenario.Data.Decision.Plan.UnverifiedKBs='KB5143584'
+Test-WsusPlan INCOMPLETE 'REVIEW'
+
+# Server 2016 coverage, Server 2019 SSU chain and Server 2022 domain controller.
+# 覆盖 Server 2016 的替代关系、2019 的维护堆栈前置要求和 2022 域控制器。
+Start-WsusPlan 14393 8246 'KB5134786'
+Test-WsusPlan READY 'INSTALLED,VERIFIED' 1 'KB5143581'
+Assert-WsusPlan ($scenario.Report.Items[-1].ForKB -ceq 'KB5134786' -and $scenario.Report.Items[-1].KB -ceq 'KB5143581') 'replacement KB attribution'
+Start-WsusPlan 14393 8245 'KB5134786'
+$scenario.Data.Decision.Plan.CoveredKBs='KB5143581'
+Test-WsusPlan READY 'INSTALLED'
+Start-WsusPlan 17763 1 'KB5143582'
+Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED,BLOCKED'
+$scenario.SSU=2110
+Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5005112,KB5062557,KB5143582'
+Start-WsusPlan 17763 1 'KB5143582'
+$scenario.SSU=2111
+Test-WsusPlan READY 'INSTALLED,VERIFIED,VERIFIED' 1 'KB5062557,KB5143582'
+Start-WsusPlan 17763 7558 'KB5143582'
+Test-WsusPlan READY 'INSTALLED,VERIFIED' 1 'KB5143582'
+Start-WsusPlan 20348 3931 'KB5137284, KB5143584, KB5143584' 2
+Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5137284,KB5062572,KB5143584'
+Assert-WsusPlan (($scenario.Report.Items.Prerequisite -join ',') -ceq 'False,True,False') 'prerequisite role and deduplication'
+Assert-WsusPlan ($scenario.Dns -eq 1 -and $scenario.Origin -ceq 'https://wsus.corp.test' -and $scenario.Pin -ceq '10.20.30.40') 'normalized DNS origin and shared pin'
+Start-WsusPlan 26100 1742 'KB5143580'
+$scenario.Address='https://10.20.30.40:8531'
+$scenario.Source=$scenario.Address
+$scenario.Cached=$true
+Test-WsusPlan READY 'INSTALLED,CACHED' 1 'KB5143580'
+Assert-WsusPlan (!$scenario.Dns -and !$scenario.Pin) 'literal address does not need DNS'
+
+# A pending or unknown prerequisite blocks its dependents. Never retry after a trust failure.
+# 前置包状态待定时阻止后续包。校验失败时不得回退下载旧包。
+Start-WsusPlan 26100 $null 'KB5143580'
+Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED'
+foreach ($uncertain in 'PENDING','REVIEW') {
+    Start-WsusPlan 26100 0 'KB5143579' 1
+    $scenario.Inventory.KB5043080=$uncertain
+    Test-WsusPlan INCOMPLETE "$uncertain,BLOCKED,BLOCKED"
+}
+Start-WsusPlan 26100 0 'KB5143579' 1
+$scenario.Inventory.KB5143899='INSTALLED'
+Test-WsusPlan READY 'INSTALLED'
+Start-WsusPlan 26100 0 'KB5143579' 1
+$scenario.Omitted=@('KB5143899')
+Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5043080,KB5060842,KB5143579'
+Start-WsusPlan 26100 4349 'KB5143579' 1
+$scenario.Omitted=@('KB5143899','KB5143579')
+Test-WsusPlan INCOMPLETE 'INSTALLED,INSTALLED,MISSING' 1
+foreach ($failure in 'HASH_ERROR','SIGNATURE_ERROR','MISSING') {
+    Start-WsusPlan 26100 4349 'KB5143579' 1
+    $scenario.FailKB='KB5143899'
+    $scenario.Failure=$failure
+    Test-WsusPlan INCOMPLETE "INSTALLED,INSTALLED,$failure" 1 'KB5143899'
+}
+Start-WsusPlan 26100 0 'KB5143579' 1
+$scenario.FailKB='KB5043080'
+$scenario.Failure='HASH_ERROR'
+Test-WsusPlan INCOMPLETE 'HASH_ERROR,BLOCKED,BLOCKED' 1 'KB5043080'
+Start-WsusPlan 26100 0 'KB5143579' 1
+$scenario.SoapError=$true
+Test-WsusPlan WSUS_ERROR 'WSUS_ERROR,BLOCKED,BLOCKED' 1
+Start-WsusPlan 26100 0 'KB5137282'
+$scenario.DnsError=$true
+Test-WsusPlan WSUS_ERROR 'WSUS_ERROR'
+foreach ($source in 'https://other.corp.test:8531','https://wsus.corp.test','http://wsus.corp.test:8531',
+    'https://wsus.corp.test:8531:443','https://wsus.corp.test:8531/..','https://wsus.corp.test:8531/%2e%2e') {
+    Start-WsusPlan 26100 0 'KB5137282'
+    $scenario.Address='https://wsus.corp.test:8531'
+    $scenario.Source=$source
+    Test-WsusPlan INCOMPLETE 'SOURCE_REJECTED' 1
+}
+Write-Host 'WSUS download plan fixtures passed / WSUS 下载计划离线测试通过'

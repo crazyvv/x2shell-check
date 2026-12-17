@@ -1185,6 +1185,9 @@ try {
     }
 }
 & (Join-Path $PSScriptRoot 'nemes-iis-updates.ps1')
+& (Join-Path $PSScriptRoot 'nemes-downloads.ps1')
+& (Join-Path $PSScriptRoot 'nemes-wsus.ps1')
 & (Join-Path $PSScriptRoot 'nemes-events.ps1')
 & (Join-Path $PSScriptRoot 'nemes-files.ps1')
 Write-Output "NemesIIS offline tests passed / 离线测试通过（$script:checks 项断言）。"
+& (Join-Path $PSScriptRoot 'nemes-wsus-plan.ps1')

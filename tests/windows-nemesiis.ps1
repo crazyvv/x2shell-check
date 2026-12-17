@@ -18,6 +18,22 @@ function Assert-Test([bool]$Condition, [string]$Description) {
     if (!$Condition) { throw "Integration check failed / 实机测试失败 – $Description" }
 }
 
+# Check the live policy before and after every scenario, including the WSUS dialog.
+# 在每次测试前后核对系统更新策略，含填写和清空 WSUS 地址的操作。
+function Get-UpdatePolicySnapshot {
+    $path='SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+    foreach ($subkey in $path,($path+'\AU')) {
+        $key=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subkey,$false)
+        if (!$key) { 'absent'; continue }
+        try {
+            foreach ($value in 'WUServer','WUStatusServer','UseWUServer') {
+                $key.GetValue($value,'absent',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            }
+        } finally { $key.Dispose() }
+    }
+}
+$updatePolicy=(Get-UpdatePolicySnapshot) -join '|'
+
 if ($Standalone) {
     Assert-Test ($PSBoundParameters.ContainsKey('ExecutablePath') -and $env:MANIFEST -eq 'release/nemes-local/Cargo.toml') 'only launch the standalone GUI in the package job'
     Assert-Test ($env:NEMESIIS_PACKAGE_VERSION -match '^\d+\.\d+\.\d+$') 'version read from standalone manifest'
@@ -114,6 +130,34 @@ public static class NemesWindow {
             if (text.Length == 0) return false;
             if (text == caption) return true;
             System.Threading.Thread.Sleep(50);
+        }
+        return false;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string kind, string caption);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint="SendMessageTimeoutW", ExactSpelling=true)]
+    private static extern IntPtr SendText(IntPtr hwnd, uint message, IntPtr wParam, string text, uint flags, uint timeoutMs, out UIntPtr result);
+    // Apply a reserved test hostname and then clear it without scanning or resolving it.
+    public static bool SetWsus(IntPtr hwnd, uint expectedPid, bool clear) {
+        IntPtr button = Button(hwnd, expectedPid, 16, true);
+        if (button == IntPtr.Zero || !PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero)) return false;
+        const string address = "https://wsus.example.test:8531";
+        for (int i=0; i<100; i++) {
+            System.Threading.Thread.Sleep(50);
+            IntPtr dialog = FindWindow("#32770", "WSUS 地址 / WSUS address");
+            if (dialog == IntPtr.Zero || !OwnedBy(dialog, expectedPid)) continue;
+            IntPtr action = Button(dialog, expectedPid, clear ? 102 : 1, true);
+            if (action == IntPtr.Zero) continue;
+            IntPtr edit = GetDlgItem(dialog, 101);
+            if (edit == IntPtr.Zero || !OwnedBy(edit, expectedPid)) return false;
+            UIntPtr result;
+            if (!clear && SendText(edit, 0x000C, IntPtr.Zero, address, SMTO_ABORTIFHUNG, 1000, out result) == IntPtr.Zero) return false;
+            if (ReadText(edit, 256) != address || !PostMessage(action, BM_CLICK, IntPtr.Zero, IntPtr.Zero)) return false;
+            for (int j=0; j<80; j++) {
+                System.Threading.Thread.Sleep(50);
+                if (ReadText(GetDlgItem(hwnd, 17), 256) == (clear ? "离线 / Offline" : address)) return true;
+            }
+            break;
         }
         return false;
     }
@@ -334,6 +378,10 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                     if ($compat) {
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'Win32 report button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
+                        Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'Win32 WSUS dialog applies a server address'
+                        Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$true)) 'Win32 WSUS dialog restores offline mode'
+                        Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the WSUS dialog preserves update policy'
+                        Write-Host 'PASS  WSUS address and Clear / 输入并清空地址，系统更新策略未变'
                         $click=$false
                         foreach ($days in 30,90,7,14,30) {
                             Assert-Test ([NemesWindow]::CheckDaysButton($window,$App.Id,$click,"回溯 / Days $days")) "Win32 lookback button shows $days days"
@@ -391,6 +439,10 @@ function Assert-English([string]$Value, [string]$Field) {
 }
 
 function Test-HostPlan($Report, $Csv, [string]$Overview) {
+    Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the client preserves update policy'
+    Assert-Test ($Report.Downloads.State -ceq 'OFFLINE' -and $Report.SummaryEn.DownloadState -ceq 'OFFLINE' -and
+        !$Report.Downloads.Server -and !$Report.Downloads.Directory -and !$Report.Downloads.Items.Count -and
+        $Csv.下载状态 -ceq 'OFFLINE') 'no WSUS address means offline with no staged packages'
     $plan=$Report.Decision.Plan
     $keys=@{常规补丁组合='KBs'; 常规补丁数量='Count'; 已安装KB='CoveredKBs'
         需补装KB='MissingKBs'; 需补装数量='MissingCount'; 待核实KB='UnverifiedKBs'}

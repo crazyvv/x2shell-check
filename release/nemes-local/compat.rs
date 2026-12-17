@@ -1,9 +1,9 @@
 //! Standard Win32 controls for desktops without a usable hardware renderer.
 use crate::{
     Update,
-    nemes_local::{Assessment, Options, package_lines},
+    nemes_local::{Assessment, Options, download_lines, package_lines},
     open_report, stage_name, start_check,
-    ui::{GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, cve_views},
+    ui::{GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, WSUS_BUTTON, WSUS_NOTE, cve_views, wsus_status},
 };
 use anyhow::{Result, anyhow};
 use std::{
@@ -55,6 +55,7 @@ fn summary(check: &Assessment) -> String {
     };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
     let [framework, iis] = cve_views(&check.data);
+    let downloads = download_lines(&check.data).replace('\n', "\r\n");
     let packages = package_lines(en)
         .map(|(title, value)| format!("{title}    {value}"))
         .join("\r\n");
@@ -72,7 +73,7 @@ fn summary(check: &Assessment) -> String {
         "综合结论 / Overall    {}      退出码 / Exit code    {}\r\n\
          主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\r\n\
          {}\r\n\r\n{}\r\n\r\n\
-         {packages}\r\n\r\n\
+         {packages}\r\n{downloads}\r\n\r\n\
          建议 / Advice\r\n{}\r\n{}\r\n\r\n\
          {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
          入侵线索 / Incident assessment    {}\r\n\
@@ -275,27 +276,38 @@ pub(super) fn launch() -> Result<i32> {
         );
         let _window = Window(hwnd, font, button_font);
         let control = |id: usize, label: &str, x: i32, width: i32| -> Result<HWND> {
-            let (kind, extra, style, y, height) = if id == 10 {
-                (
+            let (kind, extra, style, y, height) = match id {
+                10 => (
                     w!("EDIT"),
                     WS_EX_CLIENTEDGE,
-                    WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+                    WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
                     16,
-                    474,
-                )
-            } else {
-                let style = if id == 13 {
-                    BS_DEFPUSHBUTTON
-                } else {
-                    BS_PUSHBUTTON
-                };
-                (w!("BUTTON"), 0, style as u32, 504, 38)
+                    420,
+                ),
+                16 => (w!("BUTTON"), 0, WS_TABSTOP, 450, 38),
+                // The address is selectable even when it is wider than the window.
+                17 => (
+                    w!("EDIT"),
+                    WS_EX_CLIENTEDGE,
+                    (ES_READONLY | ES_AUTOHSCROLL) as u32,
+                    445,
+                    24,
+                ),
+                18 => (w!("STATIC"), 0, 0, 471, 24),
+                _ => {
+                    let style = if id == 13 {
+                        BS_DEFPUSHBUTTON
+                    } else {
+                        BS_PUSHBUTTON
+                    };
+                    (w!("BUTTON"), 0, WS_TABSTOP | style as u32, 504, 38)
+                }
             };
             let child = CreateWindowExW(
                 extra,
                 kind,
                 wide(label).as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
+                WS_CHILD | WS_VISIBLE | style,
                 px(x),
                 px(y),
                 px(width),
@@ -326,6 +338,11 @@ pub(super) fn launch() -> Result<i32> {
         let report = control(11, REPORT_BUTTON, 313, 312)?;
         let folder = control(12, "目录 / Folder", 630, 99)?;
         let exit = control(14, "退出 / Exit", 734, 74)?;
+        let mut wsus_url = String::new();
+        let wsus = control(16, WSUS_BUTTON, 16, 169)?;
+        let source_label = control(17, wsus_status(&wsus_url), 190, 618)?;
+        let next_scan = format!("下次扫描 / Next scan    ·    {WSUS_NOTE}");
+        let source_note = control(18, &next_scan, 190, 618)?;
         EnableWindow(report, 0);
         EnableWindow(folder, 0);
         let ready = |days: u32| {
@@ -341,6 +358,8 @@ pub(super) fn launch() -> Result<i32> {
                  CVE-2026-105519   ·   Windows IIS\r\n\
                  分别核对补丁和整机重启记录，排查近 {days} 天的入侵线索。\r\n\
                  Verify each update and reboot. Review the past {days} days for signs of intrusion.\r\n\r\n\
+                 如需下载缺失的补丁，请先填写可信的 WSUS 地址。清空地址可恢复离线扫描。\r\n\
+                 Enter a trusted WSUS address to download missing updates. Clear it to scan offline.\r\n\r\n\
                  本机报告 / Local reports\r\n\
                  扫描结果仅保留在内存。点击“生成并查看报告”或按 F8 后才会保存 HTML、JSON 和 CSV。\r\n\
                  Results stay in memory until you choose to export them.\r\n\
@@ -377,6 +396,10 @@ pub(super) fn launch() -> Result<i32> {
                         progress(stage_name(stage), days);
                         continue;
                     }
+                    Ok(Update::Packages(plan)) => {
+                        progress(&plan.replace('\n', "\r\n"), days);
+                        continue;
+                    }
                     Ok(Update::Finished(result)) => result,
                     Err(TryRecvError::Empty) => continue,
                     Err(TryRecvError::Disconnected) => Err(anyhow!(
@@ -403,6 +426,8 @@ pub(super) fn launch() -> Result<i32> {
                 EnableWindow(folder, 0);
                 EnableWindow(scan, 1);
                 EnableWindow(lookback, 1);
+                EnableWindow(wsus, 1);
+                set_text(source_note, &next_scan);
                 EnableWindow(exit, 1);
                 state = State::Finished(result);
                 set_text(hwnd, &title);
@@ -432,10 +457,29 @@ pub(super) fn launch() -> Result<i32> {
                         ready(days);
                     }
                     SetFocus(scan);
+                } else if source == wsus {
+                    set_text(source_note, &next_scan);
+                    match crate::choose_wsus(&wsus_url) {
+                        Ok(Some(url)) => {
+                            wsus_url = url;
+                            set_text(source_label, wsus_status(&wsus_url));
+                            SendMessageW(source_label, EM_SETSEL, 0, 0);
+                            SendMessageW(source_label, EM_SCROLLCARET, 0, 0);
+                            SetFocus(scan);
+                        }
+                        Ok(None) => {
+                            SetFocus(wsus);
+                        }
+                        Err(err) => {
+                            set_text(source_note, &format!("{err}"));
+                            SetFocus(wsus);
+                        }
+                    }
                 } else if source == scan {
                     set_text(hwnd, "NemesIIS Local | Scanning");
+                    set_text(source_note, WSUS_NOTE);
                     SetFocus(body);
-                    for button in [report, folder, scan, lookback, exit] {
+                    for button in [report, folder, scan, lookback, wsus, exit] {
                         EnableWindow(button, 0);
                     }
                     set_text(scan, "扫描中 / Scanning");
@@ -443,7 +487,7 @@ pub(super) fn launch() -> Result<i32> {
                     if SetTimer(hwnd, 1, 120, None) == 0 {
                         return Err(io::Error::last_os_error().into());
                     }
-                    state = State::Scanning(start_check(days));
+                    state = State::Scanning(start_check(days, wsus_url.clone()));
                 } else if (source == folder || source == report)
                     && let State::Finished(Ok(check)) = &mut state
                 {

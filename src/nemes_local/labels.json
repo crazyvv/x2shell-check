@@ -1,4 +1,28 @@
 {
+  "Download": {
+    "OFFLINE": "离线自查，未配置下载",
+    "CONFIG_ERROR": "请检查 WSUS HTTPS 地址或本地补丁目录",
+    "NOT_NEEDED": "无需下载补丁包",
+    "READY": "所需包均已核验，未执行安装",
+    "INCOMPLETE": "部分补丁包未就绪，请按明细复核",
+    "REVIEW": "适用性或安装证据不足，未下载",
+    "WSUS_ERROR": "WSUS 查询失败，请核对内网地址、证书和服务权限"
+  },
+  "DownloadItem": {
+    "VERIFIED": "已下载，摘要和微软签名均通过",
+    "CACHED": "缓存包已重新核验",
+    "INSTALLED": "当前安装记录已覆盖，无需下载",
+    "PENDING": "组件维护待完成，请复核重启状态",
+    "REVIEW": "安装或适用证据待核实，已跳过",
+    "MISSING": "内网缺包，WSUS 未提供所需的完整 MSU",
+    "BLOCKED": "前置包未就绪，已跳过",
+    "HASH_ERROR": "大小或 SHA-256 校验失败，未采用",
+    "SIGNATURE_ERROR": "未能验证微软签名，未采用",
+    "FAILED": "下载或本地文件操作失败",
+    "WSUS_ERROR": "WSUS 查询失败，请核对内网地址、证书和服务权限",
+    "SOURCE_REJECTED": "下载地址被拒绝，仅允许同一主机和端口的 HTTPS 完整 MSU",
+    "UNSUPPORTED": "内置目录暂无可核验的适用完整 MSU"
+  },
   "DefenderService": {
     "ABSENT": "未安装 WinDefend 服务",
     "STOPPED": "服务未运行或已禁用",
