@@ -1763,6 +1763,11 @@ mod tests {
             problem_text(&json!({"State":"INCOMPLETE","Items":[{"State":"SIGNATURE_ERROR"}]}))
                 .unwrap();
         assert!(!local.contains("Server response") && !local.contains("No server error text"));
+        let field = problem_text(&json!({"State":"WSUS_ERROR","Diagnostic":{
+            "Code":"REGISTRATION_INFO","Summary":"RegisterComputer · REGISTRATION_INFO · BiosReleaseDate",
+            "Message":"未发送登记请求","MessageEn":"No registration request was sent."}})).unwrap();
+        assert!(field.contains("BiosReleaseDate") && field.contains("未发送登记请求"));
+        assert!(!field.contains("Server response") && !field.contains("No server error text"));
         let mut query = json!({"State":"WSUS_ERROR","Diagnostic":{"Summary":"GetConfig · TIMEOUT",
             "Message":"请核对端口","MessageEn":"Check the port"}});
         let missing = problem_text(&query).unwrap();

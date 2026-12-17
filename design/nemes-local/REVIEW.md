@@ -4,6 +4,30 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.6.2 图形版登记默认值与字段诊断 / GUI registration default and field diagnostics
+
+- 新地址和清空后重新打开的地址默认勾选 **允许 WSUS 按需登记本机**。分别保持勾选和手动取消勾选，核对首次输入协议、主机和端口均保留当前选择。
+
+  **Allow WSUS registration if required** starts checked for new addresses and after clearing and reopening. Check that entering the initial protocol, host and port preserves both a checked and a manually cleared choice.
+- 应用后重开应恢复上次选择。修改已应用地址的协议、主机或端口应撤销旧登记授权。两项传输例外仍默认关闭，编辑时清除。
+
+  Reopening restores the last applied choice. Changing the protocol, host or port of an applied address revokes the previous registration permission. Both transport exceptions remain off by default and clear on edits.
+- **测试连接** 不登记。仅在勾选并应用后，实时查询或下载才会在服务器要求时登记。HTTP 可能泄露主机及硬件信息。PowerShell 和完整版 Rust 命令行仍需显式传入下表中的登记参数。
+
+  **Test connection** never registers the host. Live queries and downloads register only when the applied option is checked and the server requires it. HTTP can expose host and hardware details. PowerShell and the full Rust CLI still require the explicit registration flags below.
+- 打开 **WSUS 地址** 后核对后台只读、离线采集。通过 **查看 / 补录** 核对[九项本机信息](README.md#本机登记信息--local-registration-details)。自动值只读且优先使用，只能填本机真实缺项，不使用选包目标信息。连接测试不发送补录值。
+
+  Open **WSUS** and verify that the background check runs locally, offline and read-only. Use **View / Fill in** to review [nine local fields](README.md#本机登记信息--local-registration-details). Automatic values are read-only and take precedence. Only missing fields accept verified local data. Keep package target details separate. Test that no manual entry is sent by a connection test.
+- 分别核对 **保存** 后 **应用**、取消补录、取消整个地址窗口。补录仅用于本次运行同一 WSUS 的按需登记。更换已应用的地址、清空、关闭登记并应用或退出后不得沿用。不写入配置文件或报告，不改变扫描结果和补丁适用性。PowerShell 和完整版命令行无补录功能。
+
+  Check **Save** followed by **Apply**, canceling the form and canceling the address dialog separately. Manual entries are for registration with the same WSUS during this session only. Verify that changing the applied address, clearing settings, applying with registration disabled or exiting discards them. They stay out of configuration files and reports and have no effect on scan results or patch applicability. PowerShell and the full CLI have no manual entry.
+- 模拟 WMI 缺少系统信息，核对 Rust 和 PowerShell 能否通过 `RtlGetVersion` 和 `GetProductInfo` 核实系统版本和产品信息。`BiosReleaseDate` 可取自 WMI 或本机注册表。自动采集 `ClientVersion` 时只读 `System32\wuaueng.dll` 的文件版本。
+
+  Simulate missing OS details in WMI. In Rust and PowerShell, check the fallback to `RtlGetVersion` and `GetProductInfo`. Validate `BiosReleaseDate` against WMI or the local registry and automatic `ClientVersion` collection against the file version of `System32\wuaueng.dll` only.
+- 必要字段仍无法核实时，核对 `REGISTRATION_INFO` 和 `Downloads.Diagnostic.RegistrationField`。诊断只显示失败字段名，不回显字段值。不得用猜测值补缺或发送登记请求。图形版应提示返回 **WSUS 地址** 补录。
+
+  When a required field remains unverified, check `REGISTRATION_INFO` and `Downloads.Diagnostic.RegistrationField`. Expect the field name without its value, no invented data and no registration request. The GUI should direct the user back to **WSUS** to fill the gap.
+
 ## 2.6.1 WSUS 按需登记 / WSUS registration on request
 
 **复核场景。** 2.6.0 在 `SyncUpdates` 阶段收到 `SOAP_RegistrationRequired`。控制台可能已有 `Windows 0.0` 或“尚未上报状态”的记录。普通查询或下载期间的身份验证就可能留下不完整的客户端记录。仅凭它无法判断客户端是否完成了 `RegisterComputer`，也不能据此推断主机的真实版本或补丁状态。
@@ -12,7 +36,7 @@ Patch compliance, signs of compromise and attribution are separate questions. Ve
 
 | 操作 / Action | 复核要点 | Expected behavior |
 | --- | --- | --- |
-| 默认设置 / Defaults | **WSUS 地址** 中的 **允许 WSUS 按需登记本机** 默认关闭。PowerShell 的 `-AllowWsusRegistration` 和完整版 Rust 的 `--allow-wsus-registration` 均需指定 WSUS 地址。未允许时不发送登记请求。编辑地址重置授权。 | **Allow WSUS registration if required** in **WSUS** is off by default. Use `-AllowWsusRegistration` with `-WsusUrl` in PowerShell, or `--allow-wsus-registration` with `--wsus-url` in the full Rust CLI. Without permission the client never registers. Editing the endpoint resets permission. |
+| 2.6.1 默认设置 / 2.6.1 defaults | **WSUS 地址** 中的 **允许 WSUS 按需登记本机** 默认关闭。PowerShell 的 `-AllowWsusRegistration` 和完整版 Rust 的 `--allow-wsus-registration` 均需指定 WSUS 地址。未允许时不发送登记请求。编辑地址重置授权。 | **Allow WSUS registration if required** in **WSUS** is off by default. Use `-AllowWsusRegistration` with `-WsusUrl` in PowerShell, or `--allow-wsus-registration` with `--wsus-url` in the full Rust CLI. Without permission the client never registers. Editing the endpoint resets permission. |
 | 测试连接 / Test connection | 即使允许登记或 `GetConfig.IsRegistrationRequired=true`，测试仍止于 `GetConfig`。不发送本机名或客户端 ID，不登记。 | Even with permission or `GetConfig.IsRegistrationRequired=true`, the test stops after `GetConfig`. It omits the hostname and client ID and never registers the host. |
 | 触发条件 / Triggers | 实时查询或下载时，需同时满足用户允许和服务器要求。分别测试 `GetConfig.IsRegistrationRequired=true`、结构化 `SOAP_RegistrationRequired` 和普通错误文字。错误摘要中的文字不能触发登记。 | A live query or download requires both user permission and a server requirement for registration. Check the configuration flag and a structured `SOAP_RegistrationRequired` fault separately. Matching text in an error excerpt cannot trigger registration. |
 | 晚到的登记要求 / Late requirement | `SyncUpdates` 等请求收到结构化登记要求后，若用户已允许，登记成功后重试触发请求一次。再次要求登记时停止，核对客户端记录、权限及负载均衡。 | If a request such as `SyncUpdates` receives a structured registration requirement and permission is present, register and retry that request once. On a second requirement, stop and check client records, access rights and load balancing. |

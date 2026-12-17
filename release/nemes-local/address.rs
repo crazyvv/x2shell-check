@@ -1,11 +1,16 @@
 //! Native modal WSUS prompt shared by the hardware and software renderers.
-use crate::nemes_local::WsusOptions;
+#[path = "registration_form.rs"]
+mod registration_form;
+
+use crate::nemes_local::{RegistrationDraft, WsusOptions};
 use anyhow::{Context, Result, ensure};
 use std::{
     cell::{Cell, RefCell},
     net::Ipv4Addr,
     ptr::null,
     sync::mpsc::{self, Receiver, TryRecvError},
+    thread::JoinHandle,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT, WPARAM},
@@ -35,8 +40,14 @@ const SMALLER_DIALOG: isize = 113;
 const REGISTER: i32 = 114;
 const REGISTRATION_NOTICE: i32 = 115;
 const PROBE_NOTICE: i32 = 116;
+const VIEW_FIELDS: i32 = 117;
+const FIELD_STATUS: i32 = 118;
 const MIN_FONT: u16 = 6;
 const POLL: usize = 1;
+const POLL_FIELDS: usize = 2;
+const READ_LIMIT: Duration = Duration::from_secs(15);
+const READING: &str = "正在读取本机登记信息…\r\nReading local registration details…";
+const OFF: &str = "已关闭 WSUS 登记\r\nWSUS registration is off";
 const TEST_LABEL: &str = "测试连接 / Test connection";
 const TEST_FAILED: &str = "连接测试中断，请重试。 / Connection test interrupted. Try again.";
 const LIMIT: usize = 320;
@@ -187,6 +198,10 @@ impl Probe {
     ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let address = origin.clone();
+        let settings = WsusOptions {
+            supplement: Default::default(),
+            ..settings
+        };
         // Keep the UI binding for stale-result checks. The GetConfig worker
         // must never inherit permission to register or stage packages.
         let probe_settings = WsusOptions {
@@ -218,13 +233,54 @@ impl Probe {
     }
 }
 
+// A local WMI read can outlive the dialog. Never join on the UI thread, reuse
+// a previous dialog's result or start a second reader while one is stuck.
+struct LocalRead {
+    deadline: Instant,
+    receiver: Option<Receiver<RegistrationDraft>>,
+}
+
+impl LocalRead {
+    fn poll(&mut self) -> Option<RegistrationDraft> {
+        if let Some(receiver) = &self.receiver {
+            match receiver.try_recv() {
+                Ok(draft) => return Some(draft),
+                Err(TryRecvError::Disconnected) => return Some(RegistrationDraft::default()),
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if Instant::now() >= self.deadline {
+            return Some(RegistrationDraft::default());
+        }
+        if self.receiver.is_none()
+            && READER.with_borrow(|worker| worker.as_ref().is_none_or(JoinHandle::is_finished))
+        {
+            let (send, receive) = mpsc::channel();
+            let Ok(handle) = std::thread::Builder::new()
+                .name("wsus-local-details".into())
+                .spawn(move || {
+                    let _ = send.send(RegistrationDraft::collect());
+                })
+            else {
+                return Some(RegistrationDraft::default());
+            };
+            READER.replace(Some(handle));
+            self.receiver = Some(receive);
+        }
+        None
+    }
+}
+
 thread_local! {
-    // Only present while this thread owns the modal loop. No Rust pointer in a window message.
+    // Only the reader handle can outlive the modal loop. No pointer in a window message.
     // Auto-radio selection is updated by USER32 before BN_CLICKED. Keep the
     // preceding selection here so only a genuine switch resets the port.
     static PROTOCOL: Cell<Protocol> = const { Cell::new(Protocol::Http) };
     static INPUT: Cell<Option<([u16; BUFFER], WsusOptions)>> = const { Cell::new(None) };
     static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
+    static READER: RefCell<Option<JoinHandle<()>>> = const { RefCell::new(None) };
+    static PENDING: RefCell<Option<LocalRead>> = const { RefCell::new(None) };
+    static DRAFT: RefCell<Option<RegistrationDraft>> = const { RefCell::new(None) };
 }
 
 fn text(words: &mut Vec<u16>, s: &str) {
@@ -248,7 +304,7 @@ fn template(font_size: u16) -> Vec<u32> {
         0,
         0,
         390,
-        299,
+        327,
         0,
         0,
     ];
@@ -353,22 +409,30 @@ fn template(font_size: u16) -> Vec<u32> {
         REGISTRATION_NOTICE,
         [12, 149, 366, 39],
         0,
-        "登记会向当前 WSUS 发送本机系统和硬件信息，服务器可能保留记录。\r\n\
+        "新地址默认勾选，可取消。WSUS 可能保留本机系统和硬件信息。\r\n\
          HTTP 明文传输。登记不会更改系统更新源。\r\n\
-         Registration sends OS and hardware details to this WSUS, which may retain them.\r\n\
+         Checked by default for new entries. WSUS may retain OS and hardware details.\r\n\
          HTTP sends plaintext. The Windows Update source stays unchanged.",
     );
     item(
         BUTTON,
+        VIEW_FIELDS,
+        [12, 191, 130, 19],
+        WS_TABSTOP | WS_DISABLED,
+        "查看 / 补录 · View / Fill in",
+    );
+    item(LABEL, FIELD_STATUS, [150, 191, 228, 24], 0, READING);
+    item(
+        BUTTON,
         TEST,
-        [12, 193, 116, 19],
+        [12, 221, 116, 19],
         WS_TABSTOP | WS_DISABLED,
         TEST_LABEL,
     );
     item(
         LABEL,
         PROBE_NOTICE,
-        [136, 191, 242, 27],
+        [136, 219, 242, 27],
         0,
         "仅测 GetConfig，不登记、不发主机名或客户端 ID、不下载。\r\n\
          GetConfig only. No registration, host name, client ID or downloads.",
@@ -376,22 +440,22 @@ fn template(font_size: u16) -> Vec<u32> {
     item(
         EDIT,
         RESULT,
-        [12, 220, 366, 43],
+        [12, 248, 366, 43],
         WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
         "",
     );
-    item(BUTTON, CLEAR, [12, 269, 74, 18], WS_TABSTOP, "清空 / Clear");
+    item(BUTTON, CLEAR, [12, 297, 74, 18], WS_TABSTOP, "清空 / Clear");
     item(
         BUTTON,
         IDOK,
-        [224, 269, 74, 18],
+        [224, 297, 74, 18],
         WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
         "应用 / Apply",
     );
     item(
         BUTTON,
         IDCANCEL,
-        [304, 269, 74, 18],
+        [304, 297, 74, 18],
         WS_TABSTOP,
         "取消 / Cancel",
     );
@@ -417,14 +481,27 @@ fn encode(value: &str) -> [u16; BUFFER] {
 }
 
 fn settings_for(origin: &str, settings: WsusOptions) -> WsusOptions {
-    if origin.starts_with("https://") {
+    let supplement = if settings.allow_registration {
+        settings.supplement
+    } else {
+        Default::default()
+    };
+    if origin.is_empty() {
+        // Only the new-address form starts checked. Apply still needs a valid origin.
+        WsusOptions {
+            allow_registration: true,
+            ..WsusOptions::default()
+        }
+    } else if origin.starts_with("https://") {
         WsusOptions {
             allow_cab: false,
+            supplement,
             ..settings
         }
     } else if origin.starts_with("http://") {
         WsusOptions {
             allow_registration: settings.allow_registration,
+            supplement,
             ..WsusOptions::default()
         }
     } else {
@@ -442,6 +519,124 @@ unsafe fn field(hwnd: HWND, id: i32) -> String {
     let mut buffer = [0; BUFFER];
     let len = unsafe { GetDlgItemTextW(hwnd, id, buffer.as_mut_ptr(), BUFFER as i32) };
     String::from_utf16(&buffer[..len as usize]).unwrap_or_default()
+}
+
+fn field_status(allowed: bool, draft: Option<&RegistrationDraft>) -> String {
+    if !allowed {
+        return OFF.into();
+    }
+    let Some(draft) = draft else {
+        return READING.into();
+    };
+    let manual = draft.manual_count();
+    let missing = draft.missing();
+    if missing > 0 {
+        format!(
+            "登记信息 {missing} 项待补录 · 手填 {manual} 项\r\nRegistration details · {missing} missing · {manual} manual"
+        )
+    } else if manual > 0 {
+        format!(
+            "登记信息齐全 · 手填 {manual} 项\r\nRegistration details complete · {manual} manual"
+        )
+    } else {
+        "登记信息齐全\r\nRegistration details complete".into()
+    }
+}
+
+unsafe fn show_fields(hwnd: HWND) {
+    // The checkbox starts checked even before the first valid endpoint.
+    // Let the operator inspect and complete local data in either order.
+    unsafe {
+        let allowed = IsDlgButtonChecked(hwnd, REGISTER) == BST_CHECKED;
+        let (ready, status) =
+            DRAFT.with_borrow(|draft| (draft.is_some(), field_status(allowed, draft.as_ref())));
+        set(hwnd, FIELD_STATUS, &status);
+        EnableWindow(GetDlgItem(hwnd, VIEW_FIELDS), (allowed && ready) as i32);
+    }
+}
+
+unsafe fn finish_fields(hwnd: HWND, mut draft: RegistrationDraft) {
+    PENDING.take();
+    unsafe { KillTimer(hwnd, POLL_FIELDS) };
+    // Merge only after collection. A host edit or opt-out during the read
+    // may already have revoked the old endpoint's manual values.
+    if let Some((_, settings)) = INPUT.get() {
+        draft.merge(&settings.supplement);
+    }
+    DRAFT.replace(Some(draft));
+    unsafe { show_fields(hwnd) };
+}
+
+unsafe fn poll_fields(hwnd: HWND) {
+    if let Some(draft) = PENDING.with_borrow_mut(|read| read.as_mut()?.poll()) {
+        unsafe { finish_fields(hwnd, draft) };
+    }
+}
+
+unsafe fn start_fields(hwnd: HWND) {
+    // A timer failure still leaves the offline form available for manual entry.
+    if unsafe { SetTimer(hwnd, POLL_FIELDS, 120, None) } == 0 {
+        unsafe { finish_fields(hwnd, RegistrationDraft::default()) };
+        return;
+    }
+    PENDING.replace(Some(LocalRead {
+        deadline: Instant::now() + READ_LIMIT,
+        receiver: None,
+    }));
+    unsafe {
+        show_fields(hwnd);
+        poll_fields(hwnd);
+    }
+}
+
+fn clear_manual() {
+    if let Some((buffer, mut settings)) = INPUT.get() {
+        settings.supplement = Default::default();
+        INPUT.set(Some((buffer, settings)));
+    }
+    DRAFT.with_borrow_mut(|slot| {
+        if let Some(draft) = slot {
+            draft.clear_manual();
+        }
+    });
+}
+
+fn applied_settings(mut options: WsusOptions) -> WsusOptions {
+    // Never block Apply on a pending read. Keep the original supplement
+    // only for an unchanged, still-authorized origin.
+    options.supplement = if options.allow_registration {
+        DRAFT
+            .with_borrow(|slot| slot.as_ref().map(RegistrationDraft::supplement))
+            .or_else(|| INPUT.get().map(|(_, saved)| saved.supplement))
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    options
+}
+
+unsafe fn edit_fields(hwnd: HWND) -> bool {
+    if unsafe { IsDlgButtonChecked(hwnd, REGISTER) } != BST_CHECKED {
+        return false;
+    }
+    // The child dialog pumps messages. No RefCell borrow may span its loop.
+    let Some(mut draft) = DRAFT.take() else {
+        return false;
+    };
+    let opened = registration_form::prompt(hwnd, &mut draft).is_ok();
+    let complete = opened && draft.missing() == 0;
+    DRAFT.replace(Some(draft));
+    unsafe {
+        show_fields(hwnd);
+        if !opened {
+            set(
+                hwnd,
+                FIELD_STATUS,
+                "无法打开登记信息，请重试。\r\nCannot open registration details. Try again.",
+            );
+        }
+    }
+    complete
 }
 
 unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
@@ -463,6 +658,7 @@ unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
             allow_http_content: https && IsDlgButtonChecked(hwnd, CONTENT) == BST_CHECKED,
             allow_registration: candidate.is_ok()
                 && IsDlgButtonChecked(hwnd, REGISTER) == BST_CHECKED,
+            supplement: Default::default(),
         };
         let hint = match &candidate {
             Ok((endpoint, _)) => endpoint.hint(options),
@@ -589,8 +785,9 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     EndDialog(hwnd, -1);
                     return 1;
                 }
-                // Text edits revoke endpoint permissions. Restore saved options
-                // after the host and port have finished sending EN_CHANGE.
+                // Restore the new-entry defaults or the applied settings after
+                // the host and port have finished sending EN_CHANGE.
+                INPUT.set(Some((buffer, options)));
                 for (id, checked) in [
                     (SKIP, options.skip_certificate_check),
                     (CONTENT, options.allow_http_content),
@@ -602,12 +799,17 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     }
                 }
                 refresh(hwnd);
+                start_fields(hwnd);
                 SendDlgItemMessageW(hwnd, HOST, EM_SETSEL, 0, -1);
                 SetFocus(GetDlgItem(hwnd, HOST));
                 return 0;
             }
             WM_TIMER if wp == POLL => {
                 poll_test(hwnd);
+                return 1;
+            }
+            WM_TIMER if wp == POLL_FIELDS => {
+                poll_fields(hwnd);
                 return 1;
             }
             WM_CLOSE => IDCANCEL,
@@ -633,13 +835,22 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         return 1;
                     }
                 }
+                // While filling in a new address, keep the operator's choice
+                // through intermediate edits. Never carry a saved grant to a
+                // different endpoint. INPUT holds the original URL until Apply.
+                let editing_saved = INPUT.get().is_some_and(|(url, _)| url[0] != 0);
                 if !matches!(action, SKIP | CONTENT | REGISTER)
                     && (CheckDlgButton(hwnd, SKIP, BST_UNCHECKED) == 0
                         || CheckDlgButton(hwnd, CONTENT, BST_UNCHECKED) == 0
-                        || CheckDlgButton(hwnd, REGISTER, BST_UNCHECKED) == 0)
+                        || (editing_saved && CheckDlgButton(hwnd, REGISTER, BST_UNCHECKED) == 0))
                 {
                     EndDialog(hwnd, -1);
                     return 1;
+                }
+                if (editing_saved && matches!(action, USE_HTTPS | USE_HTTP | HOST | PORT))
+                    || (action == REGISTER && IsDlgButtonChecked(hwnd, REGISTER) != BST_CHECKED)
+                {
+                    clear_manual();
                 }
                 PROBE.with_borrow_mut(|slot| {
                     if let Some(probe) = slot {
@@ -648,6 +859,11 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 });
                 set(hwnd, RESULT, "");
                 refresh(hwnd);
+                show_fields(hwnd);
+                return 1;
+            }
+            VIEW_FIELDS => {
+                edit_fields(hwnd);
                 return 1;
             }
             TEST => {
@@ -658,12 +874,20 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let Some((origin, options)) = refresh(hwnd) else {
                     return 1;
                 };
-                INPUT.set(Some((encode(&origin), options)));
+                if options.allow_registration {
+                    let missing = DRAFT
+                        .with_borrow(|slot| slot.as_ref().is_some_and(|draft| draft.missing() > 0));
+                    if missing && !edit_fields(hwnd) {
+                        return 1;
+                    }
+                }
+                INPUT.set(Some((encode(&origin), applied_settings(options))));
             }
             IDCANCEL | CLEAR => {}
             _ => return 0,
         }
         KillTimer(hwnd, POLL);
+        KillTimer(hwnd, POLL_FIELDS);
         EndDialog(hwnd, action as isize);
         1
     }
@@ -704,6 +928,8 @@ pub(crate) fn prompt(current: &str, settings: &mut WsusOptions) -> Result<Option
     // Drop the receiver without waiting on network I/O. A late completion
     // cannot touch a destroyed or newly opened dialog.
     PROBE.take();
+    PENDING.take();
+    DRAFT.take();
     let (buffer, applied) = INPUT
         .take()
         .unwrap_or(([0; BUFFER], WsusOptions::default()));
@@ -798,6 +1024,7 @@ mod tests {
             allow_cab: false,
             allow_http_content: true,
             allow_registration: false,
+            supplement: Default::default(),
         };
         for (input, hint) in [
             ("https://10.20.30.40:8530", HTTPS_ON_8530),
@@ -811,8 +1038,28 @@ mod tests {
         let custom = Endpoint::restore("https://wsus.example.test:8443").unwrap();
         assert_eq!(custom.hint(WsusOptions::default()), HTTPS_HINT);
         assert!(settings_for(&custom.origin().unwrap(), exceptions) == exceptions);
-        for value in ["", "http://wsus.example.test:80", "http://10.1.2.3:8531"] {
+        for value in ["http://wsus.example.test:80", "http://10.1.2.3:8531"] {
             assert!(settings_for(value, exceptions) == WsusOptions::default());
+        }
+    }
+
+    #[test]
+    fn only_new_entries_preselect_registration_and_apply_preserves_opt_out() {
+        let off = WsusOptions::default();
+        let new = settings_for("", off);
+        assert_eq!(
+            new,
+            WsusOptions {
+                allow_registration: true,
+                ..off
+            }
+        );
+        for origin in [
+            "http://wsus.example.test:8530",
+            "https://wsus.example.test:8531",
+        ] {
+            assert_eq!(settings_for(origin, new), new);
+            assert_eq!(settings_for(origin, off), off);
         }
     }
 
@@ -825,8 +1072,15 @@ mod tests {
             allow_http_content: true,
             allow_registration: true,
             allow_cab: true,
+            supplement: Default::default(),
         };
-        assert_eq!(settings_for("", options), default);
+        assert_eq!(
+            settings_for("", options),
+            WsusOptions {
+                allow_registration: true,
+                ..default
+            }
+        );
         assert_eq!(
             settings_for("http://wsus.example.test:8530", options),
             WsusOptions {
@@ -843,22 +1097,106 @@ mod tests {
         );
     }
 
+    fn manual_draft() -> RegistrationDraft {
+        let mut draft = RegistrationDraft::default();
+        draft
+            .set(
+                crate::nemes_local::RegistrationField::UpdateAgentVersion,
+                "1512.2611.3032.0",
+            )
+            .unwrap();
+        draft
+    }
+
+    #[test]
+    fn manual_details_survive_reopening_only_for_the_same_permitted_source() {
+        let draft = manual_draft();
+        let saved = WsusOptions {
+            allow_registration: true,
+            supplement: draft.supplement(),
+            ..Default::default()
+        };
+        assert_ne!(saved.supplement, Default::default());
+        let new = settings_for("", saved);
+        assert_eq!(new.supplement, Default::default());
+        for origin in [
+            "http://wsus.example.test:8530",
+            "https://wsus.example.test:8531",
+        ] {
+            assert_eq!(settings_for(origin, saved), saved);
+            let off = WsusOptions {
+                allow_registration: false,
+                ..saved
+            };
+            assert_eq!(settings_for(origin, off), WsusOptions::default());
+            INPUT.set(Some((encode(origin), saved)));
+            // Pending local read, then ready. Neither path can restore
+            // the previous user's entries after an edit or an opt-out.
+            assert_eq!(applied_settings(new), saved);
+            clear_manual();
+            assert_eq!(applied_settings(new), new);
+            DRAFT.replace(Some(draft.clone()));
+            assert_eq!(applied_settings(new), saved);
+            assert_eq!(applied_settings(off), WsusOptions::default());
+            clear_manual();
+            assert_eq!(applied_settings(new), new);
+            DRAFT.take();
+            INPUT.take();
+        }
+    }
+
+    #[test]
+    fn local_read_timeout_and_reopen_cannot_import_a_late_result() {
+        let (late, receiver) = mpsc::channel();
+        let mut pending = LocalRead {
+            deadline: Instant::now() + READ_LIMIT,
+            receiver: Some(receiver),
+        };
+        assert!(pending.poll().is_none());
+        pending.deadline = Instant::now();
+        assert_eq!(pending.poll().unwrap().missing(), 9);
+        drop(pending);
+        let (fresh, receiver) = mpsc::channel();
+        let mut reopened = LocalRead {
+            deadline: Instant::now() + READ_LIMIT,
+            receiver: Some(receiver),
+        };
+        assert!(late.send(manual_draft()).is_err());
+        assert!(reopened.poll().is_none());
+        assert!(fresh.send(manual_draft()).is_ok());
+        let ready = reopened.poll().unwrap();
+        assert_eq!(field_status(true, None), READING);
+        assert_eq!(field_status(false, Some(&ready)), OFF);
+        let text = field_status(true, Some(&ready));
+        assert!(text.contains("8 项待补录") && text.contains("1 manual"));
+        assert!(!text.contains("1512.2611.3032.0"));
+    }
+
     #[test]
     fn connection_worker_keeps_transport_but_never_registration_or_cab_permission() -> Result<()> {
+        let draft = manual_draft();
         let options = WsusOptions {
             skip_certificate_check: true,
             allow_cab: true,
             allow_http_content: false,
             allow_registration: true,
+            supplement: draft.supplement(),
         };
         let origin = "https://wsus.example.test:8531";
         let test = Probe::start(origin.into(), options, |origin, settings| {
+            assert_eq!(settings.supplement, Default::default());
             format!(
                 "{origin} {} {} {}",
                 settings.skip_certificate_check, settings.allow_registration, settings.allow_cab
             )
         })?;
-        assert!(test.still_current(Some(&(origin.into(), options))));
+        assert!(test.still_current(Some(&(
+            origin.into(),
+            WsusOptions {
+                supplement: Default::default(),
+                ..options
+            }
+        ))));
         assert_eq!(
             test.receiver
                 .recv_timeout(std::time::Duration::from_secs(5))?,

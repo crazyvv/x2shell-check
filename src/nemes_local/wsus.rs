@@ -1,5 +1,6 @@
 //! MS-WUSP metadata and file lookups, with explicit opt-in for registration.
 //! In-memory sessions only. No event reports or Windows Update Agent changes.
+use super::registration::{RegistrationField, Supplement};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
@@ -33,6 +34,49 @@ struct Phase(&'static str);
 impl std::fmt::Display for Phase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
+    }
+}
+
+// Only a closed set of field identifiers may reach the diagnostic. The values
+// from the machine and any underlying collector errors stay out of reports.
+fn registration_guidance(field: RegistrationField) -> (&'static str, &'static str) {
+    match field {
+        RegistrationField::ComputerName => (
+            "请核对本机计算机名和主 DNS 后缀。",
+            "Check the local computer name and primary DNS suffix.",
+        ),
+        RegistrationField::WindowsVersion => (
+            "请核对 Windows 版本和内部版本号，确认可读取 Win32_OperatingSystem 的 Version 与 BuildNumber。",
+            "Check the Windows version and build. Verify read access to Version and BuildNumber in Win32_OperatingSystem.",
+        ),
+        RegistrationField::ProductType => (
+            "请核对本机角色（工作站、域控制器或服务器），并检查 Win32_OperatingSystem.ProductType 的读取权限。",
+            "Check the local role (workstation, domain controller or server) and read access to Win32_OperatingSystem.ProductType.",
+        ),
+        RegistrationField::ServicePack => (
+            "请确认可读取 Win32_OperatingSystem 的 ServicePackMajorVersion 与 ServicePackMinorVersion。",
+            "Verify read access to ServicePackMajorVersion and ServicePackMinorVersion in Win32_OperatingSystem.",
+        ),
+        RegistrationField::SuiteMask => (
+            "请检查系统套件标志 Win32_OperatingSystem.SuiteMask 的值及读取权限。",
+            "Check the OS suite flags and read access to Win32_OperatingSystem.SuiteMask.",
+        ),
+        RegistrationField::OperatingSystemSKU => (
+            "请核对 Windows 版本及 Win32_OperatingSystem.OperatingSystemSKU 的读取权限。",
+            "Check the Windows edition and read access to Win32_OperatingSystem.OperatingSystemSKU.",
+        ),
+        RegistrationField::Architecture => (
+            "请在“系统信息”中核对本机系统类型和处理器架构。",
+            "Check System Type and processor architecture in System Information on this machine.",
+        ),
+        RegistrationField::BiosReleaseDate => (
+            "请核对 BIOS 发布日期，并检查 Win32_BIOS.ReleaseDate 和注册表 BIOSReleaseDate 的读取权限。",
+            "Check the BIOS release date and read access to Win32_BIOS.ReleaseDate and the BIOSReleaseDate registry value.",
+        ),
+        RegistrationField::UpdateAgentVersion => (
+            r"请检查 Windows 更新代理文件 System32\wuaueng.dll 的文件版本及读取权限。",
+            r"Check the file version and read permissions of the Windows Update Agent file System32\wuaueng.dll.",
+        ),
     }
 }
 
@@ -154,8 +198,8 @@ pub(super) fn diagnostic(error: &anyhow::Error) -> Value {
             "WSUS requires client registration. Verify the server, reopen WSUS address, select Allow WSUS registration if required and retry. In PowerShell add -AllowWsusRegistration.",
         ),
         "REGISTRATION_INFO" => (
-            "无法核实本机信息，未发送登记请求。请核对本机 Windows 版本、BIOS 日期、更新代理版本和读取权限。",
-            "Could not verify local registration details. No registration request was sent. Check the Windows version, BIOS date, update agent version and read permissions.",
+            "无法核实本机信息，未发送登记请求。请检查系统信息的读取权限。",
+            "Could not verify local details. No registration request was sent. Check access to system information.",
         ),
         "SOAP_InvalidCookie"
         | "SOAP_CookieExpired"
@@ -183,7 +227,25 @@ pub(super) fn diagnostic(error: &anyhow::Error) -> Value {
         ),
     };
     let mut d = json!({"Stage":stage,"Operation":op,"NativeCode":native,"Code":code,"Message":zh,"MessageEn":en});
-    if let Some(text) = server_message(error) {
+    if code == "REGISTRATION_INFO" {
+        if let Some(&field) = error.downcast_ref::<RegistrationField>() {
+            let (step, step_en) = registration_guidance(field);
+            #[cfg(feature = "desktop")]
+            let (step, step_en) = (
+                format!("{step} 打开“WSUS 地址 → 查看 / 补录”，核实后补录缺失字段。"),
+                format!(
+                    "{step_en} Open WSUS address → View / Fill in and enter the verified missing value."
+                ),
+            );
+            d["RegistrationField"] = json!(field.to_string());
+            d["Message"] = json!(format!(
+                "无法核实本机字段 {field}，本次未发送登记请求。{step}"
+            ));
+            d["MessageEn"] = json!(format!(
+                "Could not verify {field}. No registration request was sent on this attempt. {step_en}"
+            ));
+        }
+    } else if let Some(text) = server_message(error) {
         d["ServerMessage"] = json!(text);
     }
     d["Summary"] = json!(failure_line(&d));
@@ -245,7 +307,11 @@ pub(super) fn failure_line(d: &Value) -> String {
     let code = d["Code"].as_str().unwrap_or("WSUS_ERROR");
     let native = d["NativeCode"].as_u64().unwrap_or(0);
     let operation = d["Operation"].as_str().unwrap_or_default();
-    let detail = if native > 0 && operation != "HTTP" {
+    let detail = if code == "REGISTRATION_INFO"
+        && let Some(field) = d["RegistrationField"].as_str()
+    {
+        format!(" · {field}")
+    } else if native > 0 && operation != "HTTP" {
         format!(" · {native}")
     } else {
         String::new()
@@ -295,7 +361,7 @@ fn client_id() -> String {
         .clone()
 }
 
-fn dns_name(name: &str) -> bool {
+pub(super) fn dns_name(name: &str) -> bool {
     name.len() <= 253
         && name.split('.').all(|part| {
             (1..=63).contains(&part.len())
@@ -672,12 +738,10 @@ fn exchange<T>(
     parse(result)
 }
 
-type ComputerInfo = fn(&str) -> Result<String, ()>;
-
 #[derive(Clone, Copy)]
-enum Registration {
+enum Registration<'a> {
     Disabled,
-    Allowed(ComputerInfo),
+    Allowed(&'a dyn Fn(&str) -> Result<String, RegistrationField>),
     Complete,
 }
 
@@ -711,7 +775,7 @@ pub(super) struct Session<'a, F> {
     hostname: &'a str,
     client_id: &'a str,
     ticket: Option<(String, usize)>,
-    registration: Registration,
+    registration: Registration<'a>,
     attempted: bool,
 }
 
@@ -739,7 +803,7 @@ where
             bail!("WSUS registration not enabled");
         };
         let details = info(self.hostname)
-            .map_err(|()| TransportError("REGISTRATION_INFO", 0))
+            .context(TransportError("REGISTRATION_INFO", 0))
             .context(Phase("RegisterComputer"))?;
         let cookie = &self.ticket.as_ref().context("Missing WSUS session")?.0;
         self.attempted = true;
@@ -834,24 +898,25 @@ fn registration_required(err: &anyhow::Error) -> bool {
 // from the previous attempt. The retry reuses the same client identity.
 pub(super) fn with_session<T, F>(
     hostname: &str,
-    allow_registration: bool,
+    registration: Option<&Supplement>,
     post: &mut F,
     query: impl FnMut(&mut Session<'_, F>) -> Result<T>,
 ) -> Result<T>
 where
     F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
 {
-    let registration = if allow_registration {
-        Registration::Allowed(super::registration::computer_info)
-    } else {
-        Registration::Disabled
+    let Some(fields) = registration else {
+        return run_session(hostname, Registration::Disabled, post, query);
     };
-    run_session(hostname, registration, post, query)
+    // Borrow the operator's supplement for this one session. The collector
+    // runs only after WSUS actually requests registration.
+    let collect = |name: &str| super::registration::computer_info_with(name, fields);
+    run_session(hostname, Registration::Allowed(&collect), post, query)
 }
 
 fn run_session<T, F>(
     hostname: &str,
-    registration: Registration,
+    registration: Registration<'_>,
     post: &mut F,
     mut query: impl FnMut(&mut Session<'_, F>) -> Result<T>,
 ) -> Result<T>
@@ -1019,7 +1084,7 @@ mod tests {
         digests: &[String],
         mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<HashMap<String, String>> {
-        with_session(host, false, &mut post, |c| c.locations(digests))
+        with_session(host, None, &mut post, |c| c.locations(digests))
     }
     fn discover(
         host: &str,
@@ -1028,14 +1093,14 @@ mod tests {
         server: bool,
         mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<Vec<LiveUpdate>> {
-        with_session(host, false, &mut post, |c| c.discover(ids, build, server))
+        with_session(host, None, &mut post, |c| c.discover(ids, build, server))
     }
     fn extended_by_id(
         host: &str,
         ids: &[(String, u32)],
         mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<Vec<LiveUpdate>> {
-        with_session(host, false, &mut post, |c| {
+        with_session(host, None, &mut post, |c| {
             c.extended_by_id(ids, &HashMap::new())
                 .map(|(updates, _)| updates)
         })
@@ -1516,7 +1581,7 @@ mod tests {
         }
     }
 
-    fn mock_info(hostname: &str) -> Result<String, ()> {
+    fn mock_info(hostname: &str) -> Result<String, RegistrationField> {
         Ok(format!(
             "<computerInfo><DnsName>{hostname}</DnsName><OSMajorVersion>10</OSMajorVersion><OSMinorVersion>0</OSMinorVersion><OSBuildNumber>26300</OSBuildNumber><OSServicePackMajorNumber>0</OSServicePackMajorNumber><OSServicePackMinorNumber>0</OSServicePackMinorNumber></computerInfo>"
         ))
@@ -1567,7 +1632,7 @@ mod tests {
         let mut methods = vec![];
         with_session(
             &hostname,
-            true,
+            Some(&Supplement::default()),
             &mut optional_server(|method, req| {
                 methods.push(method.to_owned());
                 match method {
@@ -1601,7 +1666,7 @@ mod tests {
         let mut methods = Vec::new();
         run_session(
             "node.test",
-            Registration::Allowed(mock_info),
+            Registration::Allowed(&mock_info),
             &mut server(4, |method, req| {
                 methods.push(method.to_owned());
                 assert_eq!(text(required(req, "cookie")?, "EncryptedData")?, "eHl6");
@@ -1680,7 +1745,7 @@ mod tests {
         let mut failed = String::new();
         run_session(
             "node",
-            Registration::Allowed(mock_info),
+            Registration::Allowed(&mock_info),
             &mut optional_server(|method, req| {
                 calls += 1;
                 let encrypted = text(required(req, "cookie")?, "EncryptedData")?;
@@ -1733,7 +1798,7 @@ mod tests {
         ] {
             let err = run_session(
                 "node",
-                Registration::Allowed(|_| panic!("unrequested collection")),
+                Registration::Allowed(&|_| panic!("unrequested collection")),
                 &mut optional_server(|method, _| {
                     assert_eq!(method, "GetFileLocations");
                     Ok(fault(message))
@@ -1746,7 +1811,7 @@ mod tests {
         let mut sequence = Vec::new();
         let err = run_session(
             "node",
-            Registration::Allowed(mock_info),
+            Registration::Allowed(&mock_info),
             &mut optional_server(|method, _| {
                 sequence.push(method.to_owned());
                 match sequence.len() {
@@ -1774,16 +1839,105 @@ mod tests {
     }
 
     #[test]
-    fn registration_failures_never_proceed_or_echo_computer_details() {
+    fn registration_inventory_failures_report_only_the_field_and_guidance() {
+        use RegistrationField::*;
+        type ComputerInfo = fn(&str) -> Result<String, RegistrationField>;
+        let cases: [(ComputerInfo, &str, &str); 9] = [
+            (|_| Err(ComputerName), "DnsName", "DNS"),
+            (|_| Err(WindowsVersion), "OSVersion", "BuildNumber"),
+            (
+                |_| Err(ProductType),
+                "OldProductType",
+                "Win32_OperatingSystem.ProductType",
+            ),
+            (
+                |_| Err(ServicePack),
+                "OSServicePack",
+                "ServicePackMinorVersion",
+            ),
+            (
+                |_| Err(SuiteMask),
+                "SuiteMask",
+                "Win32_OperatingSystem.SuiteMask",
+            ),
+            (
+                |_| Err(OperatingSystemSKU),
+                "NewProductType",
+                "OperatingSystemSKU",
+            ),
+            (
+                |_| Err(Architecture),
+                "ProcessorArchitecture",
+                "System Type",
+            ),
+            (
+                |_| Err(BiosReleaseDate),
+                "BiosReleaseDate",
+                "Win32_BIOS.ReleaseDate",
+            ),
+            (|_| Err(UpdateAgentVersion), "ClientVersion", "wuaueng.dll"),
+        ];
+        for (collect, field, action) in cases {
+            let err = run_session(
+                "private-host.test",
+                Registration::Allowed(&collect),
+                &mut server(4, |_, _| panic!("invalid host data sent")),
+                |s| s.locations(&[FIRST.into()]),
+            )
+            .context("PRIVATE_RESPONSE")
+            .unwrap_err();
+            assert_eq!(registration_status(&err), (false, false));
+            let d = endpoint_diagnostic(&err, "https://wsus.example.test:8531");
+            assert_eq!(d["RegistrationField"], field);
+            assert_eq!(d["Summary"], failure_line(&d));
+            for key in ["Summary", "Message", "MessageEn"] {
+                assert!(d[key].as_str().unwrap().contains(field));
+            }
+            assert!(d["Message"].as_str().unwrap().contains("未发送登记请求"));
+            assert!(d["MessageEn"].as_str().unwrap().contains(action));
+            assert_eq!(
+                d["Message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("WSUS 地址 → 查看 / 补录"),
+                cfg!(feature = "desktop")
+            );
+            assert_eq!(
+                d["MessageEn"]
+                    .as_str()
+                    .unwrap()
+                    .contains("WSUS address → View / Fill in"),
+                cfg!(feature = "desktop")
+            );
+            assert!(d.get("ServerMessage").is_none());
+            assert!(!d.to_string().contains("private-host.test"));
+            check_failure(err, "RegisterComputer", "REGISTRATION_INFO", 0);
+        }
+    }
+
+    #[test]
+    fn local_field_failure_supersedes_the_initial_registration_fault() {
+        let mut calls = 0;
         let err = run_session(
             "node",
-            Registration::Allowed(|_| Err(())),
-            &mut server(4, |_, _| panic!("invalid host data sent")),
-            |s| s.locations(&[FIRST.into()]),
+            Registration::Allowed(&|_| Err(RegistrationField::UpdateAgentVersion)),
+            &mut optional_server(|method, _| {
+                calls += 1;
+                assert_eq!(method, "SyncUpdates");
+                Err(registration_fault())
+            }),
+            |s| s.discover(&[PARENT.into()], 26300, false),
         )
         .unwrap_err();
+        assert_eq!(calls, 1);
         assert_eq!(registration_status(&err), (false, false));
+        assert!(server_message(&err).is_none());
+        assert_eq!(diagnostic(&err)["RegistrationField"], "ClientVersion");
         check_failure(err, "RegisterComputer", "REGISTRATION_INFO", 0);
+    }
+
+    #[test]
+    fn registration_failures_never_proceed_or_echo_computer_details() {
         for invalid in [
             envelope(CLIENT,"RegisterComputer",""),
             b"<RegisterComputerResponse/>".to_vec(),
@@ -1791,7 +1945,7 @@ mod tests {
             format!(r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><RegisterComputerResponse xmlns="{CLIENT}">ok</RegisterComputerResponse></s:Body></s:Envelope>"#).into_bytes(),
             format!(r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><RegisterComputerResponse xmlns="{CLIENT}"/><s:Fault/></s:Body></s:Envelope>"#).into_bytes(),
         ] {
-            let err=run_session("node",Registration::Allowed(mock_info),&mut server(4,|method,_|{
+            let err=run_session("node",Registration::Allowed(&mock_info),&mut server(4,|method,_|{
                 assert_eq!(method,"RegisterComputer");
                 Ok(invalid.clone())
             }),|s|s.locations(&[FIRST.into()])).unwrap_err();
@@ -1799,7 +1953,7 @@ mod tests {
         }
         let err = run_session(
             "host.test",
-            Registration::Allowed(mock_info),
+            Registration::Allowed(&mock_info),
             &mut server(4, |method, _| {
                 assert_eq!(method, "RegisterComputer");
                 Err(http_error(
@@ -1816,6 +1970,7 @@ mod tests {
         .unwrap_err();
         assert!(server_message(&err).is_none());
         assert!(!diagnostic(&err).to_string().contains("host.test"));
+        assert!(diagnostic(&err).get("RegistrationField").is_none());
         assert_eq!(registration_status(&err), (true, false));
         check_failure(err, "RegisterComputer", "HTTP_403", 403);
     }
@@ -1828,7 +1983,7 @@ mod tests {
             let mut registrations = 0;
             run_session(
                 "node",
-                Registration::Allowed(mock_info),
+                Registration::Allowed(&mock_info),
                 &mut server(4, |method, _| {
                     if method == "RegisterComputer" {
                         registrations += 1;

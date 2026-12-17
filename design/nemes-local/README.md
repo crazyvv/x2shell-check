@@ -1,10 +1,10 @@
 # NemesIIS Local · Windows 桌面版 / Desktop edition
 
-[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.1) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.2) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.6.1 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.6.2 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.6.1 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.6.2 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“WSUS 地址”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -36,13 +36,47 @@ Select **WSUS**. **Download patches** also opens this dialog when no address is 
 | 2 · IP 或域名 / IP or hostname | 仅填 `wsus.corp.example` 或私网 IPv4。不要附带协议、端口、路径或凭据。 | Enter just `wsus.corp.example` or a private IPv4. Omit the scheme, port, path and credentials. |
 | 3 · 端口 / Port | 切换到 HTTP 自动填 8530，切换到 HTTPS 自动填 8531。可手动指定 1 至 65535 的端口，例如 8443。 | Switching to HTTP fills 8530 and switching to HTTPS fills 8531. You can then enter a port from 1 to 65535, such as 8443. |
 
-**应用** 保存本次运行的设置，再次打开时保留所选协议、地址和端口。**取消** 保留原设置，**清空** 删除设置。修改协议、主机或端口会清除旧测试结果、两项传输例外及登记授权。填写或切换协议不会联网。仅支持 RFC 1918 私网 IPv4。
+**应用** 保存本次运行的设置，再次打开时恢复协议、主机、端口和上次的登记选择。**取消** 保留原设置，**清空** 删除设置。编辑地址会清除旧测试结果和两项传输例外。改动已应用地址的协议、主机或端口还会取消登记授权。填写或切换协议不会联网。仅支持 RFC 1918 私网 IPv4。
 
-**Apply** saves the protocol, host and port for this session and restores them when you reopen the dialog. **Cancel** keeps the previous settings and **Clear** removes them. Editing the protocol, host or port clears the previous test result, both transport exceptions and registration permission. Typing and switching protocols stay offline. Only RFC 1918 private IPv4 addresses are supported.
+**Apply** saves the protocol, host, port and registration choice for this session and restores them when you reopen the dialog. **Cancel** keeps the previous settings and **Clear** removes them. Edits clear the previous test and both transport exceptions. Changing the protocol, host or port of an applied address also revokes registration permission. Typing and switching protocols stay offline. Only RFC 1918 private IPv4 addresses are supported.
 
 PowerShell 和完整版 Rust 命令行仍使用[完整 URL](../../README.md#内网下载--wsus-downloads)。使用 HTTPS 8531 时须显式填写 `https://wsus.corp.example:8531`。PowerShell 可搭配 `-WsusUrl` 和 `-WsusQueryOnly`，只查询本机缺项与必要前置包，不下载补丁。独立图形版无需参数。
 
 PowerShell and the full Rust CLI still require a [full URL](../../README.md#内网下载--wsus-downloads). For HTTPS 8531 enter `https://wsus.corp.example:8531` explicitly. In PowerShell, combine `-WsusUrl` with `-WsusQueryOnly` to look up local missing updates and required prerequisites without downloading them. The standalone desktop app takes no arguments.
+
+### 本机登记信息 / Local registration details
+
+**打开 WSUS 地址窗口即自动读取本机信息。** 读取在后台离线进行，不连接 WSUS、不登记。可以继续填写地址或单独测试连接。**测试连接** 不发送登记信息或补录值。
+
+**Opening the WSUS dialog starts a local check in the background.** The check runs offline without contacting WSUS or registering the host. You can keep editing the address or start a separate connection test. **Test connection** sends no registration details or manual entries.
+
+保持 **允许 WSUS 按需登记本机** 勾选，待读取完成后点击 **查看 / 补录**。**自动** 项为只读，程序始终优先使用自动读取的值。**补录** 项只填写当前运行程序的计算机上已核实的真实信息。即使为其他服务器选包，也不能用目标系统的参数填补缺项。
+
+With **Allow WSUS registration if required** checked, wait for the local check to finish and select **View / Fill in**. **Auto** fields are read-only and their values take precedence. Enter only verified details of the computer running the app in **Manual** fields. Never substitute values from a different package target.
+
+| 诊断字段 / Diagnostic field | 本机信息及格式 | Local value and format |
+| --- | --- | --- |
+| `DnsName` | 本机名或完整 DNS 名称 | Hostname or FQDN |
+| `OSVersion` | Windows 主版本.次版本.内部版本号 | Windows major.minor.build |
+| `OSServicePack` | 服务包主版本.次版本，确认无服务包时填 `0.0` | Service pack major.minor, or `0.0` if none |
+| `SuiteMask` | 十进制系统套件标志 | Decimal suite mask |
+| `OldProductType` | `1` 工作站、`2` 域控制器、`3` 服务器 | `1` workstation, `2` domain controller, `3` server |
+| `NewProductType` | `OperatingSystemSKU` 十进制值 | Decimal `OperatingSystemSKU` |
+| `ProcessorArchitecture` | 本机架构 `AMD64`、`ARM64` 或 `x86` | Native architecture `AMD64`, `ARM64` or `x86` |
+| `BiosReleaseDate` | BIOS 发布日期，年-月-日 | BIOS release date in YYYY-MM-DD format |
+| `ClientVersion` | `System32\wuaueng.dll` 四段文件版本 | Four-part file version of `System32\wuaueng.dll` |
+
+从 **查看 / 补录** 进入时，补齐缺项后点 **保存**，再在地址窗口点 **应用**。全部自动获取时点 **关闭** 即可。若程序已发现缺项，勾选登记并点 **应用** 会直接打开补录窗口，保存后完成应用。取消补录可返回地址窗口。无法核实缺项时，请取消勾选登记后再应用。
+
+If you opened **View / Fill in**, enter the missing details, press **Save**, then select **Apply** in the address dialog. If all fields were detected, select **Close**. If registration is checked and gaps are known, **Apply** opens the form directly. Saving then completes the application of the settings. **Cancel** returns without saving edits. If you cannot verify the details, uncheck registration before applying.
+
+后台读取超过 15 秒时，窗口会允许手动补录。读取期间也可先应用地址。实际登记时程序会再次核对本机信息，后续自动获取的值优先于补录值。若仍缺必要字段，请按 `REGISTRATION_INFO` 提示返回此处核对。
+
+If the background read times out after 15 seconds, the form allows manual entry. You may also apply the address while the read is pending. Registration checks local information again, with newly detected values taking precedence. If a required field is still missing, follow `REGISTRATION_INFO` back to this form.
+
+补录值仅保存在本次运行的内存中，用于同一 WSUS 的按需登记。修改已应用的协议、主机或端口后，旧补录值不转给新地址。清空设置、取消勾选登记并应用或退出程序会清除补录值。取消整个地址窗口则保留原先已应用的设置。补录值不写入配置文件或报告，不影响扫描结果或补丁适用性。PowerShell 和完整版 Rust 命令行不支持补录，登记仍需显式授权。
+
+Manual values stay in memory for registration with the same WSUS during this session. They never carry over to a changed protocol, host or port. Clearing the settings, applying with registration unchecked or exiting the app discards them. Canceling the entire address dialog preserves the previously applied settings. Manual values stay out of configuration files and reports and have no effect on scan results or patch applicability. PowerShell and the full Rust CLI have no manual entry and still require explicit registration permission.
 
 ### 测试连接 / Test connection
 
@@ -81,12 +115,12 @@ Selecting HTTP disables both HTTPS options. Only HTTP files on the same host and
 
 ### WSUS 按需登记 / WSUS registration on request
 
-1. 如果 **实时查询 WSUS** 或下载在 `SyncUpdates` 阶段返回 `SOAP_RegistrationRequired`，请先核对服务器地址和登记授权。进入 **WSUS 地址**，勾选 **允许 WSUS 按需登记本机**，点击 **应用** 后重新查询。该项默认关闭。仅测试连接不会登记。
+1. 新地址默认勾选 **允许 WSUS 按需登记本机**，清空后重新打开也一样。首次填写协议、主机和端口时保留当前选择。如不允许登记，请在 **应用** 前取消勾选。首次填写其他字段不会重新勾选。
 
-   If **Query WSUS** or a download returns `SOAP_RegistrationRequired` during `SyncUpdates`, confirm the server address and permission to register. Open **WSUS**, select **Allow WSUS registration if required**, click **Apply** and retry the query. The option is off by default. **Test connection** never registers the host.
-2. 程序仅在已获授权且服务器要求时调用 `RegisterComputer`。服务器要求以 `GetConfig.IsRegistrationRequired=true` 或结构化的 `SOAP_RegistrationRequired` 故障为准。PowerShell 需同时指定 `-WsusUrl` 和 `-AllowWsusRegistration`。即使使用 `-WsusQueryOnly`，查询也可能触发登记。
+   **Allow WSUS registration if required** starts checked for new addresses, including after clearing and reopening the dialog. Initial protocol, host and port entry preserves your choice. To prevent registration, clear the box before **Apply**. Completing the other fields keeps it unchecked.
+2. 只有勾选并应用后，**实时查询 WSUS** 或下载才会在服务器要求时调用 `RegisterComputer`。**测试连接** 不登记。服务器要求以 `GetConfig.IsRegistrationRequired=true` 或结构化的 `SOAP_RegistrationRequired` 故障为准。PowerShell 和完整版 Rust 仍需指定地址并分别添加 `-AllowWsusRegistration` 或 `--allow-wsus-registration`。获准后，`-WsusQueryOnly` 也可能触发登记。
 
-   The tool calls `RegisterComputer` only with permission and either `GetConfig.IsRegistrationRequired=true` or a structured `SOAP_RegistrationRequired` fault. In PowerShell, use `-AllowWsusRegistration` with `-WsusUrl`. Even `-WsusQueryOnly` may trigger registration when permission is granted.
+   **Query WSUS** and downloads call `RegisterComputer` only when the applied option is checked and the server requires it through `GetConfig.IsRegistrationRequired=true` or a structured `SOAP_RegistrationRequired` fault. **Test connection** never registers the host. PowerShell and the full Rust CLI still require a WSUS URL plus `-AllowWsusRegistration` or `--allow-wsus-registration` respectively. When permitted, even `-WsusQueryOnly` may trigger registration.
 3. 登记发送的是运行工具的本机真实信息，包括 DNS 名称、操作系统及版本、架构、硬件厂商和型号、BIOS 信息及 Windows 更新客户端版本等。选择其他系统备包不影响登记内容。该 WSUS 可能留存记录。HTTP 明文可被截取和篡改，建议使用证书校验通过的 HTTPS。
 
    Registration sends the actual local DNS name, OS and version, architecture, hardware manufacturer and model, BIOS details and Windows Update client version. Changing the target for package selection does not change the registered host. WSUS may retain the record. Prefer certificate-validated HTTPS because HTTP traffic can be intercepted or altered.
@@ -99,9 +133,13 @@ Selecting HTTP disables both HTTPS options. Only HTTP files on the same host and
 
 After a download, export `result.json` and check `Downloads` for permission (`AllowWsusRegistration`), an attempted registration (`RegistrationAttempted`) and confirmation from WSUS (`Registered`).
 
-若出现 `REGISTRATION_INFO`，本机登记信息未核实，程序未发送登记请求。请核对操作系统、BIOS 日期和 Windows 更新客户端文件的读取权限。登记成功后仍被要求登记时，请管理员核对客户端记录、权限和负载均衡节点。
+若出现 `REGISTRATION_INFO`，请查看界面提示或 `Downloads.Diagnostic.RegistrationField`。诊断只显示失败字段名。WMI 缺少系统信息时，Rust 和 PowerShell 均可通过 `RtlGetVersion` 和 `GetProductInfo` 核实。`BiosReleaseDate` 请核对 WMI 和本机注册表，`ClientVersion` 请核对 `System32\wuaueng.dll` 的文件版本及读取权限。必要信息仍不全时，程序不编造数值、不发登记请求。
 
-For `REGISTRATION_INFO`, the client could not verify local details and sent no registration request. Check access to OS details, the BIOS release date and Windows Update client version information. If a successful registration is followed by another registration request, ask the administrator to check the client record, permissions and load balancing.
+For `REGISTRATION_INFO`, check the message or `Downloads.Diagnostic.RegistrationField`. The diagnostic names the field without revealing its value. If WMI lacks OS details, both Rust and PowerShell can use `RtlGetVersion` and `GetProductInfo`. For `BiosReleaseDate` check WMI and the local registry. For `ClientVersion` check the file version and read access to `System32\wuaueng.dll`. Missing required details prevent registration. The app never fabricates values.
+
+登记成功后仍被要求登记时，请管理员核对客户端记录、权限和负载均衡节点。
+
+If WSUS still requires registration after accepting it, ask the administrator to check the client record, permissions and load balancing.
 
 ### 选择下载方式 / Choose packages
 
@@ -182,9 +220,9 @@ For manual installation of KB5137299, use an approved internet-connected device 
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.6.1 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.6.2 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.6.1 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.6.2 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

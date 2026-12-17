@@ -198,10 +198,17 @@ pub(crate) struct WsusOptions {
     pub allow_http_content: bool,
     pub allow_cab: bool,
     pub allow_registration: bool,
+    pub supplement: super::registration::Supplement,
 }
 
 impl WsusOptions {
-    fn origin(self, input: &str) -> Result<String> {
+    // None denies registration. A permitted session can still have zero
+    // manual entries and collect every required field from this host.
+    fn registration(&self) -> Option<&super::registration::Supplement> {
+        self.allow_registration.then_some(&self.supplement)
+    }
+
+    fn origin(&self, input: &str) -> Result<String> {
         let origin = wsus_origin(input)?;
         ensure!(
             (!self.allow_http_content && !self.skip_certificate_check)
@@ -211,7 +218,7 @@ impl WsusOptions {
         Ok(origin)
     }
 
-    fn security(self, origin: &str) -> TransportSecurity {
+    fn security(&self, origin: &str) -> TransportSecurity {
         let https = origin.starts_with("https://");
         TransportSecurity {
             https,
@@ -799,6 +806,8 @@ pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String
     };
     // Only the explicit test opens a short TCP probe. Connect to the same
     // private IP used for GetConfig, never a second DNS result or another port.
+    // The probe never receives a registration session or manual fields.
+    let security = settings.security(&origin);
     let mut connected = false;
     let response = resolve(host, port).and_then(|ip| {
         use std::{
@@ -825,19 +834,11 @@ pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String
         drop(probe);
         connected = true;
         wsus::get_config(&mut |path, action, xml| {
-            transfer::post(
-                host,
-                port,
-                &ip,
-                path,
-                action,
-                xml,
-                settings.security(&origin),
-            )
+            transfer::post(host, port, &ip, path, action, xml, security)
         })
     });
     match response {
-        Ok(true) => "GetConfig 成功。WSUS 要求登记本机。本次测试未登记。\r\n确认服务器可信后，可勾选“允许 WSUS 按需登记本机”。\r\nGetConfig succeeded. WSUS requires registration. This test did not register the host.\r\nFor a trusted server, select Allow WSUS registration if required.".into(),
+        Ok(true) => "GetConfig 成功。WSUS 要求登记本机。本次测试未登记。\r\n请先核对服务器地址及“允许 WSUS 按需登记本机”选项。\r\nGetConfig succeeded. WSUS requires registration. This test did not register the host.\r\nCheck the address and the Allow WSUS registration if required setting.".into(),
         Ok(false) => "GetConfig 成功。仅读取了服务配置，未测试授权或下载。\r\nGetConfig succeeded. Authorization and package downloads were not tested.".into(),
         Err(err) => {
             let d = wsus::endpoint_diagnostic(&err, &origin);
@@ -861,11 +862,16 @@ fn probe_host(
 ) -> Result<Offers> {
     let (host, port) = origin_parts(origin).ok_or(TransportError("DNS_PRIVATE", 0))?;
     let security = settings.security(origin);
+    let registration = settings.registration();
+    let computer = match registration {
+        Some(fields) => super::registration::client_name_with(true, fields),
+        None => super::registration::client_name(false),
+    };
     offers::probe(
-        &super::registration::client_name(settings.allow_registration),
+        &computer,
         packages,
         security.https && !security.skip_certificate_check,
-        settings.allow_registration,
+        registration,
         |path, action, xml| super::transfer::post(host, port, ip, path, action, xml, security),
     )
 }
@@ -998,6 +1004,31 @@ mod tests {
             items: vec![],
             needs: vec![],
         }
+    }
+
+    #[test]
+    fn manual_fields_are_borrowed_only_with_registration_consent() {
+        use super::super::registration::{RegistrationDraft, RegistrationField};
+        let mut draft = RegistrationDraft::default();
+        let value = "1512.2611.3032.0";
+        draft
+            .set(RegistrationField::UpdateAgentVersion, value)
+            .unwrap();
+        let mut settings = WsusOptions {
+            supplement: draft.supplement(),
+            ..Default::default()
+        };
+        assert!(settings.supplement != WsusOptions::default().supplement);
+        assert!(!format!("{settings:?}").contains(value));
+        assert!(settings.registration().is_none());
+
+        settings.allow_registration = true;
+        assert!(std::ptr::eq(
+            settings.registration().unwrap(),
+            &settings.supplement
+        ));
+        settings.allow_registration = false;
+        assert!(settings.registration().is_none());
     }
 
     #[test]

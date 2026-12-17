@@ -1,5 +1,6 @@
 //! A catalog row describes a remediation target. WSUS deployments and locations
 //! are session data and are never reused to change the local scan verdict.
+use super::super::registration::Supplement;
 use super::super::wsus::{self, LiveFile, LiveUpdate};
 use super::{Package, WsusOptions, content_url_for};
 use anyhow::{Result, ensure};
@@ -313,7 +314,7 @@ pub(super) fn probe(
     computer: &str,
     packages: &[&Package],
     trusted_metadata: bool,
-    allow_registration: bool,
+    registration: Option<&Supplement>,
     mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<Offers> {
     let Some(target) = packages.first() else {
@@ -331,7 +332,7 @@ pub(super) fn probe(
         .map(str::to_owned)
         .collect();
     let ids = ids.into_iter().collect::<Vec<_>>();
-    wsus::with_session(computer, allow_registration, &mut post, |session| {
+    wsus::with_session(computer, registration, &mut post, |session| {
         let mut offers = Offers {
             trusted_metadata,
             ..Default::default()
@@ -462,7 +463,7 @@ mod tests {
                     "computer",
                     packages,
                     false,
-                    settings.allow_registration,
+                    settings.registration(),
                     |_, action, raw| {
                         let (ns, method) = action.rsplit_once('/').unwrap();
                         let body = std::str::from_utf8(raw)?;
@@ -567,7 +568,7 @@ mod tests {
             .collect();
         assert_eq!(packages.len(), 2);
         let mut calls = Vec::new();
-        let offers = probe("computer", &packages, false, false, |_, action, body| {
+        let offers = probe("computer", &packages, false, None, |_, action, body| {
             let (ns, method) = action.rsplit_once('/').unwrap();
             calls.push(method.to_owned());
             let payload=match method {

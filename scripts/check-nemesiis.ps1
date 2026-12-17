@@ -899,7 +899,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.6.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.6.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -1848,11 +1848,16 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
     $code='SOAP_INVALID'
     $phase=''
     $serverMessage=''
+    $registrationField=''
     $native=$null
     for ($e=$Failure; $e; $e=$e.InnerException) {
         if ($e.Data['NemesServerMessage']) { $serverMessage=$e.Data['NemesServerMessage'] }
         if ($e.Data['NemesPhase']) { $phase=$e.Data['NemesPhase'] }
-        if ($e.Data['NemesQueryCode']) { $code=$e.Data['NemesQueryCode']; break }
+        if ($e.Data['NemesQueryCode']) {
+            $code=$e.Data['NemesQueryCode']
+            if ($code -ceq 'REGISTRATION_INFO') { $registrationField=[string]$e.Data['NemesRegistrationField'] }
+            break
+        }
         if ($e -is [Net.Sockets.SocketException]) {
             $native=$e.NativeErrorCode
             $code=if ($e.SocketErrorCode -eq [Net.Sockets.SocketError]::TimedOut) { 'TIMEOUT' } else { 'CONNECT' }
@@ -1943,8 +1948,15 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
             break
         }
         '^REGISTRATION_INFO$' {
-            '未能核实本机注册信息，未发送注册请求。请核对本机 DNS 名、系统版本、BIOS 日期和更新代理版本。'
-            'Registration was not sent. Check the local DNS name, OS version, BIOS date and Windows Update Agent version.'
+            $issue=@(Get-NemesRegistrationIssue $registrationField)
+            if ($issue.Count -eq 2) {
+                "无法核实本机$($issue[0])（$registrationField），未发送注册请求。请核对该字段及本机读取权限。"
+                "Could not verify the local $($issue[1]) ($registrationField). Registration was not sent. Check this field and local read permissions."
+            } else {
+                $registrationField=''
+                '未能核实本机注册信息，未发送注册请求。请核对本机系统信息和读取权限。'
+                'Registration was not sent. Check local system information and read permissions.'
+            }
             break
         }
         '^SOAP_(CookieExpired|InvalidCookie|ServerChanged|ConfigChanged|InvalidAuthorizationCookie)$' {
@@ -1992,7 +2004,8 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
             'TCP reachable. TLS handshake timed out. Check HTTPS bindings and TLS configuration.')
     }
     $detail=[ordered]@{Stage=$Stage;Code=$code;Message=$message[0];MessageEn=$message[1]}
-    if ($serverMessage -and $Stage -ne 'RegisterComputer') { $detail.ServerMessage=$serverMessage }
+    if ($registrationField) { $detail.RegistrationField=$registrationField }
+    if ($serverMessage -and $Stage -ne 'RegisterComputer' -and $code -ne 'REGISTRATION_INFO') { $detail.ServerMessage=$serverMessage }
     if ($phase) { $detail.TransportPhase=$phase }
     if ($null -ne $native) { $detail.NativeCode=$native }
     $detail
@@ -2951,15 +2964,119 @@ function Get-NemesLocalDnsName {
         if ($name -notmatch '\Alocalhost(?:\.|\z)' -and (Test-NemesDnsName $name.ToLowerInvariant())) { return $name }
     } catch {}
     $name=[Environment]::MachineName
-    if (!$name -or $name -match '\Alocalhost(?:\.|\z)') { Stop-NemesQuery 'REGISTRATION_INFO' }
+    if (!$name -or $name -match '\Alocalhost(?:\.|\z)') { Stop-NemesRegistrationInfo DnsName }
     $name
 }
 
+# Registration fields are reported by name only. Never include raw firmware,
+# version strings or localized CIM exceptions in the report or console.
+# 诊断只标注缺失字段，不回显本机固件、版本值或系统异常原文。
+function Stop-NemesRegistrationInfo([string]$Field) {
+    $failure=[IO.InvalidDataException]::new('FAILED')
+    $failure.Data['NemesQueryCode']='REGISTRATION_INFO'
+    $failure.Data['NemesRegistrationField']=$Field
+    throw $failure
+}
+
+function Get-NemesRegistrationIssue([string]$Field) {
+    switch -CaseSensitive ($Field) {
+        'DnsName'               { 'DNS 主机名'; 'DNS host name' }
+        'ProcessorArchitecture' { '处理器架构'; 'processor architecture' }
+        'OSVersion'             { '操作系统版本与内部版本号'; 'OS version and build number' }
+        'OSServicePack'         { '系统服务包版本'; 'OS service pack version' }
+        'SuiteMask'             { '系统套件标志'; 'OS suite mask' }
+        'OldProductType'        { '系统产品类型'; 'OS product type' }
+        'NewProductType'        { '系统版本 SKU'; 'OS edition SKU' }
+        'BiosReleaseDate'       { 'BIOS 发布日期'; 'BIOS release date' }
+        'ClientVersion'         { 'Windows 更新代理 wuaueng.dll 文件版本'; 'Windows Update Agent file version (wuaueng.dll)' }
+    }
+}
+
+function ConvertTo-NemesBiosDate($Value) {
+    # Preserve the date as reported. An offset conversion can change the day.
+    # 保留固件给出的日期，不按时区换算。月/日/年按 SMBIOS 约定优先。
+    if ($Value -is [datetime] -or $Value -is [datetimeoffset]) { $date=$Value.Date }
+    else {
+        $text=([string]$Value).Trim()
+        if ($text -match '\A[0-9]{14}\.[0-9*]{6}[+-][0-9*]{3}\z') { $text=$text.Substring(0,8) }
+        $formats=[string[]]@('yyyyMMdd','yyyy-M-d','yyyy/M/d','M/d/yyyy')
+        $date=[datetime]::MinValue
+        if (![datetime]::TryParseExact($text,$formats,[Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::None,[ref]$date)) { return }
+    }
+    if ($date.Year -ge 1753) { return $date }
+}
+
 function Get-NemesRegistryBiosDate {
-    $raw=[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS','BIOSReleaseDate',$null)
-    $date=[datetime]::MinValue
-    if ([datetime]::TryParseExact(([string]$raw).Trim(),'M/d/yyyy',[Globalization.CultureInfo]::InvariantCulture,
-            [Globalization.DateTimeStyles]::None,[ref]$date)) { return $date }
+    foreach ($item in @(
+        @{Key='HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS';Name='BIOSReleaseDate'}
+        @{Key='HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System';Name='SystemBiosDate'}
+    )) {
+        try {
+            $date=ConvertTo-NemesBiosDate ([Microsoft.Win32.Registry]::GetValue($item.Key,$item.Name,$null))
+            if ($date) { return $date }
+        } catch {}
+    }
+}
+
+# Called only when Win32_OperatingSystem does not expose the required fields.
+# GetVersionEx and Environment.OSVersion can return compatibility-shim values.
+# 必要字段缺失时读取本机内核的版本及产品信息，不用目标系统或兼容模式返回的版本。
+function Get-NemesNativeOs {
+    if (!('NemesIIS.NativeOs' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+namespace NemesIIS {
+    public sealed class NativeOs {
+        public Version Version;
+        public uint BuildNumber;
+        public ushort ServicePackMajorVersion, ServicePackMinorVersion, SuiteMask;
+        public byte ProductType;
+        public uint? OperatingSystemSKU;
+        [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+        struct VersionInfo {
+            public uint size, major, minor, build, platform;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] public string servicePack;
+            public ushort spMajor, spMinor, suite;
+            public byte product, reserved;
+        }
+        [DllImport("ntdll.dll", ExactSpelling=true)]
+        static extern int RtlGetVersion(ref VersionInfo info);
+        [DllImport("kernel32.dll", ExactSpelling=true)]
+        static extern bool GetProductInfo(uint major, uint minor, uint spMajor, uint spMinor, out uint sku);
+        public static NativeOs Read() {
+            VersionInfo v = new VersionInfo();
+            v.size = (uint)Marshal.SizeOf(typeof(VersionInfo));
+            if (RtlGetVersion(ref v) != 0) return null;
+            uint sku;
+            bool valid = GetProductInfo(v.major, v.minor, v.spMajor, v.spMinor, out sku);
+            return new NativeOs {
+                Version = new System.Version((int)v.major, (int)v.minor, (int)v.build),
+                BuildNumber = v.build, ServicePackMajorVersion = v.spMajor,
+                ServicePackMinorVersion = v.spMinor, SuiteMask = v.suite,
+                ProductType = v.product, OperatingSystemSKU = valid ? (uint?)sku : null
+            };
+        }
+    }
+}
+'@
+    }
+    [NemesIIS.NativeOs]::Read()
+}
+
+function Get-NemesOsIssue($Os) {
+    $version=$null
+    if (![version]::TryParse([string]$Os.Version,[ref]$version) -or $version.Major -lt 6 -or
+        $version.Build -lt 1 -or [string]$Os.BuildNumber -cne [string]$version.Build) { return 'OSVersion' }
+    [uint32]$number=0
+    foreach ($sp in 'ServicePackMajorVersion','ServicePackMinorVersion') {
+        if (![uint32]::TryParse([string]$Os.$sp,[ref]$number) -or $number -gt 32767) { return 'OSServicePack' }
+    }
+    if (![uint32]::TryParse([string]$Os.SuiteMask,[ref]$number)) { return 'SuiteMask' }
+    if ([string]$Os.ProductType -notin '1','2','3') { return 'OldProductType' }
+    if (![uint32]::TryParse([string]$Os.OperatingSystemSKU,[ref]$number) -or $number -gt [int]::MaxValue) { return 'NewProductType' }
 }
 
 # MS-WUSP 2.2.2.2.3. Keep the outbound field set explicit. Never serialize
@@ -2967,23 +3084,41 @@ function Get-NemesRegistryBiosDate {
 # 仅在获准且服务端确实要求注册时读取这些字段，不上传序列号、补丁清单或检查结果。
 function Get-NemesComputerInfoXml([string]$DnsName) {
     $ErrorActionPreference='Stop'
-    if (!(Test-NemesX64)) { throw 'Unsupported registration architecture' }
+    if (!$DnsName -or $DnsName.Length -gt 253 -or $DnsName -match '\Alocalhost(?:\.|\z)' -or $DnsName -match '[^a-zA-Z0-9.-]') {
+        Stop-NemesRegistrationInfo DnsName
+    }
+    $x64=try { Test-NemesX64 } catch { $false }
+    if (!$x64) { Stop-NemesRegistrationInfo ProcessorArchitecture }
     $fields='Version','BuildNumber','ServicePackMajorVersion','ServicePackMinorVersion','OSLanguage',
         'SuiteMask','ProductType','OperatingSystemSKU','Caption'
-    $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property $fields -OperationTimeoutSec 15
+    $cim=try { Get-CimInstance -ClassName Win32_OperatingSystem -Property $fields -OperationTimeoutSec 15 } catch { $null }
+    $os=$cim
+    $missing=Get-NemesOsIssue $os
+    if ($missing) {
+        $os=try { Get-NemesNativeOs } catch { $null }
+        if (!$os) { Stop-NemesRegistrationInfo $missing }
+        $missing=Get-NemesOsIssue $os
+        if ($missing) { Stop-NemesRegistrationInfo $missing }
+    }
     $version=[version]$os.Version
-    if (!$DnsName -or $DnsName.Length -gt 253 -or $DnsName -match '\Alocalhost(?:\.|\z)' -or $DnsName -match '[^a-zA-Z0-9.-]' -or
-        $version.Major -lt 6 -or $version.Build -lt 1 -or $version.Revision -ne -1 -or $version.Build -ne [int]$os.BuildNumber -or
-        $os.ProductType -notin 1,2,3 -or $null -eq $os.SuiteMask -or $null -eq $os.OperatingSystemSKU -or
-        $null -eq $os.ServicePackMajorVersion -or $null -eq $os.ServicePackMinorVersion) { throw 'Incomplete OS version' }
     $bios=try { Get-CimInstance -ClassName Win32_BIOS -Property ReleaseDate,SMBIOSBIOSVersion,Name -OperationTimeoutSec 15 } catch { $null }
-    $release=$bios.ReleaseDate
-    if ($release -isnot [datetime] -or $release.Year -lt 1753) { $release=Get-NemesRegistryBiosDate }
-    if ($release -isnot [datetime] -or $release.Year -lt 1753) { throw 'Missing BIOS date' }
+    $release=ConvertTo-NemesBiosDate $bios.ReleaseDate
+    if (!$release) { $release=try { Get-NemesRegistryBiosDate } catch { $null } }
+    if (!$release) { Stop-NemesRegistrationInfo BiosReleaseDate }
     $system=try { Get-CimInstance -ClassName Win32_ComputerSystem -Property Manufacturer,Model -OperationTimeoutSec 15 } catch { $null }
-    $locale=try { [Globalization.CultureInfo]::GetCultureInfo([int]$os.OSLanguage).Name } catch { '' }
-    $agent=[version](Get-DllVersion ([IO.Path]::Combine([Environment]::SystemDirectory,'wuaueng.dll')))
-    if ($agent.Major -lt 1 -or $agent.Build -lt 1 -or $agent.Revision -lt 0) { throw 'Missing Windows Update Agent version' }
+    $locale=try { [Globalization.CultureInfo]::GetCultureInfo([int]$cim.OSLanguage).Name } catch { '' }
+    # Microsoft defines the WUA version by wuaueng.dll. wuapi.dll has its own
+    # file version. Only inspect the engine resource, without starting a service.
+    # 仅读取更新引擎的版本资源，不启动服务，不以 API 库版本代替引擎版本。
+    $agent=try { [version](Get-DllVersion ([IO.Path]::Combine([Environment]::SystemDirectory,'wuaueng.dll'))) } catch { $null }
+    if (!$agent -or $agent.Major -lt 1 -or $agent.Revision -lt 0 -or
+        $agent.Major -gt 32767 -or $agent.Minor -gt 32767 -or $agent.Build -gt 32767 -or $agent.Revision -gt 32767) {
+        Stop-NemesRegistrationInfo ClientVersion
+    }
+    # Win32_OperatingSystem.SuiteMask includes flags above bit 15. WSUS
+    # expects the WORD from OSVERSIONINFOEXW as an xsd:short.
+    # 保留系统套件标志的低 16 位，按原位模式写入有符号 short。
+    $suite=[BitConverter]::ToInt16([BitConverter]::GetBytes([uint32]$os.SuiteMask),0)
     $data=[ordered]@{
         DnsName=$DnsName
         OSMajorVersion=$version.Major; OSMinorVersion=$version.Minor; OSBuildNumber=$version.Build
@@ -2991,11 +3126,11 @@ function Get-NemesComputerInfoXml([string]$DnsName) {
         OSLocale=$locale; ComputerManufacturer=$system.Manufacturer; ComputerModel=$system.Model
         BiosVersion=$bios.SMBIOSBIOSVersion; BiosName=$bios.Name
         BiosReleaseDate=$release.ToString("yyyy-MM-dd'T'00:00:00'Z'",[Globalization.CultureInfo]::InvariantCulture)
-        ProcessorArchitecture='AMD64'; SuiteMask=[BitConverter]::ToInt16([BitConverter]::GetBytes([uint16]$os.SuiteMask),0)
+        ProcessorArchitecture='AMD64'; SuiteMask=$suite
         OldProductType=[byte]$os.ProductType; NewProductType=[int]$os.OperatingSystemSKU; SystemMetrics=0
         ClientVersionMajorNumber=[int16]$agent.Major; ClientVersionMinorNumber=[int16]$agent.Minor
         ClientVersionBuildNumber=[int16]$agent.Build; ClientVersionQfeNumber=[int16]$agent.Revision
-        OSDescription=$os.Caption
+        OSDescription=if ($version.Major -ge 10) { $cim.Caption }
     }
     $parts=foreach ($key in $data.Keys) {
         $text=([string]$data[$key]).Trim()
@@ -3012,7 +3147,10 @@ function Invoke-NemesRegistration($Post,$Trace,[string]$Cookie) {
     $previous=$Trace.Stage
     $Trace.Stage='RegisterComputer'
     try { $info=Get-NemesComputerInfoXml $Trace.LocalDnsName }
-    catch { Stop-NemesQuery 'REGISTRATION_INFO' }
+    catch {
+        if ($_.Exception.Data['NemesQueryCode'] -ceq 'REGISTRATION_INFO') { throw }
+        Stop-NemesQuery 'REGISTRATION_INFO'
+    }
     $Trace.RegistrationAttempted=$true
     try { Invoke-NemesSoap $Post RegisterComputer ($Cookie+$info) }
     catch {
@@ -3044,7 +3182,9 @@ function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[script
     if (!$Digests.Count) { return [hashtable]::new([StringComparer]::Ordinal) }
     if ($Trace.AllowRegistration) {
         $Trace.Stage='RegisterComputer'
-        $ComputerName=Get-NemesLocalDnsName
+        try { $ComputerName=Get-NemesLocalDnsName } catch { Stop-NemesRegistrationInfo DnsName }
+        if (!$ComputerName -or $ComputerName -match '\Alocalhost(?:\.|\z)' -or ($ComputerName -cnotmatch '\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z' -and
+            !(Test-NemesDnsName $ComputerName.ToLowerInvariant()))) { Stop-NemesRegistrationInfo DnsName }
         $Trace.LocalDnsName=$ComputerName
     }
     $clientId=Get-NemesWsusClientId
@@ -5780,8 +5920,9 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
     if ($detail) {
         $message=if ($English) { $detail.MessageEn } else { $detail.Message }
         $number=if ($detail.NativeCode) { " ($($detail.NativeCode))" }
-        $response=Format-NemesServerMessage $detail.ServerMessage -English:$English
-        $results=@("$($detail.Stage) / $($detail.Code)$number    $message",$response) + @($results)
+        $lines=@("$($detail.Stage) / $($detail.Code)$number    $message")
+        if ($detail.Code -ne 'REGISTRATION_INFO') { $lines+=Format-NemesServerMessage $detail.ServerMessage -English:$English }
+        $results=$lines + @($results)
     }
     $results=@(Get-NemesTransportWarnings $Data.Downloads -English:$English) + @($results)
     $state=if ($Data.Downloads.State) { $Data.Downloads.State } else { 'OFFLINE' }
@@ -5796,7 +5937,9 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
 function Get-DownloadLines($Data) {
     $en=$Data.SummaryEn
     $status=$NemesLabelsZh.Download[$en.DownloadState]
-    "内网补丁包 / Intranet packages    $status / $(Get-CheckEnglish $status)"
+    if ($Data.Downloads.Diagnostic.Code -eq 'REGISTRATION_INFO') {
+        '内网补丁包 / Intranet packages    本机注册资料未核实，未发送注册请求 / Local information unverified. Registration was not sent.'
+    } else { "内网补丁包 / Intranet packages    $status / $(Get-CheckEnglish $status)" }
     if ($en.PrerequisiteKBs) { "前置包 / Prerequisites    $($en.PrerequisiteKBs)" }
     if ($en.PackageResults) {
         $chinese=$Data.Summary.补丁包结果 -split '\n'
