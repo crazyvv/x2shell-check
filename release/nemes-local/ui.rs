@@ -79,6 +79,89 @@ impl Phase {
     }
 }
 
+// The transfer can finish normally while one package fails. Lead with a
+// concrete cause, ahead of dependent packages, warnings and verified files.
+// A scan preview is never passed here, even if its plan is incomplete.
+fn download_problem(value: &Value) -> Option<String> {
+    let state = value["State"].as_str().unwrap_or("UNKNOWN");
+    let item = value["Items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let code = row["State"].as_str()?;
+            let priority = match code {
+                "INSTALLED" | "CACHED" | "VERIFIED" => return None,
+                "BLOCKED" | "PLANNED" => 2,
+                "PENDING" | "REVIEW" => 1,
+                _ => 0,
+            };
+            Some((priority, row, code))
+        })
+        .min_by_key(|(priority, _, _)| *priority);
+    let diagnostic = &value["Diagnostic"];
+    if item.is_none() && diagnostic.is_null() && matches!(state, "NOT_NEEDED" | "READY") {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some((_, row, code)) = item {
+        let kb = row["KB"].as_str().filter(|s| !s.is_empty());
+        let requested = row["ForKB"].as_str().filter(|s| !s.is_empty());
+        let name = match (requested, kb) {
+            (Some(a), Some(b)) if a != b => format!("{a} → {b}"),
+            _ => kb.or(requested).unwrap_or("—").to_owned(),
+        };
+        lines.push(format!("{name}   ·   {code}"));
+    } else {
+        lines.push(state.to_owned());
+    }
+    if let Some(reason) = diagnostic["Summary"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(reason.to_owned());
+    }
+    if let Some(message) = diagnostic["Message"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(message.to_owned());
+        if let Some(en) = diagnostic["MessageEn"].as_str() {
+            lines.push(en.to_owned());
+        }
+    } else if let Some((_, _, code)) = item {
+        lines.push(crate::nemes_local::download_label("DownloadItem", code));
+    } else {
+        lines.push(crate::nemes_local::download_label("Download", state));
+    }
+    if let Some(server) = value["Server"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("WSUS    {server}"));
+    }
+    Some(lines.join("\n"))
+}
+
+pub(super) struct DownloadResult {
+    pub problem: Option<String>,
+    pub details: String,
+}
+
+impl DownloadResult {
+    pub fn finish(result: anyhow::Result<Value>, check: Option<&mut Assessment>) -> Self {
+        match result {
+            Err(err) => Self {
+                problem: Some(format!("{err:#}")),
+                details: String::new(),
+            },
+            Ok(value) => {
+                let problem = download_problem(&value);
+                let details = if let Some(check) = check {
+                    check.apply_downloads(value);
+                    download_lines(&check.data)
+                } else {
+                    crate::standalone_status(&value)
+                };
+                Self { problem, details }
+            }
+        }
+    }
+}
+
+pub(super) const DOWNLOAD_PROBLEM: &str = "下载未完成 / Download incomplete";
+
 pub(super) struct Dashboard {
     phase: Phase,
     tab: Tab,
@@ -87,7 +170,7 @@ pub(super) struct Dashboard {
     wsus_options: WsusOptions,
     in_dialog: bool,
     downloading: bool,
-    standalone_result: Option<String>,
+    download_result: Option<DownloadResult>,
     started: Instant,
     seconds: u64,
     notice: String,
@@ -451,7 +534,7 @@ impl Dashboard {
             wsus_options: WsusOptions::default(),
             in_dialog: false,
             downloading: false,
-            standalone_result: None,
+            download_result: None,
             started: Instant::now(),
             seconds: 0,
             notice: String::new(),
@@ -466,7 +549,7 @@ impl Dashboard {
         self.started = Instant::now();
         self.seconds = 0;
         self.phase = Phase::Running(0);
-        self.standalone_result = None;
+        self.download_result = None;
         self.tab = Tab::Host;
         self.notice.clear();
         EXIT.store(3, Ordering::Relaxed);
@@ -517,6 +600,38 @@ impl Dashboard {
         .detach();
     }
 
+    fn finish_download(
+        &mut self,
+        result: anyhow::Result<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.downloading = false;
+        self.notice.clear();
+        window.set_window_title(&self.phase.title());
+        let check = match &mut self.phase {
+            Phase::Complete(check) => Some(check),
+            _ => None,
+        };
+        let outcome = DownloadResult::finish(result, check);
+        if outcome.problem.is_some() {
+            // This panel is the first scrollable child in every phase. Keep
+            // long diagnostics in the scroll area, away from the action bar.
+            self.scroll.set_offset(Default::default());
+            window.focus(&self.focus, cx);
+        } else if matches!(self.phase, Phase::Complete(_)) {
+            self.notice = outcome
+                .details
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+        } else {
+            self.scroll.set_offset(Default::default());
+        }
+        self.download_result = Some(outcome);
+    }
+
     fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.phase.download_input();
         let mut url = self.wsus_url.clone();
@@ -536,13 +651,14 @@ impl Dashboard {
                 match choice {
                     Ok(Some(updates)) => {
                         this.downloading = true;
+                        this.download_result = None;
                         this.notice = "正在准备补丁包 / Preparing packages".into();
                         window.set_window_title("NemesIIS Local | Downloading");
                         Some(updates)
                     }
                     Ok(None) => None,
                     Err(err) => {
-                        this.notice = format!("{err:#}");
+                        this.finish_download(Err(err), window, cx);
                         None
                     }
                 }
@@ -561,24 +677,7 @@ impl Dashboard {
                 let active = this.update_in(cx, |this, window, cx| {
                     match update {
                         DownloadUpdate::Progress(message) => this.notice = message,
-                        DownloadUpdate::Finished(result) => {
-                            this.downloading = false;
-                            window.set_window_title(&this.phase.title());
-                            this.notice = match (&mut this.phase, result) {
-                                (Phase::Complete(check), Ok(value)) => {
-                                    check.apply_downloads(value);
-                                    this.scroll.set_offset(Default::default());
-                                    download_lines(&check.data)
-                                        .lines().next().unwrap_or_default().into()
-                                }
-                                (_, Ok(value)) => {
-                                    this.standalone_result = Some(crate::standalone_status(&value));
-                                    this.scroll.set_offset(Default::default());
-                                    String::new()
-                                }
-                                (_, Err(err)) => format!("{err:#}"),
-                            };
-                        }
+                        DownloadUpdate::Finished(result) => this.finish_download(result, window, cx),
                     }
                     cx.notify();
                     this.downloading
@@ -762,6 +861,13 @@ impl Dashboard {
         let value = wsus_status(&self.wsus_url);
         let hint = match &self.phase {
             _ if self.downloading => "正在下载并校验 / Downloading and verifying",
+            _ if self
+                .download_result
+                .as_ref()
+                .is_some_and(|r| r.problem.is_some()) =>
+            {
+                "核对详情后可重试 / Check details and retry"
+            }
             Phase::Complete(check) => match check.data["Downloads"]["State"].as_str() {
                 Some("PLANNED") => WSUS_NOTE,
                 Some("READY") => "补丁已备好，可另选 / Ready. Choose more packages.",
@@ -1293,7 +1399,24 @@ impl Render for Dashboard {
             .border_color(rgb(LINE));
         let mut content = col().gap_3().p_4();
         // Manual downloads have a scrollable result, but no security verdict or report.
-        let welcome = matches!(self.phase, Phase::Idle) && self.standalone_result.is_none();
+        let welcome = matches!(self.phase, Phase::Idle)
+            && self.download_result.is_none()
+            && !self.downloading;
+        if let Some(problem) = self
+            .download_result
+            .as_ref()
+            .and_then(|r| r.problem.as_deref())
+        {
+            content = content.child(
+                panel()
+                    .p_3()
+                    .gap_1()
+                    .border_color(rgb(0xe7a9a4))
+                    .bg(rgb(0xfff6f5))
+                    .child(bold(DOWNLOAD_PROBLEM, 16., RED))
+                    .child(label(problem, 14., INK)),
+            );
+        }
         let controls = !welcome && !matches!(self.phase, Phase::Running(_));
         if controls {
             footer = footer
@@ -1364,9 +1487,14 @@ impl Render for Dashboard {
                             )),
                     )
                     .child(self.overview(check));
-                // Progress is shown next to the WSUS controls. The previous plan or
-                // failure is not the status of the transfer currently in flight.
-                if !self.downloading
+                // Only the current attempt may supply transfer details. A
+                // startup error must not revive the previous successful result.
+                if let Some(result) = &self.download_result {
+                    if !result.details.is_empty() {
+                        content =
+                            content.child(panel().p_3().child(label(&result.details, 14., INK)));
+                    }
+                } else if !self.downloading
                     && !matches!(
                         data["Downloads"]["State"].as_str(),
                         None | Some("OFFLINE" | "DISABLED")
@@ -1401,21 +1529,16 @@ impl Render for Dashboard {
                 footer = footer.child(self.button(REPORT_BUTTON, Action::Open(false), cx));
             }
         }
-        if let Some(result) = &self.standalone_result {
+        if let Some(result) = &self.download_result
+            && !result.details.is_empty()
+            && !matches!(self.phase, Phase::Complete(_))
+        {
             content = content.child(
                 panel()
                     .p_4()
                     .gap_3()
                     .child(bold("手动下载 / Manual download", 18., INK))
-                    .child(label(
-                        if self.downloading {
-                            "正在下载并校验 / Downloading and verifying"
-                        } else {
-                            result
-                        },
-                        14.,
-                        INK,
-                    )),
+                    .child(label(&result.details, 14., INK)),
             );
         }
         col()
@@ -1544,6 +1667,36 @@ mod tests {
         let mixed = wsus_warning(url, settings).unwrap();
         assert!(!mixed.contains("跳过证书校验") && mixed.contains("HTTP 8530"));
         assert!(wsus_warning("", settings).is_none());
+    }
+
+    #[test]
+    fn primary_transfer_error_precedes_warnings_and_dependent_items() {
+        let mut value = json!({"State":"INCOMPLETE","Server":"http://wsus.example.test:8530",
+            "Items":[{"KB":"KB1","State":"VERIFIED"},{"KB":"KB2","State":"BLOCKED"},
+            {"ForKB":"KB3","KB":"KB4","State":"NO_LOCATION"}]});
+        let problem = download_problem(&value).unwrap();
+        assert!(problem.starts_with("KB3 → KB4   ·   NO_LOCATION"));
+        assert!(problem.contains("WSUS") && problem.contains("MSU") && !problem.contains("KB1"));
+        value["Items"][2]["State"] = json!("WSUS_ERROR");
+        value["Diagnostic"] = json!({"Summary":"GetConfig · TLS_SECURITY_CHANNEL_ERROR · 12175",
+            "Message":"核实端口", "MessageEn":"Check the binding"});
+        let issue = download_problem(&value).unwrap();
+        assert!(
+            issue.contains("KB4")
+                && issue.contains("12175")
+                && issue.contains("核实端口")
+                && issue.contains("Check the binding")
+        );
+        assert!(
+            download_problem(&json!({"State":"CONFIG_ERROR"}))
+                .unwrap()
+                .contains("WSUS")
+        );
+        for state in ["READY", "NOT_NEEDED"] {
+            assert!(
+                download_problem(&json!({"State":state,"Items":[{"State":"INSTALLED"}]})).is_none()
+            );
+        }
     }
 
     #[test]

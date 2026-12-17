@@ -26,24 +26,23 @@ In GPUI and Win32, **Download patches** is available whenever the window is idle
 
 ### 设置地址 / Set the address
 
-点击 **WSUS 地址**。如果尚未设置地址，点击 **下载补丁** 也会打开地址窗口。上方一行可输入私网 IPv4、完整域名或带协议的地址，下方三栏实时更新。默认使用 HTTPS 8531，显式输入 `http://` 时默认使用 8530，手填端口优先。
+点击 **WSUS 地址**。尚未设置地址时，**下载补丁** 也会打开此窗口。GPUI 和 Win32 使用相同的三行设置。**新地址默认 HTTP 8530，传输为明文。** 服务器已启用 TLS 时建议选择 HTTPS。
 
-Select **WSUS**. **Download patches** opens the same dialog if no server is set. Enter a private IPv4 address, fully qualified domain name or origin with its protocol in the top field. The three fields below update as you type. The default is HTTPS on port 8531. Explicit `http://` defaults to port 8530. Any port you enter takes precedence.
+Select **WSUS**. **Download patches** also opens this dialog when no address is set. GPUI and Win32 share three fields. **New addresses default to HTTP 8530, which sends traffic in cleartext.** Prefer HTTPS when TLS is available.
 
-| 输入 / Input | 协议 / Protocol | 地址 / Host | 端口 / Port |
-| --- | --- | --- | --- |
-| `192.168.1.1` | `https` | `192.168.1.1` | `8531` |
-| `wsus.corp.example` | `https` | `wsus.corp.example` | `8531` |
-| `http://wsus.corp.example` | `http` | `wsus.corp.example` | `8530` |
-| `https://wsus.corp.example:8443` | `https` | `wsus.corp.example` | `8443` |
+| 行 / Row | 设置示例 | Example |
+| --- | --- | --- |
+| 1 · 协议 / Protocol | 选择 HTTP 或 HTTPS。切换时保留已有 IP 或域名。 | Select HTTP or HTTPS. Switching keeps the existing IP or hostname. |
+| 2 · IP 或域名 / IP or hostname | 仅填 `wsus.corp.example` 或私网 IPv4。不要附带协议、端口、路径或凭据。 | Enter just `wsus.corp.example` or a private IPv4. Omit the scheme, port, path and credentials. |
+| 3 · 端口 / Port | 切换到 HTTP 自动填 8530，切换到 HTTPS 自动填 8531。可手动指定 1 至 65535 的端口，例如 8443。 | Switching to HTTP fills 8530 and switching to HTTPS fills 8531. You can then enter a port from 1 to 65535, such as 8443. |
 
-**应用** 仅保存到本次运行，**取消** 保留原地址，**清空** 删除地址。`192.1.1.1` 可预览，但不在 RFC 1918 私网范围内，无法应用。
+**应用** 保存本次运行的设置，再次打开时保留所选协议、地址和端口。**取消** 保留原设置，**清空** 删除设置。修改连接地址会清除旧测试结果和两项传输例外。填写或切换协议不会联网。仅支持 RFC 1918 私网 IPv4。
 
-**Apply** keeps the address for this session. **Cancel** preserves the previous address and **Clear** removes it. The dialog can preview `192.1.1.1`, but this IP is outside the RFC 1918 private ranges and cannot be applied.
+**Apply** saves the protocol, host and port for this session and restores them when you reopen the dialog. **Cancel** keeps the previous settings and **Clear** removes them. Editing the endpoint clears the previous test result and both transport exceptions. Typing and switching protocols stay offline. Only RFC 1918 private IPv4 addresses are supported.
 
-**改用 HTTPS 8531** 和 **改用 HTTP 8530** 保留主机，只修改协议和端口。切换后清除旧测试结果和两项传输例外。两个按钮均不发请求。请按实际绑定手动选择。
+PowerShell 和完整版 Rust 命令行仍使用[完整 URL](../../README.md#内网下载--wsus-downloads)。使用 HTTPS 8531 时须显式填写 `https://wsus.corp.example:8531`。独立图形版无需参数。
 
-**Use HTTPS 8531** and **Use HTTP 8530** keep the host and change only the protocol and port. Switching clears the previous result and both transport exceptions. Neither button sends a request. Choose the actual server binding manually.
+PowerShell and the full Rust CLI still require a [full URL](../../README.md#内网下载--wsus-downloads). For HTTPS 8531 enter `https://wsus.corp.example:8531` explicitly. The standalone desktop app takes no arguments.
 
 ### 测试连接 / Test connection
 
@@ -64,9 +63,9 @@ Select **WSUS**. **Download patches** opens the same dialog if no server is set.
 
 ### 选择连接方式 / Connection options
 
-建议使用 HTTPS。默认只接受同主机、同端口的 HTTPS 文件。下列两项默认关闭，应用后仅对本次运行的当前地址有效。编辑地址会清除两项。
+选择 HTTPS 时，默认只接受同主机、同端口的 HTTPS 文件。下列两项默认关闭，应用后仅对本次运行的当前地址有效。编辑地址会清除两项。
 
-Prefer HTTPS. By default, the app accepts only HTTPS files from the same host and port. Both options below are off by default. Once applied, they last for this address and session. Editing the address clears both.
+When HTTPS is selected, the app accepts HTTPS files on the same host and port by default. Both options below are off by default. Once applied, they last for this address and session. Editing the address clears both.
 
 **跳过证书校验** 会影响测试和下载。请优先修复证书。跳过校验时无法可靠确认服务器身份，冒充 WSUS 的第三方可能在下载时获取主机名和客户端 ID。系统仍可能拒绝已吊销的证书。
 
@@ -76,9 +75,9 @@ Prefer HTTPS. By default, the app accepts only HTTPS files from the same host an
 
 **Allow HTTP content on port 8530** covers the common case where an HTTPS query succeeds but the same host serves files over HTTP on port 8530, causing `HTTP_CONTENT_DISABLED`. This option permits that additional source only. Metadata still uses HTTPS. For `SOURCE_REJECTED`, check the protocol, host, port and path of the full MSU.
 
-如明确填写 `http://`，两项选项均不可用，只允许同主机同端口的 HTTP 文件。HTTP 流量可能被读取或篡改。通过 HTTP 查询时，下载请求中的主机名和客户端 ID 也会暴露。
+选择 HTTP 时，两项 HTTPS 选项均不可用，只允许同主机同端口的 HTTP 文件。HTTP 流量可能被读取或篡改。通过 HTTP 查询时，下载请求中的主机名和客户端 ID 也会暴露。
 
-With an explicit `http://` address, both options are unavailable. Only HTTP files on the same host and port are allowed. HTTP traffic can be read or modified in transit. HTTP queries also expose the hostname and client ID during downloads.
+Selecting HTTP disables both HTTPS options. Only HTTP files on the same host and port are allowed. HTTP traffic can be read or modified in transit. HTTP queries also expose the hostname and client ID during downloads.
 
 ### 选择下载方式 / Choose packages
 
@@ -102,7 +101,11 @@ Only **Test connection** and confirmed downloads contact WSUS. Scanning, rescann
 
 Select **Open packages** beside **Download patches** to view `Packages` next to the EXE. The first click creates the folder if needed after checking the path, without exporting a report. All modes block automatic downgrades, cross-host requests and redirects. The app saves full MSUs only after checking the size, SHA-256 and Microsoft signature. Downloading leaves the update source unchanged and never triggers installation, a reboot or report export. See the [operator guide](../../release/nemes-local/START-HERE.txt).
 
-### WSUS 查到 KB 但未下载 / A KB is listed but the file is unavailable
+### 定位下载失败 / Locate a download failure
+
+下载失败或部分失败时，窗口会自动滚动到错误位置。先看具体 KB 和状态。`WSUS_ERROR` 查看查询阶段和错误码。`INCOMPLETE` 查看失败项及其前置包，`BLOCKED` 需先解决缺失的前置条件。出现 `HASH_ERROR` 或 `SIGNATURE_ERROR` 时，该包未通过完整性或签名校验，不应使用。
+
+If some or all downloads fail, the window scrolls to the error. Start with the affected KB and status. For `WSUS_ERROR` review the query stage and error code. For `INCOMPLETE` inspect each failed item and prerequisite. For `BLOCKED` resolve the unmet prerequisite first. Avoid packages marked `HASH_ERROR` or `SIGNATURE_ERROR` because integrity or signature checks failed.
 
 例如 `KB5137299` 在内置目录中只有一个 x64 完整包。请管理员核对产品 `Windows 11, version 26H2`、分类 `Security Updates` 和实际文件缓存。当 `GetFileLocations` 成功却缺少候选摘要位置时，程序按内置摘要查同源内容库。只有推导地址返回 404 或 410，才可能再查已经明确允许的同机 HTTP 8530。不会自动切换更新源。
 

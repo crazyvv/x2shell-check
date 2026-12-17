@@ -48,9 +48,18 @@ When Sysmon, Defender or W3C is unavailable, assess the remaining sources and re
 
 ### WSUS 连接与文件 / WSUS connectivity and content
 
-- **测试连接 / Test connection** 仅对输入的私网 IP 或域名固定的一个私网 IPv4 和指定端口建立 TCP 连接，超时 8 秒。成功后调用同一地址的 `GetConfig`。**改用 HTTPS 8531** 和 **改用 HTTP 8530** 仅手动改写地址，重置传输例外，不会自动重试。
+- **图形版 / Desktop** 地址窗口按协议、IP 或域名、端口分三行。新地址默认 HTTP 8530，会明文传输。具备 TLS 时建议使用 HTTPS。选 HTTP 或 HTTPS 分别填入 8530 或 8531，保留主机并允许手动修改端口。再次打开保留本次运行已应用的地址及自定义端口。
 
-  Test TCP only on the entered private IP or one pinned private IPv4 for the hostname and the selected port, with an eight-second timeout. Call `GetConfig` on the same endpoint after success. **Use HTTPS 8531** and **Use HTTP 8530** edit the address and clear exceptions without retrying.
+  The three rows are protocol, IP or hostname, and port. A new address defaults to cleartext HTTP 8530. Prefer HTTPS when TLS is available. Selecting HTTP or HTTPS fills 8530 or 8531, respectively, keeps the host and permits a custom port. Reopening restores the address and port applied for this session.
+- **PowerShell / Rust CLI** 使用完整 URL。仅填 IP 或域名会被拒绝。HTTPS 8531 需明确指定，例如 `https://wsus.corp.example:8531`。URL 省略端口时，HTTPS 使用 443，HTTP 使用 8530。
+
+  Both require a full URL and reject bare IPs or hostnames. For HTTPS 8531 specify `https://wsus.corp.example:8531`. An omitted port defaults to 443 for HTTPS and 8530 for HTTP.
+- **测试连接 / Test connection** 仅对输入的私网 IP 或域名固定的一个私网 IPv4 和指定端口建立 TCP 连接，超时 8 秒。成功后调用同一地址的 `GetConfig`。修改协议、主机或端口清除已选例外和上次结果，无自动重试。
+
+  Test TCP only on the entered private IP or one pinned private IPv4 for the hostname and the selected port, with an eight-second timeout. Call `GetConfig` on the same endpoint after success. Editing the protocol, host or port clears exceptions and the previous result without retrying.
+- **错误定位 / Error visibility** 复核查询失败、下载部分失败和前置项未就绪的情况，核对界面自动滚动到可见错误。查询失败提供 `Downloads.Diagnostic`，文件级问题逐项核对 `Downloads.Items[]` 的 KB 和状态。
+
+  Check automatic scrolling to visible errors on query failure, partial downloads and unmet prerequisites. Use `Downloads.Diagnostic` for failed queries and the KB and status in `Downloads.Items[]` for file issues.
 - **12175 / 12002** 在 HTTPS 8530 上遇到 12175，先核对 TLS 绑定。跳过证书验证无法启用 TLS。在 HTTPS 8531 上遇到 12002，区分连接、TLS 或发送超时及等待响应超时。SOAP 响应超时为 60 秒。请按阶段核对监听、防火墙、`WsusPool` 和 IIS 日志。
 
   For 12175 on HTTPS 8530, verify the TLS binding. Skipping certificate checks cannot enable TLS. For 12002 on HTTPS 8531, distinguish connection, TLS or send timeouts from response timeouts. The SOAP response timeout is 60 seconds. Check the listener, firewall, `WsusPool` and IIS logs at the corresponding stage.
@@ -67,7 +76,7 @@ When Sysmon, Defender or W3C is unavailable, assess the remaining sources and re
 | 场景 / Scenario | 预期结果 | Expected behavior |
 | --- | --- | --- |
 | 本机系统 / Local OS | 未扫描时也按服务器或客户端及 Build 推荐系统。同为 26100 时区分 Server 2025 与 Windows 11。可切换，未匹配时手动选。初始 KB 均未勾选。 | Suggest the local product and build before a scan. Distinguish Server 2025 and Windows 11 on build 26100. Allow changes and require manual selection for an unknown build. Start with no KBs checked. |
-| 协议 / Protocol | 省略协议时默认 HTTPS 8531。显式 `http://` 默认 8530。手填端口优先。HTTP 模式不可勾选两项 HTTPS 选项。 | Default to HTTPS 8531. Explicit `http://` defaults to 8530. Preserve explicit ports. Disable both HTTPS options for HTTP. |
+| 协议 / Protocol | 2.4.3 的单行图形地址框省略协议时默认 HTTPS 8531。2.5.0 已换为三行，首次默认 HTTP 8530。 | In the 2.4.3 single-field dialog, an omitted scheme implied HTTPS 8531. The three-row dialog in 2.5.0 starts with HTTP 8530. |
 | 测试连接 / Test connection | 两个窗口均由用户主动触发。2.5.0 增加 TCP 测试后，仍仅调用 `GetConfig` 这一项 WSUS 接口。不发送客户端主机名或 ID，不取授权 Cookie，不下载文件。 | Both windows require explicit input. Since 2.5.0 a TCP check precedes `GetConfig`, still the only WSUS method used by the test. Omit the client hostname and ID, authorization cookies and file downloads. |
 | 证书 / Certificates | 默认验证名称和信任链。优先使用证书 SAN 覆盖的完整域名，核对内网 CA 和时钟。单独测试证书名称错误和过期。 | Validate names and trust by default. Prefer the FQDN covered by the certificate SAN. Check the internal CA and clocks. Test a name mismatch and an expired certificate separately. |
 | 跳过证书校验 / Skip certificate checks | 仅用户勾选后影响测试，应用后限当前地址和本次运行。编辑地址或重启程序后恢复校验。跳过校验不改变下载协议。 | The option affects the test only when explicitly selected. Apply scopes it to the current address and session. Editing or restarting restores validation. Skipping checks leaves the download protocol unchanged. |
@@ -93,7 +102,7 @@ A successful test confirms configuration access only. Verify download authorizat
 | 场景 / Scenario | 预期结果 | Expected behavior |
 | --- | --- | --- |
 | 按钮 / Button | 未扫描、未检出漏洞、上次下载为 `READY` 时，空闲窗口仍能打开“下载补丁”。未填地址时先打开地址窗口。 | **Download patches** works when idle, including before scanning, after a pass or after `READY`. An unset server opens the address dialog first. |
-| 地址 / Address | 输入 `192.168.1.1` 或完整域名，核对下方协议 `https`、地址和端口 `8531`。显式端口优先。`192.1.1.1` 可预览但不能应用。 | Enter `192.168.1.1` or a fully qualified domain name. Check the live preview of `https`, the host and port `8531`. An explicit port wins. `192.1.1.1` can be previewed but cannot be applied. |
+| 地址 / Address | 2.4.2 采用单行输入和三栏预览。当前三行编辑器见 2.5.0 说明，仍仅限 RFC 1918 私网 IPv4。 | Version 2.4.2 used one input with a three-part preview. See 2.5.0 above for the current three-row editor. RFC 1918 private IPv4 restrictions still apply. |
 | 手动选包 / Manual selection | 核对目标系统及 Build，仅请求勾选的 KB。前置包可单选。已安装或本机不适用的更新也可选择。 | **Download selected** requests the exact KBs checked for the target OS and build. Prerequisites can be selected separately. Local installation and applicability do not filter manual choices. |
 | 本机缺项 / Missing updates | 仅扫描确认有可下载项时提供“下载缺项”。复核安装记录和前置条件，跳过已覆盖的更新。 | **Download missing** is offered for an actionable scan plan. Recheck installation records and prerequisites, and skip covered updates. |
 | 离线与报告 / Offline and reporting | 取消选包、修改或应用地址、扫描和复查均离线。下载不改写 `Decision.Plan`、风险、重启证据或退出码，不自动导出报告。 | Canceling, editing or applying the address and scanning stay offline. Downloads preserve `Decision.Plan`, risk, reboot evidence and the exit code. Report export remains explicit. |

@@ -22,6 +22,14 @@ pub(super) use downloads::{
 #[cfg(feature = "desktop")]
 pub(super) use report::{download_lines, package_lines, summarize_downloads};
 
+#[cfg(feature = "desktop")]
+pub(super) fn download_label(group: &str, code: &str) -> String {
+    let Some(zh) = labels()[group][code].as_str() else {
+        return code.into();
+    };
+    format!("{zh}\n{}", en(zh))
+}
+
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use locale::{en, labels};

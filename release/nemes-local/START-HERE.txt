@@ -61,20 +61,39 @@ download, even if this host already has the update.
 1. 填写 WSUS 地址 / Set the WSUS address
 
    点击“WSUS 地址”。尚未设置时，点击“下载补丁”也会先打开地址窗口。
-   在上方输入可信的私网 IPv4、完整域名或带协议的地址，不附带路径或凭据。
-   下方三栏实时预览。默认使用 HTTPS 8531。显式输入 http:// 时默认使用
-   8530。手填端口优先。
-   Select WSUS. Download patches opens the same dialog if no server is set.
-   Enter a trusted private IPv4 address, fully qualified domain name or origin
-   with its protocol. Omit paths and credentials. The preview updates as you
-   type. The default is HTTPS 8531. Explicit http:// defaults to 8530.
-   Any port you specify takes precedence.
+   新地址默认 HTTP 8530，明文传输可能被截取或篡改。服务器支持 TLS 时建议用 HTTPS。
+   Select WSUS. Download patches opens this dialog if no server is set.
+   A new address defaults to HTTP 8530. Cleartext traffic may be intercepted
+   or altered. Prefer HTTPS if the server supports TLS.
 
-   输入 / Input                      协议 / Protocol   地址 / Host          端口 / Port
-   192.168.1.1                       https             192.168.1.1          8531
-   wsus.corp.example                 https             wsus.corp.example    8531
-   https://wsus.corp.example:8443    https             wsus.corp.example    8443
-   http://wsus.corp.example          http              wsus.corp.example    8530
+   第一行，协议 / Row 1, protocol
+   选择 HTTP 或 HTTPS。切换时保留已有主机，自动填写对应默认端口。
+   Choose HTTP or HTTPS. Switching keeps the host and fills the default port.
+
+   第二行，IP 或域名 / Row 2, IP or hostname
+   仅填写内网 IPv4 或完整域名，例如 wsus.corp.example。不要附带协议、端口、
+   路径或凭据。
+   Enter just the private IPv4 address or FQDN, such as wsus.corp.example.
+   Omit the protocol, port, path and credentials.
+
+   第三行，端口 / Row 3, port
+   HTTP 自动填 8530，HTTPS 自动填 8531。若有自定义端口，请在选择协议后手动修改。
+   HTTP fills 8530. HTTPS fills 8531. Enter any custom port after choosing
+   the protocol.
+
+   再次打开会保留已应用的协议、地址和端口。编辑连接信息会清除旧测试结果和两项
+   传输例外。填写、切换协议和应用均不联网，不会自动切换端口或协议。
+   Reopening restores the applied protocol, host and port. Editing the endpoint
+   clears the prior test result and both transport exceptions. Editing and
+   applying stay offline. The app never switches ports or protocols automatically.
+
+   本独立版只提供图形界面。另行分发的 PowerShell 和完整版 Rust 命令行需要完整 URL，
+   使用 HTTPS 8531 时请显式指定 https://wsus.corp.example:8531。
+   命令行 URL 省略端口时，HTTPS 使用 443，HTTP 使用 8530。
+   This standalone app is GUI only. The separate PowerShell and full Rust CLI
+   editions require a full URL. For HTTPS 8531 specify
+   https://wsus.corp.example:8531 explicitly. Omitting the port in command-line
+   URLs uses 443 for HTTPS and 8530 for HTTP.
 
    “应用”仅保存到本次运行。“取消”保留原地址，“清空”删除地址。
    只支持 RFC 1918 私网 IPv4。域名的所有 IPv4 解析结果都须为私网地址。
@@ -87,11 +106,11 @@ download, even if this host already has the update.
 2. 连接方式与测试 / Connection options and test
 
    建议使用 HTTPS，并填写证书使用者备用名称（SAN）覆盖的内网完整域名。
-   使用 IP 时需要匹配的 IP SAN。默认只接受同主机、同端口的 HTTPS 文件。
+   使用 IP 时需要匹配的 IP SAN。选择 HTTPS 时默认只接受同主机、同端口的 HTTPS 文件。
    下列两项默认关闭，应用后仅限本次运行的当前地址，编辑地址会清除两项。
    Prefer HTTPS and the internal fully qualified domain name covered by the
    certificate's Subject Alternative Name (SAN). An IP requires a matching IP
-   SAN. The default allows only HTTPS files from the same host and port. Both
+   SAN. HTTPS mode defaults to HTTPS files on the same host and port. Both
    options below are off by default. Once applied, they last for this address
    and session only. Editing the address clears both.
 
@@ -109,18 +128,12 @@ download, even if this host already has the update.
    This adds only HTTP files on port 8530 of the same host. Metadata queries
    continue to use HTTPS.
 
-   显式填写 http:// 时两项选项均不可用，只接受同主机同端口的 HTTP 文件。
+   选择 HTTP 时两项 HTTPS 选项均不可用，只接受同主机同端口的 HTTP 文件。
    HTTP 流量可能被读取或篡改。若查询也使用 HTTP，下载请求中的主机名和
    客户端 ID 也会暴露。
-   An explicit http:// address disables both options and permits only HTTP
+   Selecting HTTP disables both HTTPS options and permits only HTTP
    files from the same host and port. HTTP traffic can be read or altered in
    transit. HTTP queries also expose the hostname and client ID during downloads.
-
-   “改用 HTTPS 8531”和“改用 HTTP 8530”保留主机，手动替换协议和端口，
-   同时清除旧测试结果和两项传输例外。两个按钮不会发请求。请按实际绑定选择。
-   Use HTTPS 8531 and Use HTTP 8530 keep the host, change the protocol and port
-   and clear the previous test result and both exceptions. Neither button sends
-   a request. Select the binding configured by your administrator.
 
    点击“测试连接”先测试所填私网 IPv4 或域名固定的一个私网 IPv4 及所选端口。
    TCP 连接超时 8 秒。连通后仅向同一地址调用 GetConfig，不发送本机名或客户端
@@ -161,6 +174,14 @@ download, even if this host already has the update.
    Select Open packages next to Download patches to view Packages beside the
    EXE. On first use the app checks the path and creates the folder if needed,
    without exporting a report. Allow space and restrict write access.
+
+   下载失败或部分失败时，窗口自动滚动到错误位置。先查看失败的 KB 和状态。
+   WSUS_ERROR 查看查询阶段和错误码，BLOCKED 优先核对前置条件。HASH_ERROR
+   或 SIGNATURE_ERROR 表示完整性或微软签名校验失败，该文件未被采用。
+   If some or all downloads fail, the window scrolls to the error. Check the
+   affected KB and status. For WSUS_ERROR inspect the query stage and code.
+   For BLOCKED check prerequisites first. HASH_ERROR or SIGNATURE_ERROR means
+   the file was rejected after an integrity or Microsoft signature check.
 
    未扫描时在窗口查看下载结果。扫描后下载并导出报告，可在 result.json
    查看 Downloads.State、Downloads.Items 和 SummaryEn.DownloadState。

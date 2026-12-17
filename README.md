@@ -363,13 +363,19 @@ scripts/
 
 #### 内网下载 / WSUS downloads
 
-**图形版可直接下载补丁，无需先扫描。** GPUI 和 Win32 空闲时都能打开 **下载补丁**，即使本机检查通过或上次下载已完成。未设置地址时会先弹出 **WSUS 地址**。建议输入证书使用者备用名称（SAN）覆盖的内网完整域名（FQDN）。输入 `wsus.corp.example` 即可预览 `https://wsus.corp.example:8531`。显式输入 `http://wsus.corp.example` 时端口默认为 `8530`。两种协议都保留手填端口。使用私网 IP 连接 HTTPS 时，证书 SAN 需要包含对应的 IP 地址。
+**图形版可直接下载补丁，无需先扫描。** GPUI 和 Win32 空闲时都能打开 **下载补丁**。尚未设置地址时会先弹出 **WSUS 地址**。首次打开默认选择 **HTTP 8530**，流量以明文传输。服务器支持 TLS 时建议选择 **HTTPS 8531**。
 
-**The desktop app lets you download patches without scanning.** In GPUI and Win32, **Download patches** is available whenever the app is idle, even after a pass or a completed download. If needed, the **WSUS** dialog opens first. Use the internal fully qualified domain name (FQDN) covered by the certificate's Subject Alternative Name (SAN). The app previews `wsus.corp.example` as `https://wsus.corp.example:8531` and defaults to port `8530` for `http://wsus.corp.example`. Explicit ports take precedence. With HTTPS, a private IP requires a matching IP entry in the SAN.
+**Download patches** is available in GPUI and Win32 whenever the app is idle, even before scanning or after a pass. If needed, the **WSUS** dialog opens first. A new configuration starts with **HTTP 8530**, which sends traffic in cleartext. Prefer **HTTPS 8531** when the server supports TLS.
 
-**改用 HTTPS 8531** 和 **改用 HTTP 8530** 保留主机名，只修改输入框中的协议和端口，并清除之前的测试结果和传输例外。请按内网实际绑定手动选择。程序不会自动尝试另一端口或协议。
+| 行 / Row | 图形版设置 | Desktop settings |
+| --- | --- | --- |
+| 1 · 协议 / Protocol | 选择 HTTP 或 HTTPS。切换时保留主机，自动填入对应默认端口。 | Choose HTTP or HTTPS. Switching keeps the host and fills the corresponding default port. |
+| 2 · 地址 / Host | 仅填内网 IPv4 或完整域名，如 `wsus.corp.example`。HTTPS 优先填写证书 SAN 覆盖的域名。若用 IP，证书须包含相应 IP SAN。 | Enter just the private IPv4 address or FQDN, such as `wsus.corp.example`. For HTTPS prefer a name covered by the certificate SAN. An IP requires a matching IP SAN. |
+| 3 · 端口 / Port | HTTP 自动填 `8530`，HTTPS 自动填 `8531`。自定义端口请在选择协议后手动修改。 | HTTP fills `8530`. HTTPS fills `8531`. Enter a custom port after choosing the protocol. |
 
-**Use HTTPS 8531** and **Use HTTP 8530** keep the host, edit the protocol and port, and reset previous test results and transport exceptions. Choose the binding configured by your administrator. The app never tests another port or switches protocol automatically.
+再次打开时保留本次运行已应用的设置。编辑连接地址会清除旧测试结果和两项传输例外。程序不会自动尝试其他端口或协议。
+
+Reopening the dialog restores the settings applied for this session. Editing the endpoint clears the previous test result and both transport exceptions. The app never tests another port or switches protocol automatically.
 
 在地址窗口点击 **测试连接**，程序先对所填私网 IPv4 或该域名固定的一个私网 IPv4 和指定端口测试 TCP 连接，超时 8 秒。连通后仅向同一地址调用 `GetConfig`，不发送本机名称或客户端 ID，不下载文件。TCP 可达只能确认端口接受连接。`GetConfig` 成功表示可读取配置，授权与文件可用性仍需下载时验证。点击 **应用** 仅保存本次运行的设置。
 
@@ -385,9 +391,9 @@ scripts/
 
 **Prefer HTTPS.** HTTP traffic can be read or modified in transit. Using HTTP for queries also exposes the hostname and client ID during downloads. Both HTTPS options are off by default. Once applied, they last for this address and session only. Editing the address resets both.
 
-**证书验证默认开启。** 请优先修复名称、信任链或时间问题。手动勾选 **跳过证书校验** 后，测试和下载均无法可靠确认 WSUS 身份。冒充服务器的第三方可能在下载时获取主机名和客户端 ID。系统仍可能拒绝已吊销的证书。
+**使用 HTTPS 时默认验证证书。** 请优先修复名称、信任链或时间问题。手动勾选 **跳过证书校验** 后，测试和下载均无法可靠确认 WSUS 身份。冒充服务器的第三方可能在下载时获取主机名和客户端 ID。系统仍可能拒绝已吊销的证书。
 
-**Certificate validation is on by default.** Correct the name, trust chain or clock first. With **Skip certificate checks** selected, the client cannot reliably identify WSUS during testing or downloading. An impersonator could obtain the hostname and client ID during a download. Windows may still reject revoked certificates.
+**HTTPS validates the certificate by default.** Correct the name, trust chain or clock first. With **Skip certificate checks** selected, the client cannot reliably identify WSUS during testing or downloading. An impersonator could obtain the hostname and client ID during a download. Windows may still reject revoked certificates.
 
 打开选包窗口时，程序按本机 Windows 产品类型（服务器或客户端）和内部版本号推荐目标系统，无需先扫描。可以切换到其他系统。没有匹配项时请手动选择。程序不会自动勾选 KB。
 
@@ -402,9 +408,9 @@ The picker suggests a target system using the local Windows product type (server
 
 Scanning, entering or applying an address and selecting KBs stay offline. The desktop app contacts WSUS only when you select **Test connection** or confirm a download. Manual selections leave the host plan and verdict unchanged and never trigger report export.
 
-**PowerShell 和完整版命令行** 仍在指定地址后自动下载，省略地址即离线检查。运行前请替换示例地址。
+**PowerShell 和完整版命令行** 仍使用完整 URL，建议显式指定内网 HTTPS 地址和端口，如 `https://wsus.corp.example:8531`。仅填主机名或 IP 会被拒绝。HTTPS 省略端口时使用 443，HTTP 省略端口时使用 8530。指定地址后自动下载本机缺项，省略整个地址参数即离线检查。运行前请替换示例地址。
 
-**PowerShell and the full CLI** still download eligible packages automatically when given a WSUS address. Replace the example address below or omit the option for an offline check.
+**PowerShell and the full CLI** take a complete URL. Specify the internal HTTPS address and port explicitly, for example `https://wsus.corp.example:8531`. A bare hostname or IP is rejected. Omitting the port uses 443 for HTTPS or 8530 for HTTP. Providing the address downloads eligible missing packages automatically. Replace the example below or omit the entire option for an offline check.
 
 ```powershell
 # 独立脚本 / Standalone script
@@ -434,6 +440,10 @@ Select **Open packages** next to **Download patches** to view `Packages`. The fi
 
 ##### WSUS 查询排障 / WSUS troubleshooting
 
+**下载失败或部分失败时，图形版会自动滚动到具体错误。** 先看失败的 KB 和状态，再核对前置包。若已扫描并导出，请在 `result.json` 的 `Downloads.Items[]` 逐项查看 `KB`、`ForKB` 和 `State`。`INCOMPLETE` 表示至少一项未就绪。`BLOCKED` 请先查对应前置包失败的原因。
+
+**When all or part of a download fails, the desktop app scrolls to the error.** Check the affected KB and status, then any prerequisites. After a scan and export, review `KB`, `ForKB` and `State` in `Downloads.Items[]` in `result.json`. `INCOMPLETE` means at least one item is unavailable. For `BLOCKED` check the prerequisite failure first.
+
 Rust 和 PowerShell 在下载查询失败时提供 `Downloads.Diagnostic`。先看失败阶段 `Stage` 和错误码 `Code`，再按 `Message` 或 `MessageEn` 排查。向管理员求助时只需提供阶段和错误码，请勿转发含内网地址的截图、完整报告、凭据或 Cookie。
 
 When a download query fails, both Rust and PowerShell provide `Downloads.Diagnostic`. Check `Stage` and `Code` first, then follow `Message` or `MessageEn`. Share only the stage and code with support. Keep internal screenshots, full reports, credentials and cookies private.
@@ -451,6 +461,7 @@ When a download query fails, both Rust and PowerShell provide `Downloads.Diagnos
 | `ACCESS_DENIED` | 文件请求返回 401 或 403。请管理员核对内容目录访问权限和 SSL 要求。 | File retrieval returned 401 or 403. Ask the administrator to check content permissions and SSL requirements. |
 | `MISSING` | WSUS 已返回文件地址，该地址返回 404 或 410。核对文件是否缓存及路径是否有效。 | WSUS provided a file URL that returned 404 or 410. Check the cached file and advertised path. |
 | `HTTP_CONTENT_DISABLED` | HTTPS 查询成功，WSUS 返回同主机 HTTP 8530 的文件地址。若可接受明文风险，可勾选 **允许同机 HTTP 8530 下载** 后重试。 | The HTTPS query succeeded and WSUS returned an HTTP file on port 8530 of the same host. If you accept the plaintext risk, enable **Allow HTTP content on port 8530** and retry. |
+| `HASH_ERROR` / `SIGNATURE_ERROR` | 大小、SHA-256 或微软签名校验失败。该文件未被采用，请核对完整包和签名信任链。 | Size, SHA-256 or Microsoft signature verification failed. The file was rejected. Check the complete package and signing trust chain. |
 | `SOURCE_REJECTED` | 文件地址超出允许范围。核对完整 MSU 的协议、主机、端口和路径。其他来源请走企业更新流程。 | The file URL is outside the allowed scope. Check the full MSU's protocol, host, port and path. Use your enterprise update process for other sources. |
 
 **已知 KB 查不到文件时**，以 [KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299) 为例，当前[内置目录](src/nemes_local/wsus-catalog.json)对 Windows 11 26H2（Build 26300）只有一个 x64 完整 MSU，覆盖适用的 .NET Framework 3.5 和 4.8.1。请管理员核对 WSUS 产品 `Windows 11, version 26H2`、分类 `Security Updates`、同步和内容缓存。可按 UpdateID `556e7fdd-6b2b-432a-a4ae-380165dabd0e` 核对条目。内置目录条目不能证明内网已缓存文件。

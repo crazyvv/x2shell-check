@@ -25,7 +25,7 @@ use windows_sys::{
     w,
 };
 
-fn summary(check: &Assessment) -> String {
+fn summary(check: &Assessment, include_downloads: bool) -> String {
     let zh = &check.data["Summary"];
     let en = &check.data["SummaryEn"];
     let pair = |a: &str, b: &str| {
@@ -55,11 +55,16 @@ fn summary(check: &Assessment) -> String {
     };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
     let [framework, iis] = cve_views(&check.data);
-    let downloads = download_lines(&check.data).replace('\n', "\r\n");
+    let downloads = if include_downloads {
+        download_lines(&check.data).replace('\n', "\r\n")
+    } else {
+        String::new()
+    };
     // After a download, show its outcome immediately after the security verdict.
-    let (outcome, details) = if check.data["Downloads"]["Server"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty())
+    let (outcome, details) = if include_downloads
+        && check.data["Downloads"]["Server"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
     {
         let (status, rest) = downloads.split_once("\r\n").unwrap_or((&downloads, ""));
         (format!("{status}\r\n"), rest)
@@ -195,16 +200,20 @@ impl State {
     }
 
     fn finish_download(&mut self, result: Result<serde_json::Value>) -> String {
-        match (result, &mut self.scan) {
-            (Ok(value), Some(Ok(check))) => {
-                check.apply_downloads(value);
-                String::new()
-            }
-            (Ok(value), _) => format!(
-                "{}\r\n\r\n",
-                crate::standalone_status(&value).replace('\n', "\r\n")
-            ),
-            (Err(err), _) => format!("下载失败 / Download failed\r\n{err:#}\r\n\r\n"),
+        let check = self.scan.as_mut().and_then(|r| r.as_mut().ok());
+        let has_scan = check.is_some();
+        let view = crate::ui::DownloadResult::finish(result, check);
+        if let Some(problem) = view.problem {
+            format!(
+                "{}\n{problem}\n\n{}\n\n",
+                crate::ui::DOWNLOAD_PROBLEM,
+                view.details
+            )
+            .replace('\n', "\r\n")
+        } else if has_scan {
+            String::new()
+        } else {
+            format!("{}\r\n\r\n", view.details.replace('\n', "\r\n"))
         }
     }
 }
@@ -243,6 +252,18 @@ fn set_text(hwnd: HWND, text: &str) {
     // SetWindowTextW copies the UTF-16 string synchronously.
     unsafe {
         SetWindowTextW(hwnd, wide(text).as_ptr());
+    }
+}
+
+fn show_from_start(body: HWND, message: &str) {
+    set_text(body, message);
+    // Focus the read-only edit so Page Down works immediately on long failures.
+    unsafe {
+        if message.starts_with(crate::ui::DOWNLOAD_PROBLEM) {
+            SetFocus(body);
+        }
+        SendMessageW(body, EM_SETSEL, 0, 0);
+        SendMessageW(body, EM_SCROLLCARET, 0, 0);
     }
 }
 
@@ -467,7 +488,7 @@ pub(super) fn launch() -> Result<i32> {
         let show_result = |state: &State, url: &str, days: u32, mut notice: String| {
             let title = match &state.scan {
                 Some(Ok(check)) => {
-                    notice.push_str(&summary(check));
+                    notice.push_str(&summary(check, notice.is_empty()));
                     set_text(scan, "重新扫描 / Rescan");
                     format!("NemesIIS Local | Result {}", check.code)
                 }
@@ -481,9 +502,7 @@ pub(super) fn launch() -> Result<i32> {
                     "NemesIIS Local | Ready".to_owned()
                 }
             };
-            set_text(body, &notice);
-            SendMessageW(body, EM_SETSEL, 0, 0);
-            SendMessageW(body, EM_SCROLLCARET, 0, 0);
+            show_from_start(body, &notice);
             unlock_controls(state, url);
             set_text(hwnd, &title);
         };
@@ -618,10 +637,8 @@ pub(super) fn launch() -> Result<i32> {
                         }
                         Err(err) => {
                             KillTimer(hwnd, 1);
-                            let notice =
-                                format!("无法开始下载 / Cannot start download\r\n{err:#}\r\n\r\n");
+                            let notice = state.finish_download(Err(err));
                             show_result(&state, &wsus_url, days, notice);
-                            SetFocus(download);
                         }
                     }
                 } else if source == scan {
@@ -643,7 +660,7 @@ pub(super) fn launch() -> Result<i32> {
                         .report_path(folder_only)
                         .and_then(|path| open_report(&path, folder_only));
                     EnableWindow(folder, check.folder.is_some() as i32);
-                    let mut text = summary(check);
+                    let mut text = summary(check, true);
                     if let Err(err) = result {
                         text = format!("{err:#}\r\n\r\n{text}");
                     }
@@ -729,6 +746,69 @@ mod tests {
         assert_eq!(check.data["Downloads"]["State"], "READY");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn download_failure_brings_a_scrolled_native_control_back_to_the_first_line() {
+        use windows_sys::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINESCROLL};
+        // Hidden multiline edit on this test thread. No WSUS or visible desktop required.
+        unsafe {
+            let body = CreateWindowExW(
+                0,
+                w!("EDIT"),
+                w!(""),
+                WS_POPUP | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+                0,
+                0,
+                480,
+                120,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!body.is_null(), "{}", io::Error::last_os_error());
+            let _guard = Window(body, null_mut(), null_mut());
+            let long = "Previous line\r\n".repeat(100);
+            set_text(body, &long);
+            SendMessageW(body, EM_LINESCROLL, 0, 70);
+            assert!(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
+            let msg = State::default().finish_download(Ok(json!({
+                "State":"INCOMPLETE","Items":[{"KB":"KB5137299","State":"NO_LOCATION"}]
+            })));
+            show_from_start(body, &format!("{msg}{long}"));
+            assert_eq!(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0), 0);
+        }
+    }
+
+    #[test]
+    fn errors_come_before_the_scan_and_are_replaced_on_retry() {
+        let mut state = State::default();
+        let issue =
+            || Ok(json!({"State":"INCOMPLETE","Items":[{"KB":"KB5137299","State":"NO_LOCATION"}]}));
+        for scan in [
+            None,
+            Some(Err(anyhow!("scan failed"))),
+            Some(Ok(Assessment {
+                code: 0,
+                folder: None,
+                data: json!({"Decision":{"RiskEn":"Pass"}}),
+            })),
+        ] {
+            state.scan = scan;
+            let message = state.finish_download(issue());
+            assert!(message.starts_with(crate::ui::DOWNLOAD_PROBLEM));
+            assert!(message.lines().nth(1).unwrap().contains("KB5137299"));
+            let first = state.finish_download(Err(anyhow!("WSUS address required")));
+            assert!(first.contains("address required") && !first.contains("KB5137299"));
+            let next = state.finish_download(Ok(json!({"State":"READY"})));
+            assert!(!next.contains("address required") && !next.contains("NO_LOCATION"));
+        }
+        assert_eq!(
+            state.assessment().unwrap().data["Decision"]["RiskEn"],
+            "Pass"
+        );
+    }
+
     #[test]
     fn both_verdicts_precede_advice_and_keep_separate_evidence() {
         let report = Assessment {
@@ -756,7 +836,7 @@ mod tests {
                 }
             }),
         };
-        let display = summary(&report);
+        let display = summary(&report, true);
         assert!(display.contains("本机适用 / Applicable KBs    2 · KB5137299, KB5143579"));
         assert!(display.contains("需补装 / Missing KBs    0 · 无 / None"));
         assert!(display.contains("已安装 / Installed KBs    KB5137299, KB5143899"));
