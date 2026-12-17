@@ -4,6 +4,32 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.6.5 下载中断恢复 / Recovering interrupted downloads
+
+独立版 `nemes-local-v2.6.5-windows-x86_64.zip` 内为 `IIS-check.exe`、`START-HERE.txt` 和 `NOTICES.txt`。完整版仍使用 `x2shell-check.exe`。Rust 与 PowerShell 均只提供手动安装指引，不启动安装程序、不重启主机。
+
+The standalone `nemes-local-v2.6.5-windows-x86_64.zip` contains `IIS-check.exe`, `START-HERE.txt` and `NOTICES.txt`. The full edition still uses `x2shell-check.exe`. Rust and PowerShell provide manual installation instructions and never launch an installer or reboot the host.
+
+### WSUS 12030
+
+KB5137299 的 CAB 在 `31911097 / 106487352 B` 处报 `WinHttpReadData 12030`。这表明已收到部分文件。[微软将 12030 定义为连接错误](https://learn.microsoft.com/en-us/windows/win32/winhttp/error-messages#ERROR_WINHTTP_CONNECTION_ERROR)，可能涉及连接重置、终止或 SSL 协议兼容性。错误码无法确定哪一端或哪台中间设备中断了传输。请对齐客户端和 IIS、代理、防火墙日志的时区与时间，检查是否反复在相近的偏移或耗时处断开，以及 `Range` 与 `206` 是否被中间设备改写。
+
+For KB5137299, `WinHttpReadData 12030` at `31911097 / 106487352 B` shows the client had read part of the CAB. [Microsoft lists connection reset, termination or SSL incompatibility for 12030](https://learn.microsoft.com/en-us/windows/win32/winhttp/error-messages#ERROR_WINHTTP_CONNECTION_ERROR). The code cannot identify which endpoint or intermediary interrupted the transfer. Align timestamps and time zones across client, IIS, proxy and firewall logs. Check for repeated failures near a specific offset or duration and whether intermediaries change `Range` requests or `206` responses.
+
+| 复核项 / Check | 预期行为 | Expected behavior |
+| --- | --- | --- |
+| 恢复条件 / Eligibility | 首次完整 GET。仅网络超时、连接重置，或写入部分有效正文后提前结束，才可恢复。保持同一 URL 和更新源，不额外登记。 | Start with a full GET. Recover only on a network timeout, reset or premature end after a partial write of a valid body. Keep the same URL and update source without additional registration. |
+| `206` | 从已保存的下一字节开始，每段最多 8 MiB。若已保存 31,911,097 字节，下一完整分段应为 `bytes 31911097-40299704/106487352`。核对 `Content-Range` 起止偏移、总长及实际字节数。 | Request up to 8 MiB from the next unsaved byte. After 31,911,097 saved bytes the next full segment is `bytes 31911097-40299704/106487352`. Check `Content-Range` bounds, total size and actual bytes. |
+| `200` | 若服务器忽略 `Range`，只允许一次从头接收完整文件，不能追加到已有数据。 | If the server ignores `Range`, permit one complete replacement from byte zero. Never append a full response to saved bytes. |
+| 请求上限 / Limits | GET 等待响应和读取各限 90 秒，单个文件共用 20 分钟。连续无进展只重试一次。最多 4 次中断恢复，正常后续分段不计。 | GET response waits and reads have a 90-second timeout within a 20-minute limit per file. Allow one retry without progress and up to four recoveries overall, excluding normal subsequent segments. |
+| 诊断 / Diagnostics | 失败时 `TransferDiagnostic.GetAttempts` 为文件 GET 总次数，`RangeRequests` 为其中的范围请求次数。两者都可能超过恢复次数。 | On failure, `TransferDiagnostic.GetAttempts` counts file GETs and `RangeRequests` counts the subset using byte ranges. Both counts can exceed the number of recoveries. |
+| 续传失败 / Failed recovery | 范围响应无效或续传请求报错时，不改取 MSU。只有完整 CAB 请求明确返回 404/410 才触发缺文件处理。 | Invalid range responses and failed range requests never trigger a switch to MSU. Only HTTP 404/410 on a full CAB request triggers missing-file handling. |
+| 完整性 / Integrity | 最终核验整包长度、摘要和微软签名。最终失败不保留半包，下次下载从头开始。 | Verify the length, digest and Microsoft signature of the complete package. Discard partial data on final failure. Start the next download from scratch. |
+
+**计数示例。** 本例若只中断一次，剩余 74,576,255 字节顺利分 9 段完成，则共发出 10 次 GET，含 9 次范围请求，仅消耗 1 次中断恢复。此为按偏移计算的示例，实际结果以复测为准。
+
+**Example counts.** If the remaining 74,576,255 bytes arrive in nine segments without further interruption, the ten GETs include nine range requests and use one recovery. This calculation illustrates the offset. Verify the actual outcome on the target network.
+
 ## 2.6.4 文件传输诊断与手动安装 / Transfer diagnostics and manual installation
 
 KB5137299 已返回 CAB 地址，随后显示 `FAILED`，无服务端原文。仅凭旧版结果无法判断是网络、文件权限、缓存还是校验问题。请在目标 WSUS 上复测，以新诊断和同期日志为准。
@@ -15,7 +41,7 @@ A KB5137299 lookup returned a CAB URL, then the download showed `FAILED` without
 | 独立版 / Standalone | 检查 `nemes-local-v2.6.4-windows-x86_64.zip` 中的 `IIS-check.exe`、`START-HERE.txt` 和 `NOTICES.txt`。完整版仍使用 `x2shell-check.exe`。 | Verify that `nemes-local-v2.6.4-windows-x86_64.zip` contains `IIS-check.exe`, `START-HERE.txt` and `NOTICES.txt`. The full edition still uses `x2shell-check.exe`. |
 | `Downloads.Items[].TransferDiagnostic` | 核对 `Stage`、`Code`，以及可用的 `NativeCode`、`ReceivedBytes` 和 `ExpectedBytes`。`ServerMessage` 只摘录实际服务端错误，不用本机错误填充。 | Inspect `Stage`, `Code` and any `NativeCode`, `ReceivedBytes` and `ExpectedBytes`. Only actual server errors supply `ServerMessage`. Local failures never populate it. |
 | `Request` / `Response` / `Receive` | 对照 IIS 日志和传输字节数，检查超时、截断和错误响应。标准 HTTP `chunked` 解码后必须精确匹配预期大小。 | Compare IIS logs and byte counts for timeouts, truncated bodies or error responses. Standard HTTP chunked transfers must match the expected size exactly after decoding. |
-| 下载重试 / Transfer retries | 补丁 GET 等待响应和读取均为 90 秒。仅连接短暂中断或超时且尚未写入任何文件数据时，对同一 URL 最多重试一次。不得换源、降级或跳过校验。 | Package GET response waits and reads have a 90-second timeout. Permit one retry at the same URL only for a transient disconnect or timeout before any file data has been written. Keep the source, protocol and verification unchanged. |
+| 旧版重试 / Historical retry behavior | 2.6.4 只在尚未写入文件数据时允许重试，2.6.5 起按上文恢复。 | Version 2.6.4 retried only before file data was written. From 2.6.5 onward, use the recovery rules above. |
 | `Directory` / `Create` / `Write` / `Publish` | 核对目录安全性、创建及重命名权限、空间与文件占用。写入失败不可将临时文件作为可安装包。 | Check directory safety, create and rename permissions, space and file locks. A failed write must never make a temporary file eligible for installation. |
 | `Cache` / `Verify` | 复查缓存及新文件的大小、SHA-256 和微软签名。校验失败停止，不变更系统设置。 | Recheck size, SHA-256 and Microsoft signature for cached and new files. Failed verification stops the item without changing system settings. |
 | CAB 返回 404/410 / CAB returns 404/410 | 若改取 MSU，查看 `CabTransferDiagnostic` 和可用的 `CabServerMessage` 了解首次失败，再核对最终文件状态。 | When trying an MSU next, review `CabTransferDiagnostic` and any `CabServerMessage` for the initial failure, then check the final file status. |
@@ -94,9 +120,9 @@ The designated WSUS may retain registration data. HTTP can expose the hostname, 
 
 ### 旧版查询边界 / Historical query scope
 
-下面记录 2.6.0 至 2.6.2 的查询顺序、CAB 备包选项及旧版安装限制。2.6.4 用户请查看[现行操作指南](../../release/nemes-local/START-HERE.txt)。
+下面记录 2.6.0 至 2.6.2 的查询顺序、CAB 备包选项及旧版安装限制。2.6.5 用户请查看[现行操作指南](../../release/nemes-local/START-HERE.txt)。
 
-The following records the query order, CAB staging option and installation restrictions in 2.6.0 through 2.6.2. For 2.6.4, follow the [current operator guide](../../release/nemes-local/START-HERE.txt).
+The following records the query order, CAB staging option and installation restrictions in 2.6.0 through 2.6.2. For 2.6.5, follow the [current operator guide](../../release/nemes-local/START-HERE.txt).
 
 | 操作 / Action | 复核要点 | Expected behavior |
 | --- | --- | --- |

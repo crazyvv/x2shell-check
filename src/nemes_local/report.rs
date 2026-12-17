@@ -280,6 +280,19 @@ pub(crate) fn transfer_lines(detail: &Value) -> Option<[String; 3]> {
         heading.push('\n');
         heading.push_str(&sizes.join("    "));
     }
+    // A Range request counts as a GET attempt even if no bytes were recovered.
+    let attempts = detail["GetAttempts"].as_u64();
+    if let Some(n) = attempts {
+        heading.push_str(&format!("\nGET 尝试总数 / Total GET attempts    {n}"));
+    }
+    if let Some(n) = detail["RangeRequests"].as_u64() {
+        let label = if attempts.is_some() {
+            "    其中范围请求 / Including Range requests"
+        } else {
+            "\n范围请求 / Range requests"
+        };
+        heading.push_str(&format!("{label}    {n}"));
+    }
     Some([
         heading,
         one_line(detail["Message"].as_str().unwrap_or_default()),
@@ -1886,6 +1899,48 @@ mod tests {
             assert!(!output.contains("下载或本地文件操作失败"));
         }
         Ok(())
+    }
+
+    #[test]
+    fn interrupted_get_counts_attempts_without_claiming_a_successful_resume() -> Result<()> {
+        let detail = json!({"Stage":"Receive","Code":"WinHttpReadData","NativeCode":12030,
+            "ReceivedBytes":31911097,"ExpectedBytes":106487352,
+            "GetAttempts":3,"RangeRequests":2,
+            "Message":"连接中断。","MessageEn":"Connection interrupted."});
+        let mut data = json!({"Downloads":{"State":"INCOMPLETE","Items":[{
+            "KB":"KB5137299","PackageType":"CAB","State":"FAILED","TransferDiagnostic":detail
+        }]}});
+        add_summary(&mut data);
+        let counts = "GET 尝试总数 / Total GET attempts    3    其中范围请求 / Including Range requests    2";
+        let [heading, _, _] = transfer_lines(&detail).unwrap();
+        assert!(heading.ends_with(counts));
+        let gui = download_lines(&data);
+        assert_eq!(gui.matches(&heading).count(), 1);
+        assert!(gui.contains("KB5137299 CAB · FAILED"));
+        let mut csv = Vec::new();
+        write_csv(&data, &mut csv)?;
+        for output in [gui, console(&data), html(&data), String::from_utf8(csv)?] {
+            assert!(output.contains("WinHttpReadData (12030)"));
+            assert!(output.contains("31911097 B") && output.contains("106487352 B"));
+            assert!(output.contains(counts));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn get_counts_are_independently_optional_and_preserve_zero() {
+        let mut detail = json!({"Stage":"Request","Code":"TIMEOUT"});
+        let [original, _, _] = transfer_lines(&detail).unwrap();
+        assert!(!original.contains("GET") && !original.contains("Range"));
+        detail["GetAttempts"] = json!(1);
+        assert!(transfer_lines(&detail).unwrap()[0].ends_with("Total GET attempts    1"));
+        detail["RangeRequests"] = json!(0);
+        assert!(transfer_lines(&detail).unwrap()[0].ends_with("Including Range requests    0"));
+        detail["GetAttempts"] = Value::Null;
+        assert!(transfer_lines(&detail).unwrap()[0].ends_with("\n范围请求 / Range requests    0"));
+        detail["RangeRequests"] = json!(-1);
+        detail["GetAttempts"] = json!("3");
+        assert_eq!(transfer_lines(&detail).unwrap()[0], original);
     }
 
     #[test]

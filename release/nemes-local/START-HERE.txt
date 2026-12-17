@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.4
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.5
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -11,10 +11,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.6.4-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.6.5-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt 和 NOTICES.txt。
-Extract nemes-local-v2.6.4-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.6.5-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt and NOTICES.txt.
 
@@ -268,13 +268,13 @@ download, even if this host already has the update.
 
    固定优先下载完整 CAB / Full CABs have priority
    图形版和 PowerShell 对每项更新优先下载清单内已核验的完整 x64 WSUS CAB。
-   若 WSUS 只提供匹配的完整 MSU，则直接下载 MSU。CAB 文件地址返回 HTTP 404/410 时，
-   程序尝试获取同一更新的可用 MSU。来源被拒、其他传输错误或校验失败均不会触发
+   若 WSUS 只提供匹配的完整 MSU，则直接下载 MSU。完整 CAB 请求返回 HTTP 404/410 时，
+   程序尝试获取同一更新的可用 MSU。续传失败、来源被拒或校验失败均不会触发
    改取 MSU。下载成功不能证明文件适用于本机。
    Both editions prefer a verified full x64 WSUS CAB from the built-in list.
    If WSUS offers only a matching full MSU, the client downloads it directly.
-   If the CAB URL returns HTTP 404/410, the client tries an available MSU
-   for the same update. A rejected CAB source, other transfer errors or
+   If the full CAB request returns HTTP 404/410, the client tries an MSU
+   for the same update. Failed range requests, rejected sources and
    failed verification never trigger a switch to MSU. A successful download
    cannot establish local applicability.
 
@@ -316,10 +316,10 @@ download, even if this host already has the update.
    EXE. On first use the app checks the path and creates the folder if needed,
    without exporting a report. Allow space and restrict write access.
 
-   若 CAB 返回 HTTP 404/410 后改取 MSU，CabMissing 会记录原 CAB 缺失。查看
+   若完整 CAB 请求返回 HTTP 404/410 后改取 MSU，CabMissing 会记录原 CAB 缺失。查看
    CabTransferDiagnostic 和 CabServerMessage（如有）了解首次报错，按 PackageType
    和 State 判断最终结果。
-   If the client tries an MSU after a CAB returns HTTP 404/410, CabMissing
+   If a full CAB request returns HTTP 404/410 and the client tries an MSU, CabMissing
    records the missing CAB. Inspect CabTransferDiagnostic and any
    CabServerMessage for the original error, then PackageType and State
    for the final result.
@@ -338,19 +338,48 @@ download, even if this host already has the update.
    download, export the report to see Downloads.State, Downloads.Items and
    SummaryEn.DownloadState in result.json.
 
-   已找到 CAB 但显示 FAILED / CAB located, then FAILED
-   例如 KB5137299 已返回文件地址，后续传输、保存或校验仍可能失败。先在对应项
-   Downloads.Items[].TransferDiagnostic 查看 Stage、Code 和 NativeCode（如有）。
-   A file URL for KB5137299 still leaves transfer, storage and verification to
-   complete. In the affected Downloads.Items[].TransferDiagnostic entry, check
-   Stage, Code and any NativeCode.
+   下载中断 / Interrupted download
+   例如 KB5137299 在 31911097 / 106487352 B 处报 WinHttpReadData 12030，表明已读取
+   部分 CAB。连接可能被重置或终止。仅凭错误码无法定位断开位置。按时间对照 IIS、
+   代理和防火墙日志，查看是否在相近的字节数或耗时处反复断开，核对 Range 与 206
+   是否能通过。
+   For KB5137299, WinHttpReadData 12030 at 31911097 / 106487352 B indicates
+   that part of the CAB arrived. The connection may have reset or closed.
+   The code cannot locate the interruption. Compare IIS, proxy and firewall
+   logs for the same period. Check for repeated failures at similar byte
+   counts or elapsed times and confirm that Range and 206 pass through.
 
-   补丁文件 GET 等待响应和读取的超时均为 90 秒。仅当连接短暂中断或超时，且尚未
-   写入任何文件数据时，客户端才对同一 URL 最多重试一次。不换源、不降级、不跳过校验。
-   Package GET requests have a 90-second timeout for response waits and reads.
-   Only a transient disconnect or timeout before any file data has been written
-   permits one retry at the same URL. A retry never changes the source, downgrades
-   the protocol or bypasses verification.
+   文件失败时查看 Downloads.Items[].TransferDiagnostic 的 Stage、Code 和可用的
+   NativeCode。GetAttempts 是文件 GET 总次数，RangeRequests 是其中的范围请求次数。
+   正常续传也会增加计数。CAB 转查 MSU 时另看 CabTransferDiagnostic。
+   On failure, check Stage, Code and any NativeCode under
+   Downloads.Items[].TransferDiagnostic. GetAttempts counts file GETs and
+   RangeRequests counts the range requests among them. Normal continuation
+   requests also increase these counts. See CabTransferDiagnostic if the
+   client looked up an MSU after a missing CAB.
+
+   本次下载内续传 / Resume within this download
+   两版先请求完整文件。网络超时、连接重置或有效正文已写入一部分后提前结束时，
+   可对同一 URL 恢复传输。已保存部分文件时，从下一字节用 HTTP Range 逐段下载，
+   每段最多 8 MiB。206 响应的范围和总长必须匹配。若服务器忽略 Range 返回 200，
+   仅允许完整文件从头覆盖一次，绝不拼接。
+   Both editions start with a full GET. A network timeout, reset or premature
+   end of a valid body after a partial write can trigger recovery at the same URL.
+   With saved bytes, HTTP Range requests continue from the next byte in segments
+   up to 8 MiB. A 206 response must match the range and total length. If the
+   server ignores Range and returns 200, the full response may replace the
+   partial file once, starting at byte zero. The two bodies are never joined.
+
+   文件 GET 等待响应及读取超时均为 90 秒。单个文件的所有请求共用 20 分钟。
+   连续无进展只重试一次，中断恢复最多 4 次，正常后续分段不计。恢复不换源、
+   不额外登记。整包仍须通过大小、摘要和微软签名校验。最终失败不保留半包，
+   下次点击下载从头开始。
+   File GET response waits and reads have a 90-second timeout. All requests
+   for one file share a 20-minute limit. Allow one retry without progress
+   and up to four recoveries overall, excluding normal continuation requests.
+   Recovery keeps the same source and requires no additional registration.
+   The whole file must pass size, digest and Microsoft signature checks.
+   Final failure discards partial data. The next download starts from scratch.
 
    Request / Response / Receive
    核对文件端口、TLS、HTTP 状态与 IIS 日志。若有 ReceivedBytes 和 ExpectedBytes，

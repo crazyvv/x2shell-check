@@ -45,26 +45,91 @@ function Save-PinnedMicrosoftSample([string]$Path) {
     }
 }
 
-# Substitute only the WSUS byte stream. Keep production digest, signature, file and cache checks.
-# 只模拟 WSUS 文件输入。摘要、签名、落盘和缓存均走真实下载流程。
-function Test-LocalCabTransfer([string]$CabPath,[string]$Directory,[string]$CabSha256,[string]$CabSha1) {
-    $fixture=@{Path=$CabPath;Reads=0;Url='https://wsus.example.invalid:8531/Content/6A/fixture.cab'}
-    function Invoke-NemesRequest { throw 'Unexpected network request.' }
-    function Receive-NemesPackage($Url,$Destination,$Size,$PinnedIp,[switch]$SkipCertificateCheck) {
-        $fixture.Reads++
-        if ($fixture.Reads -ne 1 -or $Url -cne $fixture.Url -or $Size -ne 106487352) { throw 'Unexpected package read.' }
+# Replace only the connection. Keep the production HTTP parser, recovery, file, digest and trust checks.
+# 仅替换连接。HTTP 解析、断点续传、落盘、摘要、签名和缓存检查都使用实际代码。
+function Test-LocalCabTransfer([string]$CabPath,[string]$Directory,[string]$CabSha256,[string]$CabSha1,
+    [switch]$Resume,[switch]$Tamper) {
+    $fixture=@{Path=$CabPath;Gets=0;Bytes=0L;Resume=$Resume;Tamper=$Tamper;
+        Url='https://wsus.example.invalid:8531/Content/6A/fixture.cab'}
+    function Invoke-NemesRequest($Origin,$Path,$PinnedIp,[IO.Stream]$Destination,[long]$Size,$SoapAction,$Xml,
+        [switch]$SkipCertificateCheck,[Diagnostics.Stopwatch]$PackageClock,[long]$RangeStart=0,[long]$RangeEnd=0) {
+        $fixture.Gets++
+        if ($Origin+$Path -cne $fixture.Url -or $PinnedIp -cne '10.20.30.40' -or $Size -ne 106487352 -or
+            $SoapAction -or $null -ne $Xml -or $SkipCertificateCheck -or !$PackageClock -or
+            $Destination.Position -ne $fixture.Bytes -or $Destination.Length -ne $fixture.Bytes) {
+            throw 'Unexpected GET or file position.'
+        }
+        if ($fixture.Gets -eq 1) {
+            if ($RangeStart -or $RangeEnd) { throw 'First GET must request the complete CAB.' }
+            $fixture.Clock=$PackageClock
+            $length=if ($fixture.Resume) { 31911097L } else { $Size }
+            $header="HTTP/1.1 200 OK`r`nContent-Length: $Size`r`n`r`n"
+        } else {
+            if (!$fixture.Resume -or ![object]::ReferenceEquals($fixture.Clock,$PackageClock) -or
+                $RangeStart -ne $fixture.Bytes -or $RangeEnd -ne ([Math]::Min($Size,$fixture.Bytes+8MB)-1L)) {
+                throw 'Range must continue at the exact next byte for up to 8 MiB.'
+            }
+            $length=$RangeEnd-$RangeStart+1L
+            $header="HTTP/1.1 206 Partial Content`r`nContent-Range: bytes $RangeStart-$RangeEnd/$Size`r`nContent-Length: $length`r`n`r`n"
+        }
+        $prefix=[Text.Encoding]::ASCII.GetBytes($header)
+        $payload=[byte[]]::new($prefix.Length+$length)
+        $prefix.CopyTo($payload,0)
         $stream=[IO.File]::OpenRead($fixture.Path)
-        try { $stream.CopyTo($Destination) } finally { $stream.Dispose() }
+        try {
+            $stream.Position=$RangeStart
+            $offset=$prefix.Length
+            while ($offset -lt $payload.Length) {
+                $n=$stream.Read($payload,$offset,$payload.Length-$offset)
+                if (!$n) { throw 'Short local CAB fixture.' }
+                $offset+=$n
+            }
+        } finally { $stream.Dispose() }
+        # Corrupt just the final reply, without modifying the pinned source file.
+        if ($fixture.Tamper -and $RangeEnd -eq $Size-1L) { $payload[-1]=$payload[-1] -bxor 1 }
+        $reply=[IO.MemoryStream]::new($payload,$false)
+        try {
+            if ($fixture.Resume -and $fixture.Gets -eq 1) {
+                # The first 200 advertises the full length. Reset only after its 31,911,097 bytes
+                # have reached the parser so that the production code records the Receive phase.
+                Add-Member -InputObject $reply -MemberType ScriptMethod -Name ReadAsync -Force -Value {
+                    param($buffer,$offset,$count)
+                    if ($this.Position -eq $this.Length) { throw [Net.Sockets.SocketException]::new(10054) }
+                    return $this.PSBase.ReadAsync($buffer,$offset,$count)
+                }
+            }
+            $fixture.Bytes+=$length
+            Read-NemesResponse $reply $Destination $Size $PackageClock -GetStartMs $PackageClock.ElapsedMilliseconds -RangeStart $RangeStart -RangeEnd $RangeEnd
+        } catch {
+            if ($fixture.Resume -and $fixture.Gets -eq 1) {
+                # An ordinary EOF is also recoverable. Ensure this case exercised the socket error.
+                $cause=$_.Exception.GetBaseException()
+                if ($_.Exception.Data['NemesPhase'] -cne 'Receive' -or $Destination.Position -ne 31911097 -or
+                    $cause -isnot [Net.Sockets.SocketException] -or $cause.SocketErrorCode -ne [Net.Sockets.SocketError]::ConnectionReset) {
+                    throw 'Expected a receive-side connection reset at byte 31911097.'
+                }
+            }
+            throw
+        } finally { $reply.Dispose() }
     }
-    foreach ($expected in 'VERIFIED','CACHED') {
-        $result=Invoke-NemesTransfer $Directory $fixture.Url $cabSha256 106487352 '10.20.30.40' $cabSha1 -Cab
-        if ($result.State -cne $expected -or $fixture.Reads -ne 1 -or $result.SHA256 -cne $cabSha256 -or
-            $result.File -cne ($cabSha256+'.cab') -or ![IO.File]::Exists((Join-Path $Directory $result.File))) {
-            $detail=$result.TransferDiagnostic
-            throw "PowerShell CAB expected $expected, got $($result.State). Stage $($detail.Stage), code $($detail.Code), native $($detail.NativeCode)."
+    $gets=if ($Resume) { 10 } else { 1 }
+    $states=if ($Tamper) { 'HASH_ERROR' } else { 'VERIFIED','CACHED' }
+    foreach ($expected in $states) {
+        $result=Invoke-NemesTransfer $Directory $fixture.Url $CabSha256 106487352 '10.20.30.40' $CabSha1 -Cab
+        $detail=$result.TransferDiagnostic
+        if ($result.State -cne $expected -or $fixture.Gets -ne $gets -or $fixture.Bytes -ne 106487352) {
+            throw "PowerShell CAB expected $expected, got $($result.State). GETs $($fixture.Gets), bytes $($fixture.Bytes). Stage $($detail.Stage), code $($detail.Code), native $($detail.NativeCode)."
+        }
+        if ($Tamper) {
+            if ($result.File -or $result.SHA256 -or $detail.Code -cne 'HASH_MISMATCH' -or
+                $detail.GetAttempts -ne 10 -or $detail.RangeRequests -ne 9 -or $detail.ReceivedBytes -ne 106487352 -or
+                [IO.Directory]::GetFiles($Directory).Length) { throw 'Tampered resumed CAB was not rejected cleanly.' }
+        } elseif ($result.SHA256 -cne $CabSha256 -or $result.File -cne ($CabSha256+'.cab') -or
+            (Get-Item -LiteralPath (Join-Path $Directory $result.File)).Length -ne 106487352) {
+            throw 'Published CAB filename, digest or length mismatch.'
         }
     }
-    Write-Host 'PowerShell CAB: VERIFIED, CACHED (one local read)'
+    Write-Host "PowerShell CAB $($states -join ', ') / $gets GETs, $($fixture.Bytes) bytes, no installation"
 }
 
 $root=Join-Path (Resolve-LocalPath $env:RUNNER_TEMP) ('nemes-cab-'+[guid]::NewGuid().ToString('N'))
@@ -83,7 +148,11 @@ try {
 
     # After validating the sample, run both engines even when one test fails.
     $psFailure=$null
-    try { Test-LocalCabTransfer $cab (Join-Path $root 'Packages') $cabSha256 $cabSha1 }
+    try {
+        Test-LocalCabTransfer $cab (Join-Path $root 'Packages') $cabSha256 $cabSha1
+        Test-LocalCabTransfer $cab (Join-Path $root 'Resumed') $cabSha256 $cabSha1 -Resume
+        Test-LocalCabTransfer $cab (Join-Path $root 'Tampered') $cabSha256 $cabSha1 -Resume -Tamper
+    }
     catch {
         $psFailure=$_
         Write-Warning $psFailure.Exception.Message

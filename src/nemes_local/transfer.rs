@@ -3,12 +3,14 @@
 //! or updates to servicing policy. Diagnostic excerpts never affect decisions.
 
 mod diagnostic;
+mod recovery;
 use super::{
     downloads::{FetchResult, parse_url},
     safe_path,
     wsus::{TransportError, TransportSecurity},
 };
 use diagnostic::{Issue, Transfer};
+use recovery::{Recovery, Segment};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -124,45 +126,106 @@ pub(super) fn fetch(
         skip_certificate_check,
     };
     let mut message = None;
+    let mut progress = Recovery::default();
     let result = acquire(dir, &name, expected, |file| {
-        receive_package(file, size, &mut message, || {
+        receive_package(file, size, &mut message, &mut progress, || {
             prepare(host, port, path, pinned_ip, false, security)
         })
     });
     match result {
         Ok((state, measured)) => (state, name, measured, None, None),
-        Err(issue) => failure(issue, message),
+        Err(issue) => failure(issue.attempts(&progress), message),
     }
 }
 
-// Only an idempotent content GET may be repeated, once, before any bytes
-// have reached disk. Keep the same location, pin, security and time budget.
+// Never reuse a partial file from a prior run. Each request reopens the
+// same validated location, IP pin and security settings inside this one GET loop.
 fn receive_package(
     file: &mut File,
     size: u64,
     message: &mut Option<String>,
+    progress: &mut Recovery,
     mut open: impl FnMut() -> HttpResult<Prepared>,
 ) -> Transfer<()> {
     let started = Instant::now();
-    let mut attempt = |file: &mut File| {
-        let prepared = open().map_err(Issue::http)?;
-        send(&prepared, None).map_err(Issue::http)?;
-        receive(&prepared.request, Response::Package(size), file, started).map_err(|err| {
-            *message = super::wsus::server_message(&err).map(str::to_owned);
-            err.downcast_ref::<TransportError>()
-                .copied()
-                .map_or_else(|| Issue::new("Receive", "READ_FAILED"), Issue::http)
-        })
-    };
-    let mut result = attempt(file);
-    if result.is_err_and(Issue::transient_get)
-        && file.stream_position().ok() == Some(0)
-        && file.metadata().is_ok_and(|m| m.len() == 0)
-        && started.elapsed() < DEADLINE
-    {
-        result = attempt(file);
+    if !(1..=MAX_SIZE).contains(&size) {
+        return Err(Issue::new("Request", "PACKAGE_METADATA"));
     }
-    result.map_err(|issue| file.metadata().map_or(issue, |m| issue.bytes(m.len())))
+    let mut offset = 0;
+    if saved_length(file)? != 0 {
+        return Err(Issue::new("Write", "NONEMPTY_STAGE"));
+    }
+    while offset < size {
+        if started.elapsed() >= DEADLINE {
+            return Err(
+                Issue::http(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT)).bytes(offset),
+            );
+        }
+        let requested = progress.request(offset, size);
+        let mut restarted = false;
+        let result = (|| {
+            let prepared = open().map_err(Issue::http)?;
+            send(&prepared, &recovery::headers(requested), &[]).map_err(Issue::http)?;
+            let request = &prepared.request;
+            let segment = response_status(request, false, requested, started).map_err(|err| {
+                *message = super::wsus::server_message(&err).map(str::to_owned);
+                let mut issue = err
+                    .downcast_ref::<TransportError>()
+                    .copied()
+                    .map_or_else(|| Issue::new("Response", "READ_FAILED"), Issue::http);
+                // A range error must never trigger the missing-CAB fallback.
+                if requested.is_some() && issue.state == "MISSING" {
+                    issue.state = FAILED;
+                }
+                issue
+            })?;
+            let kind = Response::Package(segment.map_or(size, Segment::length));
+            let length = response_length(request, kind, segment).map_err(Issue::http)?;
+            if requested.is_some() && segment.is_none() {
+                // Range ignored. Only a valid full 200 can replace the prefix.
+                // A failure during this restart is final, even after progress.
+                restarted = true;
+                file.rewind()
+                    .and_then(|_| file.set_len(0))
+                    .map_err(|e| Issue::io("Write", "RESET_FILE", e))?;
+            }
+            read_data(request, kind, length, file, started).map_err(Issue::http)
+        })();
+        let saved = saved_length(file)?;
+        let target = if restarted {
+            size
+        } else {
+            requested.map_or(size, |part| offset + part.length())
+        };
+        match result {
+            Ok(()) if saved == target => progress.completed(),
+            Ok(()) => return Err(Issue::new("Write", "FILE_LENGTH").bytes(saved)),
+            Err(issue)
+                if !restarted
+                    && (offset..target).contains(&saved)
+                    && issue.recoverable_get(saved)
+                    && started.elapsed() < DEADLINE
+                    && progress.retry(saved > offset) => {}
+            Err(issue) => return Err(issue.bytes(saved)),
+        }
+        offset = saved;
+    }
+    Ok(())
+}
+
+fn saved_length(file: &mut File) -> Transfer<u64> {
+    let length = file
+        .metadata()
+        .map_err(|e| Issue::io("Write", "FILE_INFO", e))?
+        .len();
+    if file
+        .stream_position()
+        .map_err(|e| Issue::io("Write", "FILE_OFFSET", e))?
+        != length
+    {
+        return Err(Issue::new("Write", "FILE_OFFSET").bytes(length));
+    }
+    Ok(length)
 }
 
 fn acquire(
@@ -975,29 +1038,20 @@ pub(super) fn post(
         soap_headers(path, soap_action).map_err(|_| TransportError("RequestPolicy", 0))?;
     let started = Instant::now();
     let prepared = prepare(host, port, path, pinned_ip, true, security)?;
-    send(&prepared, Some((&headers, xml)))?;
+    send(&prepared, &headers, xml)?;
+    response_status(&prepared.request, true, None, started)?;
     let mut output = Vec::new();
-    receive(&prepared.request, Response::Soap, &mut output, started)?;
+    receive_body(&prepared.request, Response::Soap, &mut output, started)?;
     Ok(output)
 }
 
-fn send(prepared: &Prepared, soap: Option<(&[u16], &[u8])>) -> HttpResult<()> {
-    let (headers, length, body, size) = match soap {
-        Some((headers, body)) => (
-            headers.as_ptr(),
-            headers.len() as u32,
-            body.as_ptr().cast(),
-            body.len() as u32,
-        ),
-        None => {
-            let identity = w!("Accept-Encoding: identity\r\n");
-            (
-                identity,
-                "Accept-Encoding: identity\r\n".len() as u32,
-                null(),
-                0,
-            )
-        }
+fn send(prepared: &Prepared, headers: &[u16], body: &[u8]) -> HttpResult<()> {
+    let length = headers.len() as u32;
+    let size = body.len() as u32;
+    let body = if body.is_empty() {
+        null()
+    } else {
+        body.as_ptr().cast()
     };
     let request = &prepared.request;
     let watch = prepared.tls_watch.as_ref();
@@ -1005,7 +1059,16 @@ fn send(prepared: &Prepared, soap: Option<(&[u16], &[u8])>) -> HttpResult<()> {
     // SAFETY: the request, headers (code units) and body (bytes) remain live
     // until WinHttpReceiveResponse completes. All operations are synchronous.
     let error = unsafe {
-        if WinHttpSendRequest(request.0, headers, length, body, size, size, context) == 0 {
+        if WinHttpSendRequest(
+            request.0,
+            headers.as_ptr(),
+            length,
+            body,
+            size,
+            size,
+            context,
+        ) == 0
+        {
             last_error("WinHttpSendRequest")
         } else if WinHttpReceiveResponse(request.0, null_mut()) == 0 {
             last_error("WinHttpReceiveResponse")
@@ -1023,7 +1086,7 @@ fn send(prepared: &Prepared, soap: Option<(&[u16], &[u8])>) -> HttpResult<()> {
 enum Response {
     Soap,
     ErrorText,
-    Package(u64), // Zero when WSUS does not specify the size.
+    Package(u64), // Exact body length of one full GET or a single range.
 }
 
 impl Response {
@@ -1078,14 +1141,19 @@ fn single_header(request: &Http, query: u32) -> HttpResult<Option<String>> {
     Ok(value)
 }
 
-fn receive(
+// A 206 is a success only for an explicit single-range GET. The matching
+// Content-Range is checked before any body bytes are accepted.
+fn response_status(
     request: &Http,
-    kind: Response,
-    output: &mut impl Write,
+    soap: bool,
+    requested: Option<Segment>,
     started: Instant,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<Segment>> {
     let status = header(request, WINHTTP_QUERY_STATUS_CODE, &mut 0)?
         .ok_or(TransportError("MissingStatus", 0))?;
+    if status == "206" && requested.is_some() {
+        return Ok(requested);
+    }
     if let Err(err @ TransportError(_, code)) = check_status(&status) {
         if code == 0 {
             return Err(err.into());
@@ -1102,7 +1170,6 @@ fn receive(
             .ok()
             .flatten()
             .unwrap_or_default();
-        let soap = matches!(kind, Response::Soap);
         // Never write an error response to a package. Preserve the existing
         // SOAP fault limit, and only inspect short, framed text errors otherwise.
         let mut body = Vec::new();
@@ -1140,7 +1207,7 @@ fn receive(
             code, &version, &reason, &mime, &body, soap,
         ));
     }
-    Ok(receive_body(request, kind, output, started)?)
+    Ok(None)
 }
 
 fn receive_body(
@@ -1149,30 +1216,59 @@ fn receive_body(
     output: &mut impl Write,
     started: Instant,
 ) -> HttpResult<()> {
+    let length = response_length(request, kind, None)?;
+    read_data(request, kind, length, output, started)
+}
+
+fn response_length(
+    request: &Http,
+    kind: Response,
+    segment: Option<Segment>,
+) -> HttpResult<Option<u64>> {
     if single_header(request, WINHTTP_QUERY_CONTENT_ENCODING)?.is_some_and(|encoding| {
         !matches!(kind, Response::Package(_)) || !encoding.eq_ignore_ascii_case("identity")
     }) {
         return Err(TransportError("ResponseEncoding", 0));
     }
-    if header(request, WINHTTP_QUERY_CONTENT_RANGE, &mut 0)?.is_some() {
-        return Err(TransportError("ContentRange", 0));
+    match (
+        segment,
+        single_header(request, WINHTTP_QUERY_CONTENT_RANGE)?,
+    ) {
+        (None, None) => {}
+        (Some(expected), Some(range)) if expected.matches(&range) => {
+            if single_header(request, WINHTTP_QUERY_CONTENT_TYPE)?
+                .is_some_and(|mime| mime.trim().to_ascii_lowercase().starts_with("multipart/"))
+            {
+                return Err(TransportError("ContentRange", 0));
+            }
+        }
+        _ => return Err(TransportError("ContentRange", 0)),
     }
-    let framing_error = |state| {
-        TransportError(
-            match state {
-                HASH_ERROR => "SizeMismatch",
-                "SOAP_SIZE_LIMIT" => "SOAP_SIZE_LIMIT",
-                _ => "ResponseLength",
-            },
-            0,
-        )
-    };
-    let length = kind
-        .length(
-            single_header(request, WINHTTP_QUERY_CONTENT_LENGTH)?.as_deref(),
-            single_header(request, WINHTTP_QUERY_TRANSFER_ENCODING)?.as_deref(),
-        )
-        .map_err(framing_error)?;
+    kind.length(
+        single_header(request, WINHTTP_QUERY_CONTENT_LENGTH)?.as_deref(),
+        single_header(request, WINHTTP_QUERY_TRANSFER_ENCODING)?.as_deref(),
+    )
+    .map_err(framing_error)
+}
+
+fn framing_error(state: &'static str) -> TransportError {
+    TransportError(
+        match state {
+            HASH_ERROR => "SizeMismatch",
+            "SOAP_SIZE_LIMIT" => "SOAP_SIZE_LIMIT",
+            _ => "ResponseLength",
+        },
+        0,
+    )
+}
+
+fn read_data(
+    request: &Http,
+    kind: Response,
+    length: Option<u64>,
+    output: &mut impl Write,
+    started: Instant,
+) -> HttpResult<()> {
     let deadline = match kind {
         Response::Soap => Duration::from_millis(SOAP_TIMEOUT_MS as u64),
         Response::Package(_) => DEADLINE,
@@ -1202,6 +1298,9 @@ fn receive_body(
         }
         if count == 0 {
             return match length {
+                Some(_) if remaining != 0 && matches!(kind, Response::Package(_)) => {
+                    Err(TransportError("EarlyEof", 0))
+                }
                 Some(_) if remaining != 0 => Err(framing_error(kind.mismatch())),
                 None if remaining == MAX_SOAP => Err(TransportError("ResponseLength", 0)),
                 _ => Ok(()),
@@ -1236,6 +1335,7 @@ mod tests {
         "https://10.1.2.3:8531/Content/AB/01020304050607080910111213141516171819AB.msu";
 
     fn serve_get(
+        range: Option<(u64, u64)>,
         serve: impl FnOnce(std::net::TcpStream) + Send + 'static,
     ) -> (u16, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1259,6 +1359,15 @@ mod tests {
             assert!(request.starts_with("get /content/test.cab "));
             assert!(request.contains("accept-encoding: identity"));
             assert!(!request.contains("authorization:"));
+            let fields: Vec<_> = request
+                .lines()
+                .filter(|v| v.starts_with("range:"))
+                .collect();
+            if let Some((start, end)) = range {
+                assert_eq!(fields, vec![format!("range: bytes={start}-{end}")]);
+            } else {
+                assert!(fields.is_empty(), "unexpected range {fields:?}");
+            }
             serve(stream);
         });
         (port, worker)
@@ -1291,7 +1400,7 @@ mod tests {
     }
 
     #[test]
-    fn retry_get_once_only_before_writing() {
+    fn retry_zero_progress_once_and_never_reuse_a_preexisting_prefix() {
         let timeout = TransportError("WinHttpReceiveResponse", ERROR_WINHTTP_TIMEOUT);
         for (op, code) in [
             ("HTTP", 503),
@@ -1299,20 +1408,20 @@ mod tests {
             ("Deadline", 12002),
             ("WriteBody", 12030),
         ] {
-            assert!(!Issue::http(TransportError(op, code)).transient_get());
+            assert!(!Issue::http(TransportError(op, code)).recoverable_get(0));
         }
         let mut file = tempfile::tempfile().unwrap();
         let mut calls = 0;
-        let err = receive_package(&mut file, 4, &mut None, || {
+        let err = receive_package(&mut file, 4, &mut None, &mut Recovery::default(), || {
             calls += 1;
             Err(timeout)
         })
         .unwrap_err();
         assert_eq!(calls, 2);
         assert_eq!(err.detail(4)["ReceivedBytes"], 0);
-        let (port, server) = serve_get(|stream| chunked(stream, &b"body"[..]));
+        let (port, server) = serve_get(None, |stream| chunked(stream, &b"body"[..]));
         calls = 0;
-        receive_package(&mut file, 4, &mut None, || {
+        receive_package(&mut file, 4, &mut None, &mut Recovery::default(), || {
             calls += 1;
             if calls == 1 {
                 Err(TransportError("WinHttpReadData", 12030))
@@ -1328,24 +1437,24 @@ mod tests {
         file.read_to_end(&mut body).unwrap();
         assert_eq!(body, b"body");
         calls = 0;
-        let err = receive_package(&mut file, 8, &mut None, || {
+        let err = receive_package(&mut file, 8, &mut None, &mut Recovery::default(), || {
             calls += 1;
             Err(timeout)
         })
         .unwrap_err();
-        assert_eq!(calls, 1);
-        assert_eq!(err.detail(8)["ReceivedBytes"], 4);
+        assert_eq!(calls, 0);
+        assert_eq!(err.detail(8)["Code"], "NONEMPTY_STAGE");
     }
 
     #[test]
     fn status_error_keeps_server_text_without_retrying_or_writing() {
-        let (port, server) = serve_get(|mut stream| {
+        let (port, server) = serve_get(None, |mut stream| {
             stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nbusy").unwrap();
         });
         let mut file = tempfile::tempfile().unwrap();
         let mut message = None;
         let mut calls = 0;
-        let err = receive_package(&mut file, 4, &mut message, || {
+        let err = receive_package(&mut file, 4, &mut message, &mut Recovery::default(), || {
             calls += 1;
             assert_eq!(calls, 1);
             loopback(port)
@@ -1355,6 +1464,120 @@ mod tests {
         assert!(message.unwrap().contains("503"));
         assert_eq!(err.detail(4)["NativeCode"], 503);
         assert_eq!(err.detail(4)["ReceivedBytes"], 0);
+    }
+
+    // Announce the full length, then close without sending the suffix. The
+    // reader can observe either an early EOF or a WinHTTP connection error.
+    fn interrupted(mut stream: std::net::TcpStream, mut data: impl Read, total: u64, cut: u64) {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            io::copy(&mut data.by_ref().take(cut), &mut stream).unwrap(),
+            cut
+        );
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+    }
+
+    fn after_interruption(response: &'static str) -> (Transfer<()>, Vec<u8>, Option<String>) {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut servers = Vec::new();
+        let mut message = None;
+        let mut progress = Recovery::default();
+        let result = receive_package(&mut file, 65_540, &mut message, &mut progress, || {
+            let (port, task) = match servers.len() {
+                0 => serve_get(None, |s| interrupted(s, io::repeat(42), 65_540, 65_536)),
+                1 => serve_get(Some((65_536, 65_539)), move |mut stream| {
+                    stream.write_all(response.as_bytes()).unwrap();
+                }),
+                _ => panic!("unexpected GET"),
+            };
+            servers.push(task);
+            loopback(port)
+        });
+        for task in servers {
+            task.join().unwrap();
+        }
+        assert_eq!((progress.attempts, progress.ranges), (2, 1));
+        file.rewind().unwrap();
+        let mut body = Vec::new();
+        file.read_to_end(&mut body).unwrap();
+        (result.map_err(|err| err.attempts(&progress)), body, message)
+    }
+
+    #[test]
+    fn only_a_matching_partial_response_can_extend_the_saved_prefix() {
+        for response in [
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 65536-65539/65540\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntail",
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 65536-65539/65540\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\ntail\r\n0\r\n\r\n",
+        ] {
+            let (result, body, _) = after_interruption(response);
+            result.unwrap();
+            assert_eq!(body.len(), 65540);
+            assert!(body[..65536].iter().all(|b| *b == 42));
+            assert_eq!(&body[65536..], b"tail");
+        }
+        for response in [
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 65535-65538/65540\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops",
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 65536-65539/65541\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops",
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops",
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 65536-65539/65540\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops",
+        ] {
+            let (result, body, _) = after_interruption(response);
+            assert!(result.is_err());
+            assert_eq!(body, vec![42; 65536]);
+        }
+    }
+
+    #[test]
+    fn range_failure_is_not_a_missing_cab_or_a_reason_to_repeat_a_get() {
+        for status in [
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ] {
+            let (result, body, message) = after_interruption(status);
+            let err = result.unwrap_err();
+            assert_eq!(err.state, FAILED);
+            assert_eq!(body.len(), 65_536);
+            let detail = err.detail(65_540);
+            assert_eq!(detail["GetAttempts"], 2);
+            assert_eq!(detail["RangeRequests"], 1);
+            assert!(message.unwrap().contains(&status[9..12]));
+        }
+        let (result, _, _) = after_interruption(
+            "HTTP/1.1 200 OK\r\nContent-Length: 65540\r\nConnection: close\r\n\r\nagain",
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn range_ignored_replaces_the_prefix_instead_of_appending() {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut tasks = Vec::new();
+        let mut progress = Recovery::default();
+        receive_package(&mut file, 65_540, &mut None, &mut progress, || {
+            let (port, task) = match tasks.len() {
+                0 => serve_get(None, |s| interrupted(s, io::repeat(42), 65_540, 65_536)),
+                1 => serve_get(Some((65_536, 65_539)), |s| {
+                    chunked(s, io::repeat(77).take(65_540))
+                }),
+                _ => panic!("unexpected retry"),
+            };
+            tasks.push(task);
+            loopback(port)
+        })
+        .unwrap();
+        for task in tasks {
+            task.join().unwrap();
+        }
+        assert_eq!(file.metadata().unwrap().len(), 65_540);
+        file.rewind().unwrap();
+        let mut body = Vec::new();
+        file.read_to_end(&mut body).unwrap();
+        assert_eq!(body, vec![77; 65_540]);
     }
 
     #[test]
@@ -1371,18 +1594,24 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("Packages");
         let name = expected.filename(true).unwrap();
-        let (port, server) = serve_get(move |stream| {
+        let (port, server) = serve_get(None, move |stream| {
             // Simulate a cold WSUS content service beyond the old 30-second timeout.
             std::thread::sleep(Duration::from_secs(35));
             chunked(stream, cab);
         });
         let mut calls = 0;
         let result = acquire(&dir, &name, expected, |file| {
-            receive_package(file, expected.size, &mut None, || {
-                calls += 1;
-                assert_eq!(calls, 1, "cold response must succeed on the first GET");
-                loopback(port)
-            })
+            receive_package(
+                file,
+                expected.size,
+                &mut None,
+                &mut Recovery::default(),
+                || {
+                    calls += 1;
+                    assert_eq!(calls, 1, "cold response must succeed on the first GET");
+                    loopback(port)
+                },
+            )
         })
         .unwrap();
         server.join().unwrap();
@@ -1390,6 +1619,44 @@ mod tests {
         let cached = acquire(&dir, &name, expected, |_| panic!("unexpected GET")).unwrap();
         assert_eq!(cached, ("CACHED", expected.sha256.to_string()));
         println!("Rust CAB VERIFIED and CACHED after 35s to first byte, one chunked GET");
+
+        // Replay the observed interruption on a fresh staging file. These
+        // numbers are independent of the production range planner.
+        const CUT: u64 = 31_911_097;
+        let dir = root.path().join("Resumed");
+        let mut progress = Recovery::default();
+        let mut tasks = Vec::new();
+        let result = acquire(&dir, &name, expected, |file| {
+            receive_package(file, expected.size, &mut None, &mut progress, || {
+                let n = tasks.len();
+                let mut cab = File::open(std::env::var_os("NEMES_TEST_CAB").unwrap()).unwrap();
+                let (port, task) = if n == 0 {
+                    serve_get(None, move |s| interrupted(s, cab, expected.size, CUT))
+                } else {
+                    assert!(n <= 9);
+                    let start = CUT + (n as u64 - 1) * 8_388_608;
+                    let end = (start + 8_388_608).min(expected.size) - 1;
+                    let count = end - start + 1;
+                    serve_get(Some((start, end)), move |mut stream| {
+                        write!(stream,"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/106487352\r\nContent-Length: {count}\r\nConnection: close\r\n\r\n").unwrap();
+                        cab.seek(io::SeekFrom::Start(start)).unwrap();
+                        assert_eq!(io::copy(&mut cab.take(count), &mut stream).unwrap(), count);
+                    })
+                };
+                tasks.push(task);
+                loopback(port)
+            })
+        });
+        for task in tasks {
+            task.join().unwrap();
+        }
+        assert_eq!(result.unwrap(), ("VERIFIED", expected.sha256.to_string()));
+        assert_eq!((progress.attempts, progress.ranges), (10, 9));
+        let cached = acquire(&dir, &name, expected, |_| panic!("unexpected transfer")).unwrap();
+        assert_eq!(cached, ("CACHED", expected.sha256.to_string()));
+        println!(
+            "Rust CAB recovery VERIFIED and CACHED after 31911097 bytes, 10 GETs including 9 ranges"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Transfer errors are local evidence. Keep raw server text separate. Never
 //! serialize URLs, headers, process environment, paths or arbitrary OS strings.
-use super::{FAILED, HASH_ERROR, TransportError, package_failure};
+use super::{FAILED, HASH_ERROR, Recovery, TransportError, package_failure};
 use serde_json::{Value, json};
 use std::io;
 
@@ -11,6 +11,8 @@ pub(super) struct Issue {
     code: &'static str,
     native: u32,
     bytes: Option<u64>,
+    attempts: u32,
+    ranges: u32,
 }
 pub(super) type Transfer<T> = Result<T, Issue>;
 
@@ -22,6 +24,8 @@ impl Issue {
             code,
             native: 0,
             bytes: None,
+            attempts: 0,
+            ranges: 0,
         }
     }
 
@@ -47,7 +51,7 @@ impl Issue {
             | "ResponseEncoding"
             | "ResponseLength"
             | "ContentRange" => ("Response", op),
-            "SizeMismatch" | "WinHttpReadData" | "Deadline" => ("Receive", op),
+            "SizeMismatch" | "EarlyEof" | "WinHttpReadData" | "Deadline" => ("Receive", op),
             "WriteBody" => ("Write", op),
             _ => ("Request", op),
         };
@@ -73,7 +77,16 @@ impl Issue {
         }
     }
 
-    pub(super) fn transient_get(self) -> bool {
+    pub(super) fn attempts(mut self, progress: &Recovery) -> Self {
+        self.attempts = progress.attempts;
+        self.ranges = progress.ranges;
+        self
+    }
+
+    pub(super) fn recoverable_get(self, saved: u64) -> bool {
+        if self.code == "EarlyEof" {
+            return saved > 0;
+        }
         matches!(
             self.code,
             "WinHttpSendRequest" | "WinHttpReceiveResponse" | "WinHttpReadData"
@@ -106,6 +119,10 @@ impl Issue {
                 "未能完成文件请求，请核对 WSUS 内容服务和网络。",
                 "The file request failed. Check the WSUS content service and network.",
             ),
+            ("Response", "ContentRange", _) | ("Response", "HTTP_ERROR", 416) => (
+                "文件范围不匹配或服务器拒绝续传。请检查 WSUS 文件大小及网关对 Range 的支持。",
+                "Unexpected byte range or resume refused. Check WSUS file size and gateway support for Range requests.",
+            ),
             ("Response", "HTTP_ERROR", 401 | 403) => (
                 "文件访问被拒，请核对 WSUS Content 权限及 SSL 设置。",
                 "Access denied. Check WSUS Content permissions and SSL settings.",
@@ -125,6 +142,10 @@ impl Issue {
             ("Receive", "SizeMismatch", _) | ("Verify", "SIZE_MISMATCH", _) => (
                 "文件长度与已知大小不符，请核对内容缓存和中断的传输。",
                 "File length differs from the expected size. Check the cache and interrupted transfers.",
+            ),
+            ("Receive", "WinHttpReadData", 12030 | 12031) | ("Receive", "EarlyEof", _) => (
+                "文件传输连接中断。请核对 WSUS 的 IIS 日志、网关超时和 Range 请求记录。未保存残缺文件。",
+                "The file connection was interrupted. Check WSUS IIS logs, gateway timeouts and Range requests. No incomplete package was published.",
             ),
             ("Receive", _, _) => (
                 "文件接收中断，请核对网络及 WSUS 内容服务。",
@@ -202,6 +223,10 @@ impl Issue {
         let mut detail = json!({"Stage":self.stage,"Code":self.code,"Message":zh,"MessageEn":en,"ExpectedBytes":expected});
         if self.native != 0 {
             detail["NativeCode"] = json!(self.native);
+        }
+        if self.attempts > 0 {
+            detail["GetAttempts"] = json!(self.attempts);
+            detail["RangeRequests"] = json!(self.ranges);
         }
         if let Some(bytes) = self.bytes {
             detail["ReceivedBytes"] = json!(bytes);
