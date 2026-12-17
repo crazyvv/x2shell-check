@@ -207,7 +207,7 @@ pub(crate) fn server_response(value: &Value, missing: bool) -> Option<String> {
     (missing
         || matches!(
             value["State"].as_str(),
-            Some("FAILED" | "ACCESS_DENIED" | "MISSING" | "NO_LOCATION")
+            Some("FAILED" | "ACCESS_DENIED" | "MISSING")
         ))
     .then(|| "未收到服务端错误原文 / No server error text received".to_owned())
 }
@@ -267,6 +267,12 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         let label = localized("DownloadItem", &text(&item["State"]));
         let file = text(&item["File"]);
         results.push(format!("{name} {label} {file}").trim_end().to_owned());
+        if let Some(detail) = item[if english { "MetadataEn" } else { "Metadata" }].as_str() {
+            results.push(detail.to_owned());
+        }
+        if let Some(url) = item["MsuCatalogUrl"].as_str() {
+            results.push(format!("MSU 目录参考 / Catalog reference    {url}"));
+        }
         if let Some(response) = server_response(item, false) {
             results.push(response);
         }

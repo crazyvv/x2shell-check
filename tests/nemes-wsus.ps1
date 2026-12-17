@@ -197,4 +197,114 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
     $response=Get-WsusFixtureError '403 Forbidden' $badPage 'text/html' -File
     Assert-Wsus ($response.ServerMessage -ceq 'HTTP/1.1 403 Forbidden') 'reject misplaced or oversized pages'
 }
+# Replay both identities of a Windows 11 .NET update through the full planner.
+# 使用真实的目录摘要和模拟的服务端修订编号，不访问网络或创建补丁目录。
+& {
+    function Test-NemesX64 { $true }
+    function Get-PackageStates([string[]]$KBs) { @{KB5137299='ABSENT'} }
+    $globalPkg=$NemesCatalog | Where-Object { $_.Build -eq 26300 -and $_.KB -eq 'KB5137299' }
+    $child=$globalPkg.WsusPayload
+    $globalId=$globalPkg.UpdateID
+    $localId=$child.UpdateID
+    $parentId=$child.ParentID
+    $parentCore="<UpdateIdentity UpdateID='$parentId' RevisionNumber='100'/><Relationships><BundledUpdates><UpdateIdentity UpdateID='$localId' RevisionNumber='100'/></BundledUpdates></Relationships>"
+    $childCore="<UpdateIdentity UpdateID='$localId' RevisionNumber='100'/>"
+    $standaloneCore="<UpdateIdentity UpdateID='$globalId' RevisionNumber='101'/>"
+    $otherCore="<UpdateIdentity UpdateID='00000000-aaaa-4100-b123-123456789001' RevisionNumber='200'/><Relationships><SupersededUpdates><UpdateIdentity UpdateID='$globalId'/></SupersededUpdates></Relationships>"
+    $plainCab='<Files><File Digest="NxOxrdjkIvVIqK1H51hitJdgwGo=" DigestAlgorithm="SHA1" FileName="Windows11.0-KB5137299-x64-NDP481.cab" Size="106487352" PatchingType="SelfContained"><AdditionalDigest Algorithm="SHA256">jSTrQ1iDRpwL8gP9mSyfeqp4bk2ziDQU2UshQ0Ep/wg=</AdditionalDigest></File></Files>'
+    $cabLocation='<FileLocations><FileLocation><FileDigest>NxOxrdjkIvVIqK1H51hitJdgwGo=</FileDigest><Url>https://10.20.30.40:8531/Content/AA/pinned.cab</Url></FileLocation></FileLocations>'
+    $revisedFile='<Files><File Digest="AAAAAAAAAAAAAAAAAAAAAAAAAAA=" DigestAlgorithm="SHA1" FileName="Windows11.0-KB5137299-x64-NDP481.msu" Size="107000001" PatchingType="SelfContained"><AdditionalDigest Algorithm="SHA256">jSTrQ1iDRpwL8gP9mSyfeqp4bk2ziDQU2UshQ0Ep/wg=</AdditionalDigest></File></Files>'
+    $revisionUrl="<FileLocations><FileLocation><FileDigest>$first</FileDigest><Url>https://10.20.30.40:8531/Content/new.msu</Url></FileLocation></FileLocations>"
+    $syncMachine=@{Host='WEB-01';Build=26300;ProductType=1;UBR=0;Elevated=$true;Decision=@{Plan=@{MissingKBs='KB5137299';CoveredKBs='';UnverifiedKBs=''}}}
+    $calls=[Collections.Generic.List[string]]::new()
+    $probe=@{}
+    function Invoke-NemesPost($Origin,$PinnedIp,$Path,$Action,$Bytes,[switch]$SkipCertificateCheck) {
+        $op=$Action.Split('/')[-1]
+        $calls.Add($op)
+        $bodyText=[Text.Encoding]::UTF8.GetString($Bytes)
+        $probe[$op]=$bodyText
+        if ($op -eq 'GetExtendedUpdateInfo2' -and $probe.Reject) { Stop-NemesQuery $probe.Reject }
+        if ($op -eq 'SyncUpdates' -and $probe.RejectSync) { Stop-NemesQuery $probe.RejectSync }
+        if ($op -eq 'SyncUpdates' -and $bodyText -like '*<int>42</int>*') {
+            $reply='<Truncated>false</Truncated>'
+        } elseif ($wsusResults.ContainsKey($op)) { $reply=$wsusResults[$op] }
+        else { throw 'Unexpected WSUS action' }
+        $ns=$Action.Substring(0,$Action.LastIndexOf('/'))
+        $wire='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><'+$op+'Response xmlns="'+$ns+'"><'+$op+'Result>'+$reply+'</'+$op+'Result></'+$op+'Response></s:Body></s:Envelope>'
+        return ,[Text.Encoding]::UTF8.GetBytes($wire)
+    }
+    function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$SkipCertificateCheck,[switch]$Cab) {
+        $calls.Add('GET')
+        if (!$Cab -or $Url -cne 'https://10.20.30.40:8531/Content/AA/pinned.cab' -or
+            $Sha256 -cne $child.SHA256 -or $Size -ne $child.Size -or $Sha1 -cne '3713B1ADD8E422F548A8AD47E75862B49760C06A') { throw 'unexpected transfer' }
+        @{State='VERIFIED';File=$Sha256+'.cab';SHA256=$Sha256}
+    }
+    function Test-WsusLive([switch]$Skip,[switch]$Download,[switch]$AllowCab) {
+        $calls.Clear()
+        Get-NemesDownloads $syncMachine 'https://10.20.30.40:8531' $PSScriptRoot -QueryOnly:(!$Download) -AllowCab:$AllowCab -SkipCertificateCheck:$Skip 3>$null 6>$null
+    }
+    $wsusResults.GetFileLocations='<FileLocations/>'
+    $wsusResults.GetExtendedUpdateInfo2='<Updates/>'
+    $wsusResults.SyncUpdates="<NewUpdates><UpdateInfo><ID>21</ID><IsLeaf>true</IsLeaf><Xml><![CDATA[$parentCore]]></Xml></UpdateInfo><UpdateInfo><ID>31</ID><IsLeaf>true</IsLeaf><Xml><![CDATA[$childCore]]></Xml></UpdateInfo></NewUpdates><Truncated>false</Truncated>"
+    $wsusResults.GetExtendedUpdateInfo="<Updates><Update><ID>31</ID><Xml><![CDATA[$plainCab]]></Xml></Update><Update><ID>21</ID><Xml><![CDATA[<ExtendedProperties><KBArticleID>5137299</KBArticleID></ExtendedProperties>]]></Xml></Update></Updates>$cabLocation"
+    $result=Test-WsusLive -Download
+    $row=$result.Items[0]
+    Assert-Wsus ($result.State -ceq 'INCOMPLETE' -and $row.State -ceq 'CAB_ONLY' -and $row.CabOffered -and !$row.MsuOffered -and
+        $row.MsuCatalogUrl -ceq ('https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$globalId) -and
+        !$row.File -and $calls -notcontains 'GET') 'standalone MSU only by default, offline catalog reference'
+    $result=Test-WsusLive -Download -AllowCab
+    $row=$result.Items[0]
+    Assert-Wsus ($result.State -ceq 'READY' -and $row.LocationSource -ceq 'GET_EXTENDED_UPDATE_INFO' -and $row.PackageType -ceq 'CAB' -and
+        $row.MetadataState -ceq 'MATCHED' -and $row.File -ceq ($child.SHA256+'.cab') -and $row.MetadataEn -match 'staging only' -and
+        $row.RevisionNumber -eq 100 -and $row.UpdateID -ceq $localId) 'advertised CAB with known Microsoft identity'
+    Assert-Wsus ($probe.GetExtendedUpdateInfo -match '<int>31</int>' -and $probe.GetExtendedUpdateInfo -notmatch 'FileUrl' -and
+        $calls -notcontains 'GetExtendedUpdateInfo2' -and $calls[-1] -ceq 'GET') 'server-specific revision IDs and real advertised URL'
+    $wsusResults.SyncUpdates='<NewUpdates/><Truncated>false</Truncated>'
+    $wsusResults.GetExtendedUpdateInfo2="<Updates><Update><ID>44</ID><Xml><![CDATA[$childCore$plainCab]]></Xml></Update></Updates>$cabLocation"
+    $result=Test-WsusLive
+    Assert-Wsus ($result.State -ceq 'QUERY_ONLY' -and $result.Items[0].LocationSource -ceq 'GET_EXTENDED_UPDATE_INFO' -and
+        $probe.GetExtendedUpdateInfo2 -match $localId -and $probe.GetExtendedUpdateInfo2 -match 'FileUrl' -and $probe.GetExtendedUpdateInfo2 -notmatch '>Core<' -and $calls -notcontains 'GET') 'global child lookup, no transfer'
+    $wsusResults.GetExtendedUpdateInfo2='<Updates/>'
+    $wsusResults.GetFileLocations=$cabLocation
+    $result=Test-WsusLive
+    Assert-Wsus ($result.Items[0].LocationSource -ceq 'GET_FILE_LOCATIONS' -and $probe.GetFileLocations.Contains($child.Digest) -and
+        $probe.GetFileLocations.Contains($globalPkg.Digest) -and $result.Items[0].MetadataState -ceq 'NOT_OFFERED') 'query both pinned digests when metadata is not visible'
+    $wsusResults.GetFileLocations=$cabLocation.Replace('</FileLocations>',"<FileLocation><FileDigest>$($globalPkg.Digest)</FileDigest><Url>https://10.20.30.40:8531/Content/exact.msu</Url></FileLocation></FileLocations>")
+    $result=Test-WsusLive -AllowCab
+    $row=$result.Items[0]
+    Assert-Wsus ($row.MsuOffered -and $row.CabOffered -and $row.PackageType -ceq 'MSU' -and !$row.MsuCatalogUrl) 'prefer a standalone MSU to a pinned CAB'
+    $wsusResults.GetFileLocations=$cabLocation
+    $probe.RejectSync='METADATA_LIMIT'
+    $result=Test-WsusLive
+    Assert-Wsus ($result.Items[0].MetadataState -ceq 'LIMITED' -and $result.State -ceq 'QUERY_ONLY') 'sync limit allows bounded identity lookup'
+    $probe.Remove('RejectSync')
+    $probe.Reject='HTTP_405'
+    $result=Test-WsusLive
+    Assert-Wsus ($result.State -ceq 'QUERY_ONLY' -and $result.Items[0].MetadataState -ceq 'UNSUPPORTED') 'unsupported operation falls back to known digests'
+    $probe.Reject='HTTP_403'
+    $result=Test-WsusLive
+    Assert-Wsus ($result.State -ceq 'WSUS_ERROR' -and $result.Diagnostic.Code -ceq 'HTTP_403' -and $calls -notcontains 'GetFileLocations') 'no fallback on access failure'
+    $probe.Remove('Reject')
+    $wsusResults.GetFileLocations='<FileLocations/>'
+    $detect="<UpdateIdentity UpdateID='00000000-aaaa-4100-b123-123456789002' RevisionNumber='1'/><ApplicabilityRules><IsInstalled><And><b.Processor Architecture='9'/><b.WindowsVersion Comparison='GreaterThanOrEqualTo' BuildNumber='26100' ProductType='1'/></And></IsInstalled></ApplicabilityRules>"
+    $wsusResults.SyncUpdates="<NewUpdates><UpdateInfo><ID>42</ID><IsLeaf>false</IsLeaf><Xml><![CDATA[$detect]]></Xml></UpdateInfo><UpdateInfo><ID>43</ID><IsLeaf>true</IsLeaf><Xml><![CDATA[$standaloneCore]]></Xml></UpdateInfo><UpdateInfo><ID>44</ID><IsLeaf>true</IsLeaf><Xml><![CDATA[$otherCore]]></Xml></UpdateInfo></NewUpdates><Truncated>true</Truncated><NewCookie><Expiration>2026-12-31T13:59:59Z</Expiration><EncryptedData>YQ==</EncryptedData></NewCookie>"
+    $wsusResults.GetExtendedUpdateInfo="<Updates><Update><ID>43</ID><Xml><![CDATA[$standaloneCore<ExtendedProperties><KBArticleID>5137299</KBArticleID></ExtendedProperties>$revisedFile]]></Xml></Update><Update><ID>44</ID><Xml><![CDATA[<ExtendedProperties><KBArticleID>5999999</KBArticleID></ExtendedProperties>]]></Xml></Update></Updates>$revisionUrl"
+    $result=Test-WsusLive
+    Assert-Wsus ($result.Items[0].MetadataState -ceq 'REVISED' -and $result.State -ceq 'QUERY_ONLY' -and
+        $result.Items[0].SupersedingKBs -contains 'KB5999999' -and $probe.SyncUpdates -match '<InstalledNonLeafUpdateIDs><int>42</int>' -and
+        $probe.SyncUpdates.Contains('<EncryptedData>YQ==</EncryptedData>')) 'strict TLS revision, scoped page and supersession hint'
+    $result=Test-WsusLive -Skip
+    Assert-Wsus ($result.Items[0].State -ceq 'NO_LOCATION' -and $result.Items[0].MetadataState -ceq 'UNVERIFIED' -and
+        !$probe.GetFileLocations.Contains($first)) 'TLS exception cannot authorize revised hashes'
+    $validRevision=$wsusResults.GetExtendedUpdateInfo
+    $wsusResults.GetExtendedUpdateInfo=$validRevision.Replace('<KBArticleID>5137299</KBArticleID>','')
+    $result=Test-WsusLive
+    Assert-Wsus ($result.Items[0].MetadataState -ceq 'UNVERIFIED') 'filename alone cannot authorize a revision'
+    $wsusResults.GetExtendedUpdateInfo=$validRevision.Replace('-KB5137299-', '-KB5777777-')
+    $result=Test-WsusLive
+    Assert-Wsus ($result.Items[0].MetadataState -ceq 'UNVERIFIED' -and $calls -notcontains 'GET') 'wrong KB cannot authorize MSU'
+    $wsusResults.GetExtendedUpdateInfo=$wsusResults.GetExtendedUpdateInfo.Replace('<ID>43</ID>','<ID>45</ID>')
+    $result=Test-WsusLive
+    Assert-Wsus ($result.State -ceq 'WSUS_ERROR' -and $calls -notcontains 'GetFileLocations') 'foreign revision never reaches transfer'
+}
 Write-Host 'WSUS SOAP fixtures passed / WSUS 协议离线测试通过'

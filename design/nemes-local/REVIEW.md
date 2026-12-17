@@ -4,6 +4,64 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.6.0 实时查询与文件核验 / Live WSUS queries and file verification
+
+### 查询边界 / Query scope
+
+| 操作 / Action | 复核要点 | Expected behavior |
+| --- | --- | --- |
+| 离线 / Offline | 扫描、填写地址、切换目标系统或勾选 KB 均不请求 WSUS。核对“内置离线基线”列出的 MSU 与大小。 | Scanning, entering an address, switching targets and selecting KBs make no WSUS requests. Check that the offline baseline lists the reference MSUs and sizes. |
+| 实时查询 WSUS / Query WSUS | 无需勾选即可查询所选系统全部基线 KB。结果独立滚动，切换系统时清除。仅读取元数据和位置，不获取补丁文件。 | Query all baseline KBs for the target system without selecting any. Results scroll independently and clear on a target change. Fetch metadata and locations only. |
+| PowerShell | `-WsusQueryOnly` 需与 `-WsusUrl` 搭配。仅查询本机缺项计划及所需前置包。没有缺项时无需查询。地址符合规则时，MSU 与 CAB 均记为 `QUERY_ONLY`，不下载。 | Use `-WsusQueryOnly` with `-WsusUrl` for the local missing-update plan and required prerequisites. No lookup is needed when nothing is missing. Eligible MSU and CAB locations return `QUERY_ONLY` without a transfer. |
+| 默认下载 / Default download | 实时查询可显示 MSU 和 CAB。下载仅接受完整 x64 MSU。只有已核验 CAB 时显示 `CAB_ONLY` 并跳过该项。 | Queries can show both MSUs and CABs. Default downloads accept only full x64 MSUs. Expect `CAB_ONLY` and no file for an item with only a pinned CAB. |
+| 允许备包 / Opt in to staging | 在选包窗口勾选“无 MSU 时允许 CAB 备包”，或 PowerShell 同时指定 `-WsusUrl` 和 `-AllowWsusCab`。仅本次下载允许无 MSU 时备存已核验的 CAB。下一次应恢复默认。 | Select **Allow CAB staging if no MSU** in the picker or supply `-AllowWsusCab` with `-WsusUrl` in PowerShell. Only this download may stage a pinned CAB when no MSU is available. Check that the next download defaults to MSUs only. |
+| 下载 / Download | “下载所选”和“下载缺项”均重新查询。实时发现的直接替代项仅作提示，不自动改选或安装，不计入离线修复判定。 | Both download actions query again. Newly observed direct successors are advisory. They never trigger substitutions, installation or changes to the offline verdict. |
+
+**[MS-WUSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) 核对顺序 / Protocol checks**
+
+1. 建立会话后，按目标 Windows 产品类型和版本限量执行 `SyncUpdates`。用 `GetExtendedUpdateInfo` 核对返回的更新身份和直接替代关系。会话内的数字标识仅供当前同步使用。跨服务器核对请用 `UpdateID` 和 `RevisionNumber`。
+
+   After establishing a session, run a bounded `SyncUpdates` for the target Windows product type and build. Use `GetExtendedUpdateInfo` to inspect the offered identities and direct supersedence. Numeric IDs are local to the current synchronization. Use `UpdateID` and `RevisionNumber` across servers.
+2. 已知的 WSUS 子项缺少文件信息时，按身份及修订号调用 `GetExtendedUpdateInfo2`。对仍无地址的候选文件，按摘要调用 `GetFileLocations`。文件位置按摘要匹配，无论响应中各项顺序如何。仅接受服务器实际返回且满足传输限制的同机地址。
+
+   If file metadata for a known WSUS child is missing, query its identity and revision with `GetExtendedUpdateInfo2`. Use `GetFileLocations` by digest for remaining candidates without URLs. Match locations by digest regardless of response order. Accept only same-host URLs advertised by the server and permitted by transport settings.
+3. 检查 `Downloads.Items[]` 中的 `MetadataState`、`SupersedingKBs`、`PackageType` 和 `LocationSource`。`MsuOffered` 和 `CabOffered` 分别表示服务器是否返回匹配位置。只提供 CAB 时，`MsuCatalogUrl` 给出供人工核对的微软目录链接。客户端组、审批及同步上限会影响结果。一次同步未见某项，仍可按已知摘要查询。即使返回位置，也需下载后才能验证文件内容。
+
+   Inspect `MetadataState`, `SupersedingKBs`, `PackageType` and `LocationSource` in `Downloads.Items[]`. `MsuOffered` and `CabOffered` record matching locations returned by WSUS. For CAB-only offers, `MsuCatalogUrl` supplies a Microsoft Catalog reference for manual use. Visibility depends on client groups, approvals and synchronization limits. A known digest may still resolve when its update is absent from one sync. A location alone cannot establish file integrity.
+4. 优先采用完整 x64 MSU。仅在用户允许备包且无 MSU 时，才可下载[内置目录](../../src/nemes_local/wsus-catalog.json)中预先核验的 x64 WSUS CAB。完整 MSU 的不同修订要求通过证书验证的 HTTPS 元数据、同一 UpdateID 与 KB，以及可核验的单个 MSU 文件名、架构、大小和摘要。HTTP 元数据或跳过证书校验时仅允许内置文件。文件传输仍须遵守来源限制。所有文件均需匹配大小、SHA-256 和微软签名。
+
+   Prefer full x64 MSUs. Only if staging is explicitly enabled and no MSU is available may the client download a preverified x64 WSUS CAB from the [built-in catalog](../../src/nemes_local/wsus-catalog.json). A revised full MSU requires metadata over validated HTTPS, the same UpdateID and KB, and one MSU with verified name, architecture, size and digests. HTTP metadata and TLS exceptions restrict selection to pinned files. File transfers still follow the origin rules. Verify size, SHA-256 and the Microsoft signature for every file.
+
+**判读限制。** CAB 仅供备包，其他 CAB、元数据包和差分包不属于可下载项。`NO_LOCATION` 表示未返回匹配地址，`MISSING` 表示实际返回的地址报 404 或 410，`ACCESS_DENIED` 表示文件请求报 401 或 403。程序不猜文件路径，不使用 WUA，不改变系统更新源、审批或策略。
+
+**Interpretation.** CABs are for staging only. Other CABs, metadata packages and deltas are ineligible. `NO_LOCATION` means no matching URL was returned. `MISSING` requires a 404 or 410 at an advertised URL. `ACCESS_DENIED` indicates a file request returned 401 or 403. The client never guesses file paths, invokes WUA or changes the update source, approvals or policy.
+
+### WSUS KB5137299
+
+[KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299) 对应 Windows 11 26H2（Build 26300）适用的 .NET Framework 3.5 和 4.8.1。核对产品 `Windows 11, version 26H2` 和分类 `Security Updates`。微软 [Update Catalog](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e) 的 x64 MSU 包含 WSUS 可分发的 `Windows11.0-KB5137299-x64-NDP481.cab`。二者的更新标识、长度和摘要分别如下。
+
+This update covers applicable .NET Framework 3.5 and 4.8.1 components on Windows 11 26H2 (build 26300). Verify the `Windows 11, version 26H2` product and `Security Updates` classification. The x64 Catalog MSU contains the `Windows11.0-KB5137299-x64-NDP481.cab` payload that WSUS can distribute. The table compares their identities, sizes and digests.
+
+| 项目 / Field | Catalog MSU | WSUS CAB |
+| --- | --- | --- |
+| UpdateID | `556e7fdd-6b2b-432a-a4ae-380165dabd0e` | 子项 / Child `a8ad28d2-eff2-4c3a-96ec-4a83636ca8c3` rev 100 |
+| WSUS 父项 / Parent | — | `e431c2bb-a3e0-4436-a1aa-595a778e1251` rev 100 |
+| 字节 / Bytes | 106,604,901 | 106,487,352 |
+| SHA-1 | `39076C826F79CF5F914C7765254F17EE244DE294` | `3713B1ADD8E422F548A8AD47E75862B49760C06A` |
+| SHA-256 | `CE24BA9600F2CBE80ECFB77F62B7ACE19F65B5FA4AFC8C0B93C26909716FB111` | `8D24EB435883469C0BF203FD992C9F7AAA786E4DB3883414D94B21434129FF08` |
+
+**手动取得 MSU。** 若 WSUS 只提供 CAB，在获准访问外网的设备上核对上方 Catalog UpdateID，从[微软下载列表](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299)选择 Windows 11 26H2 x64 对应的 MSU。确认文件大小、SHA-256 和微软签名，再按企业流程导入。程序不会自动向公网发起请求。
+
+**Obtaining an MSU manually.** If WSUS offers only a CAB, use an approved internet-connected device to confirm the [Microsoft Update Catalog entry](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e) and choose the corresponding Windows 11 26H2 x64 MSU from [Microsoft's download list](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299). Check size, SHA-256 and the Microsoft signature before importing via the enterprise process. The client never initiates public internet requests.
+
+**核验依据。** 对照微软签名的 `wsusscn2.cab`（包时间 `2026-12-14T20:18:24Z`，SHA-256 `9807CDF383991D4332BA07171FE7ACF98C25877D9D060FD1335FBB454AFF784F`）的父子关系和文件记录，并对本例的完整 Catalog MSU 及解出的 CAB 分别计算大小和摘要。SHA-1 仅用于定位。离线包记录无法证明任一内网 WSUS 已审批或缓存文件。
+
+**Evidence.** The Microsoft-signed `wsusscn2.cab` snapshot identified above provided the parent and child identities and file records. Sizes and digests were calculated separately for the Catalog MSU and its extracted CAB. SHA-1 is used only for lookup. Offline records cannot establish approval or caching on a specific WSUS server.
+
+本版[内置目录](../../src/nemes_local/wsus-catalog.json)按客户端或服务器、Build 和 KB 共列 50 项，其中 45 项关联了额外的 WSUS 身份（35 项 CAB、10 项 MSU）。其余 5 项涉及 `KB5143899`、`KB5143901` 和 `KB5124010`，没有预置 WSUS 文件映射。条目数包含跨版本重复的 KB。请在目标 WSUS 实测客户端分组、审批、文件位置和下载校验。
+
+The [embedded catalog](../../src/nemes_local/wsus-catalog.json) contains 50 client or server, build and KB combinations. Of these, 45 have additional WSUS identities, covering 35 CAB and 10 MSU entries. The remaining five entries involve `KB5143899`, `KB5143901` and `KB5124010` without pinned WSUS mappings. Counts include KBs repeated across builds. Verify client groups, approvals, file locations and download integrity on the intended server.
+
 ## 2.5.0 双漏洞证据与 WSUS 排障 / Evidence by CVE and WSUS troubleshooting
 
 ### 判定边界 / Assessment criteria
@@ -72,13 +130,9 @@ When Sysmon, Defender or W3C is unavailable, assess the remaining sources and re
 - **12175 / 12002** 在 HTTPS 8530 上遇到 12175，先核对 TLS 绑定。跳过证书验证无法启用 TLS。在 HTTPS 8531 上遇到 12002，区分连接、TLS 或发送超时及等待响应超时。SOAP 响应超时为 60 秒。请按阶段核对监听、防火墙、`WsusPool` 和 IIS 日志。
 
   For 12175 on HTTPS 8530, verify the TLS binding. Skipping certificate checks cannot enable TLS. For 12002 on HTTPS 8531, distinguish connection, TLS or send timeouts from response timeouts. The SOAP response timeout is 60 seconds. Check the listener, firewall, `WsusPool` and IIS logs at the corresponding stage.
-- **[KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299)** 在[内置目录](../../src/nemes_local/wsus-catalog.json)中只有一个 x64 完整包。核对产品 `Windows 11, version 26H2`、分类 `Security Updates` 和 [UpdateID](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e)。检查同步、审批、实际缓存及访问权限。
+- **旧版路径推测 / Historical path inference.** 2.5.0 的 [KB5137299](#wsus-kb5137299) 记录只有完整 Catalog MSU。若 `GetFileLocations` 未返回位置，旧版依据 [MS-WUSP §3.1.5.10 附注 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) 推测同机内容库路径。`LocationSource=WSUS_CONTENT`、`NO_LOCATION` 伴随 404 或 410 仅说明推测路径无文件。2.6.0 移除此逻辑。
 
-  The catalog contains one full x64 package for this KB. Check the product, classification and UpdateID above, then verify synchronization, approval, cached content and access.
-
-[MS-WUSP §3.1.5.10 附注 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) 说明 WSUS 如何按摘要存储文件。`GetFileLocations` 成功但没有提供候选项位置时，按内置摘要检查同源内容库。`LocationSource` 区分 `GET_FILE_LOCATIONS` 与 `WSUS_CONTENT`。只有推导地址返回 404 或 410 才能继续核对已显式允许的同机 HTTP 8530 或其他适用摘要。所有推导地址均返回 404 或 410 时记 `NO_LOCATION`。服务端明确提供的文件地址返回 404 或 410 时记 `MISSING`。文件请求返回 401 或 403 时记 `ACCESS_DENIED`。被拒的来源、授权失败和完整性失败均停止该项。`ContentSHA1` 用于定位，仍须通过大小、SHA-256 和微软签名校验。
-
-[MS-WUSP §3.1.5.10, note 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) describes the digest-based file layout. Check the same-origin store by embedded digest only after a successful `GetFileLocations` without a candidate location. `LocationSource` distinguishes `GET_FILE_LOCATIONS` from `WSUS_CONTENT`. Only 404 or 410 at a derived location permits another check on explicitly allowed same-host HTTP 8530 or another eligible digest. Expect `NO_LOCATION` if all derived locations return 404 or 410, `MISSING` if an advertised URL returns 404 or 410, and `ACCESS_DENIED` for file requests returning 401 or 403. A rejected source, authorization error or failed verification stops that item. `ContentSHA1` identifies the file. Size, SHA-256 and Microsoft signature checks remain mandatory.
+  The 2.5.0 entry for [KB5137299](#wsus-kb5137299) covered only the Catalog MSU. If `GetFileLocations` omitted a location, that release inferred a same-host content path using MS-WUSP §3.1.5.10, note 57. A 404 or 410 with `LocationSource=WSUS_CONTENT` and `NO_LOCATION` applied only to that inferred path. Version 2.6.0 removed this behavior.
 
 ## 2.4.3 WSUS 连接诊断与系统推荐 / WSUS diagnostics and system selection
 
@@ -118,9 +172,9 @@ A successful test confirms configuration access only. Verify download authorizat
 
 ## 2.4.1 独立下载按钮 / Separate download button
 
-扫描在本机生成补丁及前置包计划。有可下载项时，`Downloads.State` 和各待下载项的 `State` 为 `PLANNED`。自 2.4.2 起，**下载补丁** 打开选包窗口。PowerShell 和完整版命令行仍在明确指定地址后自动下载本机缺项。
+扫描在本机生成补丁及前置包计划。有可下载项时，`Downloads.State` 和各待下载项的 `State` 为 `PLANNED`。自 2.4.2 起，**下载补丁** 打开选包窗口。指定 WSUS 地址后，PowerShell 和完整版命令行默认下载本机缺项。2.6.0 起 PowerShell 也支持 `-WsusQueryOnly`。
 
-Scans plan packages and prerequisites locally. With eligible packages, `Downloads.State` and the `State` of each item awaiting download are `PLANNED`. From 2.4.2, **Download patches** opens the picker. PowerShell and the full CLI still download missing updates automatically when explicitly given a WSUS address.
+Scans plan packages and prerequisites locally. With eligible packages, `Downloads.State` and the `State` of each item awaiting download are `PLANNED`. From 2.4.2, **Download patches** opens the picker. PowerShell and the full CLI download missing updates by default when given a WSUS address. Starting with 2.6.0, PowerShell also supports `-WsusQueryOnly`.
 
 ## 2.4.0 直接查询内网 WSUS / Direct intranet WSUS queries
 
@@ -128,9 +182,9 @@ Scans plan packages and prerequisites locally. With eligible packages, `Download
 
 All editions [default to offline](../../README.md#内网下载--wsus-downloads). **Download missing** starts from `Decision.Plan.MissingKBs`. The [embedded catalog](../../src/nemes_local/wsus-catalog.json) identifies replacements and dependencies by Windows build and product. The tool rechecks QFE and CBS and, where relevant, the OS revision or servicing stack. Satisfied prerequisites need no download. An uncertain or failed prerequisite blocks its dependent package. **Download selected** matches exact catalog entries without automatically adding prerequisites or substitutions.
 
-[WSUS 客户端](../../src/nemes_local/wsus.rs)按 MS-WUSP §3.1.5.2–4、§3.1.5.10 依次调用 `GetConfig`、`GetAuthorizationCookie`、`GetCookie` 和 `GetFileLocations`。只用内置摘要查询位置。服务器可能记录主机名和客户端 ID。沿用有效的 `SusClientId`，否则生成临时 UUID。程序不调用 WUA、不改更新策略、不注册计算机、不上报扫描结果。文件来源、大小、摘要和微软签名由[下载模块](../../src/nemes_local/transfer.rs)核验。
+2.4.0 的 [WSUS 客户端](../../src/nemes_local/wsus.rs)按 MS-WUSP §3.1.5.2–4、§3.1.5.10 依次调用 `GetConfig`、`GetAuthorizationCookie`、`GetCookie` 和 `GetFileLocations`。只用内置摘要查询位置。服务器可能记录主机名和客户端 ID。沿用有效的 `SusClientId`，否则生成临时 UUID。程序不调用 WUA、不改更新策略、不注册计算机、不上报扫描结果。文件来源、大小、摘要和微软签名由[下载模块](../../src/nemes_local/transfer.rs)核验。
 
-The [WSUS client](../../src/nemes_local/wsus.rs) uses the four MS-WUSP operations above to request file locations by known digest. The server may log the hostname and client ID. The client reuses a valid `SusClientId` or generates a temporary UUID. It never calls WUA, changes update policy, invokes `RegisterComputer` or sends scan reports. The [transfer module](../../src/nemes_local/transfer.rs) verifies the source, size, digests and Microsoft signature.
+The 2.4.0 [WSUS client](../../src/nemes_local/wsus.rs) used the four MS-WUSP operations above to request file locations by known digest. The server may log the hostname and client ID. The client reuses a valid `SusClientId` or generates a temporary UUID. It never calls WUA, changes update policy, invokes `RegisterComputer` or sends scan reports. The [transfer module](../../src/nemes_local/transfer.rs) verifies the source, size, digests and Microsoft signature.
 
 协议测试使用模拟响应。上线前请在目标 WSUS 按实际协议验证证书、客户端接口及完整 MSU 下载。仅元数据可用时，按[操作指南](../../release/nemes-local/START-HERE.txt)核对下载状态。
 

@@ -1,12 +1,15 @@
-//! MS-WUSP §§3.1.5.2–4 and 3.1.5.10. One short-lived SOAP 1.1 exchange
-//! resolves catalog file identifiers. No computer registration, synchronization,
-//! event reporting, persisted cookies, or changes to the Windows Update Agent.
+//! Read-only MS-WUSP metadata and file lookups. Session state lives in memory.
+//! No computer registration, event reporting or Windows Update Agent changes.
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+#[path = "wsus/sync.rs"]
+mod sync;
+pub(super) use sync::{LiveFile, LiveUpdate, discover, extended_by_id};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TransportSecurity {
@@ -332,12 +335,44 @@ fn binary(parent: Node<'_, '_>, name: &str, limit: usize) -> Result<String> {
     Ok(value)
 }
 
-fn parse_response(raw: &[u8]) -> Result<Document<'_>> {
-    ensure!(raw.len() <= 1024 * 1024, "WSUS response too large");
+fn metadata_method(method: &str) -> bool {
+    matches!(
+        method,
+        "SyncUpdates" | "GetExtendedUpdateInfo" | "GetExtendedUpdateInfo2"
+    )
+}
+
+pub(super) fn metadata_unsupported(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<Phase>()
+        .is_some_and(|p| metadata_method(p.0))
+        && matches!(
+            error.downcast_ref::<TransportError>(),
+            Some(
+                TransportError("HTTP", 404 | 405 | 501)
+                    | TransportError("SOAP_ActionNotSupported", _)
+            )
+        )
+}
+
+pub(super) fn metadata_limited(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<Phase>()
+        .is_some_and(|p| metadata_method(p.0))
+        && matches!(
+            error.downcast_ref::<TransportError>(),
+            Some(TransportError("SOAP_SYNC_LIMIT" | "SOAP_SIZE_LIMIT", 0))
+        )
+}
+
+fn parse_response(raw: &[u8], metadata: bool) -> Result<Document<'_>> {
+    // The outer SOAP XML embeds escaped CBS manifests in metadata responses.
+    let limit = if metadata { 4 << 20 } else { 1 << 20 };
+    ensure!(raw.len() <= limit, TransportError("SOAP_SIZE_LIMIT", 0));
     let response = std::str::from_utf8(raw)?;
     let options = ParsingOptions {
         allow_dtd: false,
-        nodes_limit: 20_000,
+        nodes_limit: if metadata { 80_000 } else { 20_000 },
         entity_resolver: None,
     };
     let doc = Document::parse_with_options(response, options)
@@ -487,7 +522,30 @@ fn fault_code(fault: Node<'_, '_>) -> Option<&'static str> {
     let mut details = fault
         .children()
         .filter(|n| n.has_tag_name("detail") && n.tag_name().namespace().is_none());
-    let first = details.next()?;
+    let Some(first) = details.next() else {
+        // WS-Addressing exposes this machine code even when no WSUS detail
+        // exists. Never enable fallback based on localized fault text.
+        let mut fields = fault
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "faultcode");
+        let code = fields.next()?;
+        if fields.next().is_some()
+            || code.tag_name().namespace().is_some()
+            || code.children().count() != 1
+        {
+            return None;
+        }
+        let (prefix, value) = code.text()?.split_once(':')?;
+        return (value == "ActionNotSupported"
+            && matches!(
+                code.lookup_namespace_uri(Some(prefix)),
+                Some(
+                    "http://www.w3.org/2005/08/addressing"
+                        | "http://schemas.xmlsoap.org/ws/2004/08/addressing"
+                )
+            ))
+        .then_some("SOAP_ActionNotSupported");
+    };
     if details.next().is_some() {
         return None;
     }
@@ -504,12 +562,13 @@ fn fault_code(fault: Node<'_, '_>) -> Option<&'static str> {
         "SOAP_RegistrationNotRequired",
         "SOAP_ServerBusy",
         "SOAP_FileLocationChanged",
+        "SOAP_ActionNotSupported",
     ]
     .into_iter()
     .find(|code| code.strip_prefix("SOAP_") == Some(value))
 }
 fn soap_fault(raw: &[u8]) -> Option<(Option<&'static str>, Option<String>)> {
-    let doc = parse_response(raw).ok()?;
+    let doc = parse_response(raw, false).ok()?;
     let body = required(doc.root_element(), "Body").ok()?;
     let mut elements = body.children().filter(Node::is_element);
     let fault = elements.next()?;
@@ -539,6 +598,7 @@ fn exchange<T>(
     let (namespace, path) = match method {
         "GetConfig" | "GetCookie" | "GetFileLocations" => (CLIENT, CLIENT_PATH),
         "GetAuthorizationCookie" => (SIMPLE, SIMPLE_PATH),
+        _ if metadata_method(method) => (CLIENT, CLIENT_PATH),
         _ => bail!("Unsupported WSUS method"),
     };
     // Only validated DNS labels, UUIDs, timestamps and Base64 are interpolated.
@@ -546,7 +606,7 @@ fn exchange<T>(
         r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP}"><s:Body><{method} xmlns="{namespace}">{parameters}</{method}></s:Body></s:Envelope>"#
     );
     let raw = post(path, &format!("{namespace}/{method}"), xml.as_bytes())?;
-    let doc = parse_response(&raw)?;
+    let doc = parse_response(&raw, metadata_method(method))?;
     let envelope = doc.root_element();
     let body = required(envelope, "Body")?;
     let mut elements = body.children().filter(Node::is_element);
@@ -578,7 +638,6 @@ pub(super) fn locations(
         return Ok(HashMap::new());
     }
     ensure!(digests.len() <= 256, "Invalid WSUS request");
-    ensure!(dns_name(hostname), TransportError("CLIENT_NAME", 0));
     let mut requested = HashSet::new();
     let mut files = String::new();
     for digest in digests {
@@ -591,14 +650,39 @@ pub(super) fn locations(
         }
     }
 
+    with_session(hostname, &mut post, |post, cookie, _| {
+        let params = format!("{cookie}<fileDigests>{files}</fileDigests>");
+        call(post, "GetFileLocations", &params, |reply| {
+            let map = file_locations(reply)?;
+            ensure!(
+                map.keys().all(|digest| requested.contains(digest.as_str())),
+                "Unexpected WSUS location"
+            );
+            Ok(map)
+        })
+    })
+}
+
+// A session restart must discard all revision IDs, file locations and cookies
+// from the previous attempt. The retry reuses the same client identity.
+fn with_session<T, F>(
+    hostname: &str,
+    post: &mut F,
+    mut query: impl FnMut(&mut F, String, usize) -> Result<T>,
+) -> Result<T>
+where
+    F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+{
+    ensure!(dns_name(hostname), TransportError("CLIENT_NAME", 0));
     let id = client_id();
     for attempt in 0..=1 {
-        let result = resolve_files(hostname, &id, &files, requested.clone(), &mut post);
+        let result =
+            session(hostname, &id, post).and_then(|(cookie, max)| query(post, cookie, max));
         if attempt == 0
             && result.as_ref().is_err_and(|err| {
                 matches!(
                     err.downcast_ref::<Phase>(),
-                    Some(Phase("GetCookie" | "GetFileLocations"))
+                    Some(Phase(op)) if matches!(*op, "GetCookie" | "GetFileLocations") || metadata_method(op)
                 ) && matches!(
                     err.downcast_ref::<TransportError>(),
                     Some(TransportError(
@@ -621,6 +705,12 @@ pub(super) fn locations(
 pub(super) fn get_config(
     post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<String> {
+    configuration(post).map(|(time, _)| time)
+}
+
+fn configuration(
+    post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+) -> Result<(String, usize)> {
     call(post, "GetConfig", VERSION, |config| {
         let auth = required(config, "AuthInfo")?;
         let plugin = required(auth, "AuthPlugInInfo")?;
@@ -634,18 +724,31 @@ pub(super) fn get_config(
                     || service.eq_ignore_ascii_case(&SIMPLE_PATH[1..])),
             TransportError("SOAP_AUTH", 0)
         );
-        timestamp(config, "LastChange")
+        let mut max = None;
+        if let Some(props) = optional(config, "Properties")? {
+            for prop in props
+                .children()
+                .filter(|p| p.has_tag_name((CLIENT, "ConfigurationProperty")))
+            {
+                if text(prop, "Name")? == "MaxExtendedUpdatesPerRequest" {
+                    let n = text(prop, "Value")?.parse::<usize>()?;
+                    ensure!(
+                        n > 0 && max.replace(n).is_none(),
+                        "Invalid WSUS request limit"
+                    );
+                }
+            }
+        }
+        Ok((timestamp(config, "LastChange")?, max.unwrap_or(4).min(4)))
     })
 }
 
-fn resolve_files(
+fn session(
     hostname: &str,
     id: &str,
-    files: &str,
-    mut requested: HashSet<&str>,
     post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-) -> Result<HashMap<String, String>> {
-    let last_change = get_config(post)?;
+) -> Result<(String, usize)> {
+    let (last_change, max) = configuration(post)?;
     let auth = format!("<clientId>{id}</clientId><targetGroupName/><dnsName>{hostname}</dnsName>");
     let cookie = call(post, "GetAuthorizationCookie", &auth, |reply| {
         ensure!(
@@ -659,36 +762,39 @@ fn resolve_files(
     let params = format!(
         "<authCookies><AuthorizationCookie><PlugInId>SimpleTargeting</PlugInId><CookieData>{cookie}</CookieData></AuthorizationCookie></authCookies><lastChange>{last_change}</lastChange><currentTime>{now}</currentTime>{VERSION}"
     );
-    let (expiration, encrypted) = call(post, "GetCookie", &params, |reply| {
-        Ok((
-            timestamp(reply, "Expiration")?,
-            binary(reply, "EncryptedData", 65536)?,
-        ))
-    })?;
+    Ok((call(post, "GetCookie", &params, cookie_xml)?, max))
+}
 
-    let params = format!(
-        "<cookie><Expiration>{expiration}</Expiration><EncryptedData>{encrypted}</EncryptedData></cookie><fileDigests>{files}</fileDigests>"
-    );
-    call(post, "GetFileLocations", &params, |reply| {
-        let mut map = HashMap::new();
-        let Some(rows) = optional(reply, "FileLocations")? else {
-            return Ok(map);
-        };
-        for row in rows.children().filter(Node::is_element) {
-            ensure!(
-                row.has_tag_name((CLIENT, "FileLocation")),
-                "Unexpected WSUS row"
-            );
-            let digest = binary(row, "FileDigest", 28)?;
-            let url = text(row, "Url")?;
-            ensure!(
-                requested.remove(digest.as_str()) && !url.is_empty() && url.len() <= 2048,
-                "Unexpected WSUS location"
-            );
-            map.insert(digest, url.to_owned());
-        }
-        Ok(map)
-    })
+fn cookie_xml(reply: Node<'_, '_>) -> Result<String> {
+    let expiration = timestamp(reply, "Expiration")?;
+    let encrypted = binary(reply, "EncryptedData", 65536)?;
+    Ok(format!(
+        "<cookie><Expiration>{expiration}</Expiration><EncryptedData>{encrypted}</EncryptedData></cookie>"
+    ))
+}
+
+fn file_locations(reply: Node<'_, '_>) -> Result<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    let Some(rows) = optional(reply, "FileLocations")? else {
+        return Ok(map);
+    };
+    for row in rows.children().filter(Node::is_element) {
+        ensure!(
+            row.has_tag_name((CLIENT, "FileLocation")),
+            "Unexpected WSUS row"
+        );
+        let digest = binary(row, "FileDigest", 28)?;
+        let url = text(row, "Url")?;
+        ensure!(
+            STANDARD.decode(&digest)?.len() == 20
+                && !map.contains_key(&digest)
+                && !url.is_empty()
+                && url.len() <= 2048,
+            "Unexpected WSUS location"
+        );
+        map.insert(digest, url.to_owned());
+    }
+    Ok(map)
 }
 
 #[cfg(test)]
@@ -1130,5 +1236,351 @@ mod tests {
             r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><s:Fault><faultstring>one</faultstring><faultstring>two</faultstring><detail><Message><Text>nested</Text></Message></detail></s:Fault></s:Body></s:Envelope>"#
         );
         assert_eq!(soap_fault(raw.as_bytes()), Some((None, None)));
+    }
+
+    const PARENT: &str = "aaaaaaaa-1111-1111-1111-111111111111";
+    const CHILD: &str = "bbbbbbbb-2222-2222-2222-222222222222";
+    const LATER: &str = "cccccccc-3333-3333-3333-333333333333";
+    const NEXT: &str =
+        "<Expiration>2099-05-27T16:58:01Z</Expiration><EncryptedData>YWJj</EncryptedData>";
+    const ARTICLE: &str =
+        "<ExtendedProperties><KBArticleID>5137299</KBArticleID></ExtendedProperties>";
+
+    fn server(
+        max: usize,
+        mut response: impl FnMut(&str, Node<'_, '_>) -> Result<Vec<u8>>,
+    ) -> impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>> {
+        move |path, action, body| {
+            let method = action.rsplit('/').next().unwrap();
+            let (expected, ns) = if method == "GetAuthorizationCookie" {
+                (SIMPLE_PATH, SIMPLE)
+            } else {
+                (CLIENT_PATH, CLIENT)
+            };
+            assert_eq!(path, expected);
+            assert_eq!(action, format!("{ns}/{method}"));
+            let doc = Document::parse(std::str::from_utf8(body)?)?;
+            let req = required(doc.root_element(), "Body")?
+                .first_element_child()
+                .unwrap();
+            assert!(req.has_tag_name((ns, method)));
+            let config = format!(
+                "{CONFIG}<Properties><ConfigurationProperty><Name>MaxExtendedUpdatesPerRequest</Name><Value>{max}</Value></ConfigurationProperty></Properties>"
+            );
+            let fields = match method {
+                "GetConfig" => &config,
+                "GetAuthorizationCookie" => AUTH,
+                "GetCookie" => SESSION,
+                _ => return response(method, req),
+            };
+            Ok(envelope(ns, method, fields))
+        }
+    }
+
+    fn identity(id: &str) -> String {
+        format!(r#"<UpdateIdentity UpdateID="{id}" RevisionNumber="501"/>"#)
+    }
+
+    fn entry(id: u32, leaf: bool, xml: &str) -> String {
+        let xml = xml
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        format!("<UpdateInfo><ID>{id}</ID><IsLeaf>{leaf}</IsLeaf><Xml>{xml}</Xml></UpdateInfo>")
+    }
+
+    fn update(id: u32, xml: &str) -> String {
+        format!("<Update><ID>{id}</ID><Xml><![CDATA[{xml}]]></Xml></Update>")
+    }
+
+    fn cab() -> String {
+        format!(
+            r#"<Files><File Digest="{FIRST}" DigestAlgorithm="SHA1" FileName="Windows11.0-KB5137299-x64-NDP481.cab" Size="106487352" PatchingType="SelfContained"><AdditionalDigest Algorithm="SHA256">{}</AdditionalDigest></File><File PatchingType="Express"/></Files>"#,
+            STANDARD.encode([0xa5; 32])
+        )
+    }
+
+    fn file_url(digest: &str) -> String {
+        format!(
+            "<FileLocations><FileLocation><FileDigest>{digest}</FileDigest><Url>https://wsus.example.test/Content/01/file.cab</Url></FileLocation></FileLocations>"
+        )
+    }
+
+    #[test]
+    fn sync_uses_cookie_target_and_only_exact_or_direct_relationships() -> Result<()> {
+        let mut calls = 0;
+        let live = discover(
+            "node",
+            &[PARENT.to_uppercase()],
+            26300,
+            false,
+            server(4, |method, req| {
+                calls += 1;
+                let cookie = text(required(req, "cookie")?, "EncryptedData")?;
+                assert_eq!(cookie, if calls == 1 { "eHl6" } else { "YWJj" });
+                if method == "SyncUpdates" {
+                    let p = required(req, "parameters")?;
+                    assert_eq!(text(p, "SkipSoftwareSync")?, "false");
+                    let ints = |name| -> Result<Vec<_>> {
+                        Ok(required(p, name)?
+                            .children()
+                            .filter(Node::is_element)
+                            .map(|i| i.text().unwrap())
+                            .collect())
+                    };
+                    let installed = ints("InstalledNonLeafUpdateIDs")?;
+                    let other = ints("OtherCachedUpdateIDs")?;
+                    let mut rows = String::new();
+                    match calls {
+                        1 => {
+                            assert!(installed.is_empty() && other.is_empty());
+                            let success = r#"<ApplicabilityRules><IsInstalled><And><b.Processor Architecture="9"/><b.WindowsVersion MajorVersion="10" MinorVersion="0" BuildNumber="26300" ProductType="1"/></And></IsInstalled></ApplicabilityRules>"#;
+                            for (id,rule) in [(1,success.to_string()),(2,success.replace("26300","26100")),(3,success.replace("Architecture=\"9\"","Architecture=\"0\"")),(4,success.replace("ProductType=\"1\"","ProductType=\"3\"")),(5,"<ApplicabilityRules><IsInstalled><Not><b.Unknown/></Not></IsInstalled></ApplicabilityRules>".into())] {
+                            rows+=&entry(id,false,&(identity(&format!("dddddddd-4444-4444-4444-{id:012}"))+&rule));
+                        }
+                        }
+                        2 => {
+                            assert_eq!(installed, ["1"]);
+                            assert_eq!(other, ["2", "3", "4", "5"]);
+                            rows += &entry(30, true, &identity(PARENT));
+                            rows += &entry(
+                                31,
+                                true,
+                                &format!(
+                                    "{}<Relationships><SupersededUpdates>{}</SupersededUpdates></Relationships>",
+                                    identity(LATER),
+                                    identity(PARENT)
+                                ),
+                            );
+                            rows += &entry(
+                                32,
+                                true,
+                                &format!(
+                                    "{}<Relationships><Prerequisites>{}</Prerequisites><SupersededUpdates>{}</SupersededUpdates></Relationships>",
+                                    identity(CHILD),
+                                    identity(PARENT),
+                                    identity(LATER)
+                                ),
+                            );
+                        }
+                        3 => {
+                            assert_eq!(installed, ["1"]);
+                            assert_eq!(other, ["2", "3", "4", "5", "30", "31", "32"]);
+                        }
+                        _ => panic!("unbounded sync"),
+                    }
+                    Ok(envelope(
+                        CLIENT,
+                        method,
+                        &format!(
+                            "<NewUpdates>{rows}</NewUpdates><Truncated>{}</Truncated><NewCookie>{NEXT}</NewCookie>",
+                            calls == 1
+                        ),
+                    ))
+                } else {
+                    assert_eq!(calls, 4);
+                    assert_eq!(method, "GetExtendedUpdateInfo");
+                    let ids = required(req, "revisionIDs")?
+                        .children()
+                        .filter(Node::is_element)
+                        .map(|n| n.text().unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(ids, ["30", "31"]);
+                    let info = required(req, "infoTypes")?
+                        .children()
+                        .filter(Node::is_element)
+                        .map(|n| n.text().unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(info, ["Core", "Extended"]);
+                    Ok(envelope(
+                        CLIENT,
+                        method,
+                        &format!(
+                            "<Updates>{}{}{}</Updates>{}",
+                            update(31, &ARTICLE.replace("5137299", "5137400")),
+                            update(30, &identity(PARENT)),
+                            update(30, &(ARTICLE.to_string() + &cab())),
+                            file_url(SECOND)
+                        ),
+                    ))
+                }
+            }),
+        )?;
+        assert_eq!(calls, 4);
+        assert_eq!(live.len(), 2);
+        assert_eq!(live[0].id, PARENT);
+        assert_eq!(live[0].revision, 501);
+        assert_eq!(live[0].files.len(), 1);
+        assert!(live[0].files[0].url.is_none());
+        assert_eq!(live[1].id, LATER);
+        assert_eq!(live[1].kb.as_deref(), Some("KB5137400"));
+        assert_eq!(live[1].supersedes, [PARENT]);
+        Ok(())
+    }
+
+    #[test]
+    fn global_lookup_batches_bound_parent_and_child_using_exact_identities() -> Result<()> {
+        let ids = [(PARENT.to_uppercase(), 501), (CHILD.to_owned(), 501)];
+        let mut count = 0;
+        let live = extended_by_id(
+            "node",
+            &ids,
+            server(1, |method, req| {
+                count += 1;
+                assert_eq!(method, "GetExtendedUpdateInfo2");
+                let item = required(required(req, "updateIDs")?, "UpdateIdentity")?;
+                assert_eq!(text(item, "RevisionNumber")?, "501");
+                let id = text(item, "UpdateID")?;
+                let info = required(req, "infoTypes")?
+                    .children()
+                    .filter(Node::is_element)
+                    .map(|n| n.text().unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(info, ["Extended", "FileUrl"]);
+                let data = if id == PARENT {
+                    format!(
+                        "{}<Relationships><BundledUpdates>{}</BundledUpdates></Relationships>{ARTICLE}",
+                        identity(id),
+                        identity(CHILD)
+                    )
+                } else {
+                    assert_eq!(id, CHILD);
+                    format!(
+                        "{}<Properties UpdateType=\"Software\"/>{}",
+                        identity(id),
+                        cab()
+                    )
+                };
+                Ok(envelope(
+                    CLIENT,
+                    method,
+                    &format!(
+                        "<Updates>{}</Updates>{}",
+                        update(5000 + count, &data),
+                        file_url(FIRST)
+                    ),
+                ))
+            }),
+        )?;
+        assert_eq!(count, 2);
+        assert_eq!(live.len(), 2);
+        let file = &live[0].files[0];
+        assert_eq!(live[0].id, PARENT);
+        assert_eq!(live[0].kb.as_deref(), Some("KB5137299"));
+        assert_eq!(file.name, "Windows11.0-KB5137299-x64-NDP481.cab");
+        assert_eq!(file.size, 106487352);
+        assert_eq!(file.sha256, "A5".repeat(32));
+        assert_eq!(file.digest, FIRST);
+        assert_eq!(
+            file.url.as_deref(),
+            Some("https://wsus.example.test/Content/01/file.cab")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_ignores_unbound_files_and_rejects_conflicting_or_unsafe_data() -> Result<()> {
+        let run = |data: &str| {
+            extended_by_id(
+                "node",
+                &[(PARENT.into(), 501)],
+                server(4, |method, _| {
+                    Ok(envelope(
+                        CLIENT,
+                        method,
+                        &format!(
+                            "<Updates>{}</Updates>{}",
+                            update(777, data),
+                            file_url(FIRST)
+                        ),
+                    ))
+                }),
+            )
+        };
+        assert!(run(&cab())?.is_empty());
+        let good = identity(PARENT) + &cab();
+        for bad in [
+            good.replace(PARENT, CHILD),
+            good.replace("501", "500"),
+            good.replace(FIRST, "BAD"),
+            good.replace("KB5137299", "../KB5137299"),
+            good.replace("UpdateIdentity", "UpdateIdentity xmlns=\"urn:unexpected\""),
+            format!("<!DOCTYPE foo>{good}"),
+            format!("{}{good}", identity(PARENT)),
+            format!("{good}{}", " ".repeat(4 << 20)),
+        ] {
+            let err = run(&bad).unwrap_err();
+            assert!(!metadata_unsupported(&err));
+            assert_eq!(diagnostic(&err)["Stage"], "GetExtendedUpdateInfo2");
+        }
+        assert_eq!(run(&format!("{good}{}", " ".repeat(1 << 20)))?.len(), 1);
+        let never = |_: &str, _: &str, _: &[u8]| -> Result<Vec<u8>> { panic!("invalid request") };
+        assert!(extended_by_id("node", &[(PARENT.into(), 0)], never).is_err());
+        assert!(discover("node", &["<xml/>".into()], 26300, false, never).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn sync_invalidates_stale_cookie_removes_out_of_scope_and_bounds_paging() -> Result<()> {
+        let mut count = 0;
+        let live = discover(
+            "node",
+            &[PARENT.into()],
+            26300,
+            false,
+            server(4, |method, _| {
+                assert_eq!(method, "SyncUpdates");
+                count += 1;
+                if count == 2 {
+                    return Ok(fault("<ErrorCode>InvalidCookie</ErrorCode>"));
+                }
+                let fields = if count == 4 {
+                    "<OutOfScopeRevisionIDs><int>14</int></OutOfScopeRevisionIDs>".to_string()
+                } else {
+                    format!(
+                        "<NewUpdates>{}</NewUpdates>",
+                        entry(14, true, &identity(PARENT))
+                    )
+                };
+                Ok(envelope(
+                    CLIENT,
+                    method,
+                    &format!("{fields}<Truncated>false</Truncated><NewCookie>{NEXT}</NewCookie>"),
+                ))
+            }),
+        )?;
+        assert_eq!(count, 4);
+        assert!(live.is_empty());
+        let mut pages = 0;
+        let err=discover("node",&[PARENT.into()],26300,false,server(4,|method,_|{
+            pages+=1;
+            Ok(envelope(CLIENT,method,&format!("<NewUpdates>{}</NewUpdates><Truncated>true</Truncated><NewCookie>{NEXT}</NewCookie>",entry(pages,true,&identity(CHILD)))))
+        })).unwrap_err();
+        assert_eq!(pages, 32);
+        assert_eq!(diagnostic(&err)["Code"], "SOAP_SYNC_LIMIT");
+        assert!(metadata_limited(&err));
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_requires_machine_code_during_metadata_request() {
+        for (op, code, expected) in [
+            ("HTTP", 404, true),
+            ("HTTP", 405, true),
+            ("HTTP", 501, true),
+            ("HTTP", 500, false),
+            ("HTTP", 403, false),
+            ("TLS", 12175, false),
+            ("SOAP_ActionNotSupported", 500, true),
+            ("SOAP_RegistrationRequired", 500, false),
+        ] {
+            let fail = || Err(anyhow::Error::new(TransportError(op, code)));
+            let err = extended_by_id("node", &[(PARENT.into(), 501)], server(1, |_, _| fail()))
+                .unwrap_err();
+            assert_eq!(metadata_unsupported(&err), expected);
+            let err =
+                extended_by_id("node", &[(PARENT.into(), 501)], |_, _, _| fail()).unwrap_err();
+            assert!(!metadata_unsupported(&err));
+        }
     }
 }

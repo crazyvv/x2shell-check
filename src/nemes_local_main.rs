@@ -101,19 +101,40 @@ fn choose_download(
         .as_ref()
         .filter(|data| data["MissingPlanAvailable"] == true)
         .and_then(|data| data["Decision"]["Plan"]["MissingKBs"].as_str());
-    let request = match picker::prompt(&groups, preferred, missing)? {
-        None => return Ok(None),
-        Some(picker::Choice::Plan) => {
+    // Merely opening or switching the picker is offline. The query button
+    // checks only this snapshot of the endpoint and the selected OS group.
+    // Its observations never replace the fresh query performed by download.
+    let origin = wsus_url.clone();
+    let options = WsusOptions {
+        allow_cab: false,
+        ..*settings
+    };
+    let lookup = move |index: usize| {
+        nemes_local::catalog_groups().get(index).map_or_else(
+            || "请选择系统版本 / Select a Windows version".into(),
+            |group| group.query(&origin, options),
+        )
+    };
+    let Some(confirmed) = picker::prompt(&groups, preferred, missing, lookup)? else {
+        return Ok(None);
+    };
+    let request = match confirmed.choice {
+        picker::Choice::Plan => {
             DownloadRequest::Missing(input.context("没有扫描结果 / Scan unavailable")?)
         }
-        Some(picker::Choice::Manual(group, indices)) => {
+        picker::Choice::Manual(group, indices) => {
             let group = catalog
                 .get(group)
                 .context("请选择系统版本 / Select a Windows version")?;
             DownloadRequest::Manual(group.select(&indices)?)
         }
     };
-    start_download(request, wsus_url, *settings).map(Some)
+    // Never write this one-time CAB permission back to the session.
+    let transfer_options = WsusOptions {
+        allow_cab: confirmed.allow_cab,
+        ..options
+    };
+    start_download(request, wsus_url, transfer_options).map(Some)
 }
 
 fn standalone_status(value: &serde_json::Value) -> String {

@@ -28,6 +28,7 @@ foreach ($pkg in $rustCatalog) {
     foreach ($field in 'Product','Build','KB','UpdateID','Digest','SHA256','Name','Size','Supersedes','MinimumUBR','MinimumSSU','Prerequisites') {
         Assert-WsusPlan (($pkg.$field -join ',') -ceq ($embedded.$field -join ',')) "catalog $key $field"
     }
+    Assert-WsusPlan (($pkg.WsusPayload | ConvertTo-Json -Compress) -ceq ($embedded.WsusPayload | ConvertTo-Json -Compress)) "WSUS child catalog $key"
     $sha1=Get-HexDigest $pkg.Digest
     Assert-WsusPlan ($pkg.KB -cmatch '^KB[0-9]{7}$' -and $pkg.Name -match ('-'+$pkg.KB+'-x64.*_'+$sha1+'\.msu$')) "KB, architecture and SHA-1 identity $key"
     Assert-WsusPlan ($sha1.Length -eq 40 -and $pkg.SHA256 -cmatch '^[A-F0-9]{64}$' -and $pkg.Size -gt 0) "file metadata $key"
@@ -92,7 +93,7 @@ function Get-NemesWsusLocations($ComputerName,$Digests,$Post) {
     $lookup=[hashtable]::new([StringComparer]::Ordinal)
     foreach ($digest in $Digests) {
         $item=$rustCatalog | Where-Object { $_.Digest -ceq $digest } | Select-Object -First 1
-        if ($item.KB -notin $scenario.Omitted) { $lookup[$digest]=$scenario.Source+'/Content/1A/'+$item.Name }
+        if ($item -and $item.KB -notin $scenario.Omitted) { $lookup[$digest]=$scenario.Source+'/Content/1A/'+$item.Name }
     }
     return $lookup
 }
@@ -101,15 +102,12 @@ function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[swi
     $expectedOrigin=if ($scenario.ExpectedOrigin) { $scenario.ExpectedOrigin } else { $scenario.Origin }
     $scenario.Urls+=$Url
     $standard=$Url.EndsWith('/Content/'+$Sha1.Substring(38)+'/'+$Sha1+'.msu')
-    if ($standard -and $scenario.Allow -and $scenario.Urls.Count -eq 2) { $expectedOrigin='http://wsus.corp.test:8530' }
     $pkg=$rustCatalog | Where-Object {
         $Url.EndsWith('/'+$_.Name) -or ($standard -and $Sha1 -ceq (Get-HexDigest $_.Digest))
     } | Select-Object -First 1
     $scenario.Transfers+=@($pkg.KB)
     if (!$pkg -or $Sha256 -cne $pkg.SHA256 -or $Size -ne $pkg.Size -or $Sha1 -cne (Get-HexDigest $pkg.Digest) -or
         $PinnedIp -cne $scenario.Pin -or !$Url.StartsWith($expectedOrigin+'/')) { throw 'unexpected transfer arguments' }
-    if ($standard -and $scenario.StoreMissing) { return @{State='MISSING'} }
-    if ($standard -and $scenario.TryMixed -and $Url.StartsWith('https://')) { return @{State='MISSING';ServerMessage='HTTP/1.1 404 Not Found'} }
     if ($pkg.KB -eq $scenario.FailKB) { return @{State=$scenario.Failure;ServerMessage=$scenario.ServerMessage} }
     $outcome=if ($scenario.Cached) { 'CACHED' } else { 'VERIFIED' }
     @{State=$outcome;File=$Sha256+'.msu';SHA256=$Sha256}
@@ -212,8 +210,7 @@ $scenario.Omitted=@('KB5143899')
 Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5043080,KB5060842,KB5143579'
 Start-WsusPlan 26100 4349 'KB5143579' 1
 $scenario.Omitted=@('KB5143899','KB5143579')
-$scenario.StoreMissing=$true
-Test-WsusPlan INCOMPLETE 'INSTALLED,INSTALLED,NO_LOCATION' 1 'KB5143899,KB5143579'
+Test-WsusPlan INCOMPLETE 'INSTALLED,INSTALLED,NO_LOCATION' 1
 foreach ($failure in 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') {
     Start-WsusPlan 26100 4349 'KB5143579' 1
     $scenario.FailKB='KB5143899'
@@ -228,7 +225,7 @@ Start-WsusPlan 26100 0 'KB5143579' 1
 $scenario.SoapError=$true
 Test-WsusPlan WSUS_ERROR 'WSUS_ERROR,BLOCKED,BLOCKED' 1
 Assert-WsusPlan ($scenario.Report.Diagnostic.Stage -ceq 'GetConfig' -and $scenario.Report.Diagnostic.Code -ceq 'SOAP_INVALID' -and
-    ($scenario.Report | ConvertTo-Json) -notmatch 'test SOAP error') 'safe SOAP diagnosis'
+    ($scenario.Report | ConvertTo-Json -Depth 8) -notmatch 'test SOAP error') 'safe SOAP diagnosis'
 Start-WsusPlan 26100 0 'KB5137282'
 $scenario.DnsError=$true
 Test-WsusPlan WSUS_ERROR 'WSUS_ERROR'
@@ -240,36 +237,22 @@ foreach ($source in 'https://other.corp.test:8531','https://wsus.corp.test','htt
     $scenario.Source=$source
     Test-WsusPlan INCOMPLETE 'SOURCE_REJECTED' 1
 }
-# A WSUS query with no matching location can still have the exact standalone file.
-# SOAP 成功但位置为空时，按 Windows 11 26H2 x64 完整包摘要核对同机内容库。
-$expectedSHA1='39076C826F79CF5F914C7765254F17EE244DE294'
-$expectedPath='/Content/94/'+$expectedSHA1+'.msu'
-Start-WsusPlan 26300 9999 KB5137299 1
-$scenario.Omitted=@('KB5137299')
-$scenario.Address='http://10.20.30.40:8530'
-Test-WsusPlan READY VERIFIED 1 KB5137299
-$pkg=$scenario.Report.Items[0]
-Assert-WsusPlan ($scenario.Urls.Count -eq 1 -and $scenario.Urls[0] -ceq $scenario.Address+$expectedPath -and
-    $pkg.ContentSHA1 -ceq $expectedSHA1 -and $pkg.LocationSource -ceq 'WSUS_CONTENT' -and $pkg.ContentProtocol -ceq 'http' -and
-    $pkg.SHA256 -ceq 'CE24BA9600F2CBE80ECFB77F62B7ACE19F65B5FA4AFC8C0B93C26909716FB111') 'full MSU recovered by digest only'
+# No server-supplied URL means no speculative GET to a guessed content path.
+# WSUS 没有返回文件地址时，不推测内容库路径，也不探测明文端口。
 foreach ($allow in $false,$true) {
     Start-WsusPlan 26300 9999 KB5137299 1
-    $scenario.Address='https://wsus.corp.test:8531'
     $scenario.Omitted=@('KB5137299')
     $scenario.Allow=$allow
     $scenario.Skip=$true
-    $scenario.TryMixed=$true
-    if ($allow) {
-        Test-WsusPlan READY VERIFIED 1 'KB5137299,KB5137299'
-        Assert-WsusPlan ($scenario.Urls[1] -ceq 'http://wsus.corp.test:8530'+$expectedPath -and !$scenario.FileSkip) 'authorized mixed content only after a 404'
-    } else { Test-WsusPlan INCOMPLETE NO_LOCATION 1 KB5137299 }
-    if ($allow) { Assert-WsusPlan (!$scenario.Report.Items[0].ServerMessage) 'successful retry has no stale 404' }
-    else { Assert-WsusPlan ($scenario.Report.Items[0].ServerMessage -ceq 'HTTP/1.1 404 Not Found') 'last 404 retained' }
-    Assert-WsusPlan ($scenario.Urls[0] -ceq $scenario.Address+$expectedPath -and $scenario.Dns -eq 1) 'HTTPS first and single private address pin'
+    Test-WsusPlan INCOMPLETE NO_LOCATION 1
+    Assert-WsusPlan (!$scenario.Urls.Count -and !$scenario.Report.Items[0].ServerMessage) 'no speculative GET or fake 404'
 }
+Start-WsusPlan 26300 9999 KB5137299 1
+$query=Get-NemesDownloads $scenario.Data $scenario.Address $PSScriptRoot -QueryOnly 3>$null 6>$null
+Assert-WsusPlan ($query.State -ceq 'QUERY_ONLY' -and $query.Items[0].State -ceq 'QUERY_ONLY' -and
+    !$query.Directory -and !$scenario.Transfers.Count -and $scenario.Requests -eq 1) 'query only never transfers files'
 foreach ($failure in 'HASH_ERROR','SIGNATURE_ERROR','ACCESS_DENIED','FAILED') {
     Start-WsusPlan 26300 9999 KB5137299 1
-    $scenario.Omitted=@('KB5137299')
     $scenario.Allow=$true
     $scenario.FailKB='KB5137299'
     $scenario.Failure=$failure

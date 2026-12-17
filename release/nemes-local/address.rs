@@ -423,6 +423,7 @@ unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
         EnableWindow(GetDlgItem(hwnd, CONTENT), https as i32);
         let options = WsusOptions {
             skip_certificate_check: https && IsDlgButtonChecked(hwnd, SKIP) == BST_CHECKED,
+            allow_cab: false,
             allow_http_content: https && IsDlgButtonChecked(hwnd, CONTENT) == BST_CHECKED,
         };
         let hint = match &candidate {
@@ -496,7 +497,7 @@ unsafe fn poll_test(hwnd: HWND) {
 
 // Check the actual dialog size including the caption, after USER32 scales the
 // template. A high-DPI remote desktop may have very little usable height.
-unsafe fn oversized(hwnd: HWND) -> bool {
+pub(crate) unsafe fn oversized(hwnd: HWND) -> bool {
     let mut monitor = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -754,6 +755,7 @@ mod tests {
     fn mismatched_bindings_warn_but_keep_the_chosen_protocol_and_manual_port() {
         let exceptions = WsusOptions {
             skip_certificate_check: true,
+            allow_cab: false,
             allow_http_content: true,
         };
         for (input, hint) in [
@@ -777,6 +779,7 @@ mod tests {
     fn connection_worker_keeps_the_requested_origin_and_mode() -> Result<()> {
         let options = WsusOptions {
             skip_certificate_check: true,
+            allow_cab: false,
             allow_http_content: false,
         };
         let test = Probe::start(

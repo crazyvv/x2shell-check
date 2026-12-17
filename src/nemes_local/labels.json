@@ -1,5 +1,6 @@
 {
   "Download": {
+    "QUERY_ONLY": "已实时查询 WSUS，未下载文件",
     "PLANNED": "已列出所需补丁，尚未下载",
     "OFFLINE": "离线自查，未配置下载",
     "CONFIG_ERROR": "请检查 WSUS 地址、传输选项或本地补丁目录",
@@ -10,28 +11,30 @@
     "WSUS_ERROR": "WSUS 查询失败，请核对内网地址、证书和服务权限"
   },
   "DownloadItem": {
+    "CAB_ONLY": "WSUS 仅返回可核验的 CAB，默认仅下载 MSU。如需备包，请显式允许 CAB",
+    "QUERY_ONLY": "已返回匹配地址，尚未下载或校验文件",
     "PLANNED": "待下载",
     "VERIFIED": "已下载，摘要和微软签名均通过",
     "CACHED": "缓存包已重新核验",
     "INSTALLED": "当前安装记录已覆盖，无需下载",
     "PENDING": "组件维护待完成，请复核重启状态",
     "REVIEW": "安装或适用证据待核实，已跳过",
-    "MISSING": "内网缺包，WSUS 未提供所需的完整 MSU",
+    "MISSING": "WSUS 返回的文件地址不可用，请核对该文件的缓存和访问路径",
     "BLOCKED": "前置包未就绪，已跳过",
     "HASH_ERROR": "大小或 SHA-256 校验失败，未采用",
     "SIGNATURE_ERROR": "未能验证微软签名，未采用",
     "FAILED": "下载或本地文件操作失败",
     "WSUS_ERROR": "查询失败，未下载",
-    "SOURCE_REJECTED": "下载地址被拒绝，请核对完整 MSU 的协议、主机和端口",
+    "SOURCE_REJECTED": "下载地址被拒绝，请核对文件类型、协议、主机和端口",
     "HTTP_CONTENT_DISABLED": "WSUS 提供同主机 HTTP 8530 文件，默认已阻止。接受明文风险后可显式允许",
-    "UNSUPPORTED": "内置目录暂无可核验的适用完整 MSU",
-    "NO_LOCATION": "WSUS 未返回文件位置，内容库也未找到完整 MSU。请核对产品同步、审批和文件缓存。",
+    "UNSUPPORTED": "内置基线中没有可核验的适用包",
+    "NO_LOCATION": "WSUS 未返回匹配的 MSU 或已核验 CAB 地址。请核对客户端组、审批和文件同步。",
     "ACCESS_DENIED": "WSUS 文件访问被拒绝。请核对 Content 目录权限及 SSL 要求。"
   },
   "DownloadWarning": {
     "HTTP": "警告！HTTP 明文传输主机名、客户端标识、会话和文件，可能被截取或篡改。",
     "SkipCertificateCheck": "警告！本次运行跳过 WSUS 证书验证，无法核实服务器身份，可能遭遇冒充。",
-    "AllowHttpContent": "警告！允许同主机 HTTP 8530 端口的 MSU，明文可能被篡改。查询仍使用 HTTPS。"
+    "AllowHttpContent": "警告！允许同主机 HTTP 8530 端口的补丁文件，明文可能被篡改。查询仍使用 HTTPS。"
   },
   "DefenderService": {
     "ABSENT": "未安装 WinDefend 服务",

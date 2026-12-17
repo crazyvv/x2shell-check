@@ -145,8 +145,8 @@ public static class NemesWindow {
     private const string DownloadDialog = "下载补丁 / Download patches";
     private const string WsusOrigin = "https://wsus.example.test:8443";
     private static bool Click(IntPtr hwnd, uint expectedPid, int id) {
-        // Never open Explorer, test the connection, or confirm a planned or manual transfer.
-        if (id == 20 || id == 107 || id == 202 || (id == 1 && ReadText(hwnd, 128) != WsusDialog)) return false;
+        // Never open Explorer, test a connection, query WSUS or confirm a transfer.
+        if (id == 20 || id == 107 || id == 202 || id == 203 || (id == 1 && ReadText(hwnd, 128) != WsusDialog)) return false;
         IntPtr button = Button(hwnd, expectedPid, id, true);
         return button != IntPtr.Zero && PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
     }
@@ -291,19 +291,43 @@ public static class NemesWindow {
         return selected.Contains("WindowsServer" + year) && selected.Contains("Build" + build) &&
             selected.Contains("x64") && selected.Contains("本机推荐") && selected.Contains("Recommended");
     }
+    // Only inspect the real query control. The Rust hidden-dialog test uses
+    // a substitute lookup to exercise an actual click without contacting WSUS.
+    private static bool OfflineCatalog(IntPtr dialog, uint pid) {
+        const int Style = -16, OutputStyle = 0x200000 | 0x800 | 4; // scrollable, read-only, multiline
+        IntPtr query = Button(dialog, pid, 203, true);
+        IntPtr result = GetDlgItem(dialog, 204);
+        var kind = new StringBuilder(32);
+        return query != IntPtr.Zero && ReadText(query, 128).Contains("Query WSUS") &&
+            ReadText(GetDlgItem(dialog, 205), 256).Contains("Built-in offline baseline") &&
+            OptionState(dialog, pid, 207, true, false) &&
+            ReadText(GetDlgItem(dialog, 207), 256).Contains("Allow CAB staging if no MSU") &&
+            result != IntPtr.Zero && OwnedBy(result, pid) && IsWindowVisible(result) &&
+            GetClassName(result, kind, kind.Capacity) != 0 && kind.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
+            (GetWindowLong(result, Style) & OutputStyle) == OutputStyle &&
+            ReadText(result, 256).Contains("Not queried");
+    }
     // Exercise the picker without ever confirming a transfer or contacting a WSUS server.
     public static bool CancelPackageSelection(IntPtr hwnd, uint expectedPid, string build) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, DownloadDialog);
         if (dialog == IntPtr.Zero) return false;
         IntPtr systems = GetDlgItem(dialog, 201);
         IntPtr package = Button(dialog, expectedPid, 210, true);
-        if (!RecommendedSystem(systems, expectedPid, build) ||
+        if (!RecommendedSystem(systems, expectedPid, build) || !OfflineCatalog(dialog, expectedPid) ||
             package == IntPtr.Zero || !ReadText(package, 256).Contains("KB") ||
             Button(dialog, expectedPid, 1, false) == IntPtr.Zero || !Click(dialog, expectedPid, 210)) return false;
         for (int i=0; i<40; i++) {
             System.Threading.Thread.Sleep(50);
-            if (Button(dialog, expectedPid, 1, true) != IntPtr.Zero)
-                return CloseDialog(hwnd, expectedPid, dialog, 2, WsusOrigin);
+            if (Button(dialog, expectedPid, 1, true) != IntPtr.Zero) {
+                // Cancel with CAB checked. Every later picker must still open in MSU-only mode.
+                if (!OfflineCatalog(dialog, expectedPid) || !Click(dialog, expectedPid, 207)) return false;
+                for (int j=0; j<40; j++) {
+                    System.Threading.Thread.Sleep(50);
+                    if (OptionState(dialog, expectedPid, 207, true, true))
+                        return CloseDialog(hwnd, expectedPid, dialog, 2, WsusOrigin);
+                }
+                return false;
+            }
         }
         return false;
     }
@@ -469,7 +493,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
         # 无论有无缺项，均进入选包窗口并取消，禁止确认下载。
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'Win32 enables manual package selection on every scan result'
         Assert-Test ([NemesWindow]::CheckPackagesButton($Window,$App.Id)) 'Open packages stays available before report export'
-        Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id,$os.BuildNumber)) 'the picker recommends this Windows Server version and build after scanning'
+        Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id,$os.BuildNumber)) 'picker shows offline baseline, optional WSUS lookup and recommended build without querying on open or selection'
         Assert-Test ([NemesWindow]::SetWsus($Window,$App.Id,$true)) 'the pre-scan address survives scanning and can be cleared on results'
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'clearing the address keeps the download button enabled'
         Assert-Test ([NemesWindow]::CancelAddressPrompt($Window,$App.Id)) 'Download asks for a missing address and respects Cancel on results'

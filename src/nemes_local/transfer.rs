@@ -69,7 +69,7 @@ struct Expected<'a> {
 }
 
 impl Expected<'_> {
-    fn filename(self) -> Option<String> {
+    fn filename(self, cab: bool) -> Option<String> {
         if !(1..=MAX_SIZE).contains(&self.size) || self.sha256.is_empty() {
             return None;
         }
@@ -80,7 +80,8 @@ impl Expected<'_> {
                 return None;
             }
         }
-        Some(format!("{}.msu", self.sha256.to_ascii_uppercase()))
+        let ext = if cab { "cab" } else { "msu" };
+        Some(format!("{}.{ext}", self.sha256.to_ascii_uppercase()))
     }
 }
 
@@ -96,7 +97,10 @@ pub(super) fn fetch(
     let failed = (FAILED, String::new(), String::new(), None);
     let expected = Expected { sha1, sha256, size };
     // Reuse the planner's parser. Never pass the entire URL to a second parser.
-    let (Some((host, port, path)), Some(name)) = (parse_url(url), expected.filename()) else {
+    let Some((host, port, path)) = parse_url(url) else {
+        return failed;
+    };
+    let Some(name) = expected.filename(path.to_ascii_lowercase().ends_with(".cab")) else {
         return failed;
     };
     if !valid_address(host, pinned_ip) || port == 0 {
@@ -165,7 +169,8 @@ fn acquire(
         Err(_) => return Err(FAILED),
     }
 
-    let path = dir.join(format!(".{:032x}.partial.msu", rand::random::<u128>()));
+    let ext = if name.ends_with(".cab") { "cab" } else { "msu" };
+    let path = dir.join(format!(".{:032x}.partial.{ext}", rand::random::<u128>()));
     let mut temp = Staged::create(&path)?;
     receive(&mut temp.file)?;
     temp.file.sync_all().map_err(|_| FAILED)?;
@@ -292,7 +297,9 @@ fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Outcome<Strin
     file.rewind().map_err(|_| FAILED)?;
     let mut magic = [0u8; 8];
     file.read_exact(&mut magic).map_err(|_| FAILED)?;
-    if !package_header(&magic) {
+    if !package_header(&magic)
+        || (path.extension().is_some_and(|v| v == "cab") && !magic.starts_with(b"MSCF"))
+    {
         return Err(FAILED);
     }
     Ok(measured)
@@ -801,7 +808,7 @@ fn check_status(status: &str) -> HttpResult<()> {
 }
 
 fn soap_headers(path: &str, action: &str) -> Outcome<Vec<u16>> {
-    // Keep the transport restricted to the four read-only MS-WUSP operations.
+    // Keep the transport restricted to read-only MS-WUSP operations.
     let operation = action
         .strip_prefix("http://www.microsoft.com/SoftwareDistribution/Server/")
         .ok_or(FAILED)?;
@@ -812,6 +819,9 @@ fn soap_headers(path: &str, action: &str) -> Outcome<Vec<u16>> {
             "ClientWebService/GetConfig"
                 | "ClientWebService/GetCookie"
                 | "ClientWebService/GetFileLocations"
+                | "ClientWebService/SyncUpdates"
+                | "ClientWebService/GetExtendedUpdateInfo"
+                | "ClientWebService/GetExtendedUpdateInfo2"
         ) | (
             "/SimpleAuthWebService/SimpleAuth.asmx",
             "SimpleAuthWebService/GetAuthorizationCookie"
@@ -900,6 +910,7 @@ impl Response {
         }
         let n = value.parse::<u64>().map_err(|_| FAILED)?;
         match self {
+            Self::Soap if n > MAX_SOAP => Err("SOAP_SIZE_LIMIT"),
             Self::Soap if (1..=MAX_SOAP).contains(&n) => Ok(Some(n)),
             Self::ErrorText if (1..=32768).contains(&n) => Ok(Some(n)),
             Self::Package(size) if (1..=MAX_SIZE).contains(&n) => {
@@ -1008,10 +1019,10 @@ fn receive_body(
     }
     let framing_error = |state| {
         TransportError(
-            if state == HASH_ERROR {
-                "SizeMismatch"
-            } else {
-                "ResponseLength"
+            match state {
+                HASH_ERROR => "SizeMismatch",
+                "SOAP_SIZE_LIMIT" => "SOAP_SIZE_LIMIT",
+                _ => "ResponseLength",
             },
             0,
         )
@@ -1056,9 +1067,13 @@ fn receive_body(
                 _ => Ok(()),
             };
         }
-        remaining = remaining
-            .checked_sub(u64::from(count))
-            .ok_or_else(|| framing_error(kind.mismatch()))?;
+        remaining = remaining.checked_sub(u64::from(count)).ok_or_else(|| {
+            framing_error(if length.is_none() {
+                "SOAP_SIZE_LIMIT"
+            } else {
+                kind.mismatch()
+            })
+        })?;
         output
             .write_all(&buf[..count as usize])
             .map_err(|_| TransportError("WriteBody", 0))?;
@@ -1148,9 +1163,10 @@ mod tests {
             size: 3,
         };
         let sha1_only = Expected { sha256: "", ..both };
-        assert_eq!(both.filename(), Some(format!("{sha256}.msu")));
-        assert!(sha1_only.filename().is_none());
-        assert!(Expected { size: 0, ..both }.filename().is_none());
+        assert_eq!(both.filename(true), Some(format!("{sha256}.cab")));
+        assert_eq!(both.filename(false), Some(format!("{sha256}.msu")));
+        assert!(sha1_only.filename(false).is_none());
+        assert!(Expected { size: 0, ..both }.filename(false).is_none());
         assert_eq!(check_digests(&mut &b"abc"[..], sha1_only), Err(HASH_ERROR));
         for expected in [both, Expected { sha1: "", ..both }] {
             assert_eq!(
@@ -1184,7 +1200,7 @@ mod tests {
                 sha1: "123",
                 ..both
             }
-            .filename()
+            .filename(false)
             .is_none()
         );
     }
@@ -1200,7 +1216,7 @@ mod tests {
             Response::Package(10).length(Some("11"), None),
             Err(HASH_ERROR)
         );
-        assert!(soap.length(Some("4194305"), None).is_err());
+        assert_eq!(soap.length(Some("4194305"), None), Err("SOAP_SIZE_LIMIT"));
         assert!(package.length(Some("8589934593"), None).is_err());
         assert!(package.length(None, Some("chunked")).is_err());
         for mode in [soap, package] {
@@ -1228,6 +1244,9 @@ mod tests {
             (client, "ClientWebService/GetConfig"),
             (client, "ClientWebService/GetCookie"),
             (client, "ClientWebService/GetFileLocations"),
+            (client, "ClientWebService/SyncUpdates"),
+            (client, "ClientWebService/GetExtendedUpdateInfo"),
+            (client, "ClientWebService/GetExtendedUpdateInfo2"),
             (auth, "SimpleAuthWebService/GetAuthorizationCookie"),
         ] {
             let action = format!("{base}{op}");
@@ -1400,7 +1419,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename().unwrap();
+        let name = expected.filename(false).unwrap();
         let target = dir.join(&name);
         let bad = "0".repeat(64);
         for (expected, state) in [
@@ -1487,7 +1506,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename().unwrap();
+        let name = expected.filename(false).unwrap();
         let root = tempfile::tempdir().unwrap();
         // Verify with exactly the same sharing mode and access rights as a
         // download. This catches providers that require a second file open.

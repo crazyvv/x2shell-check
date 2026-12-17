@@ -293,9 +293,13 @@ x2shell-check collect > host-report.json
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
-下载 [NemesIIS Local v2.5.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.5.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。请将独立版与同名的完整版分开存放。
+**当前公开版 EXE 没有 Authenticode 签名。** 若 SmartScreen 提示无法识别的应用，请暂停运行，核对发布来源和可信渠道取得的 SHA-256，交安全团队复核。哈希一致无法证明发布者身份。请保留现有安全策略。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.5.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.5.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell.
+**The public EXE lacks an Authenticode signature.** If SmartScreen flags the app, stop and ask your security team to verify its origin and compare SHA-256 against a trusted reference. A matching hash cannot establish publisher identity. Keep existing protections enabled.
+
+下载 [NemesIIS Local v2.6.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `x2shell-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。请将独立版与同名的完整版分开存放。
+
+Download the Windows x64 ZIP from [NemesIIS Local v2.6.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root, separate from the full edition. **Double-click `x2shell-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell.
 
 扫描完成后，首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。
 
@@ -313,7 +317,7 @@ To keep the results, select **Generate and view report** or press **F8** on the 
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
-[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.5.0 变更 / Review and changes](design/nemes-local/REVIEW.md)
+[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.6.0 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -377,9 +381,9 @@ scripts/
 
 Reopening the dialog restores the settings applied for this session. Editing the endpoint clears the previous test result and both transport exceptions. The app never tests another port or switches protocol automatically.
 
-在地址窗口点击 **测试连接**，程序先对所填私网 IPv4 或该域名固定的一个私网 IPv4 和指定端口测试 TCP 连接，超时 8 秒。连通后仅向同一地址调用 `GetConfig`，不发送本机名称或客户端 ID，不下载文件。TCP 可达只能确认端口接受连接。`GetConfig` 成功表示可读取配置，授权与文件可用性仍需下载时验证。点击 **应用** 仅保存本次运行的设置。
+在地址窗口点击 **测试连接**，程序先对所填私网 IPv4 或该域名固定的一个私网 IPv4 和指定端口测试 TCP 连接，超时 8 秒。连通后仅向同一地址调用 `GetConfig`，不发送本机名称或客户端 ID，不下载文件。TCP 可达只能确认端口接受连接。`GetConfig` 成功表示可读取配置，可通过实时查询核对授权和文件位置。实际可读性仍需下载时验证。点击 **应用** 仅保存本次运行的设置。
 
-**Test connection** first checks TCP on the specified private IPv4 or one pinned private IPv4 for the hostname, using the chosen port and an eight-second timeout. On success it calls only `GetConfig` on the same endpoint, omitting the client hostname and ID and downloading no files. TCP reachability means the port accepted a connection. A successful `GetConfig` confirms configuration access. Authorization and file availability are checked during download. **Apply** keeps settings for this session.
+**Test connection** first checks TCP on the specified private IPv4 or one pinned private IPv4 for the hostname, using the chosen port and an eight-second timeout. On success it calls only `GetConfig` on the same endpoint, omitting the client hostname and ID and downloading no files. TCP reachability means the port accepted a connection. A successful `GetConfig` confirms configuration access. Use a live query to check authorization and file locations. Only a download tests actual file access. **Apply** keeps settings for this session.
 
 | 地址 / Origin | 可用文件来源 | Permitted file sources |
 | --- | --- | --- |
@@ -387,33 +391,45 @@ Reopening the dialog restores the settings applied for this session. Editing the
 | `https://` + **允许同机 HTTP 8530 下载 / Allow HTTP content on port 8530** | 额外允许同主机的 HTTP 8530 文件。元数据仍走 HTTPS。 | Also allows HTTP files on the same host at port 8530. Metadata still uses HTTPS. |
 | `http://` | 仅同主机、同端口的 HTTP 文件。两项 HTTPS 选项均不可用。 | HTTP on the same host and port only. Both HTTPS options are unavailable. |
 
-**优先使用 HTTPS。** HTTP 流量可被旁观者读取或篡改。若查询也使用 HTTP，下载请求中的主机名和客户端 ID 也会暴露。两项 HTTPS 选项默认关闭，应用后只对本次运行的当前地址有效，编辑地址会清除两项。
+**优先使用 HTTPS。** HTTP 流量可被旁观者读取或篡改。若元数据走 HTTP，实时查询和下载时会暴露主机名和客户端 ID。两项 HTTPS 选项默认关闭，应用后只对本次运行的当前地址有效，编辑地址会清除两项。
 
-**Prefer HTTPS.** HTTP traffic can be read or modified in transit. Using HTTP for queries also exposes the hostname and client ID during downloads. Both HTTPS options are off by default. Once applied, they last for this address and session only. Editing the address resets both.
+**Prefer HTTPS.** HTTP traffic can be read or modified in transit. Using HTTP for metadata also exposes the hostname and client ID during live queries and downloads. Both HTTPS options are off by default. Once applied, they last for this address and session only. Editing the address resets both.
 
-**使用 HTTPS 时默认验证证书。** 请优先修复名称、信任链或时间问题。手动勾选 **跳过证书校验** 后，测试和下载均无法可靠确认 WSUS 身份。冒充服务器的第三方可能在下载时获取主机名和客户端 ID。系统仍可能拒绝已吊销的证书。
+**使用 HTTPS 时默认验证证书。** 请优先修复名称、信任链或时间问题。手动勾选 **跳过证书校验** 后，测试、实时查询和下载均无法可靠确认 WSUS 身份。冒充服务器的第三方可能在查询或下载时获取主机名和客户端 ID。系统仍可能拒绝已吊销的证书。
 
-**HTTPS validates the certificate by default.** Correct the name, trust chain or clock first. With **Skip certificate checks** selected, the client cannot reliably identify WSUS during testing or downloading. An impersonator could obtain the hostname and client ID during a download. Windows may still reject revoked certificates.
+**HTTPS validates the certificate by default.** Correct the name, trust chain or clock first. With **Skip certificate checks** selected, the client cannot reliably identify WSUS during testing, queries or downloads. An impersonator could obtain the hostname and client ID during a query or download. Windows may still reject revoked certificates.
 
 打开选包窗口时，程序按本机 Windows 产品类型（服务器或客户端）和内部版本号推荐目标系统，无需先扫描。可以切换到其他系统。没有匹配项时请手动选择。程序不会自动勾选 KB。
 
 The picker suggests a target system using the local Windows product type (server or client) and build, even before a scan. You can switch systems. Choose one manually if there is no match. No KBs are selected automatically.
 
-| 下载方式 / Action | 如何选包 | Packages |
+**内置离线基线** 列出 MSU 和参考大小。要了解内网实际提供的文件，请在选包窗口单击 **实时查询 WSUS**。查询结果单独显示，可滚动查看。切换系统时会清空结果。
+
+The **Built-in offline baseline** lists MSUs and their reference sizes. Select **Query WSUS** in the picker to see what the intranet server offers. Results appear in a separate scrollable area and clear when you switch systems.
+
+| 操作 / Action | 如何选包 | Packages |
 | --- | --- | --- |
+| **实时查询 WSUS / Query WSUS** | 查询所选系统的所有基线 KB，无需先勾选。仅读取元数据和文件位置，不下载补丁。 | Look up all baseline KBs for the target system without selecting any checkboxes. Fetch metadata and locations only, with no package downloads. |
 | **下载所选 / Download selected** | 选择目标系统及内部版本号，勾选需要的 KB。前置包需单独勾选。即使本机已安装或不适用，也可为其他主机备包。 | Choose the target OS and build, then select the exact KBs, including any prerequisites. You can prepare packages for another host regardless of local installation or applicability. |
 | **下载缺项 / Download missing** | 本机扫描有可下载的缺项时可用。重新核对安装记录，跳过已覆盖的更新，按需获取缺失补丁和必要前置包。 | Available when a scan identifies eligible missing updates. The app rechecks local records, skips covered updates and retrieves missing packages and required prerequisites. |
 
-扫描、输入或应用地址、选择 KB 均离线。图形版只在点击 **测试连接** 或确认下载时联系 WSUS。手动选包不改变本机补丁清单或安全结论，也不会自动生成报告。
+**默认只下载完整 x64 MSU，方便手动安装。** 实时查询会检查 MSU 和已核验的 WSUS CAB。若某项只有 CAB，默认下载时显示 `CAB_ONLY` 并跳过该项，可用 `Downloads.Items[].MsuCatalogUrl` 人工核对完整 MSU。只有需要为企业部署备包时，才在选包窗口勾选 **无 MSU 时允许 CAB 备包**。选项仅对本次下载有效，仍优先使用 MSU。PowerShell 可在本次下载命令中同时指定 `-WsusUrl` 和 `-AllowWsusCab`。
 
-Scanning, entering or applying an address and selecting KBs stay offline. The desktop app contacts WSUS only when you select **Test connection** or confirm a download. Manual selections leave the host plan and verdict unchanged and never trigger report export.
+**Downloads default to full x64 MSUs for manual installation.** Live queries check both MSUs and pinned WSUS CABs. The default download skips CAB-only items with `CAB_ONLY`. Use `Downloads.Items[].MsuCatalogUrl` to look up the full MSU manually. For enterprise staging, select **Allow CAB staging if no MSU** in the picker. This applies to the current download only and keeps MSUs first. In PowerShell, use `-AllowWsusCab` with `-WsusUrl` for that download.
 
-**PowerShell 和完整版命令行** 仍使用完整 URL，建议显式指定内网 HTTPS 地址和端口，如 `https://wsus.corp.example:8531`。仅填主机名或 IP 会被拒绝。HTTPS 省略端口时使用 443，HTTP 省略端口时使用 8530。指定地址后自动下载本机缺项，省略整个地址参数即离线检查。运行前请替换示例地址。
+扫描、输入或应用地址、切换系统和选择 KB 均离线。图形版仅在测试连接、实时查询或确认下载时联系 WSUS。两种下载方式都会重新查询。选包、查询和下载均不改变本机补丁清单或安全结论，也不会自动生成报告。
 
-**PowerShell and the full CLI** take a complete URL. Specify the internal HTTPS address and port explicitly, for example `https://wsus.corp.example:8531`. A bare hostname or IP is rejected. Omitting the port uses 443 for HTTPS or 8530 for HTTP. Providing the address downloads eligible missing packages automatically. Replace the example below or omit the entire option for an offline check.
+Scanning, editing or applying an address, switching systems and selecting KBs stay offline. Only a connection test, live query or confirmed download contacts WSUS. Both download actions query again. Selections, queries and downloads leave the host plan and verdict unchanged and never trigger report export.
+
+**PowerShell 和完整版命令行** 仍使用完整 URL，建议显式指定内网 HTTPS 地址和端口，如 `https://wsus.corp.example:8531`。仅填主机名或 IP 会被拒绝。HTTPS 省略端口时使用 443，HTTP 省略端口时使用 8530。指定地址后默认自动下载本机缺项。PowerShell 同时指定 `-WsusQueryOnly` 和 `-WsusUrl` 时仅查询本机缺项及需要的前置包，不下载补丁。无缺项时不查 WSUS。省略 WSUS 参数即离线检查。运行前请替换示例地址。
+
+**PowerShell and the full CLI** take a complete URL. Specify the internal HTTPS address and port explicitly, for example `https://wsus.corp.example:8531`. A bare hostname or IP is rejected. Omitting the port uses 443 for HTTPS or 8530 for HTTP. Providing the address downloads eligible missing packages by default. In PowerShell, combine `-WsusQueryOnly` with `-WsusUrl` to look up local missing updates and required prerequisites without downloading them. With no missing updates, the script skips the lookup. Replace the example below or omit the entire option for an offline check.
 
 ```powershell
-# 独立脚本 / Standalone script
+# 仅查询 / Query only
+.\scripts\check-nemesiis.ps1 -WsusUrl https://wsus.corp.example:8531 -WsusQueryOnly
+
+# 下载本机缺项 / Download missing packages
 .\scripts\check-nemesiis.ps1 -WsusUrl https://wsus.corp.example:8531
 
 # Windows 完整版 / Full Windows edition
@@ -430,13 +446,17 @@ Scanning, entering or applying an address and selecting KBs stay offline. The de
 
 The last two options require an explicit HTTPS URL. The same risks apply as in the GUI.
 
-下载时，程序按内置目录中的文件摘要通过 MS-WUSP 查询 WSUS，无需另行部署清单。服务器可能记录主机名和客户端 ID。程序不调用 Windows 更新代理（WUA），不改更新源或策略、不安装、不重启。通过校验的完整 x64 MSU 保存在 EXE 或脚本旁的 `Packages` 子目录，独立于报告导出。
+**查询范围。** 两版均直接使用 [MS-WUSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b)。程序限量读取 `SyncUpdates`，用 `GetExtendedUpdateInfo` 核对服务器提供的更新身份和直接替代关系，必要时用 `GetExtendedUpdateInfo2` 查询已知身份，对仍无地址的候选文件按摘要调用 `GetFileLocations`。实时发现的替代项仅供复核，不计入修复结论，也不会自动替换下载目标。查询结果受客户端组、审批和读取范围限制。WSUS 可能记录主机名和客户端 ID。
 
-For downloads, the checker queries WSUS over MS-WUSP using built-in file digests. No separate manifest is required. WSUS may log the computer name and client ID. The tool never calls Windows Update Agent (WUA), changes the update source or policy, installs updates or reboots. Verified full x64 MSUs go in `Packages` beside the EXE or script, independently of report export.
+**Query scope.** Both editions use [MS-WUSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) directly. A bounded `SyncUpdates` query and `GetExtendedUpdateInfo` check offered update identities and direct supersedence. When needed, `GetExtendedUpdateInfo2` looks up known identities. `GetFileLocations` requests URLs by digest for candidates still missing a location. Newly observed successors are advisory only. They have no effect on the offline verdict or the download target. Client groups, approvals and query limits affect visibility. WSUS may log the hostname and client ID.
 
-点击 **下载补丁** 旁的 **打开补丁目录** 可查看 `Packages`。首次打开时按需在安全路径下创建目录，不会生成报告。只支持 RFC 1918 私网 IPv4。若 WSUS 只提供其他来源、CAB 或差分包，请走企业更新流程。下载状态单列在 `Downloads.State`，不影响安全结论和退出码。证书及兼容性限制见[操作指南](release/nemes-local/START-HERE.txt)。
+**文件选择。** 仅使用 WSUS 实际返回且符合上表的同主机文件地址。即使允许备包，也只接受内置清单中已核验的 x64 WSUS CAB。备包无法证明补丁已安装或可独立安装。其他 CAB、差分文件和跨主机来源请走企业更新流程。若所需完整 MSU 的修订与内置记录不同，仅在通过证书验证的 HTTPS 连接取得元数据、UpdateID 和 KB 一致且文件信息通过校验时才接受。所有文件均须通过大小、SHA-256 和微软签名校验。
 
-Select **Open packages** next to **Download patches** to view `Packages`. The first click creates the folder if needed after checking the path, without exporting a report. Only RFC 1918 private IPv4 addresses are supported. For other sources, CAB files or deltas, use your enterprise update process. `Downloads.State` is separate from the security verdict and exit code. See the [operator guide](release/nemes-local/START-HERE.txt) for certificate and compatibility requirements.
+**Package selection.** The tool uses only same-host file URLs returned by WSUS that meet the rules above. Even with staging enabled, only preverified x64 WSUS CABs on the built-in list qualify. Staging alone cannot establish installation or standalone usability. Use your enterprise update process for other CABs, deltas and external hosts. A different revision of a full MSU requires metadata over validated HTTPS, the same UpdateID and KB, and verified file details. All files must pass size, SHA-256 and Microsoft signature checks.
+
+通过校验的文件保存在 EXE 或脚本旁的 `Packages`。点击 **下载补丁** 旁的 **打开补丁目录** 会按需在安全路径下创建并打开目录，不生成报告。仅支持 RFC 1918 私网 IPv4。无需另发清单，不调用 Windows 更新代理（WUA），不改更新源或策略，不安装、不重启。`Downloads.State` 独立于安全结论和退出码。详见[操作指南](release/nemes-local/START-HERE.txt)。
+
+Verified files go into `Packages` beside the EXE or script. **Open packages** beside **Download patches** creates the folder on demand after checking the path and opens it without exporting a report. Only RFC 1918 private IPv4 addresses are supported. No separate manifest is required. The tool never invokes Windows Update Agent (WUA), changes the update source or policy, installs updates or reboots. `Downloads.State` is separate from the verdict and exit code. See the [operator guide](release/nemes-local/START-HERE.txt).
 
 ##### WSUS 查询排障 / WSUS troubleshooting
 
@@ -464,21 +484,27 @@ In `result.json`, check `Downloads.Diagnostic.ServerMessage` for a failed query 
 | `TLS_CERT_CN_INVALID` | 证书名称不匹配。若填了 IP，请改填证书 SAN 覆盖的完整域名。 | The certificate name does not match. If you entered an IP, try the FQDN on the certificate SAN. |
 | `TLS` / WinHTTP 12175 | 安全连接失败，具体原因还需核实。核对 HTTPS 绑定、证书 SAN、有效期、内网 CA 信任链和两端时钟。 | The secure connection failed. Check HTTPS bindings, certificate SAN and validity dates, the internal CA trust chain and both clocks. |
 | HTTP 401 / 403 / 404 / 503 | 401、403 核对客户端接口的身份验证和访问权限。404 核对 WSUS 站点绑定和虚拟目录。503 核对 `WsusPool` 状态。 | For 401 or 403 check client service authentication and permissions. For 404 check the WSUS site bindings and virtual directories. For 503 check `WsusPool`. |
-| SOAP | 按阶段核对 `GetConfig` 配置、`GetAuthorizationCookie` 授权、`GetCookie` 会话或 `GetFileLocations` 文件位置服务。HTTP 500 如附 SOAP 错误码，请同时核对该码。 | Check `GetConfig` for configuration, `GetAuthorizationCookie` for authorization, `GetCookie` for session issues or `GetFileLocations` for file lookup. For HTTP 500 also review any SOAP fault code. |
-| `NO_LOCATION` | 查询成功但未返回候选摘要的位置，按摘要检查允许的内容库地址也只收到 404 或 410。核对产品、分类、同步、审批和缓存。 | No candidate digest had an advertised location. The allowed store checks returned only 404 or 410. Check product, classification, synchronization, approval and cached content. |
+| SOAP | 按阶段核对配置与授权、`SyncUpdates` 同步、`GetExtendedUpdateInfo` / `GetExtendedUpdateInfo2` 元数据、`GetFileLocations` 文件位置。HTTP 500 如附 SOAP 错误码，请同时核对该码。 | Check configuration and authorization, `SyncUpdates` for synchronization, `GetExtendedUpdateInfo` / `GetExtendedUpdateInfo2` for metadata or `GetFileLocations` for file locations. For HTTP 500 also review any SOAP fault code. |
+| `QUERY_ONLY` | PowerShell 仅查询模式。单项返回了匹配地址，尚未下载或验证文件。 | PowerShell query-only mode. A matching URL was returned for this item. The file has yet to be downloaded and verified. |
+| `CAB_ONLY` | 仅匹配到已核验的 CAB，按默认设置跳过。手动安装请另取完整 MSU。 | Only a pinned CAB matched. The default policy skipped it. Obtain the full MSU for manual installation. |
+| `NO_LOCATION` | WSUS 没有返回匹配的 MSU 或已核验 CAB 地址。请核对产品、分类、客户端组、审批和同步。 | WSUS returned no matching MSU or pinned CAB URL. Check product, classification, client group, approvals and synchronization. |
 | `ACCESS_DENIED` | 文件请求返回 401 或 403。请管理员核对内容目录访问权限和 SSL 要求。 | File retrieval returned 401 or 403. Ask the administrator to check content permissions and SSL requirements. |
 | `MISSING` | WSUS 已返回文件地址，该地址返回 404 或 410。核对文件是否缓存及路径是否有效。 | WSUS provided a file URL that returned 404 or 410. Check the cached file and advertised path. |
 | `HTTP_CONTENT_DISABLED` | HTTPS 查询成功，WSUS 返回同主机 HTTP 8530 的文件地址。若可接受明文风险，可勾选 **允许同机 HTTP 8530 下载** 后重试。 | The HTTPS query succeeded and WSUS returned an HTTP file on port 8530 of the same host. If you accept the plaintext risk, enable **Allow HTTP content on port 8530** and retry. |
 | `HASH_ERROR` / `SIGNATURE_ERROR` | 大小、SHA-256 或微软签名校验失败。该文件未被采用，请核对完整包和签名信任链。 | Size, SHA-256 or Microsoft signature verification failed. The file was rejected. Check the complete package and signing trust chain. |
-| `SOURCE_REJECTED` | 文件地址超出允许范围。核对完整 MSU 的协议、主机、端口和路径。其他来源请走企业更新流程。 | The file URL is outside the allowed scope. Check the full MSU's protocol, host, port and path. Use your enterprise update process for other sources. |
+| `SOURCE_REJECTED` | 文件地址超出允许范围。核对文件的协议、主机、端口和路径。其他来源请走企业更新流程。 | The file URL is outside the allowed scope. Check the file's protocol, host, port and path. Use your enterprise update process for other sources. |
 
-**已知 KB 查不到文件时**，以 [KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299) 为例，当前[内置目录](src/nemes_local/wsus-catalog.json)对 Windows 11 26H2（Build 26300）只有一个 x64 完整 MSU，覆盖适用的 .NET Framework 3.5 和 4.8.1。请管理员核对 WSUS 产品 `Windows 11, version 26H2`、分类 `Security Updates`、同步和内容缓存。可按 UpdateID `556e7fdd-6b2b-432a-a4ae-380165dabd0e` 核对条目。内置目录条目不能证明内网已缓存文件。
+**如何理解旧版 404。** 2.5.0 在没有返回位置时会按 Catalog MSU 的 SHA-1 推测路径。此时 `NO_LOCATION` 伴随的 404 仅说明推测路径未找到文件。WSUS 仍可能提供同一 KB 的其他文件。2.6.0 停止推测地址。只有 WSUS 返回的实际文件地址响应 404 或 410 时，才会报告 `MISSING`。
 
-**When a known KB has no file location**, check the exact package. For [KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299), the [embedded catalog](src/nemes_local/wsus-catalog.json) lists one full x64 MSU for Windows 11 26H2 (build 26300), covering applicable .NET Framework 3.5 and 4.8.1 components. Ask the administrator to check the `Windows 11, version 26H2` product, `Security Updates` classification, synchronization and cached content. Look up UpdateID `556e7fdd-6b2b-432a-a4ae-380165dabd0e`. A catalog entry alone cannot confirm local availability.
+**Interpreting older 404 responses.** When WSUS returned no location, 2.5.0 tried a path derived from the Catalog MSU's SHA-1. A 404 accompanying `NO_LOCATION` in that case applied only to the guessed path. WSUS could still offer other files for that KB. Version 2.6.0 never constructs a file URL. `MISSING` requires a 404 or 410 from an advertised file URL.
 
-[MS-WUSP §3.1.5.10 附注 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) 说明 WSUS 如何按摘要存储文件。仅当 `GetFileLocations` 成功却没有返回候选摘要的位置时，两版才按内置文件摘要核对同源 WSUS 内容库。只有推导地址返回 404 或 410，才会继续检查已明确允许的同主机 HTTP 8530 或其他适用摘要。已返回的地址被拒、授权失败或校验失败时均不改走其他来源。可查看 `Downloads.Items[]` 下的 `LocationSource`、`ContentSHA1` 和 `ContentProtocol`。SHA-1 用于定位文件。
+以 [KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299) 为例，Windows 11 26H2（Build 26300）适用的 .NET Framework 3.5 和 4.8.1 对应一个 x64 Catalog MSU，WSUS 可分发其中的 CAB。请管理员核对产品 `Windows 11, version 26H2`、分类 `Security Updates`、审批与缓存。两种文件摘要不同，详见[身份与摘要对照](design/nemes-local/REVIEW.md#wsus-kb5137299)。
 
-[MS-WUSP §3.1.5.10, note 57](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b) describes how WSUS stores files by digest. Both editions check the same-origin WSUS content store by built-in digest only when `GetFileLocations` succeeds without a location for any candidate digest. Only a 404 or 410 at a derived location permits another check on explicitly allowed same-host HTTP 8530 or another eligible digest. A rejected advertised URL, authorization failure or verification failure stops the lookup for that item. Inspect `LocationSource`, `ContentSHA1` and `ContentProtocol` in `Downloads.Items[]`. SHA-1 identifies the file for lookup.
+For [KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299) on Windows 11 26H2 (build 26300), one x64 Catalog MSU covers applicable .NET Framework 3.5 and 4.8.1 components. WSUS can distribute the CAB inside it. Have the administrator check `Windows 11, version 26H2`, `Security Updates`, approval and cached content. See the [identity and digest comparison](design/nemes-local/REVIEW.md#wsus-kb5137299) for the two distinct files.
+
+**手动获取 KB5137299。** 如 WSUS 只有 CAB，请在获准访问外网的设备上核对 [Microsoft Update Catalog 的 Windows 11 26H2 x64 条目](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e)，在 [KB5137299 下载列表](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299) 选择对应的 x64 MSU。按企业流程核对 SHA-256 和微软签名后，再转入内网。客户端只联系配置的内网 WSUS，不会自动访问这些链接。
+
+**Getting KB5137299 manually.** If WSUS offers only a CAB, use a device approved for external access to verify the [Windows 11 26H2 x64 entry in Microsoft Update Catalog](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e) and select the matching x64 MSU from the [KB5137299 download list](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299). Check SHA-256 and the Microsoft signature before importing the file through your enterprise process. The client contacts only the configured intranet WSUS and never follows these links automatically.
 
 所有模式均禁止自动降级、跨主机和重定向，保持更新策略不变，并核对补丁大小、SHA-256 和微软签名。
 
@@ -488,9 +514,9 @@ In every mode, the client blocks automatic downgrades, cross-host requests and r
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.5.0 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.6.0 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.5.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.6.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -600,9 +626,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 #### 如何判读 / Read the results
 
-2.5.0 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.6.0 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.5.0 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.6.0 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
