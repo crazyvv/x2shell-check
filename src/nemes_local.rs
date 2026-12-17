@@ -1,16 +1,23 @@
-//! Windows-native, offline NemesIIS inventory. No subprocesses, runtime scripts or remote inputs.
+//! Windows-native local inventory and optional, pinned intranet packages. No subprocesses.
 mod decision;
+mod downloads;
 mod events;
 mod files;
 mod host;
 mod iis;
 mod locale;
+mod package_inventory;
 mod persistence;
 mod process;
 mod report;
+mod transfer;
+mod wsus;
 
 #[cfg(feature = "desktop")]
-pub(super) use report::package_lines;
+pub(super) use downloads::wsus_origin;
+
+#[cfg(feature = "desktop")]
+pub(super) use report::{download_lines, package_lines};
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
@@ -48,6 +55,9 @@ pub(super) struct Options {
     /// 回溯天数 / Lookback in days (1–365)
     #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().days, value_parser = clap::value_parser!(u32).range(1..=365)))]
     pub(super) days: u32,
+    /// 可选内网 WSUS HTTPS 地址。查询会发送主机名和客户端标识 / Optional WSUS HTTPS origin. Queries send host name and client ID.
+    #[cfg_attr(not(feature = "desktop"), arg(long, default_value = ""))]
+    pub(super) wsus_url: String,
     /// 报告父目录，默认 EXE 所在目录 / Report parent, defaults to the EXE directory
     #[cfg(not(feature = "desktop"))]
     #[arg(long, value_parser = local_path)]
@@ -79,6 +89,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             days: 30,
+            wsus_url: String::new(),
             #[cfg(not(feature = "desktop"))]
             output_directory: None,
             web_root: Vec::new(),
@@ -274,7 +285,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.3.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.4.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -545,7 +556,11 @@ fn report_folder(parent: &Path, host: &str) -> Result<PathBuf> {
 
 /// Collect local evidence and prepare the in-memory assessment. Progress callbacks run synchronously
 /// before host, IIS, file, and report processing respectively.
-pub(super) fn assess(options: Options, mut progress: impl FnMut(u8)) -> Result<Assessment> {
+pub(super) fn assess(
+    options: Options,
+    mut progress: impl FnMut(u8),
+    announce: impl FnMut(String),
+) -> Result<Assessment> {
     ensure!(
         cfg!(target_pointer_width = "64"),
         "请使用 64 位版本 / Use the 64-bit executable"
@@ -564,6 +579,7 @@ pub(super) fn assess(options: Options, mut progress: impl FnMut(u8)) -> Result<A
     scan.collect(&mut progress);
     progress(4);
     let mut data = scan.data;
+    data["Downloads"] = downloads::run(&data, &scan.options.wsus_url, announce);
     report::add_summary(&mut data);
     let code = data["Decision"]["ExitCode"]
         .as_i64()
@@ -585,14 +601,19 @@ fn execute(options: Options) -> Result<i32> {
         .or_else(|| exe.parent())
         .context("无法确定报告目录 / Cannot determine report folder")?;
     let parent = safe_path(parent, true)?;
-    let Assessment { data, code } = assess(options, |stage| match stage {
-        1 => println!("[1/3] 系统、事件与 .NET / Host, events and .NET"),
-        2 => println!(
-            "[2/3] IIS、工作进程、适用更新与持久化 / IIS, workers, applicable updates and persistence"
-        ),
-        3 => println!("[3/3] 访问日志与文件 / Request logs and files"),
-        _ => {}
-    })?;
+    let Assessment { data, code } = assess(
+        options,
+        |stage| match stage {
+            1 => println!("[1/4] 系统、事件与 .NET / Host, events and .NET"),
+            2 => println!(
+                "[2/4] IIS、工作进程、适用更新与持久化 / IIS, workers, applicable updates and persistence"
+            ),
+            3 => println!("[3/4] 访问日志与文件 / Request logs and files"),
+            4 => println!("[4/4] 补丁清单与可选下载 / Package plan and optional downloads"),
+            _ => {}
+        },
+        |plan| println!("{plan}"),
+    )?;
     let folder = report_folder(&parent, data["Host"].as_str().unwrap_or("localhost"))?;
     report::write(&data, &folder)?;
     println!("{}", report::console(&data));
@@ -688,7 +709,7 @@ mod tests {
             },
         ] {
             let mut stages = Vec::new();
-            assert!(assess(options, |stage| stages.push(stage)).is_err());
+            assert!(assess(options, |stage| stages.push(stage), |_| unreachable!()).is_err());
             assert!(stages.is_empty());
         }
     }

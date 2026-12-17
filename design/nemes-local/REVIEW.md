@@ -4,6 +4,20 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.4.0 直接查询内网 WSUS / Direct intranet WSUS queries
+
+所有入口[默认离线](../../README.md#内网下载--wsus-downloads)。启用后仅以 `Decision.Plan.MissingKBs` 为起点，按系统版本、产品类型及[内置目录](../../src/nemes_local/wsus-catalog.json)核对替代包与前置包。重新读取 QFE 和 CBS，必要时检查系统修订号或服务堆栈版本。已满足的前置条件跳过下载，待核实或失败的前置项会阻止对应包下载。下载结果独立记录，不改写漏洞判定、重启证据或退出码。
+
+All editions [default to offline](../../README.md#内网下载--wsus-downloads). When enabled, downloads start from `Decision.Plan.MissingKBs`. The [embedded catalog](../../src/nemes_local/wsus-catalog.json) identifies replacements and dependencies by Windows build and product. The tool rechecks QFE and CBS and, where relevant, the OS revision or servicing stack. Satisfied prerequisites need no download. An uncertain or failed prerequisite blocks its dependent package. Download status leaves the verdict, reboot evidence and exit code unchanged.
+
+[WSUS 客户端](../../src/nemes_local/wsus.rs)按 MS-WUSP §3.1.5.2–4、§3.1.5.10 依次调用 `GetConfig`、`GetAuthorizationCookie`、`GetCookie` 和 `GetFileLocations`。只用内置摘要查询位置。服务器可能记录主机名和客户端 ID。沿用有效的 `SusClientId`，否则生成临时 UUID。程序不调用 WUA、不改更新策略、不注册计算机、不上报扫描结果。文件来源、大小、摘要和微软签名由[下载模块](../../src/nemes_local/transfer.rs)核验。
+
+The [WSUS client](../../src/nemes_local/wsus.rs) uses the four MS-WUSP operations above to request file locations by known digest. The server may log the hostname and client ID. The client reuses a valid `SusClientId` or generates a temporary UUID. It never calls WUA, changes update policy, invokes `RegisterComputer` or sends scan reports. The [transfer module](../../src/nemes_local/transfer.rs) verifies the source, size, digests and Microsoft signature.
+
+协议测试使用模拟响应。上线前请在目标 WSUS 验证证书、客户端接口及同主机同端口的 HTTPS 完整 MSU 下载。仅元数据可用时，按[操作指南](../../release/nemes-local/START-HERE.txt)核对下载状态。
+
+Protocol tests use simulated responses. Before rollout, validate certificates, client services and full HTTPS MSUs on the same host and port against the intended WSUS server. If only metadata is available, review the download status in the [operator guide](../../release/nemes-local/START-HERE.txt).
+
 ## 2.3.0 组件适用性与按需导出 / Component scope and on-demand export
 
 先确认 IIS Web 服务、.NET Framework 3.5 和 4.x 的安装状态。仅为适用的组件列出基线，按已确认的替代关系合并。已覆盖、明确缺失和待核实分别列出。缺少关键证据时，数量未知与零项有明确区别。即使两项漏洞均不适用，仍保留独立的入侵线索判定。

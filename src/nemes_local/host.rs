@@ -648,13 +648,17 @@ impl Registration {
     }
 }
 
-fn cbs_records(s: &Scan, inventory: &mut HashMap<String, Registration>) -> Result<()> {
+pub(super) fn visit_cbs<T>(
+    inventory: &mut HashMap<String, T>,
+    expired: impl Fn() -> bool,
+    mut visit: impl FnMut(&mut T, u32, &RegKey),
+) -> Result<()> {
     // Exact Microsoft package identities only. InstallTime is never read as
     // installation evidence for a staged, pending or superseded package.
     let packages = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(format!(r"{CBS}\Packages"), KEY_READ | KEY_WOW64_64KEY)?;
     for (index, key) in packages.enum_keys().enumerate() {
-        ensure!(index < 100_000 && !s.expired(), "CBS inventory incomplete");
+        ensure!(index < 100_000 && !expired(), "CBS inventory incomplete");
         let key = key?;
         let Some((identity, suffix)) = key.split_once('~') else {
             continue;
@@ -670,15 +674,25 @@ fn cbs_records(s: &Scan, inventory: &mut HashMap<String, Registration>) -> Resul
             continue;
         };
         let package = packages.open_subkey_with_flags(&key, KEY_READ | KEY_WOW64_64KEY)?;
-        let installed = package.get_value::<u32, _>("CurrentState")? == 0x70;
-        let hi = package.get_value::<u32, _>("InstallTimeHigh").ok();
-        let lo = package.get_value::<u32, _>("InstallTimeLow").ok();
-        let date = hi
-            .zip(lo)
-            .and_then(|(high, low)| filetime((u64::from(high) << 32) | u64::from(low)));
-        item.add_cbs(installed, date);
+        visit(item, package.get_value("CurrentState")?, &package);
     }
     Ok(())
+}
+
+fn cbs_records(s: &Scan, inventory: &mut HashMap<String, Registration>) -> Result<()> {
+    visit_cbs(
+        inventory,
+        || s.expired(),
+        |item, state, package| {
+            let installed = state == 0x70;
+            let hi = package.get_value::<u32, _>("InstallTimeHigh").ok();
+            let lo = package.get_value::<u32, _>("InstallTimeLow").ok();
+            let date = hi
+                .zip(lo)
+                .and_then(|(high, low)| filetime((u64::from(high) << 32) | u64::from(low)));
+            item.add_cbs(installed, date);
+        },
+    )
 }
 
 fn machine(s: &mut Scan, wmi: Option<&WMIConnection>) -> Option<DateTime<Utc>> {

@@ -22,7 +22,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Windows 本机 NemesIIS 自查与双语报告 / Offline local NemesIIS check and bilingual reports
+    /// Windows 本机自查、双语报告与可选 WSUS 下载 / Local NemesIIS check, bilingual reports and optional WSUS downloads
     #[cfg(windows)]
     NemesLocal(nemes_local::Options),
     /// 导出或校验可配置的网站特征库

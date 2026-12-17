@@ -11,6 +11,8 @@ compile_error!(
     "Build the standalone desktop package for x86_64-pc-windows-msvc with default features."
 );
 
+#[path = "../release/nemes-local/address.rs"]
+mod address;
 #[path = "../release/nemes-local/compat.rs"]
 mod compat;
 mod nemes_local;
@@ -41,6 +43,7 @@ fn exit_code() -> i32 {
 
 enum Update {
     Progress(u8),
+    Packages(String),
     Finished(Result<Assessment>),
 }
 
@@ -49,14 +52,20 @@ fn stage_name(stage: u8) -> &'static str {
         1 => "系统、事件与 .NET / Host, events and .NET",
         2 => "IIS、工作进程与适用更新 / IIS, workers and applicable updates",
         3 => "访问日志与文件 / Request logs and files",
-        4 => "汇总检查结果 / Preparing results",
+        4 => "补丁清单与可选下载 / Package plan and optional downloads",
         _ => "准备检查 / Preparing",
     }
 }
 
-// WMI, Windows event handles and the inventory all live on the same worker.
-// Send the in-memory assessment to the UI without creating any output files.
-fn start_check(days: u32) -> Receiver<Update> {
+fn choose_wsus(current: &str) -> Result<Option<String>> {
+    address::prompt(current)?
+        .as_deref()
+        .map(nemes_local::wsus_origin)
+        .transpose()
+}
+
+// Downloads run on the worker. Reports stay in memory until export.
+fn start_check(days: u32, wsus_url: String) -> Receiver<Update> {
     let (sender, receiver) = mpsc::channel();
     let worker = sender.clone();
     let started = std::thread::Builder::new()
@@ -66,10 +75,14 @@ fn start_check(days: u32) -> Receiver<Update> {
                 nemes_local::assess(
                     Options {
                         days,
+                        wsus_url,
                         ..Options::default()
                     },
                     |step| {
                         let _ = worker.send(Update::Progress(step));
+                    },
+                    |plan| {
+                        let _ = worker.send(Update::Packages(plan));
                     },
                 )
             })

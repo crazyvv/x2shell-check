@@ -1,7 +1,7 @@
 //! The window presents the same assessment as the exported report. No risk rules live here.
 use crate::{
     EXIT, Update,
-    nemes_local::{Assessment, Options, package_lines},
+    nemes_local::{Assessment, Options, download_lines, package_lines},
     open_report, stage_name, start_check,
 };
 use gpui::{
@@ -46,6 +46,7 @@ enum Action {
     View(Tab),
     Days,
     Lookback(u32),
+    Wsus,
     Scan,
     Open(bool),
     Copy,
@@ -62,6 +63,8 @@ pub(super) struct Dashboard {
     phase: Phase,
     tab: Tab,
     days: u32,
+    wsus_url: String,
+    choosing_wsus: bool,
     started: Instant,
     seconds: u64,
     notice: String,
@@ -222,6 +225,17 @@ impl CveView<'_> {
     }
 }
 
+pub(super) const WSUS_BUTTON: &str = "WSUS 地址 / WSUS";
+pub(super) const WSUS_NOTE: &str = "只下载，不安装或重启 / Download only. No install or reboot.";
+
+pub(super) fn wsus_status(url: &str) -> &str {
+    if url.is_empty() {
+        "离线 / Offline"
+    } else {
+        url
+    }
+}
+
 pub(super) const REPORT_BUTTON: &str = "生成并查看报告 / Generate and view report";
 pub(super) const GUIDE_ZH: &str = "按 F8 导出 HTML、JSON 和 CSV，查看修复与缓解指引。";
 pub(super) const GUIDE_EN: &str = "Press F8 to save all three files and view remediation guidance.";
@@ -292,9 +306,10 @@ impl Dashboard {
         let focus = cx.focus_handle();
         let entity = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            entity
-                .upgrade()
-                .is_none_or(|view| !matches!(view.read(cx).phase, Phase::Running(_)))
+            entity.upgrade().is_none_or(|view| {
+                let view = view.read(cx);
+                !view.choosing_wsus && !matches!(view.phase, Phase::Running(_))
+            })
         });
         // Opening the window must not collect evidence or create a report.
         window.focus(&focus, cx);
@@ -303,6 +318,8 @@ impl Dashboard {
             phase: Phase::Idle,
             tab: Tab::Host,
             days: Options::default().days,
+            wsus_url: String::new(),
+            choosing_wsus: false,
             started: Instant::now(),
             seconds: 0,
             notice: String::new(),
@@ -321,7 +338,7 @@ impl Dashboard {
         self.notice.clear();
         EXIT.store(3, Ordering::Relaxed);
         window.set_window_title("NemesIIS Local | Scanning");
-        let updates = start_check(self.days);
+        let updates = start_check(self.days, self.wsus_url.clone());
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -340,8 +357,12 @@ impl Dashboard {
                             "检查线程意外退出 / Check worker stopped unexpectedly"
                         ))),
                     };
+                    if matches!(update, Update::Finished(_)) {
+                        this.notice.clear();
+                    }
                     match update {
                         Update::Progress(stage) => this.phase = Phase::Running(stage),
+                        Update::Packages(plan) => this.notice = plan,
                         Update::Finished(Ok(check)) => {
                             EXIT.store(check.code, Ordering::Relaxed);
                             window.set_window_title(&format!(
@@ -367,7 +388,7 @@ impl Dashboard {
     }
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.phase, Phase::Running(_)) {
+        if self.choosing_wsus || matches!(self.phase, Phase::Running(_)) {
             return;
         }
         self.notice.clear();
@@ -386,6 +407,26 @@ impl Dashboard {
                     "下次检查回溯 {} 天 / Next scan covers {} days",
                     self.days, self.days
                 );
+            }
+            Action::Wsus => {
+                self.choosing_wsus = true;
+                let current = self.wsus_url.clone();
+                window.focus(&self.focus, cx);
+                // The native modal loop can dispatch GPUI messages. Never hold the view
+                // or window borrow while it is open.
+                cx.spawn(async move |this, cx| {
+                    let choice = crate::choose_wsus(&current);
+                    let _ = this.update(cx, |view, cx| {
+                        view.choosing_wsus = false;
+                        match choice {
+                            Ok(Some(url)) => view.wsus_url = url,
+                            Ok(None) => {}
+                            Err(err) => view.notice = format!("{err:#}"),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             Action::Scan => self.begin(window, cx),
             Action::Open(folder) => {
@@ -452,6 +493,7 @@ impl Dashboard {
             Action::View(Tab::Findings) => "findings".into(),
             Action::View(Tab::Gaps) => "gaps".into(),
             Action::Days => "days".into(),
+            Action::Wsus => "wsus".into(),
             Action::Scan => "scan".into(),
             Action::Open(false) => "report".into(),
             Action::Open(true) => "folder".into(),
@@ -487,6 +529,23 @@ impl Dashboard {
             .child(bold(name, if start { 16. } else { 13. }, fg))
     }
 
+    fn wsus_settings(&self, cx: &mut Context<Self>) -> Div {
+        let value = wsus_status(&self.wsus_url);
+        row()
+            .flex_1()
+            .min_w_0()
+            .gap_3()
+            .child(self.button(WSUS_BUTTON, Action::Wsus, cx).flex_shrink_0())
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(bold(format!("下次扫描 / Next scan    {value}"), 14., INK).truncate())
+                    .child(label(WSUS_NOTE, 13., MUTED)),
+            )
+    }
+
     fn welcome(&self, cx: &mut Context<Self>) -> Div {
         let mut choices = row().gap_2();
         for days in LOOKBACKS {
@@ -519,13 +578,8 @@ impl Dashboard {
             .bg(rgb(0xf8fafc))
             .px_6()
             .py_4()
-            .justify_between()
-            .child(
-                col()
-                    .gap_1()
-                    .child(bold("离线只读，不上传数据", 14., INK))
-                    .child(label("Offline and read-only. No uploads.", 13., MUTED)),
-            )
+            .gap_3()
+            .child(self.wsus_settings(cx))
             .child(self.button("开始扫描 / Start scan", Action::Scan, cx));
         col().items_center().child(
             panel()
@@ -583,7 +637,11 @@ impl Dashboard {
                     )),
             );
         }
-        col().items_center().pt_4().child(list)
+        let source = format!("WSUS    {}", wsus_status(&self.wsus_url));
+        col()
+            .items_center()
+            .pt_4()
+            .child(list.child(label(source, 13., MUTED).truncate()))
     }
 
     fn overview(&self, check: &Assessment) -> Div {
@@ -903,7 +961,7 @@ impl Render for Dashboard {
                 0xb6cbd9,
             ))
             .child(div().flex_1())
-            .child(label("本机离线自查 / Offline check", 13., 0xb8ede9))
+            .child(label("本机自查 / Local check", 13., 0xb8ede9))
             .child(label(
                 format!("v{}", env!("CARGO_PKG_VERSION")),
                 12.,
@@ -980,7 +1038,15 @@ impl Render for Dashboard {
                                 MUTED,
                             )),
                     )
-                    .child(self.overview(check))
+                    .child(self.overview(check));
+                if !matches!(
+                    data["Downloads"]["State"].as_str(),
+                    None | Some("OFFLINE" | "DISABLED")
+                ) {
+                    content =
+                        content.child(panel().p_3().child(label(download_lines(data), 14., INK)));
+                }
+                content = content
                     .child(label(format!("{GUIDE_ZH}  {GUIDE_EN}"), 13., MUTED))
                     .child(self.evidence(data, cx));
                 if let Some(folder) = &check.folder {
@@ -1057,6 +1123,21 @@ impl Render for Dashboard {
             .when(!self.notice.is_empty(), |view| {
                 view.child(label(&self.notice, 13., INK).bg(rgb(ICE)).px_4().py_2())
             })
+            .when(
+                matches!(self.phase, Phase::Complete(_) | Phase::Failed(_)),
+                |v| {
+                    v.child(
+                        row()
+                            .flex_shrink_0()
+                            .bg(rgb(0xf8fafc))
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .px_4()
+                            .py_2()
+                            .child(self.wsus_settings(cx)),
+                    )
+                },
+            )
             .when(!matches!(self.phase, Phase::Idle), |v| v.child(footer))
     }
 }
@@ -1065,6 +1146,13 @@ impl Render for Dashboard {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn wsus_status_distinguishes_offline_from_an_explicit_server() {
+        assert_eq!(wsus_status(""), "离线 / Offline");
+        let origin = "https://wsus.example.test:8531";
+        assert_eq!(wsus_status(origin), origin);
+    }
+
     #[test]
     fn update_cards_distinguish_dates_from_event_times() {
         let data = json!({"LabelsZh":{"BootRelation":{"SAME_DAY":"同一天"}},"LabelsEn":{"BootRelation":{"SAME_DAY":"Same day"}}});

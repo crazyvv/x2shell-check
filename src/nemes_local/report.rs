@@ -111,6 +111,69 @@ const ACTION_FIELDS: &[(&str, &str, &str)] = &[
     ("待核实KB", "UnverifiedKBs", "UnverifiedKBs"),
 ];
 
+const DOWNLOAD_FIELDS: &[(&str, &str)] = &[
+    ("下载状态", "DownloadState"),
+    ("前置包", "PrerequisiteKBs"),
+    ("补丁包结果", "PackageResults"),
+    ("补丁包目录", "PackageDirectory"),
+];
+
+fn package_values(data: &Value, english: bool) -> [String; 4] {
+    let download = &data["Downloads"];
+    let mut prerequisites = Vec::new();
+    let mut results = Vec::new();
+    for item in rows(&download["Items"]) {
+        let actual = text(&item["KB"]);
+        let for_kb = text(&item["ForKB"]);
+        if item["Prerequisite"] == true && !prerequisites.contains(&actual) {
+            prerequisites.push(actual.clone());
+        }
+        let name = if for_kb.is_empty() || for_kb == actual {
+            actual
+        } else {
+            format!("{for_kb} -> {actual}")
+        };
+        let label = &super::labels()["DownloadItem"][text(&item["State"])];
+        let label = if english {
+            super::en(&text(label))
+        } else {
+            text(label)
+        };
+        let file = text(&item["File"]);
+        results.push(format!("{name} {label} {file}").trim_end().to_owned());
+    }
+    [
+        download["State"].as_str().unwrap_or("OFFLINE").to_owned(),
+        prerequisites.join(", "),
+        results.join("\n"),
+        text(&download["Directory"]),
+    ]
+}
+
+pub(crate) fn download_lines(data: &Value) -> String {
+    let zh = &data["Summary"];
+    let en = &data["SummaryEn"];
+    let code = en["DownloadState"].as_str().unwrap_or("OFFLINE");
+    let status = text(&super::labels()["Download"][code]);
+    let mut lines = vec![format!(
+        "内网补丁包 / Intranet packages    {status} / {}",
+        super::en(&status)
+    )];
+    if let Some(deps) = en["PrerequisiteKBs"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("前置包 / Prerequisites    {deps}"));
+    }
+    for (a, b) in text(&zh["补丁包结果"])
+        .lines()
+        .zip(text(&en["PackageResults"]).lines())
+    {
+        lines.push(format!("{a}\n{b}"));
+    }
+    if let Some(path) = en["PackageDirectory"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("补丁包目录 / Package folder    {path}"));
+    }
+    lines.join("\n")
+}
+
 pub(crate) fn package_lines(summary: &Value) -> [(&'static str, String); 4] {
     let list = |key: &str| summary[key].as_str().filter(|s| !s.is_empty());
     let counted = |key, count: &str| match (summary[count].as_u64(), list(key)) {
@@ -207,6 +270,13 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
     }
     for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
         for &(zh, en, _) in ACTION_FIELDS {
+            let name = if prefix.is_empty() { zh } else { en };
+            headers.push(format!("{prefix}{name}"));
+            values.push(csv_cell(&data[language][name]));
+        }
+    }
+    for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
+        for &(zh, en) in DOWNLOAD_FIELDS {
             let name = if prefix.is_empty() { zh } else { en };
             headers.push(format!("{prefix}{name}"));
             values.push(csv_cell(&data[language][name]));
@@ -485,6 +555,14 @@ pub(super) fn add_summary(data: &mut Value) {
     for &(zh, en, key) in PLAN_FIELDS.iter().chain(ACTION_FIELDS) {
         summary[zh] = decision["Plan"][key].clone();
         english[en] = summary[zh].clone();
+    }
+    for ((zh, en), (a, b)) in DOWNLOAD_FIELDS.iter().zip(
+        package_values(data, false)
+            .into_iter()
+            .zip(package_values(data, true)),
+    ) {
+        summary[*zh] = json!(a);
+        english[*en] = json!(b);
     }
     data["Summary"] = summary;
     data["SummaryEn"] = english;
@@ -969,6 +1047,7 @@ fn html(data: &Value) -> String {
                 )
             })
             .collect::<String>(),
+        packages = escape(&download_lines(data)).replace('\n', "<br>"),
         advice = summary_pair(data, "Advice"),
         signals = field_list(SIGNALS, |key| summary_pair(data, key)),
         findings = table(
@@ -1060,6 +1139,7 @@ pub(super) fn console(data: &Value) -> String {
         package_lines(en)
             .map(|(label, list)| format!("{label}  {list}"))
             .join("\n"),
+        download_lines(data),
         format!("处置建议  {}", text(&zh["建议"])),
         format!("Next steps  {}", text(&en["Advice"])),
         format!(
@@ -1154,6 +1234,27 @@ pub(super) fn matches_html(data: &Value, path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloaded_packages_are_separate_from_patch_status() -> Result<()> {
+        let mut data = json!({"Decision":{"PatchState":"VULNERABLE_UNPATCHED"},"Downloads":{"State":"INCOMPLETE","Directory":"<dir>","Items":[
+            {"KB":"KB5000101","ForKB":"KB5000101","Prerequisite":true,"State":"CACHED","File":"1.msu"},
+            {"KB":"KB5000102","ForKB":"KB5000100","Prerequisite":false,"State":"SIGNATURE_ERROR","File":""}
+        ]}});
+        add_summary(&mut data);
+        assert_eq!(data["Decision"]["PatchState"], "VULNERABLE_UNPATCHED");
+        assert_eq!(data["SummaryEn"]["PrerequisiteKBs"], "KB5000101");
+        assert!(download_lines(&data).contains("KB5000100 -> KB5000102"));
+        let page = html(&data);
+        assert!(
+            page.contains("Microsoft signature could not be verified")
+                && page.contains("&lt;dir&gt;")
+        );
+        let mut csv = vec![];
+        write_csv(&data, &mut csv)?;
+        assert!(String::from_utf8(csv)?.contains("EN_PackageResults"));
+        Ok(())
+    }
 
     #[test]
     fn prepare_in_memory_then_publish_together() -> Result<()> {
@@ -1456,7 +1557,8 @@ mod tests {
                 + EVIDENCE_FIELDS.len()
                 + CHECKS.len() * CHECK_FIELDS.len()
                 + PLAN_FIELDS.len()
-                + ACTION_FIELDS.len())
+                + ACTION_FIELDS.len()
+                + DOWNLOAD_FIELDS.len())
         );
         assert_eq!(row["主机"], "' =1+1");
         assert_eq!(row["EN_Host"], row["主机"]);

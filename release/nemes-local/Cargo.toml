@@ -1,12 +1,12 @@
 [package]
 name = "nemes-local"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
 autobins = false
 
-# Build only the Windows local checker. No library, server or network client.
+# Build only the Windows local checker. No library or server. Optional access to an internal package source.
 [[bin]]
 name = "x2shell-check"
 path = "../../src/nemes_local_main.rs"
@@ -16,6 +16,7 @@ default = ["desktop"]
 desktop = []
 
 [dependencies]
+base64 = "0.22"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 csv = "1"
@@ -40,6 +41,8 @@ windows = { version = "0.62.2", features = [
 ] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
+    "Win32_Networking_WinHttp", "Win32_Security_WinTrust",
+    "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip",
     "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment", "Win32_System_EventLog",
     "Win32_System_Registry", "Win32_System_Services", "Win32_System_SystemInformation",
