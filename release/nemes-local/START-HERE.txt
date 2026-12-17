@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.1
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.2
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -89,10 +89,12 @@ download, even if this host already has the update.
    HTTP fills 8530. HTTPS fills 8531. Enter any custom port after choosing
    the protocol.
 
-   再次打开会保留已应用的协议、地址和端口。编辑连接信息会清除旧测试结果、
-   两项传输例外及登记授权。填写、切换协议和应用均不联网，不会自动切换端口或协议。
-   Reopening restores the applied protocol, host and port. Editing the endpoint
-   clears the prior test result, both transport exceptions and registration
+   再次打开时恢复已应用的协议、主机、端口和登记选择。编辑时清除旧测试结果和
+   两项传输例外。修改已应用地址的协议、主机或端口还会撤销登记授权。填写、切换
+   协议和应用均不联网，不会自动切换端口或协议。
+   Reopening restores the applied protocol, host, port and registration choice.
+   Edits clear the previous test and both transport exceptions. Changing the
+   protocol, host or port of an applied address also revokes registration
    permission. Editing and applying stay offline. The app never switches
    ports or protocols automatically.
 
@@ -164,13 +166,51 @@ download, even if this host already has the update.
    Authorization and file access remain untested.
 
    允许 WSUS 按需登记本机 / Allow WSUS registration if required
-   此项默认关闭。如果 SyncUpdates 显示 SOAP_RegistrationRequired，请核对服务器地址、
-   是否允许登记及记录留存要求。确认后在“WSUS 地址”中勾选该项，点击“应用”，
-   再点“实时查询 WSUS”或下载。只点“测试连接”不会登记。
-   This option is off by default. If SyncUpdates returns SOAP_RegistrationRequired,
-   confirm the endpoint, registration authorization and retention requirements.
-   Select the option under WSUS, click Apply and retry Query WSUS or the download.
-   Test connection never registers the host.
+   图形版新地址默认勾选此项，清空后重新打开时也会勾选。首次填写协议、主机和
+   端口会保留当前选择，包括手动取消勾选。如不允许登记，请在“应用”前取消勾选。
+   只有勾选并应用后，“实时查询 WSUS”或下载才会在服务器要求时登记。
+   “测试连接”不会登记。
+   The GUI preselects this option for new addresses, including after clearing
+   and reopening. Initial protocol, host and port entry preserves your choice,
+   including an unchecked box. To prevent registration, clear it before Apply.
+   Query WSUS and downloads register only when the applied option is checked
+   and the server requires it. Test connection never registers the host.
+
+   查看 / 补录 · View / Fill in
+   打开“WSUS 地址”时，程序自动在后台离线读取本机登记信息，不连接 WSUS、不登记。
+   勾选登记后，点击“查看 / 补录”核对以下九项。“自动”项只读，自动值优先使用。
+   只补录本机已核实的缺项。即使为其他服务器备包，也不要填写目标系统的信息。
+   Opening WSUS starts an offline background check of local registration details.
+   It neither contacts WSUS nor registers the host. With registration checked,
+   select View / Fill in to review nine fields. Auto fields are read-only and
+   take precedence. Fill Manual fields only with verified details of this computer.
+   Never enter details of another system selected for package downloads.
+
+   DnsName                 本机名或完整 DNS 名 / Hostname or FQDN
+   OSVersion               主版本.次版本.内部版本号 / Windows major.minor.build
+   OSServicePack           服务包主次版本，无则 0.0 / Major.minor, or 0.0 if none
+   SuiteMask               十进制系统套件标志 / Decimal suite mask
+   OldProductType          1 工作站、2 域控、3 服务器 / 1 workstation, 2 DC, 3 server
+   NewProductType          十进制系统版本 SKU / Decimal OperatingSystemSKU
+   ProcessorArchitecture   本机架构 / Native architecture (AMD64, ARM64, x86)
+   BiosReleaseDate         BIOS 发布日期 / BIOS release date (YYYY-MM-DD)
+   ClientVersion           wuaueng.dll 四段文件版本 / Four-part wuaueng.dll version
+
+   填完后点“保存”，再回地址窗口点“应用”。若已发现缺项，勾选登记并点“应用”
+   会打开补录窗口。无法核实时可取消补录，取消勾选登记后再应用。测试连接不带补录值。
+   Select Save, then Apply in the WSUS dialog. If missing fields are known,
+   Apply opens the form when registration is checked. If unsure, cancel the
+   form and uncheck registration before applying. Test connection sends no
+   manual entries.
+
+   补录值仅在本次运行中用于向同一 WSUS 按需登记。更换已应用的地址、清空设置、
+   取消勾选登记并应用或退出程序后不再沿用。补录值不写入配置文件或报告，也不
+   影响扫描结果或补丁适用性。PowerShell 和完整版命令行不支持手动补录。
+   Manual entries apply only to registration with this WSUS in this session.
+   Changing the applied endpoint, clearing settings, applying with registration
+   unchecked or closing the app discards them. They stay out of configuration
+   files and reports and do not affect scan results or patch applicability.
+   PowerShell and the full CLI do not accept manual entries.
 
    允许登记后，身份验证可能使用本机完整 DNS 名称。程序只会在用户允许且服务器要求
    时调用 RegisterComputer。服务器要求通过 GetConfig.IsRegistrationRequired=true
@@ -380,13 +420,25 @@ download, even if this host already has the update.
    RegistrationAttempted   尝试过登记 / Registration was attempted
    Registered              WSUS 已接受登记 / WSUS accepted registration
 
-   REGISTRATION_INFO 表示本机信息未核实，未发送登记请求。请核对操作系统版本和读取权限。
-   登记后仍出现 SOAP_RegistrationRequired 时，请管理员核对客户端记录、权限和负载均衡。
-   REGISTRATION_INFO means the client could not verify local details and sent no
-   registration request. Check the OS version and read permissions. If the server
-   still requires registration, check client records, permissions and load balancing.
+   REGISTRATION_INFO 表示必要字段无法核实。查看界面提示或
+   Downloads.Diagnostic.RegistrationField。诊断只显示失败字段名，不显示具体值。
+   WMI 缺少系统信息时，两版均可通过 RtlGetVersion 和 GetProductInfo 核实。
+   BiosReleaseDate 请核对 WMI 和本机注册表。自动采集 ClientVersion 时只读
+   System32\wuaueng.dll 的文件版本。必要字段未核实时，不填入猜测值、不发送登记请求。
+   图形版可返回“WSUS 地址”，点击“查看 / 补录”填写缺项。
+   For REGISTRATION_INFO, check the message or Downloads.Diagnostic.RegistrationField.
+   The diagnostic identifies the failed field without displaying its value.
+   If WMI lacks OS details, both editions can use RtlGetVersion and GetProductInfo.
+   For BiosReleaseDate check WMI and the local registry. Automatic collection
+   reads ClientVersion only from the file version of System32\wuaueng.dll. If
+   required details remain unverified, the app never invents values or sends a
+   registration request. Use View / Fill in under WSUS to supply missing values.
 
-   “服务端原文 / Server response”优先显示有长度上限的原语言摘要。可用内容包括 HTTP
+   登记后仍出现 SOAP_RegistrationRequired 时，请管理员核对客户端记录、权限和负载均衡。
+   If WSUS still requires registration, check client records, permissions and
+   load balancing.
+
+   “服务端原文 / Server response”   “服务端原文 / Server response”优先显示有长度上限的原语言摘要。可用内容包括 HTTP
    状态行、SOAP Fault 的 faultstring 和 detail.Message、符合条件的简短纯文本或
    IIS HTML 页面标题。实际内容取决于服务器返回、编码和过滤结果。
    The app shows an available Server response excerpt first, in the original

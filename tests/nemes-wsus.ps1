@@ -346,7 +346,12 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
     $wsusResults.GetExtendedUpdateInfo2='<Updates/>'
     $wsusResults.SyncUpdates='<Truncated>false</Truncated><NewCookie><Expiration>2031-02-02T03:04:05Z</Expiration><EncryptedData>YWJk</EncryptedData></NewCookie>'
     function Test-NemesX64 { $true }
-    function Get-NemesLocalDnsName { 'REAL-01.corp.example' }
+    $fixture.Os=@{Version='10.0.20348';BuildNumber='20348';ProductType=3;SuiteMask=32784
+        OperatingSystemSKU=7;OSLanguage=1033;ServicePackMajorVersion=0;ServicePackMinorVersion=0
+        Caption='Windows Server <2022>';SerialNumber='must-not-export'}
+    $fixture.NativeReads=0
+    function Get-NemesNativeOs { $fixture.NativeReads++; $fixture.Native }
+    function Get-NemesLocalDnsName { if ($fixture.BadDns) { return 'localhost' }; 'REAL-01.corp.example' }
     function Get-PackageStates([string[]]$KBs) { @{KB5137299='ABSENT'} }
     function Get-DllVersion($Path) { if ($Path -notlike '*wuaueng.dll') { throw 'Wrong DLL' }; $fixture.Wua }
     function Get-NemesRegistryBiosDate { if ($fixture.Registry) { [datetime]'2022-05-06' } }
@@ -355,14 +360,16 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
         if ($Property -contains 'SerialNumber') { throw 'Unneeded data' }
         switch ($ClassName) {
             Win32_OperatingSystem {
-                [pscustomobject]@{Version='10.0.20348';BuildNumber='20348';ProductType=3;SuiteMask=32784
-                    OperatingSystemSKU=7;OSLanguage=1033;ServicePackMajorVersion=0;ServicePackMinorVersion=0
-                    Caption='Windows Server <2022>';SerialNumber='must-not-export'}
+                if ($fixture.BlockCim) { throw 'must-not-export' }
+                [pscustomobject]$fixture.Os
             }
             Win32_BIOS {
                 [pscustomobject]@{ReleaseDate=$fixture.BiosDate;SMBIOSBIOSVersion='v4.1';Name='BIOS';SerialNumber='must-not-export'}
             }
-            Win32_ComputerSystem { [pscustomobject]@{Manufacturer='A&B';Model='Server 1';SerialNumber='must-not-export'} }
+            Win32_ComputerSystem {
+                if ($fixture.OptionalUnavailable) { throw 'must-not-export' }
+                [pscustomobject]@{Manufacturer='A&B';Model='Server 1';SerialNumber='must-not-export'}
+            }
             default { throw 'Unexpected data collection' }
         }
     }
@@ -469,25 +476,101 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
     $result=Test-WsusRegistration -Allow
     Assert-Wsus (!$result.Registered -and $result.Diagnostic.Code -eq 'SOAP_CookieExpired' -and !$result.Diagnostic.ServerMessage -and
         @($calls | Where-Object { $_ -eq 'RegisterComputer' }).Count -eq 2) 'bounded cookie renewal and suppressed profile echo'
+    function Assert-RegistrationFailure($Result,[string]$Field) {
+        $diagnostic=$Result.Diagnostic
+        Assert-Wsus ($Result.State -ceq 'WSUS_ERROR' -and $diagnostic.Code -ceq 'REGISTRATION_INFO' -and
+            $diagnostic.Stage -ceq 'RegisterComputer' -and $diagnostic.RegistrationField -ceq $Field -and
+            $diagnostic.Message.Contains($Field) -and $diagnostic.MessageEn.Contains($Field) -and
+            !$diagnostic.ServerMessage -and !$Result.RegistrationAttempted -and !$Result.Registered -and
+            $calls -notcontains 'RegisterComputer') "field-specific local registration failure $Field"
+        $report=@{Downloads=$Result;Summary=@{};SummaryEn=@{}}
+        Add-DownloadSummary $report $report.Summary
+        Add-DownloadSummary $report $report.SummaryEn -English
+        $lines=Get-DownloadLines $report
+        Assert-Wsus (($lines -join ' ') -notmatch '未收到服务端|No server error|REAL-01|must-not-export|20348|32768|2021-12|A&B') "no server or host data for $Field"
+    }
     $fixture.Failures=0
     $fixture.BiosDate=$null
-    $result=Test-WsusRegistration -Allow
-    Assert-Wsus ($result.Diagnostic.Code -eq 'REGISTRATION_INFO' -and !$result.RegistrationAttempted) 'never fabricate a BIOS date'
+    Assert-RegistrationFailure (Test-WsusRegistration -Allow) BiosReleaseDate
     $fixture.Registry=$true
     $result=Test-WsusRegistration -Allow
     Assert-Wsus ($result.Registered -and $fixture.RegisterComputer.computerInfo.BiosReleaseDate -ceq '2022-05-06T00:00:00Z') 'registry date fallback'
+    $fixture.Registry=$false
+    foreach ($day in '20240229','2024-2-29','2024/02/29','02/29/2024','20240229000000.000000+480') {
+        $date=ConvertTo-NemesBiosDate $day
+        Assert-Wsus ($date -eq [datetime]'2024-02-29') "BIOS date format $day"
+    }
+    foreach ($day in '20230229','11/11/11','1752-12-31','20241201junk','') {
+        Assert-Wsus ($null -eq (ConvertTo-NemesBiosDate $day)) 'never guess an invalid or ambiguous BIOS date'
+    }
+    $fixture.BiosDate='20240229000000.000000+480'
     $fixture.Wua='10.0.20348.32768'
+    Assert-RegistrationFailure (Test-WsusRegistration -Allow) ClientVersion
+    $fixture.Wua='10.0.20348'
+    Assert-RegistrationFailure (Test-WsusRegistration -Allow) ClientVersion
+    $fixture.Wua='1512.2611.0.0'
+    $fixture.Os.SuiteMask=0x20110
+    $fixture.Os.Version='10.0.20348.10'
+    $fixture.OptionalUnavailable=$true
     $result=Test-WsusRegistration -Allow
-    Assert-Wsus ($result.Diagnostic.Code -eq 'REGISTRATION_INFO' -and !$result.RegistrationAttempted) 'no out of range WSDL short'
+    $info=$fixture.RegisterComputer.computerInfo
+    Assert-Wsus ($result.Registered -and $info.SuiteMask -ceq '272' -and $info.ClientVersionBuildNumber -ceq '0' -and
+        $info.ClientVersionQfeNumber -ceq '0' -and !$info.ComputerManufacturer -and $info.OSBuildNumber -ceq '20348' -and !$fixture.NativeReads) 'unsigned DWORD suite low WORD, zero WUA build, optional hardware skipped'
+    $fixture.OptionalUnavailable=$false
+    $fixture.Os.SuiteMask=0x28010
+    $fixture.Wua='1512.2611.3032.0'
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.Registered -and $fixture.RegisterComputer.computerInfo.SuiteMask -ceq '-32752' -and
+        $fixture.RegisterComputer.computerInfo.ClientVersionMajorNumber -ceq '1512') 'suite bit 15 preserved under high DWORD features'
+    $fixture.BadDns=$true
+    Assert-RegistrationFailure (Test-WsusRegistration -Allow) DnsName
+    $fixture.BadDns=$false
+    $fixture.Native=$fixture.Os.Clone()
+    $fixture.Native.Version='10.0.26100'
+    $fixture.Native.BuildNumber='26100'
+    $fixture.Native.ProductType=1
+    $fixture.Native.OperatingSystemSKU=48
+    $fixture.Native.SuiteMask=256
+    $fixture.BlockCim=$true
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.Registered -and $fixture.RegisterComputer.computerInfo.OSBuildNumber -ceq '26100' -and $fixture.NativeReads -eq 1) 'native OS snapshot when OS CIM provider fails'
+    $fixture.BlockCim=$false
+    $fixture.Os.SuiteMask=$null
+    $result=Test-WsusRegistration -Allow
+    $info=$fixture.RegisterComputer.computerInfo
+    Assert-Wsus ($result.Registered -and $info.SuiteMask -ceq '256' -and $info.OSBuildNumber -ceq '26100' -and
+        $info.OldProductType -ceq '1' -and $info.NewProductType -ceq '48' -and $fixture.NativeReads -eq 2) 'do not mix conflicting mandatory values across OS snapshots'
+    $fixture.Native=$null
+    $fixture.Os.SuiteMask=256
+    foreach ($field in @{
+        Version='OSVersion';BuildNumber='OSVersion';ServicePackMajorVersion='OSServicePack';SuiteMask='SuiteMask'
+        ServicePackMinorVersion='OSServicePack';ProductType='OldProductType';OperatingSystemSKU='NewProductType'
+    }.GetEnumerator()) {
+        $original=$fixture.Os[$field.Key]
+        $fixture.Os[$field.Key]=$null
+        Assert-RegistrationFailure (Test-WsusRegistration -Allow) $field.Value
+        $fixture.Os[$field.Key]=$original
+    }
+    $fixture.Os.OSLanguage=$null
+    $fixture.Os.Caption=$null
+    $result=Test-WsusRegistration -Allow
+    Assert-Wsus ($result.Registered -and !$fixture.RegisterComputer.computerInfo.OSDescription) 'optional OS data unavailable'
+    $unknown=[IO.InvalidDataException]::new('private')
+    $unknown.Data['NemesQueryCode']='REGISTRATION_INFO'
+    $unknown.Data['NemesRegistrationField']='must-not-export'
+    $rejected=Get-NemesQueryDiagnostic RegisterComputer $unknown $true
+    Assert-Wsus (!$rejected.RegistrationField -and ($rejected | ConvertTo-Json) -notlike '*must-not-export*') 'only known local issue names may be displayed'
 }
 # Read actual CIM fields only on the hosted Windows test runner, without printing or sending them.
 if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_OS -eq 'Windows' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
     & {
         try {
             $dns=Get-NemesLocalDnsName
+            $native=Get-NemesNativeOs
             $local=[xml](Get-NemesComputerInfoXml $dns)
             $info=$local.computerInfo
-            $valid=$info.DnsName -ceq $dns -and [int]$info.OSBuildNumber -gt 0 -and [int]$info.OSMajorVersion -gt 0 -and
+            $valid=!(Get-NemesOsIssue $native) -and $info.DnsName -ceq $dns -and [int]$info.OSBuildNumber -eq $native.BuildNumber -and
+                [int]$info.OSMajorVersion -eq $native.Version.Major -and
                 [int]$info.ClientVersionMajorNumber -gt 0 -and $info.ProcessorArchitecture -ceq 'AMD64' -and $info.BiosReleaseDate -like '*T00:00:00Z'
         } catch { $valid=$false }
         Assert-Wsus $valid 'hosted Windows CIM registration data built in memory'

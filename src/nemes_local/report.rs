@@ -192,6 +192,10 @@ const DOWNLOAD_FIELDS: &[(&str, &str)] = &[
 // line so server text cannot add UI entries, terminal controls or CSV rows.
 // Never use a client diagnostic (Message/MessageEn) in place of server text.
 pub(crate) fn server_response(value: &Value, missing: bool) -> Option<String> {
+    // RegisterComputer was never sent when local field validation failed.
+    if value["Code"] == "REGISTRATION_INFO" {
+        return None;
+    }
     if let Some(raw) = value["ServerMessage"].as_str() {
         let safe = raw.replace(
             |c: char| {
