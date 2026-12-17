@@ -900,7 +900,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.6.4'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.6.5'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -2063,8 +2063,22 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
     $detail
 }
 
+function Stop-NemesTruncatedBody {
+    $failure=[IO.InvalidDataException]::new('HASH_ERROR')
+    $failure.Data['NemesTruncated']=$true
+    $failure.Data['NemesPhase']='Receive'
+    throw $failure
+}
+
+function Assert-NemesRange([long]$RangeStart,[long]$RangeEnd,[long]$Size,[IO.Stream]$Destination,[bool]$Soap) {
+    if (!$RangeStart -and !$RangeEnd) { return }
+    if ($Soap -or $RangeStart -lt 1 -or $RangeEnd -lt $RangeStart -or $RangeEnd -ge $Size -or $Size -gt 8GB -or
+        !$Destination.CanSeek -or !$Destination.CanWrite -or $Destination.Length -ne $RangeStart -or
+        $Destination.Position -ne $RangeStart) { throw 'FAILED' }
+}
+
 function Read-NemesChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics.Stopwatch]$clock,
-    [byte[]]$Buffer, [int]$Offset, [int]$Used, [long]$ResponseMs,[long]$BodyLimit,[long]$ExactSize,[switch]$Metadata) {
+    [byte[]]$Buffer, [int]$Offset, [int]$Used, [long]$ResponseMs,[long]$BodyLimit,[long]$ExactSize,[switch]$Metadata,[switch]$Partial) {
     # XML has a bounded size. A package additionally requires an exact, independently pinned length.
     # 仅接受纯十六进制长度与 CRLF。更新文件必须与独立固定的字节数完全一致。
     $state='size'
@@ -2076,11 +2090,17 @@ function Read-NemesChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics
     $chunkLimit=if ($ExactSize) { 1048576 } else { 8192 }
     while ($true) {
         if ($Offset -ge $Used) {
+            if ($line -and (($state -eq 'size' -and $line -cnotmatch '\A[a-fA-F0-9]{1,9}\r?\z') -or
+                ($state -ne 'size' -and $line -cne "`r"))) { throw 'FAILED' }
             $left=[int][Math]::Min($ResponseMs,$deadline-$clock.ElapsedMilliseconds)
             if ($left -le 0) { Stop-NemesQuery 'TIMEOUT' }
             $read=$tls.ReadAsync($Buffer,0,$Buffer.Length)
             if (!$read.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
             if (!$read.Result) {
+                # Only a cut payload or EOF between valid chunks can resume. Never retry a malformed boundary.
+                $written=$total-$remaining
+                if ($ExactSize -and ($Partial -or $written -gt 0) -and $written -lt $ExactSize -and
+                    ($remaining -or ($state -eq 'size' -and !$line))) { Stop-NemesTruncatedBody }
                 if ($ExactSize -and ($remaining -or $total -ne $ExactSize)) { throw 'HASH_ERROR' }
                 throw 'FAILED'
             }
@@ -2115,12 +2135,12 @@ function Read-NemesChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics
                 if ($chunks -gt $chunkLimit) { throw 'FAILED' }
                 $total+=$remaining
                 $state='boundary'
-            } else { $state='finish' }
+            } elseif ($ExactSize -and $total -ne $ExactSize) { throw 'HASH_ERROR' }
+            else { $state='finish' }
         } else {
             if ($line -cne "`r") { throw 'FAILED' }
             if ($state -eq 'finish') {
                 if ($Offset -ne $Used -or ($tls.CanSeek -and $tls.Position -ne $tls.Length)) { throw 'FAILED' }
-                if ($ExactSize -and $total -ne $ExactSize) { throw 'HASH_ERROR' }
                 if (!$total) { throw 'FAILED' }
                 return
             }
@@ -2130,9 +2150,11 @@ function Read-NemesChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics
     }
 }
 
-function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Size, [Diagnostics.Stopwatch]$clock, [switch]$Soap,[switch]$Metadata,[long]$GetStartMs=0) {
+function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Size, [Diagnostics.Stopwatch]$clock,
+    [switch]$Soap,[switch]$Metadata,[long]$GetStartMs=0,[long]$RangeStart=0,[long]$RangeEnd=0) {
+    Assert-NemesRange $RangeStart $RangeEnd $Size $Destination ($Soap -or $Metadata)
     # SOAP retains its 60-second budget. Each GET gets 90 seconds from sending its request.
-    # SOAP 仍为 60 秒。每次 GET 从发请求开始等待 90 秒，两次尝试共用 20 分钟总时限。
+    # SOAP 仍为 60 秒。每次 GET 从发请求开始等待 90 秒，同一文件共用 20 分钟总时限。
     $responseMs=if ($Soap) { 60000L } else { 90000L }
     $headerDeadline=if ($Soap) { $responseMs } else { [Math]::Min(1200000L,$GetStartMs+$responseMs) }
     $header=[byte[]]::new(32KB)
@@ -2151,12 +2173,14 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
         } while ($end -lt 0)
     } catch {
         # Never retry an error status even if its response headers were cut short.
-        if (!$Soap -and $used -and $raw -cnotmatch '\AHTTP/1\.[01] 200(?: |\r\n)') { $_.Exception.Data['NemesNoRetry']=$true }
+        $expectedStatus=if ($RangeStart) { '206' } else { '200' }
+        if (!$Soap -and $used -and $raw -cnotmatch "\AHTTP/1\.[01] $expectedStatus(?: |\r\n)") { $_.Exception.Data['NemesNoRetry']=$true }
         throw
     }
     $lines=$raw.Substring(0,$end) -split '\r\n'
-    if ($lines[0] -cmatch '\A(HTTP/1\.[01] ([1-5][0-9]{2}))(?: ([ -~]*))?\z' -and $Matches[2] -ne '200') {
-        $status=$Matches[2]
+    if ($lines[0] -cnotmatch '\A(HTTP/1\.[01] ([1-5][0-9]{2}))(?: ([ -~]*))?\z') { throw 'FAILED' }
+    $status=$Matches[2]
+    if ($status -ne '200' -and !($RangeStart -and $status -eq '206')) {
         $summary=$Matches[1]
         $reason=Get-NemesSafeText $Matches[3]
         if ($reason) { $summary+=" $reason" }
@@ -2193,19 +2217,30 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
         if ($Soap) { Stop-NemesQuery $code $summary }
         $state=switch ($status) {
             { $_ -in '401','403' } { 'ACCESS_DENIED' }
-            { $_ -in '404','410' } { 'MISSING' }
+            { !$RangeStart -and $_ -in '404','410' } { 'MISSING' }
             default { 'FAILED' }
         }
         $failure=[IO.InvalidDataException]::new($state)
         $failure.Data['NemesServerMessage']=$summary
         $failure.Data['NemesQueryCode']=$code
+        $failure.Data['NemesNoRetry']=$true
         throw $failure
     }
-    if ($lines[0] -cnotmatch '\AHTTP/1\.[01] 200(?: [ -~]*)?\z') { throw 'FAILED' }
-    Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines $responseMs -Metadata:$Metadata
+    $restart=$RangeStart -and $status -eq '200'
+    try {
+        Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines $responseMs -Metadata:$Metadata `
+            -RangeStart $RangeStart -RangeEnd $RangeEnd -Restart:$restart
+    } catch {
+        if ($restart) { $_.Exception.Data['NemesNoRetry']=$true }
+        throw
+    }
 }
 
-function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,$lines,[long]$ResponseMs,[long]$BodyLimit=4MB,[switch]$Metadata) {
+function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,$lines,[long]$ResponseMs,
+    [long]$BodyLimit=4MB,[switch]$Metadata,[long]$RangeStart=0,[long]$RangeEnd=0,[switch]$Restart) {
+    $partial=$RangeStart -and !$Restart
+    $rangeSeen=$false
+    $expected=if ($partial) { $RangeEnd-$RangeStart+1L } else { [long]$Size }
     $length=$null
     $chunked=$false
     $identity=$false
@@ -2213,8 +2248,13 @@ function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,
         if ($lines[$i] -cnotmatch '\A([A-Za-z0-9_-]+):([\t -~]*)\z') { throw 'FAILED' }
         $field=$Matches[1]
         $value=$Matches[2].Trim()
-        if ($field -in 'Content-Range','Trailer') { Stop-NemesQuery 'HTTP_FRAMING' }
-        if ($field -eq 'Content-Encoding') {
+        if ($field -eq 'Trailer' -or ($field -eq 'Content-Type' -and $value -match '^multipart/byteranges\b')) { Stop-NemesQuery 'HTTP_FRAMING' }
+        if ($field -eq 'Content-Range') {
+            if (!$partial -or $rangeSeen -or !$value.Equals("bytes $RangeStart-$RangeEnd/$Size",[StringComparison]::OrdinalIgnoreCase)) {
+                Stop-NemesQuery 'HTTP_FRAMING'
+            }
+            $rangeSeen=$true
+        } elseif ($field -eq 'Content-Encoding') {
             if ($identity -or $value -ne 'identity') { Stop-NemesQuery 'HTTP_ENCODING' }
             $identity=$true
         } elseif ($field -eq 'Transfer-Encoding') {
@@ -2222,28 +2262,38 @@ function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,
             $chunked=$true
         } elseif ($field -eq 'Content-Length') {
             if ($null -ne $length -or $value -cnotmatch '\A[0-9]{1,19}\z') { throw 'FAILED' }
-            $length=[long]$value
+            $length=0L
+            if (![long]::TryParse($value,[ref]$length)) { throw 'FAILED' }
         }
     }
+    if ($partial -and !$rangeSeen) { Stop-NemesQuery 'HTTP_FRAMING' }
     $offset=$end+4
+    $total=[long]($used-$offset)
     if ($chunked) {
         if ($null -ne $length -or (!$Soap -and ($Size -lt 1 -or $Size -gt 8GB))) { Stop-NemesQuery 'HTTP_FRAMING' }
-        $exact=if ($Soap) { 0L } else { [long]$Size }
+    } else {
+        if ($Metadata -and $length -gt 4MB) { Stop-NemesQuery 'METADATA_LIMIT' }
+        if ($null -eq $length -or $length -lt 1 -or $length -gt 8GB -or ($Soap -and $length -gt $BodyLimit)) { throw 'FAILED' }
+        if (($expected -and $length -ne $expected) -or $total -gt $length) {
+            if ($Soap) { throw 'FAILED' }
+            throw 'HASH_ERROR'
+        }
+    }
+    # A 200 response to Range replaces the partial file only after validating all headers.
+    # 服务器忽略范围时，先验证完整响应头，再从头覆盖本轮临时文件。
+    if ($Restart) {
+        try { $Destination.SetLength(0); $Destination.Position=0 }
+        catch { $_.Exception.Data['NemesPhase']='Write'; throw }
+    }
+    if ($chunked) {
+        $exact=if ($Soap) { 0L } else { $expected }
         if ($exact) { $BodyLimit=$exact }
-        try { Read-NemesChunks $tls $Destination $clock $header $offset $used $ResponseMs $BodyLimit $exact -Metadata:$Metadata }
+        try { Read-NemesChunks $tls $Destination $clock $header $offset $used $ResponseMs $BodyLimit $exact -Metadata:$Metadata -Partial:$partial }
         catch {
             if (!$Soap -and !$_.Exception.Data['NemesPhase']) { $_.Exception.Data['NemesPhase']='Receive' }
             throw
         }
         return
-    }
-    if ($Metadata -and $length -gt 4MB) { Stop-NemesQuery 'METADATA_LIMIT' }
-    # Without chunk framing, require exactly one bounded Content-Length.
-    if ($null -eq $length -or $length -lt 1 -or $length -gt 8GB -or ($Soap -and $length -gt $BodyLimit)) { throw 'FAILED' }
-    $total=[long]($used-$offset)
-    if (($Size -and $length -ne $Size) -or $total -gt $length) {
-        if ($Soap) { throw 'FAILED' }
-        throw 'HASH_ERROR'
     }
     if ($total) {
         try { $Destination.Write($header,$offset,[int]$total) }
@@ -2261,6 +2311,7 @@ function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,
         } catch { if (!$Soap) { $_.Exception.Data['NemesPhase']='Receive' }; throw }
         if (!$read.Result) {
             if ($Soap) { throw 'FAILED' }
+            if (($total -or $partial) -and $expected) { Stop-NemesTruncatedBody }
             throw 'HASH_ERROR'
         }
         $total+=$read.Result
@@ -2292,11 +2343,13 @@ namespace NemesIIS {
 }
 
 function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, [IO.Stream]$Destination,
-    [long]$Size, [string]$SoapAction, [byte[]]$Xml, [switch]$SkipCertificateCheck, [Diagnostics.Stopwatch]$PackageClock) {
+    [long]$Size, [string]$SoapAction, [byte[]]$Xml, [switch]$SkipCertificateCheck, [Diagnostics.Stopwatch]$PackageClock,
+    [long]$RangeStart=0,[long]$RangeEnd=0) {
     if (!(Test-NemesTransferUrl $Origin $PinnedIp -Origin)) { throw 'FAILED' }
     $uri=[uri]$Origin
     if ($SkipCertificateCheck -and $uri.Scheme -ne 'https') { throw 'FAILED' }
     $post=![string]::IsNullOrEmpty($SoapAction)
+    Assert-NemesRange $RangeStart $RangeEnd $Size $Destination $post
     if ($post) {
         if (!$Xml -or $Xml.Length -gt 4MB -or $Path -cnotmatch '\A[A-Za-z/.]+\z' -or
             $SoapAction -cnotmatch '\A[A-Za-z0-9/.:]+\z') { throw 'FAILED' }
@@ -2326,8 +2379,14 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
     $tls=$null
     try {
         $phase='TCP'
+        $connectDeadline=30000L
+        if (!$post -and $PackageClock) {
+            $connectDeadline=[Math]::Min(30000L,1200000L-$PackageClock.ElapsedMilliseconds)
+        }
+        if ($connectDeadline -le 0) { Stop-NemesQuery 'TIMEOUT' }
         $connect=$tcp.ConnectAsync([Net.IPAddress]::Parse($PinnedIp),$uri.Port)
-        if (!$connect.Wait(30000)) { Stop-NemesQuery 'TIMEOUT' }
+        $left=[int]($connectDeadline-$clock.ElapsedMilliseconds)
+        if ($left -le 0 -or !$connect.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
         if ($uri.Scheme -eq 'https') {
             $phase='TLS'
             $tls=New-NemesTlsStream $tcp.GetStream() -SkipCertificateCheck:$SkipCertificateCheck
@@ -2337,11 +2396,12 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
             }
             $empty=[Security.Cryptography.X509Certificates.X509CertificateCollection]::new()
             $auth=$tls.AuthenticateAsClientAsync($uri.Host,$empty,$protocols,$false)
-            $left=[int](30000L-$clock.ElapsedMilliseconds)
+            $left=[int]($connectDeadline-$clock.ElapsedMilliseconds)
             if ($left -le 0 -or !$auth.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
         } else { $tls=$tcp.GetStream() }
         $phase='Send'
         $request="$method $Path HTTP/1.1`r`nHost: $($uri.Authority)`r`nAccept-Encoding: identity`r`nConnection: close`r`n"
+        if ($RangeStart) { $request+="Range: bytes=$RangeStart-$RangeEnd`r`n" }
         if ($post) {
             $request+="Content-Type: text/xml; charset=utf-8`r`nSOAPAction: `"$SoapAction`"`r`nContent-Length: $($Xml.Length)`r`n"
         }
@@ -2352,6 +2412,7 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
             $PackageClock.Start()
             $clock=$PackageClock
             $getStartMs=$clock.ElapsedMilliseconds
+            if ($getStartMs -ge 1200000L) { Stop-NemesQuery 'TIMEOUT' }
         }
         $send=$tls.WriteAsync($bytes,0,$bytes.Length)
         $left=[int]([Math]::Min(1200000L,$getStartMs+30000L)-$clock.ElapsedMilliseconds)
@@ -2362,7 +2423,8 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
             if ($left -le 0 -or !$send.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
         }
         $phase='Response'
-        Read-NemesResponse $tls $Destination $Size $clock -GetStartMs $getStartMs -Soap:$post -Metadata:($SoapAction -match '/(?:SyncUpdates|GetExtendedUpdateInfo2?)\z')
+        Read-NemesResponse $tls $Destination $Size $clock -GetStartMs $getStartMs -Soap:$post `
+            -Metadata:($SoapAction -match '/(?:SyncUpdates|GetExtendedUpdateInfo2?)\z') -RangeStart $RangeStart -RangeEnd $RangeEnd
     } catch {
         if (!$_.Exception.Data['NemesPhase']) { $_.Exception.Data['NemesPhase']=$phase }
         throw
@@ -2382,13 +2444,14 @@ function Invoke-NemesPost([string]$Origin, [string]$PinnedIp, [string]$Path, [st
 }
 
 function Test-NemesRetryableRead([Exception]$Failure) {
-    $readPhase=$false
+    $getPhase=$false
     $retry=$false
     for ($e=$Failure; $e; $e=$e.InnerException) {
         $phase=$e.Data['NemesPhase']
-        if ($phase -in 'Response','Receive') { $readPhase=$true }
+        if ($phase -in 'Send','Response','Receive') { $getPhase=$true }
         elseif ($phase) { return $false }
         if ($e.Data['NemesNoRetry'] -or $e.Data['NemesServerMessage']) { return $false }
+        if ($e.Data['NemesTruncated'] -and $phase -eq 'Receive') { $retry=$true }
         if ($e.Data['NemesQueryCode']) {
             if ($e.Data['NemesQueryCode'] -cne 'TIMEOUT') { return $false }
             $retry=$true
@@ -2397,26 +2460,52 @@ function Test-NemesRetryableRead([Exception]$Failure) {
             if ($e.SocketErrorCode -notin [Net.Sockets.SocketError]::ConnectionReset,[Net.Sockets.SocketError]::TimedOut) { return $false }
             $retry=$true
         } elseif ($e -is [TimeoutException]) { $retry=$true }
-        elseif ($e -is [Security.Authentication.AuthenticationException]) { return $false }
+        elseif ($e -is [Security.Authentication.AuthenticationException] -or $e -is [UnauthorizedAccessException]) { return $false }
     }
-    return ($readPhase -and $retry)
+    return ($getPhase -and $retry)
 }
 
-function Receive-NemesPackage([string]$Url, [IO.Stream]$Destination, [long]$Size, [string]$PinnedIp, [switch]$SkipCertificateCheck) {
-    if ($Url -cnotmatch '\A(https?://[^/]+)(/.+)\z') { throw 'FAILED' }
+function Receive-NemesPackage([string]$Url, [IO.Stream]$Destination, [long]$Size, [string]$PinnedIp,
+    [switch]$SkipCertificateCheck,[hashtable]$TransferCounts=@{}) {
+    if ($Url -cnotmatch '\A(https?://[^/]+)(/.+)\z' -or $Size -le 0 -or $Size -gt 8GB -or
+        !$Destination.CanSeek -or $Destination.Position -or $Destination.Length) { throw 'FAILED' }
     $origin=$Matches[1]
     $path=$Matches[2]
-    $budget=[Diagnostics.Stopwatch]::new()
-    # Repeat only this GET, preserving the exact origin, URL and pinned address.
-    # 只重试同一 GET，保留地址和固定 IP，不重复 SOAP、登记或已落盘的数据。
-    for ($attempt=0;$attempt -lt 2;$attempt++) {
+    $budget=[Diagnostics.Stopwatch]::StartNew()
+    $TransferCounts.GetAttempts=0
+    $TransferCounts.RangeRequests=0
+    $recoveries=0
+    $stalled=$false
+    # Always start with one full GET. Recover only within this open file, on the same pinned peer.
+    # 先请求完整文件。只有传输中断时才在本次打开的临时文件上续传，固定地址和 IP 不变。
+    while ($true) {
+        $start=$Destination.Position
+        if ($start -ne $Destination.Length -or $start -ge $Size) { throw 'HASH_ERROR' }
+        if ($budget.ElapsedMilliseconds -ge 1200000L) { Stop-NemesQuery 'TIMEOUT' }
+        $limit=if ($start) { [Math]::Min($Size,$start+8MB) } else { $Size }
+        $TransferCounts.GetAttempts++
         try {
-            Invoke-NemesRequest $origin $path $PinnedIp $Destination $Size -SkipCertificateCheck:$SkipCertificateCheck -PackageClock $budget
-            return
+            if ($start) {
+                $TransferCounts.RangeRequests++
+                Invoke-NemesRequest $origin $path $PinnedIp $Destination $Size -SkipCertificateCheck:$SkipCertificateCheck -PackageClock $budget -RangeStart $start -RangeEnd ($limit-1L)
+            } else {
+                Invoke-NemesRequest $origin $path $PinnedIp $Destination $Size -SkipCertificateCheck:$SkipCertificateCheck -PackageClock $budget
+            }
         } catch {
-            if ($attempt -or !(Test-NemesRetryableRead $_.Exception) -or !$Destination.CanSeek -or
-                $Destination.Position -or $Destination.Length -or $budget.ElapsedMilliseconds -ge 1170000L) { throw }
+            if ($recoveries -ge 4 -or !(Test-NemesRetryableRead $_.Exception) -or $budget.ElapsedMilliseconds -ge 1200000L) { throw }
+            $position=$Destination.Position
+            if ($position -ne $Destination.Length -or $position -lt $start -or $position -ge $limit -or
+                ($stalled -and $position -eq $start)) { throw }
+            $stalled=($position -eq $start)
+            $recoveries++
+            continue
         }
+        # A validated full 200 replaces the partial file. A 206 must finish exactly at the requested boundary.
+        # 通过校验的 200 响应从头重写。206 响应必须恰好写到请求区间的末尾。
+        if ($Destination.Position -ne $Destination.Length) { throw 'HASH_ERROR' }
+        if ($Destination.Position -eq $Size) { return }
+        if ($Destination.Position -ne $limit) { throw 'HASH_ERROR' }
+        $stalled=$false
     }
 }
 
@@ -2449,13 +2538,15 @@ function Assert-NemesPackageDirectory([string]$Directory) {
 
 # Return only fixed phase names, allowlisted codes and numbers. Never log a path, URL or OS exception.
 # 诊断只使用预定义阶段、错误码和数字，不导出路径、网址或本机异常文本。
-function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]$State,[long]$ExpectedBytes,$ReceivedBytes,[hashtable]$Signature) {
+function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]$State,[long]$ExpectedBytes,$ReceivedBytes,[hashtable]$Signature,[hashtable]$TransferCounts) {
     $native=$null
     $phase=''
     $wire=''
     $io=$false
+    $truncated=$false
     for ($e=$Failure; $e; $e=$e.InnerException) {
         if ($e.Data['NemesPhase']) { $phase=[string]$e.Data['NemesPhase'] }
+        if ($e.Data['NemesTruncated']) { $truncated=$true }
         if ($e.Data['NemesQueryCode'] -cmatch '\A(?:HTTP_[1-5][0-9]{2}|HTTP_ENCODING|HTTP_FRAMING|TIMEOUT|TLS_SETUP)\z') {
             $wire=$e.Data['NemesQueryCode']
         }
@@ -2500,10 +2591,20 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
         '^HTTP_40[137]$' { '文件访问被拒绝，请核对 WSUS Content 权限和 HTTPS 绑定。'; 'Access denied. Check WSUS Content permissions and HTTPS bindings.'; break }
         '^HTTP_(404|410)$' { '文件不存在，请核对 WSUS 内容同步和缓存。'; 'The file is missing. Check WSUS content sync and caching.'; break }
         '^HTTP_3[0-9]{2}$' { '已拒绝重定向，请核对 WSUS 文件地址和站点绑定。'; 'Redirect blocked. Verify the WSUS content URL and site bindings.'; break }
+        { $_ -eq 'HTTP_416' -or ($_ -eq 'HTTP_FRAMING' -and $TransferCounts.RangeRequests) } {
+            '续传响应无效或被拒绝，请核对 WSUS 文件大小、响应头和网关对 Range 请求的支持。'
+            'Invalid or refused resume response. Check the WSUS file size, headers and gateway support for Range requests.'
+            break
+        }
         '^HTTP_[0-9]{3}$' { '请对照状态码核对 IIS 和 WSUS 文件访问日志。'; 'Check this HTTP status in IIS and WSUS content logs.'; break }
         '^HTTP_ENCODING$' { '请关闭更新文件压缩，仅接受未编码内容或 identity。'; 'Disable content compression. Packages must be unencoded or use identity.'; break }
         '^HTTP_(FRAMING|CHUNK)$' { '请核对 HTTP 响应头和分块边界。只支持单一长度或严格的分块传输。'; 'Check HTTP headers and chunk boundaries. Use one content length or valid chunked framing.'; break }
         '^TLS' { '请核对文件服务器的 HTTPS 端口、证书名称、信任链和有效期。'; 'Check the file server HTTPS port, certificate name, trust chain and validity.'; break }
+        { $truncated -or ($_ -eq 'SOCKET' -and $Stage -eq 'Receive' -and $ReceivedBytes) } {
+            '文件传输中断，请核对 WSUS 的 IIS 日志、网关超时和 Range 请求记录。未发布残缺补丁。'
+            'File transfer was interrupted. Check WSUS IIS logs, gateway timeouts and Range requests. No incomplete package was published.'
+            break
+        }
         '^(TIMEOUT|SOCKET)$' { '连接超时或中断，请核对端口、防火墙和 WSUS 文件服务。'; 'Connection timed out or failed. Check the port, firewall and WSUS content service.'; break }
         '^SIZE_MISMATCH$' { '字节数与预期不符，请核对文件缓存、传输中断及网关大小限制。'; 'Size mismatch. Check the cached file, interrupted transfers and gateway size limits.'; break }
         '^HASH_MISMATCH$' { '文件摘要与固定值不符，请核对本地缓存和 WSUS 文件同步。'; 'Digest mismatch. Check the local cache and WSUS content sync.'; break }
@@ -2526,6 +2627,8 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
         }
     }
     $detail=[ordered]@{Stage=$Stage;Code=$code;NativeCode=$native;Message=$message[0];MessageEn=$message[1]}
+    $detail.GetAttempts=[int]$TransferCounts.GetAttempts
+    $detail.RangeRequests=[int]$TransferCounts.RangeRequests
     if ($ExpectedBytes -gt 0) { $detail.ExpectedBytes=$ExpectedBytes }
     if ($null -ne $ReceivedBytes) { $detail.ReceivedBytes=[long]$ReceivedBytes }
     $detail
@@ -2534,6 +2637,7 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
 function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1, [switch]$SkipCertificateCheck,[switch]$Cab) {
     $temporary=$null
     $signature=@{}
+    $counts=@{GetAttempts=0;RangeRequests=0}
     $stage='Request'
     $received=$null
     try {
@@ -2570,7 +2674,7 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
             $temporary=$path
             $stage='Receive'
             try {
-                Receive-NemesPackage $Url $stream $Size $PinnedIp -SkipCertificateCheck:$SkipCertificateCheck
+                Receive-NemesPackage $Url $stream $Size $PinnedIp -SkipCertificateCheck:$SkipCertificateCheck -TransferCounts $counts
                 $stage='Write'
                 $stream.Flush()
             } finally {
@@ -2628,7 +2732,8 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
     } catch {
         $reason=$_.Exception.Message
         if ($reason -cnotin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') { $reason='FAILED' }
-        $result=@{State=$reason;File='';SHA256='';TransferDiagnostic=(Get-NemesTransferDiagnostic $stage $_.Exception $reason $Size $received $signature)}
+        if ($reason -ceq 'MISSING' -and $counts.RangeRequests) { $reason='FAILED' }
+        $result=@{State=$reason;File='';SHA256='';TransferDiagnostic=(Get-NemesTransferDiagnostic $stage $_.Exception $reason $Size $received $signature $counts)}
         if ($_.Exception.Data['NemesServerMessage']) { $result.ServerMessage=$_.Exception.Data['NemesServerMessage'] }
         return $result
     } finally {
@@ -6380,7 +6485,11 @@ function Format-NemesTransferDiagnostic($Detail,[string]$Type,[switch]$English) 
     $bytes=if ($null -ne $Detail.ReceivedBytes -and $Detail.ExpectedBytes) {
         "    $($Detail.ReceivedBytes) / $($Detail.ExpectedBytes) B"
     }
-    "$Type $label    $($Detail.Stage) / $($Detail.Code)$number$bytes    $message"
+    $attempts=if ($Detail.GetAttempts) {
+        if ($English) { "    Total GET attempts $($Detail.GetAttempts) · Including Range requests $($Detail.RangeRequests)" }
+        else { "    GET 尝试总数 $($Detail.GetAttempts) 次 · 其中范围请求 $($Detail.RangeRequests) 次" }
+    }
+    "$Type $label    $($Detail.Stage) / $($Detail.Code)$number$bytes$attempts    $message"
 }
 
 function Get-NemesManualSteps([switch]$English) {

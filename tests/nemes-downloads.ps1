@@ -34,24 +34,37 @@ Assert-Download ((Get-NemesTransferDiagnostic Verify $failure SIGNATURE_ERROR 10
 # Only bounded packages with an exact expected byte count may use chunked encoding.
 # 更新包仅在有固定预期字节数时允许分块传输。
 function Test-Response([string]$Expected,[string]$Header,[string]$Body='abc',[long]$Size=3,
-    [switch]$Soap,[string]$Decoded=$Body) {
+    [switch]$Soap,[string]$Decoded=$Body,[long]$RangeStart=0,[long]$RangeEnd=0,
+    [string]$Prefix='',[switch]$Truncated,[switch]$NoRetry,[string]$QueryCode='') {
     $bytes=[Text.Encoding]::UTF8.GetBytes("$Header`r`n`r`n$Body")
     $source=[IO.MemoryStream]::new($bytes,$false)
     $destination=[IO.MemoryStream]::new()
     try {
+        $prior=[Text.Encoding]::UTF8.GetBytes($Prefix)
+        $destination.Write($prior,0,$prior.Length)
         $state='OK'
-        try { Read-NemesResponse $source $destination $Size ([Diagnostics.Stopwatch]::StartNew()) -Soap:$Soap }
-        catch { $state=$_.Exception.Message }
+        try {
+            Read-NemesResponse $source $destination $Size ([Diagnostics.Stopwatch]::StartNew()) -Soap:$Soap `
+                -RangeStart $RangeStart -RangeEnd $RangeEnd
+        } catch {
+            $state=$_.Exception.Message
+            $data=$_.Exception.Data
+            Assert-Download ([bool]$data['NemesTruncated'] -eq [bool]$Truncated) "truncation flag ($Header)"
+            if ($Truncated) { Assert-Download ($data['NemesPhase'] -ceq 'Receive') 'truncated while receiving' }
+            if ($NoRetry) { Assert-Download ($data['NemesNoRetry']) "retry blocked ($Header)" }
+            if ($QueryCode) { Assert-Download ($data['NemesQueryCode'] -ceq $QueryCode) "query code $QueryCode ($Header)" }
+        }
         Assert-Download ($state -ceq $Expected) "HTTP expected $Expected, got $state ($Header)"
-        if ($state -eq 'OK') {
-            Assert-Download ([Text.Encoding]::UTF8.GetString($destination.ToArray()) -ceq $Decoded) 'complete response body'
+        if ($state -eq 'OK' -or $PSBoundParameters.ContainsKey('Decoded')) {
+            Assert-Download ([Text.Encoding]::UTF8.GetString($destination.ToArray()) -ceq $Decoded) "written bytes ($Header)"
         }
     } finally { $source.Dispose(); $destination.Dispose() }
 }
 $ok="HTTP/1.1 200 OK`r`nContent-Length: 3"
 Test-Response OK $ok
 Test-Response OK $ok -Size 0
-Test-Response HASH_ERROR $ok 'ab'
+Test-Response HASH_ERROR $ok 'ab' -Truncated
+Test-Response HASH_ERROR $ok ''
 Test-Response HASH_ERROR $ok 'abcd'
 Test-Response HASH_ERROR "HTTP/1.1 200 OK`r`nContent-Length: 4"
 Test-Response ACCESS_DENIED 'HTTP/1.1 401 Unauthorized'
@@ -73,7 +86,10 @@ Test-Response OK "$ok`r`nContent-Encoding: identity"
 Test-Response OK "$chunked`r`nContent-Encoding: IDENTITY" $chunks -Size 5 -Decoded '包01'
 Test-Response HASH_ERROR $chunked $chunks -Size 4
 Test-Response HASH_ERROR $chunked $chunks -Size 6
-Test-Response HASH_ERROR $chunked "3`r`nab" -Size 3
+Test-Response HASH_ERROR $chunked "3`r`nab" -Size 3 -Truncated
+Test-Response HASH_ERROR $chunked "2`r`nab`r`n" -Truncated
+Test-Response FAILED $chunked "2`r`nab`r`nZ"
+Test-Response FAILED "HTTP/1.1 200 OK`r`nContent-Length: 9999999999999999999"
 Test-Response HASH_ERROR $chunked "200000001`r`n" -Size 8GB
 Test-Response FAILED $chunked $chunks -Size (8GB+1)
 Test-Response FAILED $chunked ($chunks+'extra') -Size 5
@@ -98,6 +114,47 @@ foreach ($bad in "0`r`n`r`n","1;ext`r`nx`r`n0`r`n`r`n","1`r`nx`r`n0`r`nTrailer: 
     "1`r`nx`r`n","1`r`nx`n0`r`n`r`n","400001`r`n",($chunks+'extra')) {
     Test-Response FAILED $chunked $bad -Size 0 -Soap
 }
+
+# Preserve the exact prefix only for the requested interval. A full response must replace it.
+# 范围响应只追加请求的字节，完整响应必须从零写入。
+$resume=@{Prefix='ab';RangeStart=2;RangeEnd=3;Size=5}
+$partial="HTTP/1.1 206 Partial Content`r`nContent-Length: 2"
+$contentRange='Content-Range: bytes 2-3/5'
+$interval="$partial`r`n$contentRange"
+$partialChunks="HTTP/1.1 206 Partial Content`r`nTransfer-Encoding: chunked`r`n$contentRange"
+Test-Response OK $interval 'cd' @resume -Decoded 'abcd'
+Test-Response OK "$partialChunks`r`nContent-Encoding: identity" "2`r`ncd`r`n0`r`n`r`n" @resume -Decoded 'abcd'
+Test-Response OK "HTTP/1.1 206`r`nContent-Length: 1`r`nContent-Range: bytes 4-4/5" 'e' -Prefix 'abcd' -RangeStart 4 -RangeEnd 4 -Size 5 -Decoded 'abcde'
+Test-Response HASH_ERROR $interval 'c' @resume -Truncated -Decoded 'abc'
+Test-Response HASH_ERROR $interval '' @resume -Truncated -Decoded 'ab'
+Test-Response HASH_ERROR $partialChunks '' @resume -Truncated -Decoded 'ab'
+Test-Response HASH_ERROR $interval 'cde' @resume -Decoded 'ab'
+Test-Response HASH_ERROR ($interval.Replace('Length: 2','Length: 1')) 'c' @resume -Decoded 'ab'
+Test-Response HASH_ERROR $partialChunks "3`r`ncde`r`n0`r`n`r`n" @resume -Decoded 'ab'
+Test-Response HASH_ERROR $partialChunks "1`r`nc`r`n0`r`n`r`n" @resume -Decoded 'abc'
+Test-Response FAILED $interval 'cd' -Size 2 -NoRetry -QueryCode HTTP_206 -Decoded ''
+Test-Response FAILED $interval 'cd' @resume -Soap -Decoded 'ab'
+Test-Response FAILED $partial 'cd' @resume -QueryCode HTTP_FRAMING -Decoded 'ab'
+foreach ($bad in 'bytes 1-3/5','bytes 2-4/5','bytes 2-3/6','bytes 2-3/*','bytes 2-3/5, 4-4/5','bytes */5','bytes 02-3/5') {
+    Test-Response FAILED "$partial`r`nContent-Range: $bad" 'cd' @resume -QueryCode HTTP_FRAMING -Decoded 'ab'
+}
+foreach ($bad in $contentRange,'Content-Length: 2','Transfer-Encoding: chunked','Content-Encoding: gzip','Content-Type: multipart/byteranges') {
+    Test-Response FAILED "$interval`r`n$bad" 'cd' @resume -Decoded 'ab'
+}
+foreach ($status in 201,302,404,410,416,503) {
+    Test-Response FAILED "HTTP/1.1 $status`r`nContent-Length: 2" 'cd' @resume -NoRetry -QueryCode "HTTP_$status" -Decoded 'ab'
+}
+Test-Response ACCESS_DENIED 'HTTP/1.1 403' @resume -NoRetry -QueryCode HTTP_403 -Decoded 'ab'
+foreach ($bounds in @(@(0,3),@(-1,2),@(1,3),@(2,1),@(2,5))) {
+    Test-Response FAILED $interval 'cd' -Prefix 'ab' -Size 5 -RangeStart $bounds[0] -RangeEnd $bounds[1] -Decoded 'ab'
+}
+$full="HTTP/1.1 200 OK`r`nContent-Length: 5"
+Test-Response OK $full '12345' @resume -Decoded '12345'
+Test-Response OK $chunked "5`r`n12345`r`n0`r`n`r`n" @resume -Decoded '12345'
+Test-Response HASH_ERROR $full '123' @resume -NoRetry -Truncated -Decoded '123'
+Test-Response HASH_ERROR $ok '123' @resume -NoRetry -Decoded 'ab'
+Test-Response FAILED "$full`r`n$contentRange" '12345' @resume -NoRetry -Decoded 'ab'
+Test-Response FAILED "$full`r`nContent-Encoding: gzip" '12345' @resume -NoRetry -Decoded 'ab'
 
 # Diagnostic values are numeric or static. Do not quote exception strings or payloads.
 function Test-TransferDetail([Exception]$ErrorObject,$Stage,$State,$ExpectedCode,$OriginStage=$Stage) {
@@ -197,46 +254,161 @@ Test-WsusErrorResponse 500 ($fault.Replace('s:Fault','s:GetCookieResponse')) HTT
     } finally { $stream.Dispose() }
 }
 
-# No sleep or socket. Only a GET read timeout or reset before writing can repeat the same request.
+# Only an interrupted GET may retry, from the same peer and the actual stream offset.
 # 不连接服务器，也不实际等待。用模拟读超时和连接重置检查重试次数及边界。
 & {
     function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,$SoapAction,$Xml,
-        [switch]$SkipCertificateCheck,$PackageClock) {
+        [switch]$SkipCertificateCheck,$PackageClock,[long]$RangeStart,[long]$RangeEnd) {
         $case.Count++
         if ($case.Count -eq 1) { $case.Clock=$PackageClock }
         if ($Origin -cne 'https://patch.example.test:8531' -or $Path -cne '/Content/AA/test.cab' -or
             $PinnedIp -ne '10.1.2.3' -or $Size -ne 2 -or !$SkipCertificateCheck -or $SoapAction -or $Xml -or
             !$PackageClock -or ![object]::ReferenceEquals($PackageClock,$case.Clock)) { $case.Invalid=$true }
+        if ($case.Count -eq 2 -and $case.Name -eq 'partial') {
+            if ($RangeStart -ne 1 -or $RangeEnd -ne 1) { $case.Invalid=$true }
+            $Destination.WriteByte(78)
+            return
+        }
+        if ($RangeStart -or $RangeEnd) { $case.Invalid=$true }
         if ($case.Count -eq 2 -and $case.Name -ne 'twice') { $Destination.WriteByte(77); $Destination.WriteByte(78); return }
         $ex=if ($case.Name -in 'reset','partial','connect') { [Net.Sockets.SocketException]::new(10054) }
+            elseif ($case.Name -eq 'send-tls') { [Security.Authentication.AuthenticationException]::new('test',[TimeoutException]::new()) }
+            elseif ($case.Name -eq 'send-denied') { [UnauthorizedAccessException]::new('test',[TimeoutException]::new()) }
             else { [TimeoutException]::new('synthetic timeout') }
         $ex.Data['NemesPhase']=switch ($case.Name) {
             'write' { 'Write' }
             'connect' { 'TCP' }
             'tls' { 'TLS' }
-            'send' { 'Send' }
+            { $_ -in 'send','send-tls','send-denied' } { 'Send' }
             'timeout' { 'Response' }
             default { 'Receive' }
         }
-        if ($case.Name -eq 'partial') { $Destination.WriteByte(88) }
+        if ($case.Name -eq 'partial') { $Destination.WriteByte(77) }
         if ($case.Name -eq 'server') { $ex.Data['NemesQueryCode']='HTTP_403' }
         if ($case.Name -eq 'partial-header') { $ex.Data['NemesNoRetry']=$true }
         if ($case.Name -eq 'framing') { $ex.Data['NemesQueryCode']='HTTP_FRAMING' }
         throw $ex
     }
-    foreach ($name in 'timeout','reset','partial','twice','server','write','connect','tls','send','partial-header','framing') {
+    foreach ($name in 'timeout','reset','partial','twice','send','send-tls','send-denied','server','write','connect','tls','partial-header','framing') {
         $case=@{Name=$name;Count=0}
         $target=[IO.MemoryStream]::new()
         try {
             $failed=$false
             try { Receive-NemesPackage 'https://patch.example.test:8531/Content/AA/test.cab' $target 2 '10.1.2.3' -SkipCertificateCheck }
             catch { $failed=$true }
-            $retry=$name -in 'timeout','reset','twice'
-            $success=$name -in 'timeout','reset'
+            $retry=$name -in 'timeout','reset','partial','twice','send'
+            $success=$name -in 'timeout','reset','partial','send'
             Assert-Download (!$case.Invalid -and $case.Count -eq (1+[int]$retry) -and $success -ne $failed) "bounded same-GET retry $name"
             if ($success) { Assert-Download (($target.ToArray() -join ',') -ceq '77,78') 'single complete retry response' }
-            if ($name -eq 'partial') { Assert-Download ($target.Length -eq 1) 'no replay after partial write' }
         } finally { $target.Dispose() }
+    }
+}
+
+# Reproduce the reported 31,911,097-byte interruption without a 106 MB fixture or external requests.
+# 仅模拟流偏移，验证大文件分段不消耗中断恢复次数。实际字节与哈希在下方独立验证。
+function Test-RangeOffsets {
+    $calls=@{Count=0;Next=0L}
+    function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,[switch]$SkipCertificateCheck,
+        $PackageClock,[long]$RangeStart,[long]$RangeEnd) {
+        $calls.Count++
+        Assert-Download ($Size -eq 106487352 -and $RangeStart -eq $calls.Next -and $Destination.Position -eq $calls.Next -and
+            $Destination.Length -eq $calls.Next -and $PackageClock.IsRunning) 'full size and contiguous range'
+        if ($calls.Count -eq 1) {
+            Assert-Download (!$RangeEnd) 'no initial range'
+            $calls.Next=31911097L
+        } else {
+            $calls.Next=[Math]::Min([long]$Size,$RangeStart+8MB)
+            Assert-Download ($RangeEnd -eq $calls.Next-1) 'inclusive 8 MiB range or final tail'
+        }
+        $Destination.SetLength($calls.Next)
+        $Destination.Position=$calls.Next
+        if ($calls.Count -eq 1) {
+            $ex=[Net.Sockets.SocketException]::new(10054)
+            $ex.Data['NemesPhase']='Receive'
+            throw $ex
+        }
+    }
+    $stats=@{}
+    $target=[IO.File]::Create((Join-Path $testRoot 'offset.tmp'))
+    try {
+        $target.WriteByte(1)
+        $target.Position=0
+        $rejected=$false
+        try { Receive-NemesPackage 'https://10.1.2.3:8531/Content/AB/test.cab' $target 106487352 '' }
+        catch { $rejected=$true }
+        Assert-Download ($rejected -and !$calls.Count) 'never reuse a partial file from a previous attempt'
+        $target.SetLength(0)
+        Receive-NemesPackage 'https://10.1.2.3:8531/Content/AB/test.cab' $target 106487352 '' -TransferCounts $stats
+        Assert-Download ($stats.GetAttempts -eq 10 -and $stats.RangeRequests -eq 9 -and
+            $calls.Count -eq 10 -and $target.Position -eq 106487352) '9 segments after one reset'
+    } finally { $target.Dispose() }
+}
+
+# Feed wire responses through the real parser, temporary file, hash and publication logic.
+# 使用真实 HTTP 解析、临时文件、摘要和发布流程。只有网络和签名由本地测试替代。
+function Test-RangeTransfers {
+    $body='MSCF0123456789abcdef'
+    $bytes=[Text.Encoding]::ASCII.GetBytes($body)
+    $digest=Get-TestDigest $bytes
+    $sha1=Get-TestDigest $bytes -Sha1
+    $url="https://10.1.2.3:8531/Content/$($sha1.Substring(38))/$sha1.msu"
+    $folder=Join-Path $testRoot 'Ranges'
+    function Test-NemesMicrosoftSignature($Path) { $probe.Name -ne 'untrusted' }
+    function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,[switch]$SkipCertificateCheck,
+        $PackageClock,[long]$RangeStart,[long]$RangeEnd) {
+        $probe.Count++
+        $probe.Offsets+=$RangeStart
+        Assert-Download ($Origin+$Path -ceq $url -and $Size -eq $bytes.Length -and $RangeStart -eq $Destination.Position) 'range identity'
+        $crlf="`r`n"
+        $head="HTTP/1.1 200 OK$($crlf)Content-Length: $Size"
+        $part=$body.Substring(0,3)
+        if ($RangeStart) {
+            $part=$body.Substring($RangeStart)
+            $head="HTTP/1.1 206 Partial Content$($crlf)Content-Length: $($part.Length)$($crlf)Content-Range: bytes $RangeStart-$RangeEnd/$Size"
+            switch ($probe.Name) {
+                'empty-range' { if ($probe.Count -eq 2) { $part='' } }
+                'second-cut' { if ($RangeStart -eq 3) { $part=$part.Substring(0,2) } }
+                'stall' {
+                    $ex=[TimeoutException]::new('synthetic timeout')
+                    $ex.Data['NemesPhase']='Receive'
+                    throw $ex
+                }
+                'limit' { $part=$part.Substring(0,1) }
+                'misaligned' { $head=$head.Replace('bytes 3-','bytes 4-') }
+                'mutated' { $part=$part.Replace('9','8') }
+                'refused' { $head='HTTP/1.1 416 Range Not Satisfiable'; $part='' }
+                'denied' { $head='HTTP/1.1 403 Forbidden'; $part='' }
+                'missing' { $head='HTTP/1.1 404 Not Found'; $part='' }
+                'restart' { $head="HTTP/1.1 200 OK$($crlf)Content-Length: $Size"; $part=$body }
+                'restart-cut' { $head="HTTP/1.1 200 OK$($crlf)Content-Length: $Size"; $part=$body.Substring(0,4) }
+            }
+        }
+        $source=[IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes($head+$crlf+$crlf+$part))
+        try { Read-NemesResponse $source $Destination $Size $PackageClock -RangeStart $RangeStart -RangeEnd $RangeEnd }
+        finally { $source.Dispose() }
+    }
+    foreach ($test in @(
+        @('empty-range','VERIFIED','0,3,3'), @('partial','VERIFIED','0,3'), @('second-cut','VERIFIED','0,3,5'), @('restart','VERIFIED','0,3'),
+        @('stall','FAILED','0,3,3','TIMEOUT'), @('limit','HASH_ERROR','0,3,4,5,6','SIZE_MISMATCH'),
+        @('refused','FAILED','0,3','HTTP_416'), @('misaligned','FAILED','0,3','HTTP_FRAMING'), @('missing','FAILED','0,3','HTTP_404'),
+        @('denied','ACCESS_DENIED','0,3','HTTP_403'), @('restart-cut','HASH_ERROR','0,3','SIZE_MISMATCH'),
+        @('mutated','HASH_ERROR','0,3','HASH_MISMATCH'), @('untrusted','SIGNATURE_ERROR','0,3','SIGNATURE_ERROR')
+    )) {
+        $probe=@{Name=$test[0];Count=0;Offsets=@()}
+        $result=Invoke-NemesTransfer $folder $url $digest $bytes.Length '' $sha1
+        Assert-Download ($result.State -ceq $test[1] -and ($probe.Offsets -join ',') -ceq $test[2]) "range $($probe.Name) $($result.State) $($probe.Offsets)"
+        if ($result.State -eq 'VERIFIED') {
+            $file=Join-Path $folder $result.File
+            Assert-Download ([IO.File]::ReadAllText($file) -ceq $body) 'exact body after recovery'
+            [IO.File]::Delete($file)
+        } else {
+            $d=$result.TransferDiagnostic
+            Assert-Download ($d.Code -ceq $test[3] -and $d.GetAttempts -eq $probe.Count -and $d.RangeRequests -eq $probe.Count-1 -and
+                !$result.File -and !$result.SHA256) "range failure $($probe.Name) $($d.Code)"
+            Assert-Download ((Format-NemesTransferDiagnostic $d MSU) -match '范围请求' -and
+                (Format-NemesTransferDiagnostic $d MSU -English) -match 'Range requests') 'bilingual GET and Range counts'
+        }
+        Assert-Download (![IO.Directory]::GetFileSystemEntries($folder).Count) 'no partial or rejected file left behind'
     }
 }
 
@@ -363,6 +535,6 @@ function Test-DownloadTransfers {
 $testRoot=[IO.Path]::Combine([IO.Path]::GetTempPath(),('nemes-test-'+[guid]::NewGuid().ToString('N')))
 $testPackages=[IO.Path]::Combine($testRoot,'Packages')
 [void][IO.Directory]::CreateDirectory($testRoot)
-try { Test-DownloadTransfers }
+try { Test-RangeOffsets; Test-RangeTransfers; Test-DownloadTransfers }
 finally { [IO.Directory]::Delete($testRoot,$true) }
 Write-Host 'PASS  Offline WSUS transport and cache / WSUS 传输与缓存离线测试通过'
