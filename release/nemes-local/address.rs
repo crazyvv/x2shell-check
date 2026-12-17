@@ -1,4 +1,6 @@
-//! Native modal WSUS prompt shared by the hardware and software renderers.
+//! Download settings shared by the hardware and software renderers.
+#[path = "oss_form.rs"]
+mod oss_form;
 #[path = "registration_form.rs"]
 mod registration_form;
 
@@ -18,8 +20,8 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Controls::{
-            BST_CHECKED, BST_UNCHECKED, CheckDlgButton, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL,
-            IsDlgButtonChecked,
+            BST_CHECKED, BST_UNCHECKED, CheckDlgButton, CheckRadioButton, EM_SCROLLCARET,
+            EM_SETLIMITTEXT, EM_SETSEL, IsDlgButtonChecked,
         },
         Input::KeyboardAndMouse::{EnableWindow, GetActiveWindow, SetFocus},
         WindowsAndMessaging::*,
@@ -42,6 +44,39 @@ const REGISTRATION_NOTICE: i32 = 115;
 const PROBE_NOTICE: i32 = 116;
 const VIEW_FIELDS: i32 = 117;
 const FIELD_STATUS: i32 = 118;
+const WSUS_TAB: i32 = 119;
+const OSS_TAB: i32 = 120;
+const SKIP_NOTICE: i32 = 127;
+const PROTOCOL_LABEL: i32 = 128;
+const PROTOCOL_HINT: i32 = 129;
+const HOST_LABEL: i32 = 130;
+const PORT_LABEL: i32 = 131;
+const PORT_LABEL_HINT: i32 = 132;
+const WSUS_CONTROLS: &[i32] = &[
+    PROTOCOL_LABEL,
+    USE_HTTP,
+    USE_HTTPS,
+    PROTOCOL_HINT,
+    HOST_LABEL,
+    HOST,
+    PORT_LABEL,
+    PORT,
+    PORT_LABEL_HINT,
+    HINT,
+    SKIP,
+    SKIP_NOTICE,
+    CONTENT,
+    REGISTER,
+    REGISTRATION_NOTICE,
+    VIEW_FIELDS,
+    FIELD_STATUS,
+    TEST,
+    PROBE_NOTICE,
+    RESULT,
+];
+const BUTTON: u16 = 0x80;
+const EDIT: u16 = 0x81;
+const LABEL: u16 = 0x82;
 const MIN_FONT: u16 = 6;
 const POLL: usize = 1;
 const POLL_FIELDS: usize = 2;
@@ -59,6 +94,21 @@ const IP_HINT: &str = "HTTPS 通常使用 8531。证书的 IP SAN 需匹配该�
 const HTTP_HINT: &str = "HTTP 默认端口 8530。请核对服务器配置，明文查询和下载可能被窃听或篡改。\r\nHTTP defaults to 8530. Verify the server port. Unencrypted traffic can be intercepted or altered.";
 const HTTPS_ON_8530: &str = "8530 通常用于 HTTP。若端口未启用 TLS，跳过证书校验也无效。请核对绑定后再测试。\r\n8530 usually serves HTTP. Skipping certificate checks cannot enable TLS. Check the binding before testing.";
 const HTTP_ON_8531: &str = "8531 通常用于 HTTPS。HTTP 会明文传输数据。请核对绑定后再测试。\r\n8531 usually serves HTTPS. HTTP sends plaintext. Check the binding before testing.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Wsus,
+    Oss,
+}
+
+impl Source {
+    fn tab(self) -> i32 {
+        match self {
+            Self::Wsus => WSUS_TAB,
+            Self::Oss => OSS_TAB,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Protocol {
@@ -275,7 +325,9 @@ thread_local! {
     // Auto-radio selection is updated by USER32 before BN_CLICKED. Keep the
     // preceding selection here so only a genuine switch resets the port.
     static PROTOCOL: Cell<Protocol> = const { Cell::new(Protocol::Http) };
-    static INPUT: Cell<Option<([u16; BUFFER], WsusOptions)>> = const { Cell::new(None) };
+    // Ignore editor notifications during initialization.
+    static SOURCE: Cell<Option<Source>> = const { Cell::new(None) };
+    static INPUT: RefCell<Option<(String, WsusOptions)>> = const { RefCell::new(None) };
     static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
     static READER: RefCell<Option<JoinHandle<()>>> = const { RefCell::new(None) };
     static PENDING: RefCell<Option<LocalRead>> = const { RefCell::new(None) };
@@ -289,9 +341,7 @@ fn text(words: &mut Vec<u16>, s: &str) {
 // Standard DLGTEMPLATE followed by DWORD-aligned DLGITEMTEMPLATE records.
 // Coordinates are dialog units, so the dialog manager scales them with the font.
 fn template(font_size: u16) -> Vec<u32> {
-    const BUTTON: u16 = 0x80;
-    const EDIT: u16 = 0x81;
-    const LABEL: u16 = 0x82;
+    const TABS_HEIGHT: u16 = 25;
     let style =
         WS_POPUP | WS_CAPTION | WS_SYSMENU | (DS_MODALFRAME | DS_SETFONT | DS_CENTER) as u32;
     let mut words = vec![
@@ -303,27 +353,53 @@ fn template(font_size: u16) -> Vec<u32> {
         0,
         0,
         390,
-        327,
+        327 + TABS_HEIGHT,
         0,
         0,
     ];
-    text(&mut words, "WSUS 地址 / WSUS address");
+    text(&mut words, "下载配置 / Download settings");
     words.push(font_size);
     text(&mut words, "Segoe UI");
 
-    let mut item = |kind: u16, id: i32, rect: [u16; 4], flags: u32, caption: &str| {
+    let mut item = |kind: u16, id: i32, mut rect: [u16; 4], flags: u32, caption: &str| {
         words[4] += 1;
         if words.len() % 2 != 0 {
             words.push(0);
         }
         let style = WS_CHILD | WS_VISIBLE | flags;
         words.extend([style as u16, (style >> 16) as u16, 0, 0]);
+        if !matches!(id, WSUS_TAB | OSS_TAB) {
+            rect[1] += TABS_HEIGHT;
+        }
         words.extend(rect);
         words.extend([id as u16, 0xffff, kind]);
         text(&mut words, caption);
         words.push(0); // No creation data.
     };
-    item(LABEL, -1, [12, 10, 83, 12], 0, "协议 / Protocol");
+    // A native radio group gives the two pages arrow-key navigation and
+    // Alt+W / Alt+O access without requiring a common-controls DLL.
+    let tab = (BS_PUSHLIKE | BS_AUTORADIOBUTTON) as u32;
+    item(
+        BUTTON,
+        WSUS_TAB,
+        [12, 6, 182, 19],
+        WS_GROUP | WS_TABSTOP | tab,
+        "&WSUS · 更新服务 / Update server",
+    );
+    item(
+        BUTTON,
+        OSS_TAB,
+        [196, 6, 182, 19],
+        tab,
+        "&OSS · 对象存储 / Object storage",
+    );
+    item(
+        LABEL,
+        PROTOCOL_LABEL,
+        [12, 10, 83, 12],
+        WS_GROUP,
+        "协议 / Protocol",
+    );
     item(
         BUTTON,
         USE_HTTP,
@@ -340,14 +416,14 @@ fn template(font_size: u16) -> Vec<u32> {
     );
     item(
         LABEL,
-        -1,
+        PROTOCOL_HINT,
         [225, 5, 153, 20],
         0,
         "切换协议会重置端口。\r\nSwitching resets the port.",
     );
     item(
         LABEL,
-        -1,
+        HOST_LABEL,
         [12, 26, 83, 20],
         0,
         "地址 / Host\r\nIP 或域名 / IP or domain",
@@ -359,7 +435,7 @@ fn template(font_size: u16) -> Vec<u32> {
         WS_GROUP | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
         "",
     );
-    item(LABEL, -1, [12, 52, 83, 12], 0, "端口 / Port");
+    item(LABEL, PORT_LABEL, [12, 52, 83, 12], 0, "端口 / Port");
     item(
         EDIT,
         PORT,
@@ -369,7 +445,7 @@ fn template(font_size: u16) -> Vec<u32> {
     );
     item(
         LABEL,
-        -1,
+        PORT_LABEL_HINT,
         [162, 52, 216, 12],
         0,
         "可自定义 1–65535 / Custom port 1–65535",
@@ -384,7 +460,7 @@ fn template(font_size: u16) -> Vec<u32> {
     );
     item(
         LABEL,
-        -1,
+        SKIP_NOTICE,
         [180, 97, 198, 19],
         0,
         "服务器可能被冒充。仍校验补丁签名。\r\nSpoofing risk. Signatures still checked.",
@@ -436,6 +512,7 @@ fn template(font_size: u16) -> Vec<u32> {
         "仅测 GetConfig，不登记、不发主机名或客户端 ID、不下载。\r\n\
          GetConfig only. No registration, host name, client ID or downloads.",
     );
+    oss_form::items(&mut item);
     item(
         EDIT,
         RESULT,
@@ -480,6 +557,14 @@ fn encode(value: &str) -> [u16; BUFFER] {
 }
 
 fn settings_for(origin: &str, settings: WsusOptions) -> WsusOptions {
+    if settings.oss && !origin.is_empty() {
+        // OSS never receives WSUS registration data or TLS exceptions.
+        return WsusOptions {
+            oss: true,
+            oss_hash: settings.oss_hash,
+            ..Default::default()
+        };
+    }
     let supplement = if settings.allow_registration {
         settings.supplement
     } else {
@@ -558,7 +643,7 @@ unsafe fn finish_fields(hwnd: HWND, mut draft: RegistrationDraft) {
     unsafe { KillTimer(hwnd, POLL_FIELDS) };
     // Merge only after collection. A host edit or opt-out during the read
     // may already have revoked the old endpoint's manual values.
-    if let Some((_, settings)) = INPUT.get() {
+    if let Some(settings) = INPUT.with_borrow(|item| item.as_ref().map(|(_, s)| *s)) {
         draft.merge(&settings.supplement);
     }
     DRAFT.replace(Some(draft));
@@ -588,10 +673,11 @@ unsafe fn start_fields(hwnd: HWND) {
 }
 
 fn clear_manual() {
-    if let Some((buffer, mut settings)) = INPUT.get() {
-        settings.supplement = Default::default();
-        INPUT.set(Some((buffer, settings)));
-    }
+    INPUT.with_borrow_mut(|item| {
+        if let Some((_, settings)) = item {
+            settings.supplement = Default::default();
+        }
+    });
     DRAFT.with_borrow_mut(|slot| {
         if let Some(draft) = slot {
             draft.clear_manual();
@@ -605,7 +691,7 @@ fn applied_settings(mut options: WsusOptions) -> WsusOptions {
     options.supplement = if options.allow_registration {
         DRAFT
             .with_borrow(|slot| slot.as_ref().map(RegistrationDraft::supplement))
-            .or_else(|| INPUT.get().map(|(_, saved)| saved.supplement))
+            .or_else(|| INPUT.with_borrow(|i| i.as_ref().map(|(_, saved)| saved.supplement)))
             .unwrap_or_default()
     } else {
         Default::default()
@@ -637,7 +723,53 @@ unsafe fn edit_fields(hwnd: HWND) -> bool {
     complete
 }
 
+// Keep the two editors independent, including unsaved field values.
+unsafe fn select_source(hwnd: HWND, source: Source) -> bool {
+    if SOURCE.get() == Some(source) {
+        return true;
+    }
+    unsafe {
+        if CheckRadioButton(hwnd, WSUS_TAB, OSS_TAB, source.tab()) == 0 {
+            return false;
+        }
+        SOURCE.set(Some(source));
+        for (page, ids) in [
+            (Source::Wsus, WSUS_CONTROLS),
+            (Source::Oss, oss_form::CONTROLS),
+        ] {
+            for &id in ids {
+                ShowWindow(
+                    GetDlgItem(hwnd, id),
+                    if source == page {
+                        SW_SHOWNOACTIVATE
+                    } else {
+                        SW_HIDE
+                    },
+                );
+            }
+        }
+        match source {
+            Source::Oss => {
+                EnableWindow(
+                    GetDlgItem(hwnd, IDOK),
+                    oss_form::selection().is_some() as i32,
+                );
+            }
+            Source::Wsus => {
+                refresh(hwnd);
+                if DRAFT.with_borrow(Option::is_none) && PENDING.with_borrow(Option::is_none) {
+                    start_fields(hwnd);
+                }
+            }
+        }
+        true
+    }
+}
+
 unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
+    if SOURCE.get() != Some(Source::Wsus) {
+        return None;
+    }
     let protocol = PROTOCOL.get();
     // SAFETY: Synchronous calls to this dialog's live controls. No borrow
     // of the active test is held while Win32 dispatches nested messages.
@@ -651,6 +783,8 @@ unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
         EnableWindow(GetDlgItem(hwnd, CONTENT), https as i32);
         EnableWindow(GetDlgItem(hwnd, REGISTER), candidate.is_ok() as i32);
         let options = WsusOptions {
+            oss: false,
+            oss_hash: [0; 32],
             skip_certificate_check: https && IsDlgButtonChecked(hwnd, SKIP) == BST_CHECKED,
             allow_http_content: https && IsDlgButtonChecked(hwnd, CONTENT) == BST_CHECKED,
             allow_registration: candidate.is_ok()
@@ -715,6 +849,12 @@ unsafe fn poll_test(hwnd: HWND) {
         unsafe {
             KillTimer(hwnd, POLL);
             set(hwnd, TEST, TEST_LABEL);
+            if SOURCE.get() == Some(Source::Oss) {
+                // Do not leave a stale "Testing" message on the inactive page.
+                // Reopening WSUS will refresh that page's controls.
+                set(hwnd, RESULT, "");
+                return;
+            }
             let current = refresh(hwnd);
             if probe.still_current(current.as_ref()) {
                 let value = value.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -759,13 +899,17 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 // than accepting a truncated host or a different port.
                 SendDlgItemMessageW(hwnd, HOST, EM_SETLIMITTEXT, LIMIT + 1, 0);
                 SendDlgItemMessageW(hwnd, PORT, EM_SETLIMITTEXT, 6, 0);
-                let Some((buffer, options)) = INPUT.get() else {
+                let Some((current, options)) = INPUT.with_borrow(Clone::clone) else {
                     EndDialog(hwnd, -1);
                     return 1;
                 };
-                let len = buffer.iter().position(|&c| c == 0).unwrap_or(BUFFER);
-                let current = String::from_utf16_lossy(&buffer[..len]);
-                let (protocol, host, port) = if current.is_empty() {
+                let source = if options.oss {
+                    Source::Oss
+                } else {
+                    Source::Wsus
+                };
+                oss_form::init(hwnd, if options.oss { &current } else { "" });
+                let (protocol, host, port) = if options.oss || current.is_empty() {
                     let protocol = Protocol::default();
                     (protocol, String::new(), protocol.default_port().to_owned())
                 } else if let Ok(endpoint) = Endpoint::restore(&current) {
@@ -782,23 +926,27 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     EndDialog(hwnd, -1);
                     return 1;
                 }
-                // Restore the new-entry defaults or the applied settings after
-                // the host and port have finished sending EN_CHANGE.
-                INPUT.set(Some((buffer, options)));
+                // When editing an OSS endpoint, its unused WSUS tab is a new entry.
                 for (id, checked) in [
                     (SKIP, options.skip_certificate_check),
                     (CONTENT, options.allow_http_content),
-                    (REGISTER, options.allow_registration),
+                    (REGISTER, options.oss || options.allow_registration),
                 ] {
                     if checked && CheckDlgButton(hwnd, id, BST_CHECKED) == 0 {
                         EndDialog(hwnd, -1);
                         return 1;
                     }
                 }
-                refresh(hwnd);
-                start_fields(hwnd);
-                SendDlgItemMessageW(hwnd, HOST, EM_SETSEL, 0, -1);
-                SetFocus(GetDlgItem(hwnd, HOST));
+                if !select_source(hwnd, source) {
+                    EndDialog(hwnd, -1);
+                    return 1;
+                }
+                if options.oss {
+                    SetFocus(GetDlgItem(hwnd, oss_form::BROWSE));
+                } else {
+                    SendDlgItemMessageW(hwnd, HOST, EM_SETSEL, 0, -1);
+                    SetFocus(GetDlgItem(hwnd, HOST));
+                }
                 return 0;
             }
             WM_TIMER if wp == POLL => {
@@ -811,14 +959,43 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_CLOSE => IDCANCEL,
             WM_COMMAND
-                if wp >> 16 == EN_CHANGE as usize && matches!(wp as u16 as i32, HOST | PORT) =>
+                if wp >> 16 == EN_CHANGE as usize
+                    && matches!(wp as u16 as i32, HOST | PORT | oss_form::PATH) =>
             {
                 wp as u16 as i32
             }
             WM_COMMAND if wp >> 16 == BN_CLICKED as usize => wp as u16 as i32,
             _ => return 0,
         };
+        let Some(source) = SOURCE.get() else {
+            // Editor setup sends synchronous EN_CHANGE notifications.
+            return 1;
+        };
         match action {
+            WSUS_TAB | OSS_TAB => {
+                let next = if action == OSS_TAB {
+                    Source::Oss
+                } else {
+                    Source::Wsus
+                };
+                if !select_source(hwnd, next) {
+                    EndDialog(hwnd, -1);
+                }
+                return 1;
+            }
+            oss_form::BROWSE if source == Source::Oss => {
+                oss_form::browse(hwnd);
+                return 1;
+            }
+            oss_form::PATH if source == Source::Oss => {
+                oss_form::edited(hwnd);
+                return 1;
+            }
+            oss_form::LOAD if source == Source::Oss => {
+                oss_form::load(hwnd);
+                return 1;
+            }
+            id if source == Source::Oss && WSUS_CONTROLS.contains(&id) => return 1,
             USE_HTTPS | USE_HTTP | HOST | PORT | SKIP | CONTENT | REGISTER => {
                 if matches!(action, USE_HTTPS | USE_HTTP) {
                     let Some(protocol) = PROTOCOL.get().switch(action) else {
@@ -835,7 +1012,11 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 // While filling in a new address, keep the operator's choice
                 // through intermediate edits. Never carry a saved grant to a
                 // different endpoint. INPUT holds the original URL until Apply.
-                let editing_saved = INPUT.get().is_some_and(|(url, _)| url[0] != 0);
+                let editing_saved = INPUT.with_borrow(|input| {
+                    input
+                        .as_ref()
+                        .is_some_and(|(url, saved)| !url.is_empty() && !saved.oss)
+                });
                 if !matches!(action, SKIP | CONTENT | REGISTER)
                     && (CheckDlgButton(hwnd, SKIP, BST_UNCHECKED) == 0
                         || CheckDlgButton(hwnd, CONTENT, BST_UNCHECKED) == 0
@@ -867,6 +1048,12 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 start_test(hwnd);
                 return 1;
             }
+            IDOK if source == Source::Oss => {
+                let Some(selection) = oss_form::selection() else {
+                    return 1;
+                };
+                INPUT.replace(Some(selection));
+            }
             IDOK => {
                 let Some((origin, options)) = refresh(hwnd) else {
                     return 1;
@@ -878,7 +1065,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         return 1;
                     }
                 }
-                INPUT.set(Some((encode(&origin), applied_settings(options))));
+                INPUT.replace(Some((origin, applied_settings(options))));
             }
             IDCANCEL | CLEAR => {}
             _ => return 0,
@@ -892,16 +1079,17 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 
 /// Clear resets the origin and all permissions. Cancel leaves the caller's state intact.
 pub(crate) fn prompt(current: &str, settings: &mut WsusOptions) -> Result<Option<String>> {
-    let invalid = "WSUS 地址无效或超过 320 个字符 / Invalid WSUS address or over 320 characters";
+    let invalid = "下载配置无效 / Invalid download settings";
     ensure!(
-        !current.contains('\0') && current.encode_utf16().count() <= LIMIT,
+        !current.contains('\0')
+            && current.encode_utf16().count() <= if settings.oss { 32767 } else { LIMIT },
         invalid
     );
     // DialogBox pumps native messages. Do not open another prompt during a nested callback.
-    if INPUT.get().is_some() {
+    if INPUT.with_borrow(Option::is_some) {
         return Ok(None);
     }
-    INPUT.set(Some((encode(current), settings_for(current, *settings))));
+    INPUT.replace(Some((current.to_owned(), settings_for(current, *settings))));
     let mut font_size = 9;
     let action = loop {
         let bytes = template(font_size);
@@ -927,9 +1115,9 @@ pub(crate) fn prompt(current: &str, settings: &mut WsusOptions) -> Result<Option
     PROBE.take();
     PENDING.take();
     DRAFT.take();
-    let (buffer, applied) = INPUT
-        .take()
-        .unwrap_or(([0; BUFFER], WsusOptions::default()));
+    SOURCE.take();
+    oss_form::clear();
+    let selected = INPUT.take();
     match action as i32 {
         IDCANCEL => Ok(None),
         CLEAR => {
@@ -937,14 +1125,12 @@ pub(crate) fn prompt(current: &str, settings: &mut WsusOptions) -> Result<Option
             Ok(Some(String::new()))
         }
         IDOK => {
-            let len = buffer.iter().position(|&c| c == 0).unwrap_or(BUFFER);
-            ensure!(len <= LIMIT, invalid);
-            let url = String::from_utf16(&buffer[..len]).context(invalid)?;
+            let (url, applied) = selected.context(invalid)?;
             *settings = settings_for(&url, applied);
             Ok(Some(url))
         }
         _ => Err(std::io::Error::last_os_error())
-            .context("无法打开 WSUS 地址窗口 / Cannot open the WSUS address dialog"),
+            .context("无法打开下载配置窗口 / Cannot open the download settings dialog"),
     }
 }
 
@@ -1017,6 +1203,8 @@ mod tests {
     #[test]
     fn mismatched_bindings_warn_but_keep_the_chosen_protocol_and_manual_port() {
         let exceptions = WsusOptions {
+            oss: false,
+            oss_hash: [0; 32],
             skip_certificate_check: true,
             allow_http_content: true,
             allow_registration: false,
@@ -1064,6 +1252,8 @@ mod tests {
         let default = WsusOptions::default();
         assert!(!default.allow_registration);
         let options = WsusOptions {
+            oss: false,
+            oss_hash: [0; 32],
             skip_certificate_check: true,
             allow_http_content: true,
             allow_registration: true,
@@ -1121,7 +1311,7 @@ mod tests {
                 ..saved
             };
             assert_eq!(settings_for(origin, off), WsusOptions::default());
-            INPUT.set(Some((encode(origin), saved)));
+            INPUT.replace(Some((origin.to_owned(), saved)));
             // Pending local read, then ready. Neither path can restore
             // the previous user's entries after an edit or an opt-out.
             assert_eq!(applied_settings(new), saved);
@@ -1168,6 +1358,8 @@ mod tests {
     fn connection_worker_keeps_transport_but_never_registration_permission() -> Result<()> {
         let draft = manual_draft();
         let options = WsusOptions {
+            oss: false,
+            oss_hash: [0; 32],
             skip_certificate_check: true,
             allow_http_content: false,
             allow_registration: true,

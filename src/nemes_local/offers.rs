@@ -77,7 +77,7 @@ impl Package {
     // Pin the alternate Windows servicing payload independently of the
     // Catalog wrapper. A CAB, CompDB or delta named in a response is never
     // eligible just because its file name contains the requested KB.
-    fn payload(&self) -> Option<Self> {
+    pub(super) fn payload(&self) -> Option<Self> {
         let payload = self.wsus_payload.as_ref()?;
         if payload.digest == self.digest || !payload.name.to_ascii_lowercase().ends_with(".cab") {
             return None;

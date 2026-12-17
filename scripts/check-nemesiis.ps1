@@ -11,6 +11,9 @@
   Offline by default / 默认离线自查
   Set -WsusUrl to query WSUS directly for missing updates. This sends the host name and client ID to WSUS.
   指定 -WsusUrl 后，直接向该 WSUS 查询缺失的更新。查询会向 WSUS 发送主机名及客户端标识。
+  Alternatively select a local CSV with -OssCsv. Only applicable missing KBs and required prerequisites are requested
+  from the specified OSS URLs. This mode does not contact or register with WSUS.
+  也可使用 -OssCsv 指定本机清单。只从清单中的 OSS 地址下载本机适用的缺失补丁和必要前置包，不查询或登记 WSUS。
   Prefer verified HTTPS. Each package must pass size, SHA-256 and Microsoft signature checks.
   建议使用已验证的 HTTPS 内网源。每个包都须通过大小、SHA-256 和微软签名校验。
   The script does not install updates, change update sources or reboot the host.
@@ -110,6 +113,21 @@
   Finding limit / 保留明细上限
   Retain 10 to 5,000 detail records, with a default limit of 300. Totals include records omitted from the report.
   证据明细保留上限可设为 10 至 5,000 条，默认 300 条。汇总仍包含省略的记录。
+.PARAMETER OssCsv
+  Select a trusted UTF-8 CSV file on a local fixed drive. Do not combine OSS and WSUS options.
+  Use the header KB,URL with rows like KB5137299,https://patches.example.test/updates/kb5137299.cab.
+  For platform-specific URLs use KB,URL,Build,Product and rows like KB5137299,http://10.0.0.12/net.msu,26300,Client.
+  Leave both platform fields empty for a general mapping. An exact build and product match takes priority.
+  Use ASCII letters, digits, periods, underscores and hyphens within each path segment. Protect files with signed URLs.
+  HTTP exposes paths, query parameters and file contents. Use verified HTTPS for signed URLs.
+  The built-in catalog determines eligible packages, expected file sizes and hashes. Verified files go in Packages beside the script.
+  指定本机固定磁盘上的可信 UTF-8 CSV 文件。请勿与 WSUS 选项同时使用。
+  表头为 KB,URL，示例行 KB5137299,https://patches.example.test/updates/kb5137299.cab。
+  区分系统时用表头 KB,URL,Build,Product，示例行 KB5137299,http://10.0.0.12/net.msu,26300,Client。服务器填写 Server。
+  最后两列同时留空表示通用地址，优先匹配指定内部版本和产品类型的地址。
+  路径各段限用英文字母、数字、点、下划线和连字符。请妥善保管含签名地址的清单。
+  HTTP 明文传输路径、查询参数和文件，签名地址建议使用验证证书的 HTTPS。
+  适用补丁、预期大小和摘要均由内置目录确定。通过校验的补丁保存在脚本同级的 Packages 目录。
 .PARAMETER WsusUrl
   Intranet origin, e.g. https://wsus.corp.example:8531. Verified files go in Packages next to this script.
   A pinned full CAB takes priority. Download a standalone MSU if only an MSU is offered or the CAB returns HTTP 404 or 410.
@@ -151,6 +169,10 @@
   From the script directory, review 14 days with extra site and log paths. Save the report folder under D:\IR.
   在脚本所在目录运行，补充站点和日志路径，检查近 14 天并将报告子目录保存至 D:\IR。
 .EXAMPLE
+  .\check-nemesiis.ps1 -OssCsv .\oss-packages.csv
+  Download locally required packages using the listed KB URLs. Review verified files before manual installation.
+  根据清单中的 KB 下载地址获取本机缺失的适用补丁，核验后手动安装。
+.EXAMPLE
   .\check-nemesiis.ps1 -WsusUrl https://wsus.corp.example:8531 -WsusQueryOnly -AllowWsusRegistration
   Query package availability and allow this computer to register once if the trusted WSUS requires it.
   查询补丁可用性。仅在受信任的 WSUS 要求时，授权本机登记一次。
@@ -190,7 +212,7 @@
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Wsus')]
 param(
     [ValidateRange(1,365)][int]$Days = 30,
     [string]$OutputDirectory,
@@ -201,12 +223,13 @@ param(
     [ValidateRange(100,500000)][int]$MaxEvents = 20000,
     [ValidateRange(10,5000)][int]$MaxFindings = 300,
     [ValidateRange(30,3600)][int]$TimeLimitSeconds = 300,
-    [string]$WsusUrl,
-    [switch]$WsusQueryOnly,
-    [switch]$AllowWsusCab,
-    [switch]$AllowWsusRegistration,
-    [switch]$SkipWsusCertificateCheck,
-    [switch]$AllowWsusHttpContent,
+    [Parameter(ParameterSetName='Oss',Mandatory=$true)][string]$OssCsv,
+    [Parameter(ParameterSetName='Wsus')][string]$WsusUrl,
+    [Parameter(ParameterSetName='Wsus')][switch]$WsusQueryOnly,
+    [Parameter(ParameterSetName='Wsus')][switch]$AllowWsusCab,
+    [Parameter(ParameterSetName='Wsus')][switch]$AllowWsusRegistration,
+    [Parameter(ParameterSetName='Wsus')][switch]$SkipWsusCertificateCheck,
+    [Parameter(ParameterSetName='Wsus')][switch]$AllowWsusHttpContent,
     [switch]$Help
 )
 
@@ -457,6 +480,10 @@ $NemesEnglish = @{
     '对照 Sysmon 网络和 DNS 日志、安全事件 5156 及终端外联记录。' = 'Review Sysmon network and DNS events, Security 5156 and endpoint telemetry.'
     '对照 W3C 方法、状态、用户字段和应用授权日志，不依据成功状态码推断绕过。' = 'Review W3C method, status, user and application authorization logs. A success code alone cannot establish bypass.'
     '缩短单次回溯时段，按时间窗口复查原始日志。' = 'Review shorter windows of the original records to recover the missing timeline.'
+    '请核对 OSS 下载配置及本地补丁目录' = 'Check OSS download settings and the local package folder.'
+    'OSS 拒绝访问，请核对对象读取权限' = 'OSS access denied. Check object read permissions.'
+    'OSS 文件不存在，请核对对象路径及大小写' = 'OSS file missing. Check the case-sensitive object path.'
+    '未找到匹配的 OSS 路径，请核对 CSV 中的 KB 和系统版本' = 'No matching OSS path. Check the KB and platform in the CSV file.'
     '离线自查，未配置下载' = 'Offline check. No download configuration.'
     '请检查 WSUS 地址、传输选项或本地补丁目录' = 'Check the WSUS address, transport options or local package folder.'
     '已实时查询 WSUS，未下载文件' = 'WSUS queried. No files downloaded.'
@@ -900,7 +927,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.6.5'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.7.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -1832,7 +1859,19 @@ namespace NemesIIS {
     }
 }
 
-function Test-NemesTransferUrl([string]$Url,[string]$PinnedIp,[switch]$Origin,[switch]$Cab) {
+function Test-NemesTransferUrl([string]$Url,[string]$PinnedIp,[switch]$Origin,[switch]$Cab,[switch]$Oss) {
+    if ($Oss) {
+        $server=$Url
+        if (!$Origin) {
+            $target=ConvertFrom-NemesOssUrl $Url
+            if (!$target -or $Cab.IsPresent -ne $target.Cab) { return $false }
+            $server=$target.Origin
+        }
+        if ($server -cnotmatch '\Ahttps?://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?\z' -or [int]$Matches[2] -gt 65535) { return $false }
+        $name=$Matches[1]
+        if (Test-NemesOssIp $name) { return !$PinnedIp }
+        return ((Test-NemesOssDomain $name) -and (Test-NemesOssIp $PinnedIp))
+    }
     $addresses=$null
     if ($PinnedIp) {
         if ($Url -cnotmatch '\Ahttps?://([^:/]+)') { return $false }
@@ -2072,13 +2111,20 @@ function Stop-NemesTruncatedBody {
 
 function Assert-NemesRange([long]$RangeStart,[long]$RangeEnd,[long]$Size,[IO.Stream]$Destination,[bool]$Soap) {
     if (!$RangeStart -and !$RangeEnd) { return }
-    if ($Soap -or $RangeStart -lt 1 -or $RangeEnd -lt $RangeStart -or $RangeEnd -ge $Size -or $Size -gt 8GB -or
+    if ($Soap -or $RangeStart -lt 0 -or $RangeEnd -lt $RangeStart -or $RangeEnd -ge $Size -or $Size -gt 8GB -or
+        ($RangeEnd-$RangeStart) -ge 8MB -or
         !$Destination.CanSeek -or !$Destination.CanWrite -or $Destination.Length -ne $RangeStart -or
         $Destination.Position -ne $RangeStart) { throw 'FAILED' }
 }
 
+function Get-NemesPackageTimeoutMs([long]$Size) {
+    if ($Size -ge 128MB) { return 7200000L }
+    return 1200000L
+}
+
 function Read-NemesChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics.Stopwatch]$clock,
-    [byte[]]$Buffer, [int]$Offset, [int]$Used, [long]$ResponseMs,[long]$BodyLimit,[long]$ExactSize,[switch]$Metadata,[switch]$Partial) {
+    [byte[]]$Buffer, [int]$Offset, [int]$Used, [long]$ResponseMs,[long]$BodyLimit,[long]$ExactSize,
+    [switch]$Metadata,[switch]$Partial,[long]$PackageTimeoutMs=1200000L) {
     # XML has a bounded size. A package additionally requires an exact, independently pinned length.
     # 仅接受纯十六进制长度与 CRLF。更新文件必须与独立固定的字节数完全一致。
     $state='size'
@@ -2086,7 +2132,7 @@ function Read-NemesChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics
     [long]$remaining=0
     $chunks=0
     $line=''
-    $deadline=if ($ExactSize) { 1200000L } else { $ResponseMs }
+    $deadline=if ($ExactSize) { $PackageTimeoutMs } else { $ResponseMs }
     $chunkLimit=if ($ExactSize) { 1048576 } else { 8192 }
     while ($true) {
         if ($Offset -ge $Used) {
@@ -2151,12 +2197,13 @@ function Read-NemesChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics
 }
 
 function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Size, [Diagnostics.Stopwatch]$clock,
-    [switch]$Soap,[switch]$Metadata,[long]$GetStartMs=0,[long]$RangeStart=0,[long]$RangeEnd=0) {
+    [switch]$Soap,[switch]$Metadata,[long]$GetStartMs=0,[long]$RangeStart=0,[long]$RangeEnd=0,[switch]$Oss) {
     Assert-NemesRange $RangeStart $RangeEnd $Size $Destination ($Soap -or $Metadata)
+    $requested=$RangeStart -or $RangeEnd
     # SOAP retains its 60-second budget. Each GET gets 90 seconds from sending its request.
-    # SOAP 仍为 60 秒。每次 GET 从发请求开始等待 90 秒，同一文件共用 20 分钟总时限。
+    # SOAP 仍为 60 秒。每次 GET 从发请求开始等待 90 秒，所有分段共用整包时限。
     $responseMs=if ($Soap) { 60000L } else { 90000L }
-    $headerDeadline=if ($Soap) { $responseMs } else { [Math]::Min(1200000L,$GetStartMs+$responseMs) }
+    $headerDeadline=if ($Soap) { $responseMs } else { [Math]::Min((Get-NemesPackageTimeoutMs $Size),$GetStartMs+$responseMs) }
     $header=[byte[]]::new(32KB)
     $used=0
     try {
@@ -2173,16 +2220,18 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
         } while ($end -lt 0)
     } catch {
         # Never retry an error status even if its response headers were cut short.
-        $expectedStatus=if ($RangeStart) { '206' } else { '200' }
+        $expectedStatus=if ($RangeStart) { '206' } elseif ($requested) { '20[06]' } else { '200' }
         if (!$Soap -and $used -and $raw -cnotmatch "\AHTTP/1\.[01] $expectedStatus(?: |\r\n)") { $_.Exception.Data['NemesNoRetry']=$true }
         throw
     }
     $lines=$raw.Substring(0,$end) -split '\r\n'
     if ($lines[0] -cnotmatch '\A(HTTP/1\.[01] ([1-5][0-9]{2}))(?: ([ -~]*))?\z') { throw 'FAILED' }
     $status=$Matches[2]
-    if ($status -ne '200' -and !($RangeStart -and $status -eq '206')) {
+    if ($status -ne '200' -and !($requested -and $status -eq '206')) {
         $summary=$Matches[1]
-        $reason=Get-NemesSafeText $Matches[3]
+        # An object store can echo signed query data. Keep only the protocol and numeric status.
+        # 对象存储可能在错误内容中回显签名参数。只保留协议与状态码。
+        $reason=if (!$Oss) { Get-NemesSafeText $Matches[3] }
         if ($reason) { $summary+=" $reason" }
         $code='HTTP_'+$status
         $soapFault=$Soap -and $status -eq '500'
@@ -2190,13 +2239,13 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
         $mime=if ($types.Count -eq 1) { ($types[0].Substring(13) -split ';',2)[0].Trim() }
         $shortBody=$status -match '^[45]' -and $mime -in 'text/plain','text/html' -and
             @($lines -match '^Content-Length:').Count -eq 1 -and !($lines -match '^Transfer-Encoding:')
-        if ($soapFault -or $shortBody) {
+        if (!$Oss -and ($soapFault -or $shortBody)) {
             # Do not send error bodies to an MSU file or treat a 500 as a successful reply.
             # 错误正文不写入补丁文件，读取附加说明失败时保留原状态码。
             $errorBody=[IO.MemoryStream]::new()
             try {
                 $limit=if ($soapFault) { 4MB } else { 32KB }
-                $deadline=if ($soapFault) { $responseMs } else { [Math]::Min($responseMs,$clock.ElapsedMilliseconds+1500L) }
+                $deadline=if ($soapFault) { $responseMs } else { [Math]::Min($headerDeadline,$clock.ElapsedMilliseconds+1500L) }
                 Read-NemesBody $tls $errorBody 0 $clock $true $header $used $end $lines $deadline $limit
                 $payload=$errorBody.ToArray()
                 $extra=$null
@@ -2226,19 +2275,20 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
         $failure.Data['NemesNoRetry']=$true
         throw $failure
     }
-    $restart=$RangeStart -and $status -eq '200'
+    $restart=$requested -and $status -eq '200'
     try {
         Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines $responseMs -Metadata:$Metadata `
             -RangeStart $RangeStart -RangeEnd $RangeEnd -Restart:$restart
     } catch {
-        if ($restart) { $_.Exception.Data['NemesNoRetry']=$true }
+        if ($restart -and $RangeStart) { $_.Exception.Data['NemesNoRetry']=$true }
+        elseif ($restart) { $_.Exception.Data['NemesWholeFile']=$true }
         throw
     }
 }
 
 function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,$lines,[long]$ResponseMs,
     [long]$BodyLimit=4MB,[switch]$Metadata,[long]$RangeStart=0,[long]$RangeEnd=0,[switch]$Restart) {
-    $partial=$RangeStart -and !$Restart
+    $partial=($RangeStart -or $RangeEnd) -and !$Restart
     $rangeSeen=$false
     $expected=if ($partial) { $RangeEnd-$RangeStart+1L } else { [long]$Size }
     $length=$null
@@ -2281,14 +2331,15 @@ function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,
     }
     # A 200 response to Range replaces the partial file only after validating all headers.
     # 服务器忽略范围时，先验证完整响应头，再从头覆盖本轮临时文件。
-    if ($Restart) {
+    if ($Restart -and $RangeStart) {
         try { $Destination.SetLength(0); $Destination.Position=0 }
         catch { $_.Exception.Data['NemesPhase']='Write'; throw }
     }
+    $deadline=if ($Soap) { $ResponseMs } else { Get-NemesPackageTimeoutMs $Size }
     if ($chunked) {
         $exact=if ($Soap) { 0L } else { $expected }
         if ($exact) { $BodyLimit=$exact }
-        try { Read-NemesChunks $tls $Destination $clock $header $offset $used $ResponseMs $BodyLimit $exact -Metadata:$Metadata -Partial:$partial }
+        try { Read-NemesChunks $tls $Destination $clock $header $offset $used $ResponseMs $BodyLimit $exact -Metadata:$Metadata -Partial:$partial -PackageTimeoutMs $deadline }
         catch {
             if (!$Soap -and !$_.Exception.Data['NemesPhase']) { $_.Exception.Data['NemesPhase']='Receive' }
             throw
@@ -2300,7 +2351,6 @@ function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,
         catch { $_.Exception.Data['NemesPhase']='Write'; throw }
     }
     $buffer=[byte[]]::new(128KB)
-    $deadline=if ($Soap) { $ResponseMs } else { 1200000L }
     while ($total -lt $length) {
         $timeout=[int][Math]::Min($ResponseMs,$deadline-$clock.ElapsedMilliseconds)
         if ($timeout -le 0) { Stop-NemesQuery 'TIMEOUT' }
@@ -2344,11 +2394,12 @@ namespace NemesIIS {
 
 function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, [IO.Stream]$Destination,
     [long]$Size, [string]$SoapAction, [byte[]]$Xml, [switch]$SkipCertificateCheck, [Diagnostics.Stopwatch]$PackageClock,
-    [long]$RangeStart=0,[long]$RangeEnd=0) {
-    if (!(Test-NemesTransferUrl $Origin $PinnedIp -Origin)) { throw 'FAILED' }
+    [long]$RangeStart=0,[long]$RangeEnd=0,[switch]$Oss) {
+    $post=![string]::IsNullOrEmpty($SoapAction)
+    if ($Oss -and ($post -or $SkipCertificateCheck -or $Size -le 0 -or !$Path.StartsWith('/'))) { throw 'FAILED' }
+    if (!(Test-NemesTransferUrl $Origin $PinnedIp -Origin -Oss:$Oss)) { throw 'FAILED' }
     $uri=[uri]$Origin
     if ($SkipCertificateCheck -and $uri.Scheme -ne 'https') { throw 'FAILED' }
-    $post=![string]::IsNullOrEmpty($SoapAction)
     Assert-NemesRange $RangeStart $RangeEnd $Size $Destination $post
     if ($post) {
         if (!$Xml -or $Xml.Length -gt 4MB -or $Path -cnotmatch '\A[A-Za-z/.]+\z' -or
@@ -2364,24 +2415,30 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
         } else { throw 'FAILED' }
         $method='POST'
     } else {
-        if ($null -ne $Xml -or $Size -lt 0 -or $Size -gt 8GB -or !(Test-NemesTransferUrl ($Origin+$Path) $PinnedIp -Cab:($Path -match '\.cab\z'))) {
+        # Keep the original request target byte-for-byte, including the signature.
+        $cab=($Path -split '\?',2)[0] -match '\.cab\z'
+        if ($null -ne $Xml -or $Size -lt 0 -or $Size -gt 8GB -or
+            !(Test-NemesTransferUrl ($Origin+$Path) $PinnedIp -Cab:$cab -Oss:$Oss)) {
             throw 'FAILED'
         }
         $method='GET'
     }
     if (!$PinnedIp) { $PinnedIp=$uri.Host }
-    if (!(Test-NemesPrivateIp $PinnedIp)) { throw 'FAILED' }
+    if ($Oss) {
+        if (!(Test-NemesOssIp $PinnedIp)) { throw 'FAILED' }
+    } elseif (!(Test-NemesPrivateIp $PinnedIp)) { throw 'FAILED' }
 
     # Connect only to the numeric address. The approved host remains the SNI name,
     # certificate identity and HTTP authority. No DNS lookup, proxy or credentials.
     $clock=[Diagnostics.Stopwatch]::StartNew()
+    $deadline=Get-NemesPackageTimeoutMs $Size
     $tcp=[Net.Sockets.TcpClient]::new()
     $tls=$null
     try {
         $phase='TCP'
         $connectDeadline=30000L
         if (!$post -and $PackageClock) {
-            $connectDeadline=[Math]::Min(30000L,1200000L-$PackageClock.ElapsedMilliseconds)
+            $connectDeadline=[Math]::Min(30000L,$deadline-$PackageClock.ElapsedMilliseconds)
         }
         if ($connectDeadline -le 0) { Stop-NemesQuery 'TIMEOUT' }
         $connect=$tcp.ConnectAsync([Net.IPAddress]::Parse($PinnedIp),$uri.Port)
@@ -2401,7 +2458,7 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
         } else { $tls=$tcp.GetStream() }
         $phase='Send'
         $request="$method $Path HTTP/1.1`r`nHost: $($uri.Authority)`r`nAccept-Encoding: identity`r`nConnection: close`r`n"
-        if ($RangeStart) { $request+="Range: bytes=$RangeStart-$RangeEnd`r`n" }
+        if ($RangeStart -or $RangeEnd) { $request+="Range: bytes=$RangeStart-$RangeEnd`r`n" }
         if ($post) {
             $request+="Content-Type: text/xml; charset=utf-8`r`nSOAPAction: `"$SoapAction`"`r`nContent-Length: $($Xml.Length)`r`n"
         }
@@ -2412,10 +2469,10 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
             $PackageClock.Start()
             $clock=$PackageClock
             $getStartMs=$clock.ElapsedMilliseconds
-            if ($getStartMs -ge 1200000L) { Stop-NemesQuery 'TIMEOUT' }
+            if ($getStartMs -ge $deadline) { Stop-NemesQuery 'TIMEOUT' }
         }
         $send=$tls.WriteAsync($bytes,0,$bytes.Length)
-        $left=[int]([Math]::Min(1200000L,$getStartMs+30000L)-$clock.ElapsedMilliseconds)
+        $left=[int]([Math]::Min($deadline,$getStartMs+30000L)-$clock.ElapsedMilliseconds)
         if ($left -le 0 -or !$send.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
         if ($post) {
             $send=$tls.WriteAsync($Xml,0,$Xml.Length)
@@ -2423,7 +2480,7 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
             if ($left -le 0 -or !$send.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
         }
         $phase='Response'
-        Read-NemesResponse $tls $Destination $Size $clock -GetStartMs $getStartMs -Soap:$post `
+        Read-NemesResponse $tls $Destination $Size $clock -GetStartMs $getStartMs -Soap:$post -Oss:$Oss `
             -Metadata:($SoapAction -match '/(?:SyncUpdates|GetExtendedUpdateInfo2?)\z') -RangeStart $RangeStart -RangeEnd $RangeEnd
     } catch {
         if (!$_.Exception.Data['NemesPhase']) { $_.Exception.Data['NemesPhase']=$phase }
@@ -2466,36 +2523,44 @@ function Test-NemesRetryableRead([Exception]$Failure) {
 }
 
 function Receive-NemesPackage([string]$Url, [IO.Stream]$Destination, [long]$Size, [string]$PinnedIp,
-    [switch]$SkipCertificateCheck,[hashtable]$TransferCounts=@{}) {
+    [switch]$SkipCertificateCheck,[hashtable]$TransferCounts=@{},[switch]$Oss) {
     if ($Url -cnotmatch '\A(https?://[^/]+)(/.+)\z' -or $Size -le 0 -or $Size -gt 8GB -or
-        !$Destination.CanSeek -or $Destination.Position -or $Destination.Length) { throw 'FAILED' }
+        ($Oss -and $SkipCertificateCheck) -or !$Destination.CanSeek -or $Destination.Position -or $Destination.Length) { throw 'FAILED' }
     $origin=$Matches[1]
     $path=$Matches[2]
     $budget=[Diagnostics.Stopwatch]::StartNew()
     $TransferCounts.GetAttempts=0
     $TransferCounts.RangeRequests=0
+    $deadline=Get-NemesPackageTimeoutMs $Size
+    $block=0
     $recoveries=0
     $stalled=$false
-    # Always start with one full GET. Recover only within this open file, on the same pinned peer.
-    # 先请求完整文件。只有传输中断时才在本次打开的临时文件上续传，固定地址和 IP 不变。
+    # Large files use ranges immediately. Recover only within this open file, on the same pinned peer.
+    # 大包从首段开始分段下载。仅在本次打开的临时文件上续传，固定地址和 IP 不变。
     while ($true) {
         $start=$Destination.Position
         if ($start -ne $Destination.Length -or $start -ge $Size) { throw 'HASH_ERROR' }
-        if ($budget.ElapsedMilliseconds -ge 1200000L) { Stop-NemesQuery 'TIMEOUT' }
-        $limit=if ($start) { [Math]::Min($Size,$start+8MB) } else { $Size }
+        if ($budget.ElapsedMilliseconds -ge $deadline) { Stop-NemesQuery 'TIMEOUT' }
+        $range=$start -or $Size -ge 128MB
+        $limit=if ($range) { [Math]::Min($Size,$start+8MB) } else { $Size }
         $TransferCounts.GetAttempts++
         try {
-            if ($start) {
+            if ($range) {
                 $TransferCounts.RangeRequests++
-                Invoke-NemesRequest $origin $path $PinnedIp $Destination $Size -SkipCertificateCheck:$SkipCertificateCheck -PackageClock $budget -RangeStart $start -RangeEnd ($limit-1L)
+                Invoke-NemesRequest $origin $path $PinnedIp $Destination $Size -SkipCertificateCheck:$SkipCertificateCheck -PackageClock $budget -RangeStart $start -RangeEnd ($limit-1L) -Oss:$Oss
             } else {
-                Invoke-NemesRequest $origin $path $PinnedIp $Destination $Size -SkipCertificateCheck:$SkipCertificateCheck -PackageClock $budget
+                Invoke-NemesRequest $origin $path $PinnedIp $Destination $Size -SkipCertificateCheck:$SkipCertificateCheck -PackageClock $budget -Oss:$Oss
             }
         } catch {
-            if ($recoveries -ge 4 -or !(Test-NemesRetryableRead $_.Exception) -or $budget.ElapsedMilliseconds -ge 1200000L) { throw }
+            if (!(Test-NemesRetryableRead $_.Exception) -or $budget.ElapsedMilliseconds -ge $deadline) { throw }
+            # An initial 200 can already have transferred more than the requested first 8 MiB.
+            if ($_.Exception.Data['NemesWholeFile']) { $limit=$Size }
             $position=$Destination.Position
             if ($position -ne $Destination.Length -or $position -lt $start -or $position -ge $limit -or
                 ($stalled -and $position -eq $start)) { throw }
+            $nextBlock=[Math]::Floor($position / 128MB)
+            if ($nextBlock -gt $block) { $block=$nextBlock; $recoveries=0 }
+            if ($recoveries -ge 4) { throw }
             $stalled=($position -eq $start)
             $recoveries++
             continue
@@ -2588,26 +2653,26 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
     elseif ($io) { $code='IO_ERROR' }
     else { $code=$Stage.ToUpperInvariant()+'_FAILED' }
     $message=switch -Regex ($code) {
-        '^HTTP_40[137]$' { '文件访问被拒绝，请核对 WSUS Content 权限和 HTTPS 绑定。'; 'Access denied. Check WSUS Content permissions and HTTPS bindings.'; break }
-        '^HTTP_(404|410)$' { '文件不存在，请核对 WSUS 内容同步和缓存。'; 'The file is missing. Check WSUS content sync and caching.'; break }
-        '^HTTP_3[0-9]{2}$' { '已拒绝重定向，请核对 WSUS 文件地址和站点绑定。'; 'Redirect blocked. Verify the WSUS content URL and site bindings.'; break }
+        '^HTTP_40[137]$' { '文件访问被拒绝，请核对文件读取权限和 HTTPS 绑定。'; 'Access denied. Check file permissions and HTTPS bindings.'; break }
+        '^HTTP_(404|410)$' { '文件不存在，请核对下载路径和服务端文件。'; 'The file is missing. Check the path and the file on the server.'; break }
+        '^HTTP_3[0-9]{2}$' { '已拒绝重定向，请核对文件地址和站点绑定。'; 'Redirect blocked. Verify the file URL and site bindings.'; break }
         { $_ -eq 'HTTP_416' -or ($_ -eq 'HTTP_FRAMING' -and $TransferCounts.RangeRequests) } {
-            '续传响应无效或被拒绝，请核对 WSUS 文件大小、响应头和网关对 Range 请求的支持。'
-            'Invalid or refused resume response. Check the WSUS file size, headers and gateway support for Range requests.'
+            '续传响应无效或被拒绝，请核对文件大小、响应头和网关对 Range 请求的支持。'
+            'Invalid or refused resume response. Check the file size, headers and gateway support for Range requests.'
             break
         }
-        '^HTTP_[0-9]{3}$' { '请对照状态码核对 IIS 和 WSUS 文件访问日志。'; 'Check this HTTP status in IIS and WSUS content logs.'; break }
+        '^HTTP_[0-9]{3}$' { '请对照状态码核对文件服务器访问日志。'; 'Check this HTTP status in the file server access logs.'; break }
         '^HTTP_ENCODING$' { '请关闭更新文件压缩，仅接受未编码内容或 identity。'; 'Disable content compression. Packages must be unencoded or use identity.'; break }
         '^HTTP_(FRAMING|CHUNK)$' { '请核对 HTTP 响应头和分块边界。只支持单一长度或严格的分块传输。'; 'Check HTTP headers and chunk boundaries. Use one content length or valid chunked framing.'; break }
         '^TLS' { '请核对文件服务器的 HTTPS 端口、证书名称、信任链和有效期。'; 'Check the file server HTTPS port, certificate name, trust chain and validity.'; break }
         { $truncated -or ($_ -eq 'SOCKET' -and $Stage -eq 'Receive' -and $ReceivedBytes) } {
-            '文件传输中断，请核对 WSUS 的 IIS 日志、网关超时和 Range 请求记录。未发布残缺补丁。'
-            'File transfer was interrupted. Check WSUS IIS logs, gateway timeouts and Range requests. No incomplete package was published.'
+            '文件传输中断，请核对文件服务器日志、网关超时和 Range 请求记录。未发布残缺补丁。'
+            'File transfer was interrupted. Check file server logs, gateway timeouts and Range requests. No incomplete package was published.'
             break
         }
-        '^(TIMEOUT|SOCKET)$' { '连接超时或中断，请核对端口、防火墙和 WSUS 文件服务。'; 'Connection timed out or failed. Check the port, firewall and WSUS content service.'; break }
+        '^(TIMEOUT|SOCKET)$' { '连接超时或中断，请核对端口、防火墙和文件服务。'; 'Connection timed out or failed. Check the port, firewall and file service.'; break }
         '^SIZE_MISMATCH$' { '字节数与预期不符，请核对文件缓存、传输中断及网关大小限制。'; 'Size mismatch. Check the cached file, interrupted transfers and gateway size limits.'; break }
-        '^HASH_MISMATCH$' { '文件摘要与固定值不符，请核对本地缓存和 WSUS 文件同步。'; 'Digest mismatch. Check the local cache and WSUS content sync.'; break }
+        '^HASH_MISMATCH$' { '文件摘要与固定值不符，请核对本地缓存和服务端文件。'; 'Digest mismatch. Check the local cache and the file on the server.'; break }
         '^(ROOT_POLICY_API|MICROSOFT_ROOT)$' { '微软根证书策略核验失败，请核对离线根证书和本机信任策略。'; 'Microsoft root policy verification failed. Check offline roots and local trust policy.'; break }
         '^(ORGANIZATION_READ|MICROSOFT_ORGANIZATION)$' { '无法确认签名组织为微软，请核对更新包来源。'; 'Cannot confirm Microsoft as the signing organization. Check the package source.'; break }
         '^(SIGNATURE_ERROR|WINTRUST|TRUST_.*|SIGNER_.*)$' { '微软签名未通过，请核对文件完整性、本机时间和离线信任链。'; 'Microsoft signature verification failed. Check file integrity, the system clock and offline trust chain.'; break }
@@ -2634,7 +2699,7 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
     $detail
 }
 
-function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1, [switch]$SkipCertificateCheck,[switch]$Cab) {
+function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1, [switch]$SkipCertificateCheck,[switch]$Cab,[switch]$Oss) {
     $temporary=$null
     $signature=@{}
     $counts=@{GetAttempts=0;RangeRequests=0}
@@ -2643,7 +2708,8 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
     try {
         if (($Sha1 -and $Sha1 -cnotmatch '\A[0-9A-Fa-f]{40}\z') -or
             $Sha256 -cnotmatch '\A[0-9A-Fa-f]{64}\z' -or
-            $Size -lt 1 -or $Size -gt 8GB -or !(Test-NemesTransferUrl $Url $PinnedIp -Cab:$Cab)) {
+            $Size -lt 1 -or $Size -gt 8GB -or ($Oss -and $SkipCertificateCheck) -or
+            !(Test-NemesTransferUrl $Url $PinnedIp -Cab:$Cab -Oss:$Oss)) {
             throw 'FAILED'
         }
         $extension='.msu'
@@ -2674,7 +2740,7 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
             $temporary=$path
             $stage='Receive'
             try {
-                Receive-NemesPackage $Url $stream $Size $PinnedIp -SkipCertificateCheck:$SkipCertificateCheck -TransferCounts $counts
+                Receive-NemesPackage $Url $stream $Size $PinnedIp -SkipCertificateCheck:$SkipCertificateCheck -TransferCounts $counts -Oss:$Oss
                 $stage='Write'
                 $stream.Flush()
             } finally {
@@ -2732,7 +2798,7 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
     } catch {
         $reason=$_.Exception.Message
         if ($reason -cnotin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') { $reason='FAILED' }
-        if ($reason -ceq 'MISSING' -and $counts.RangeRequests) { $reason='FAILED' }
+        if ($reason -ceq 'MISSING' -and $received -gt 0) { $reason='FAILED' }
         $result=@{State=$reason;File='';SHA256='';TransferDiagnostic=(Get-NemesTransferDiagnostic $stage $_.Exception $reason $Size $received $signature $counts)}
         if ($_.Exception.Data['NemesServerMessage']) { $result.ServerMessage=$_.Exception.Data['NemesServerMessage'] }
         return $result
@@ -3791,6 +3857,149 @@ function Test-NemesDnsName([string]$Name) {
     return $true
 }
 
+# Each local CSV row supplies one explicit endpoint. Only its host and port
+# can enter the report. A signed request target stays in memory for the GET.
+# 每行指定一个下载地址。仅记录协议、主机和端口，签名路径及查询参数仅用于下载。
+function Test-NemesOssIp([string]$Address) {
+    if ($Address -cnotmatch '\A[1-9][0-9]{0,2}(?:\.(?:0|[1-9][0-9]{0,2})){3}\z') { return $false }
+    $parsed=$null
+    if (![Net.IPAddress]::TryParse($Address,[ref]$parsed)) { return $false }
+    $octets=$parsed.GetAddressBytes()
+    return ($octets[0] -lt 224 -and $octets[0] -ne 127 -and
+        !($octets[0] -eq 169 -and $octets[1] -eq 254) -and $Address -cne '100.100.100.200')
+}
+
+function Test-NemesOssDomain([string]$Name) {
+    return ((Test-NemesDnsName $Name) -and !$Name.EndsWith('.localhost',[StringComparison]::Ordinal))
+}
+
+function ConvertFrom-NemesOssUrl([string]$Url) {
+    if ($Url.Length -gt 2048 -or $Url -cmatch '[^\x21-\x7e]' -or
+        $Url -notmatch '\A(https?)://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?(/.*)\z') { return }
+    $protocol=$Matches[1].ToLowerInvariant()
+    $name=$Matches[2].ToLowerInvariant()
+    $port=[int]$Matches[3]
+    $target=$Matches[4]
+    if ($port -gt 65535 -or (!(Test-NemesOssIp $name) -and !(Test-NemesOssDomain $name))) { return }
+    $origin="${protocol}://$name"
+    if ($port) { $origin+=":$port" }
+    else { $port=if ($protocol -ceq 'https') { 443 } else { 80 } }
+    $path,$query=$target -split '\?',2
+    if ($path.Length -gt 1600 -or $path -cnotmatch '\A(?:/[a-zA-Z0-9_.-]+)+\z' -or
+        $path -cmatch '/\.{1,2}(?:/|\z)' -or $path -notmatch '/[^/]+\.(cab|msu)\z') { return }
+    if ($null -ne $query -and ($query -cnotmatch '\A[A-Za-z0-9._~%=&+/:-]+\z' -or
+        $query -match '%(?![0-9a-f]{2})|%(?:[01][0-9a-f]|7f)')) { return }
+    @{Name=$name;Origin=$origin;Endpoint="${protocol}://${name}:$port";Protocol=$protocol;Url=$origin+$target;Cab=($path -match '\.cab\z')}
+}
+
+function Resolve-NemesOssAddress([string]$Name) {
+    if (!(Test-NemesOssDomain $Name)) { throw 'OSS_DNS' }
+    $query=[Net.Dns]::GetHostAddressesAsync($Name)
+    if (!$query.Wait(15000)) { throw 'OSS_DNS' }
+    $pin=''
+    foreach ($ip in $query.Result) {
+        if ($ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { continue }
+        if (!(Test-NemesOssIp $ip.ToString())) { throw 'OSS_DNS' }
+        if (!$pin) { $pin=$ip.ToString() }
+    }
+    if (!$pin) { throw 'OSS_DNS' }
+    $pin
+}
+
+function Read-NemesOssMap([string]$Path) {
+    # Resolve relative names from the shell's file-system location. Do not let
+    # a provider or UNC path start an implicit remote connection.
+    if ($path -notmatch '\.csv\z' -or $path -match '\A[\\/]{2}|[\x00-\x1f]') { throw 'OSS_CONFIG' }
+    if (![IO.Path]::IsPathRooted($path)) {
+        if ($path.Contains(':') -or $PWD.Provider.Name -ne 'FileSystem') { throw 'OSS_CONFIG' }
+        $path=[IO.Path]::Combine($PWD.ProviderPath,$path)
+    }
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { $path=Resolve-LocalPath $path }
+    if ([IO.File]::GetAttributes($path) -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) { throw 'OSS_CONFIG' }
+    $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        if ($stream.Length -gt 256KB) { throw 'OSS_CONFIG' }
+        $reader=[IO.BinaryReader]::new($stream)
+        try {
+            $bytes=$reader.ReadBytes(256KB+1)
+            if ($bytes.Length -ne $stream.Length -or $bytes.Length -gt 256KB) { throw 'OSS_CONFIG' }
+            $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+    if ($text.Length -and $text[0] -eq [char]0xfeff) { $text=$text.Substring(1) }
+    $map=@{}
+    $width=0
+    $lineNumber=0
+    foreach ($line in $text.Split([char]10)) {
+        $lineNumber++
+        if (!$line.Trim()) { continue }
+        if (!$width) {
+            $header=$line.Trim()
+            if ($header -notin 'KB,URL','KB,URL,Build,Product') { throw 'OSS_CONFIG' }
+            $width=$header.Split(',').Count
+            continue
+        }
+        $fields=@(foreach ($field in ($line -split ',',5)) { $field.Trim() })
+        $entry=ConvertFrom-NemesOssUrl $fields[1]
+        if ($map.Count -ge 1024 -or $fields.Count -ne $width -or
+            $fields[0] -cnotmatch '\A[Kk][Bb][0-9]{7}\z' -or !$entry) { throw "OSS_ROW_$lineNumber" }
+        $key=$fields[0].ToUpperInvariant()
+        if ($width -eq 4 -and ($fields[2] -or $fields[3])) {
+            if ($fields[2] -cnotmatch '\A[1-9][0-9]{3,5}\z' -or $fields[3] -notin 'Client','Server') { throw "OSS_ROW_$lineNumber" }
+            $key+="/$($fields[2])/$($fields[3])"
+        }
+        if ($map.ContainsKey($key)) { throw "OSS_ROW_$lineNumber" }
+        $map[$key]=$entry
+    }
+    if (!$map.Count) { throw 'OSS_CONFIG' }
+    return $map
+}
+
+function Get-NemesOssDiagnostic([string]$Code,[string]$Reason) {
+    if ($Code -ceq 'OSS_DNS') {
+        $zh='OSS 域名无法解析到允许的 IPv4 地址，请核对域名和 DNS 记录。'
+        $en='The OSS domain did not resolve to allowed IPv4 addresses. Check the name and DNS records.'
+    } else {
+        $zh='请核对本机 UTF-8 CSV 文件及补丁目录。表头须为 KB,URL 或 KB,URL,Build,Product。'
+        $en='Check the local UTF-8 CSV file and package directory. Use the header KB,URL or KB,URL,Build,Product.'
+        if ($Reason -cmatch '\AOSS_ROW_([0-9]{1,6})\z') {
+            $zh="第 $($Matches[1]) 行无效或重复。请核对 KB、完整 HTTP(S) 地址及系统版本。"
+            $en="Line $($Matches[1]) is invalid or duplicated. Check the KB, full HTTP(S) URL and target platform."
+        }
+    }
+    [ordered]@{Stage='OSS';Code=$Code;Summary="OSS · $Code";Message=$zh;MessageEn=$en}
+}
+
+# Match only the alternatives and full payloads already approved by the local
+# plan. A platform-specific entry always takes precedence over a general path.
+# 只匹配本机补装计划中的候选更新和完整包。平台专用路径优先于通用路径。
+function Set-NemesOssChoice($Step,$Map,[int]$Build,[string]$Product) {
+    $row=$Step.Item
+    $row.LocationSource='OSS'
+    $mapped=$false
+    foreach ($pkg in $Step.Options) {
+        $entry=$Map["$($pkg.KB)/$Build/$Product"]
+        if (!$entry) { $entry=$Map[$pkg.KB] }
+        if (!$entry) { continue }
+        $mapped=$true
+        $cab=$entry.Cab
+        if ($cab -ne ($pkg.Name -match '\.cab\z')) { continue }
+        $row.KB=$pkg.KB
+        $row.PackageType=if ($cab) { 'CAB' } else { 'MSU' }
+        $row.PackageSize=$pkg.Size
+        $row.ContentSHA1=[BitConverter]::ToString([Convert]::FromBase64String($pkg.Digest)).Replace('-','')
+        $row.UpdateID=$pkg.UpdateID
+        $row.ContentProtocol=$entry.Protocol
+        $row.Metadata=$row.MetadataEn="OSS · $($row.PackageType) $([Math]::Ceiling($pkg.Size/1MB)) MiB · $($entry.Endpoint)"
+        Add-Member -InputObject $row -NotePropertyName Build -NotePropertyValue $Build
+        Add-Member -InputObject $row -NotePropertyName Product -NotePropertyValue $Product
+        $step.Package=$pkg
+        $step.Location=$entry
+        return
+    }
+    $row.State=if ($mapped) { 'UNSUPPORTED' } else { 'NO_LOCATION' }
+}
+
 function Test-NemesOrigin([string]$Origin,$HostAddresses) {
     if ($Origin -cnotmatch '\Ahttps?://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?\z') { return $false }
     $name=$Matches[1]
@@ -3966,6 +4175,13 @@ function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
 }
 
 function Get-NemesTransportWarnings($Downloads,[switch]$English) {
+    if ($Downloads.Source -eq 'OSS') {
+        if ($Downloads.Items.ContentProtocol -contains 'http') {
+            if ($English) { 'Warning! HTTP exposes OSS request paths, query parameters and files to interception or tampering. Package verification remains mandatory.' }
+            else { '警告！HTTP 明文传输 OSS 请求路径、查询参数和文件，可能被截取或篡改。程序仍会核验补丁。' }
+        }
+        return
+    }
     if ($Downloads.AllowWsusRegistration) {
         if ($English) { 'WSUS registration allowed for this run. The server may retain the local DNS name, OS, update agent, device model and BIOS details.' }
         else { '本次允许按需注册。WSUS 可能保留本机 DNS 名、操作系统、更新代理、设备型号和 BIOS 信息。' }
@@ -3993,6 +4209,85 @@ function Get-NemesPackageChoice($Options,$Metadata,$Locations) {
         if ($info.Live -and $Locations.Contains($info.Live.Digest)) { return @{Pkg=$info.Live;Meta=$info} }
         if ($Locations.Contains($candidate.Digest)) { return @{Pkg=$candidate;Meta=$info} }
     }
+}
+
+function Set-NemesTransferResult($Row,$Pkg,$Download) {
+    if ($download.ServerMessage) { Add-Member -InputObject $row -NotePropertyName ServerMessage -NotePropertyValue $download.ServerMessage }
+    $name=$pkg.SHA256.ToUpperInvariant()+'.'+$row.PackageType.ToLowerInvariant()
+    if ($download.State -cin 'VERIFIED','CACHED' -and $download.File -ceq $name -and $download.SHA256 -ieq $pkg.SHA256) {
+        $row.State=$download.State
+        $row.File=$download.File
+        $row.SHA256=$download.SHA256
+    } elseif ($download.State -cin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') {
+        $row.State=$download.State
+    } else { $row.State='FAILED' }
+    if ($row.State -cnotin 'VERIFIED','CACHED') {
+        $row.TransferDiagnostic=$download.TransferDiagnostic
+        if (!$row.TransferDiagnostic) {
+            $row.TransferDiagnostic=Get-NemesTransferDiagnostic Verify $null $row.State $pkg.Size $null
+        }
+    }
+}
+
+function Save-NemesOssPackages($Context,$Result,[string]$OssCsv,[string]$Directory) {
+    $Result.State='READY'
+    if ($Context.Needs.Count) {
+        try {
+            $map=Read-NemesOssMap $OssCsv
+            $product=if ($Context.Data.ProductType -eq 1) { 'Client' } else { 'Server' }
+        } catch {
+            $Result.State='CONFIG_ERROR'
+            $Result.Diagnostic=Get-NemesOssDiagnostic OSS_CONFIG $_.Exception.Message
+            foreach ($row in $Result.Items) {
+                if ($row.State -eq 'PLANNED') { $row.State='NO_LOCATION' }
+            }
+            return
+        }
+    }
+    $pins=@{}
+    $warned=$false
+    foreach ($step in $Context.Steps.Values) {
+        $row=$step.Item
+        if ($row.State -ne 'PLANNED') { continue }
+        foreach ($kb in $step.Dependencies) {
+            if ($Context.Steps[$kb].Item.State -notin 'INSTALLED','CACHED','VERIFIED') { $row.State='BLOCKED'; break }
+        }
+        if ($row.State -eq 'BLOCKED') { continue }
+        # Pin each selected host once. An unreachable host does not prevent
+        # unrelated packages on another configured host from downloading.
+        Set-NemesOssChoice $step $map $Context.Data.Build $product
+        if ($row.State -ne 'PLANNED') { continue }
+        if (!$warned -and $row.ContentProtocol -eq 'http') {
+            $warned=$true
+            foreach ($warning in (Get-NemesTransportWarnings $Result)) { Write-Warning $warning }
+            foreach ($warning in (Get-NemesTransportWarnings $Result -English)) { Write-Warning $warning }
+        }
+        $entry=$step.Location
+        $name=$entry.Name
+        if (!$pins.ContainsKey($name)) {
+            $pins[$name]=''
+            if (!(Test-NemesOssIp $name)) {
+                try { $pins[$name]=Resolve-NemesOssAddress $name }
+                catch { $pins[$name]=$null }
+            }
+        }
+        if ($null -eq $pins[$name]) {
+            $row.State='FAILED'
+            Add-Member -InputObject $row -NotePropertyName Diagnostic -NotePropertyValue (Get-NemesOssDiagnostic OSS_DNS)
+            continue
+        }
+        $pkg=$step.Package
+        Write-Host "下载并校验 / Downloading and verifying    $($row.KB) · $($row.MetadataEn)"
+        try {
+            $download=Invoke-NemesTransfer $Directory $entry.Url $pkg.SHA256 $pkg.Size $pins[$name] $row.ContentSHA1 -Cab:$entry.Cab -Oss
+            Set-NemesTransferResult $row $pkg $download
+            if ($row.State -in 'VERIFIED','CACHED') { $Result.Directory=$Directory }
+        } catch {
+            $row.State='FAILED'
+            $row.TransferDiagnostic=Get-NemesTransferDiagnostic Request $_.Exception FAILED $row.PackageSize $null
+        }
+    }
+    if (@($Result.Items | Where-Object { $_.State -notin 'VERIFIED','CACHED','INSTALLED' }).Count) { $Result.State='INCOMPLETE' }
 }
 
 function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$PinnedIp,[string]$Directory,
@@ -4066,21 +4361,7 @@ function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$Pinn
                 continue
             }
         }
-        if ($download.ServerMessage) { Add-Member -InputObject $row -NotePropertyName ServerMessage -NotePropertyValue $download.ServerMessage }
-        $name=$pkg.SHA256.ToUpperInvariant()+'.'+$row.PackageType.ToLowerInvariant()
-        if ($download.State -cin 'VERIFIED','CACHED' -and $download.File -ceq $name -and $download.SHA256 -ieq $pkg.SHA256) {
-            $row.State=$download.State
-            $row.File=$download.File
-            $row.SHA256=$download.SHA256
-        } elseif ($download.State -cin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') {
-            $row.State=$download.State
-        } else { $row.State='FAILED' }
-        if ($row.State -cnotin 'VERIFIED','CACHED') {
-            $row.TransferDiagnostic=$download.TransferDiagnostic
-            if (!$row.TransferDiagnostic) {
-                $row.TransferDiagnostic=Get-NemesTransferDiagnostic Verify $null $row.State $pkg.Size $null
-            }
-        }
+        Set-NemesTransferResult $row $pkg $download
         break
     }
     if ($meta) {
@@ -4090,18 +4371,28 @@ function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$Pinn
     }
 }
 
-function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$SkipCertificateCheck,[switch]$AllowHttpContent,[switch]$QueryOnly,[switch]$AllowCab,[switch]$AllowRegistration) {
+function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$SkipCertificateCheck,[switch]$AllowHttpContent,
+    [switch]$QueryOnly,[switch]$AllowCab,[switch]$AllowRegistration,[string]$OssCsv) {
     $ErrorActionPreference='Stop'
     $result=[ordered]@{State='CONFIG_ERROR'; Server=''; Directory=''; Items=@()}
-    try { $origin=Get-NemesOrigin $Address } catch { return $result }
-    if (!$origin) {
-        if (!$SkipCertificateCheck -and !$AllowHttpContent -and !$QueryOnly -and !$AllowCab -and !$AllowRegistration) { $result.State='OFFLINE' }
-        return $result
+    if ($OssCsv) {
+        $result.Source='OSS'
+        if ($Address -or $SkipCertificateCheck -or $AllowHttpContent -or $QueryOnly -or $AllowCab -or $AllowRegistration) {
+            $result.Diagnostic=Get-NemesOssDiagnostic OSS_CONFIG
+            return $result
+        }
+        $origin='OSS'
+    } else {
+        try { $origin=Get-NemesOrigin $Address } catch { return $result }
+        if (!$origin) {
+            if (!$SkipCertificateCheck -and !$AllowHttpContent -and !$QueryOnly -and !$AllowCab -and !$AllowRegistration) { $result.State='OFFLINE' }
+            return $result
+        }
+        if ($origin.StartsWith('http://') -and ($SkipCertificateCheck -or $AllowHttpContent)) { return $result }
     }
-    if ($origin.StartsWith('http://') -and ($SkipCertificateCheck -or $AllowHttpContent)) { return $result }
     $result.Server=$origin
     $result.QueryOnly=[bool]$QueryOnly
-    $result.AllowWsusCab=$true
+    $result.AllowWsusCab=!$OssCsv
     $result.AllowWsusRegistration=[bool]$AllowRegistration
     $result.RegistrationAttempted=$false
     $result.Registered=$false
@@ -4136,6 +4427,10 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
         Write-Host "前置包 / Prerequisites  $(if ($required.Count) { $required -join ', ' } else { '无 / None' })"
     } catch { return $result }
 
+    if ($OssCsv) {
+        Save-NemesOssPackages $ctx $result $OssCsv $directory
+        return $result
+    }
     $locations=$null
     $pinnedIp=''
     $result.State=if ($QueryOnly) { 'QUERY_ONLY' } else { 'READY' }
@@ -6514,10 +6809,18 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
     $deps=[Collections.Generic.List[string]]::new()
     $state=if ($Data.Downloads.State) { $Data.Downloads.State } else { 'OFFLINE' }
     $shown=$false
+    $oss=$Data.Downloads.Source -eq 'OSS'
     $results=foreach ($item in $Data.Downloads.Items) {
         if ($item.Prerequisite -and !$deps.Contains($item.KB)) { $deps.Add($item.KB) }
         $name=if ($item.ForKB -and $item.ForKB -ne $item.KB) { "$($item.ForKB) -> $($item.KB)" } else { $item.KB }
         $status=$NemesLabelsZh.DownloadItem[$item.State]
+        if ($oss) {
+            switch ($item.State) {
+                'ACCESS_DENIED' { $status='OSS 拒绝访问，请核对对象读取权限' }
+                'MISSING' { $status='OSS 文件不存在，请核对对象路径及大小写' }
+                'NO_LOCATION' { $status='未找到匹配的 OSS 路径，请核对 CSV 中的 KB 和系统版本' }
+            }
+        }
         if ($English) { $status=Get-CheckEnglish $status }
         "$name $status $($item.File)".TrimEnd()
         if ($item.Metadata) {
@@ -6534,7 +6837,10 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
         if ($item.TransferDiagnostic) {
             Format-NemesTransferDiagnostic $item.TransferDiagnostic $item.PackageType -English:$English
         }
-        if ($item.State -in 'MISSING','ACCESS_DENIED','FAILED') {
+        if ($oss -and $item.Diagnostic) {
+            if ($English) { "$($item.Diagnostic.Summary)    $($item.Diagnostic.MessageEn)" }
+            else { "$($item.Diagnostic.Summary)    $($item.Diagnostic.Message)" }
+        } elseif ($item.State -in 'MISSING','ACCESS_DENIED','FAILED') {
             Format-NemesServerMessage $item.ServerMessage -English:$English
         }
         if ($item.State -cnotin 'VERIFIED','CACHED' -or !$item.InstallCommand -or !$item.PrecheckCommand) { continue }
@@ -6564,10 +6870,14 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
         $message=if ($English) { $detail.MessageEn } else { $detail.Message }
         $number=if ($detail.NativeCode) { " ($($detail.NativeCode))" }
         $lines=@("$($detail.Stage) / $($detail.Code)$number    $message")
-        if ($detail.Code -ne 'REGISTRATION_INFO') { $lines+=Format-NemesServerMessage $detail.ServerMessage -English:$English }
+        if (!$oss -and $detail.Code -ne 'REGISTRATION_INFO') { $lines+=Format-NemesServerMessage $detail.ServerMessage -English:$English }
         $results=$lines + @($results)
     }
     $results=@(Get-NemesTransportWarnings $Data.Downloads -English:$English) + @($results)
+    if ($oss) {
+        $source=if ($English) { 'Download source    OSS' } else { '下载来源    OSS' }
+        $results=@($source)+@($results)
+    }
     $values=@($state,($deps -join ', '),($results -join "`n"),([string]$Data.Downloads.Directory))
     $index=0
     foreach ($zh in $DownloadNames.Keys) {
@@ -6579,7 +6889,10 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
 function Get-DownloadLines($Data) {
     $en=$Data.SummaryEn
     $status=$NemesLabelsZh.Download[$en.DownloadState]
-    if ($Data.Downloads.Diagnostic.Code -eq 'REGISTRATION_INFO') {
+    if ($Data.Downloads.Source -eq 'OSS') {
+        if ($en.DownloadState -eq 'CONFIG_ERROR') { $status='请核对 OSS 下载配置及本地补丁目录' }
+        "OSS 补丁包 / OSS packages    $status / $(Get-CheckEnglish $status)"
+    } elseif ($Data.Downloads.Diagnostic.Code -eq 'REGISTRATION_INFO') {
         '内网补丁包 / Intranet packages    本机注册资料未核实，未发送注册请求 / Local information unverified. Registration was not sent.'
     } else { "内网补丁包 / Intranet packages    $status / $(Get-CheckEnglish $status)" }
     if ($en.PrerequisiteKBs) { "前置包 / Prerequisites    $($en.PrerequisiteKBs)" }
@@ -7136,6 +7449,7 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 </section><section id="remediation">
 <h2>云安全中心漏洞修复 / Alibaba Cloud Security Center · CVE-2026-142748</h2>
 <div class="note">
+<p>使用 -OssCsv 选择含 KB 和完整 HTTP(S) 下载地址的本机清单。程序按本机系统和适用组件选择缺失补丁及前置包，校验大小、摘要和微软签名。OSS 模式不查询或登记 WSUS。<span lang="en">Use -OssCsv to select a local CSV of KBs and full HTTP(S) URLs. The client selects missing updates and prerequisites for this host, verifies file sizes, hashes and Microsoft signatures, and never queries or registers with WSUS in OSS mode.</span></p>
 <p>默认离线。填写 WSUS 地址后优先下载已固定摘要的完整 CAB。仅有独立 MSU 或 CAB 返回 HTTP 404、410 时，可下载独立 MSU。下载不会安装补丁、更改更新源或重启。以下操作由管理员执行。<span lang="en">Offline by default. With a WSUS address, a pinned full CAB takes priority. A standalone MSU can be downloaded if it is the only option or the CAB returns HTTP 404 or 410. Downloading does not install patches, change update sources or reboot. The following steps are for administrators.</span></p>
 <p>在云安全中心选择资产地域，进入“风险治理 → 漏洞管理”。一键扫描时勾选应用漏洞，在任务管理中核对成功和失败的主机，再在应用漏洞中搜索 CVE-2026-142748。此项需手动修复。修复后复扫并设置周期扫描。<span lang="en">Select the asset region. In Risk Management → Vulnerability Management, include application vulnerabilities in the scan. Review successful and failed hosts in Task Management, then search for CVE-2026-142748 under Application Vulnerabilities. Apply the fix manually, rescan and schedule periodic checks.</span></p>
 </div>
@@ -7258,7 +7572,7 @@ function Invoke-NemesIISCheck {
     $r.Decision=Get-Decision $r
     $r.Remove('_TraceIndex')
     Write-Host "[4/4] 补丁清单与可选下载 / Package plan and optional downloads"
-    $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -QueryOnly:$WsusQueryOnly -AllowCab:$AllowWsusCab -AllowRegistration:$AllowWsusRegistration -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
+    $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -OssCsv $OssCsv -QueryOnly:$WsusQueryOnly -AllowCab:$AllowWsusCab -AllowRegistration:$AllowWsusRegistration -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
     Add-NemesPackageCommands $r.Downloads
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot

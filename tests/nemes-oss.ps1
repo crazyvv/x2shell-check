@@ -1,0 +1,187 @@
+﻿#requires -Version 5.1
+# Offline OSS planning and request policy / 离线核对 OSS 选包与请求策略
+$ErrorActionPreference='Stop'
+$checker=Join-Path $PSScriptRoot '../scripts/check-nemesiis.ps1'
+. $checker
+
+function Assert-Oss([bool]$Condition,[string]$Label) {
+    if (!$Condition) { throw "OSS test failed / OSS 测试失败 – $Label" }
+}
+
+$sets=(Get-Command -Name $checker).ParameterSets
+$ossParams=($sets | Where-Object Name -eq 'Oss').Parameters.Name
+Assert-Oss ($ossParams -contains 'OssCsv' -and !($ossParams -like '*Wsus*')) 'CLI options are mutually exclusive'
+Assert-Oss ((ConvertFrom-NemesOssUrl 'HTTP://Patches.Example.Test/a.cab').Endpoint -ceq 'http://patches.example.test:80') 'HTTP default'
+Assert-Oss ((ConvertFrom-NemesOssUrl 'https://10.11.12.13/a.msu').Endpoint -ceq 'https://10.11.12.13:443') 'HTTPS default'
+Assert-Oss ((ConvertFrom-NemesOssUrl 'http://203.0.113.18:8080/a.msu').Endpoint -ceq 'http://203.0.113.18:8080') 'custom port'
+foreach ($bad in 'https://oss.corp.test','oss.corp.test:0','oss.corp.test:65536','oss.corp.test:080','user@oss.corp.test','a.localhost','localhost',
+    '0.1.2.3','127.0.0.1','169.254.169.254','100.100.100.200','224.0.0.1','255.255.255.255','010.0.0.1','1.2.3.256',
+    '127.1','::1','[::1]','2098134121','0x7f000001','a.0x7f','x..test','x-.test',"host.test`r`nX-Test") {
+    Assert-Oss (!(ConvertFrom-NemesOssUrl "http://$bad/a.cab")) "invalid host $bad"
+}
+$url='https://oss.example.test/KB5137299.cab'
+Assert-Oss (Test-NemesTransferUrl $url 203.0.113.3 -Cab -Oss) 'explicit OSS public pin'
+Assert-Oss (!(Test-NemesTransferUrl $url 203.0.113.3 -Cab)) 'WSUS pin policy unchanged'
+Assert-Oss (!(Test-NemesTransferUrl $url 203.0.113.3 -Oss)) 'CAB must be explicitly selected'
+Assert-Oss (!(Test-NemesTransferUrl 'http://192.168.1.2/abc.msu' 192.168.1.2 -Oss)) 'literal IP must use itself'
+foreach ($pin in '','127.0.0.1','169.254.169.254','100.100.100.200','239.0.0.1','oss.example.test') {
+    Assert-Oss (!(Test-NemesTransferUrl $url $pin -Cab -Oss)) "invalid pin $pin"
+}
+
+$folder=Join-Path ([IO.Path]::GetTempPath()) ('nemes-oss-'+[guid]::NewGuid().ToString('N'))
+$file=Join-Path $folder 'oss-packages.csv'
+$null=[IO.Directory]::CreateDirectory($folder)
+try {
+    function Set-OssMap([string]$Text) { [IO.File]::WriteAllText($file,$Text,[Text.UTF8Encoding]::new($true)) }
+    function Assert-OssRejected {
+        $failed=$false
+        try { $null=Read-NemesOssMap $file } catch { $failed=$true }
+        Assert-Oss $failed 'bad CSV must fail closed'
+    }
+    Assert-OssRejected
+    $example=Join-Path $PSScriptRoot '../release/nemes-local/oss-packages.example.csv'
+    [IO.File]::Copy($example,$file)
+    $map=Read-NemesOssMap $file
+    Assert-Oss ($map.Count -eq $NemesCatalog.Count) 'example covers the embedded catalog'
+    foreach ($pkg in $NemesCatalog) {
+        Assert-Oss ($map["$($pkg.KB)/$($pkg.Build)/$($pkg.Product)"].Url -match '\.msu$') 'example platform key'
+    }
+    foreach ($badPath in '//host/path.cab','/./abc.msu','/dir/../pkg.cab','/dir//pkg.msu',
+        '/x%2fy.msu','/x\y.msu','/dir/pkg.msu#query','/file.cab?','/file.cab?x=%','/file.cab?x=%0A','/file.cab?x=%7F',
+        '/file.cab?x=abc~#other','/file.cab?a=1,b=2','/file.cab?a=%hg','/file.cab?a=1?b=2','/file.exe','/x .msu','/file.zip','/.msu',
+        '"/file.cab"',('/'+('a'*1596)+'.cab'),('/file.cab?a='+('a'*2048))) {
+        Set-OssMap "KB,URL`nKB5137299,http://a.b$badPath"
+        Assert-OssRejected
+    }
+    foreach ($bad in '','KB,URL',"KB,URL`nkb5137299,http://a.b/one.cab`nKB5137299,https://a.b/two.msu",
+        "KB,URL`nKB555,http://a.b/x.msu","KB,URL,Build,Product`nKB5137299,http://a.b/x.cab,26300,",
+        "KB,URL,Build,Product`nKB5137299,http://a.b/x.cab,026300,Client","KB,URL,Build,Product`nKB5137299,http://a.b/x.cab,26300,Home",
+        "KB,URL`nKB5137299,/one.cab","KB,URL`nKB5137299,ftp://a.b/one.cab","KB,URI`nKB5137299,http://a.b/one.cab",
+        "KB,URL`nKB5137299,http://a.b/one.cab,26300,Client","KB,URL,SHA256`nKB5137299,http://a.b/one.cab,aaa",
+        ("KB,URL`nKB5137299,http://a.b/ok.cab`n"+(' ' * 256KB))) {
+        Set-OssMap $bad
+        Assert-OssRejected
+    }
+    [IO.File]::WriteAllBytes($file,[byte[]]@(0xc0,0xaf))
+    Assert-OssRejected
+    $rows=@('KB,URL')+@(1000000..1001023 | ForEach-Object { "KB$_,http://a.b/a.msu" })
+    Set-OssMap ($rows -join "`n")
+    Assert-Oss ((Read-NemesOssMap $file).Count -eq 1024) 'map size boundary'
+    Set-OssMap (($rows+@('KB1001024,http://a.b/a.msu')) -join "`n")
+    Assert-OssRejected
+
+    # Real transfer pipeline, no socket or trust-store calls.
+    # 走实际的下载校验流程，不打开网络连接，不接触系统信任库。
+    & {
+        $calls=@{Count=0}
+        function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,[switch]$Oss,[switch]$SkipCertificateCheck) {
+            if ($Oss -and !$SkipCertificateCheck -and $PinnedIp -eq '203.0.113.3' -and $Path -ceq '/a.msu') { $calls.Count++ }
+            $Destination.WriteByte(65)
+        }
+        $sha='A'*64
+        $v=Invoke-NemesTransfer $folder 'https://oss.example.test/a.msu' $sha 1 '203.0.113.3' '' -Oss
+        Assert-Oss ($v.State -eq 'HASH_ERROR' -and $calls.Count -eq 1 -and [IO.Directory]::GetFiles($folder).Length -eq 1) 'OSS transfer retains hash checks and clears partial files'
+        $v=Invoke-NemesTransfer $folder 'https://oss.example.test/a.msu' $sha 1 '203.0.113.3' '' -Oss -SkipCertificateCheck
+        Assert-Oss ($v.State -eq 'FAILED' -and $calls.Count -eq 1) 'OSS certificate checks cannot be bypassed'
+    }
+
+    $test=@{State='VERIFIED'; Inventory=@{}; Dns=0; Soap=0; Sent=@()}
+    $data=@{Build=26300; ProductType=1; Elevated=$true; UBR=9999; Decision=@{Plan=@{MissingKBs='KB5137299'; MissingCount=1}}}
+    function Test-NemesX64 { $true }
+    function Get-PackageStates($KBs) {
+        $states=@{}
+        foreach ($kb in $KBs) {
+            $states[$kb]=if ($test.Inventory[$kb]) { $test.Inventory[$kb] } else { 'ABSENT' }
+        }
+        $states
+    }
+    function Get-NemesWsusLocations { $test.Soap++; throw 'unexpected WSUS call' }
+    function Resolve-NemesOssAddress($Name) {
+        $test.Dns++
+        if ($test.FailDns -or $Name -cne 'oss.corp.test') { throw 'DNS' }
+        '203.0.113.3'
+    }
+    function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$Cab,[switch]$Oss,[switch]$SkipCertificateCheck) {
+        $test.Sent+=@([pscustomobject]@{Url=$Url;Size=$Size;Sha256=$Sha256;Sha1=$Sha1;Pin=$PinnedIp;Cab=[bool]$Cab})
+        if (!$Oss -or $SkipCertificateCheck -or !(Test-NemesTransferUrl $Url $PinnedIp -Cab:$Cab -Oss)) { throw 'unsafe transfer' }
+        $ext=if ($Cab) { '.cab' } else { '.msu' }
+        @{State=$test.State;File=$Sha256+$ext;SHA256=$Sha256}
+    }
+    function Invoke-OssPlan([string]$Csv=$file) {
+        $test.Dns=0
+        $test.Sent=@()
+        Get-NemesDownloads $data '' $folder -OssCsv $Csv 3>$null 6>$null
+    }
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'CONFIG_ERROR' -and $v.Diagnostic.Code -eq 'OSS_CONFIG' -and !$test.Dns -and !$test.Sent) 'malformed map cannot trigger a request'
+    foreach ($wrong in '\\host\shared\packages.csv','//host/share/file.csv','file://server/file.csv','http://a.b/map.csv',"$file.txt") {
+        $v=Invoke-OssPlan $wrong
+        Assert-Oss ($v.State -eq 'CONFIG_ERROR' -and !$test.Dns) 'reject UNC and wrong-extension paths'
+    }
+    $signed='http://oss.corp.test:80/net/NDP481.CAB?key=Secret%2F%2B%3D&Expires=abc+def:_~-./'
+    Set-OssMap "KB,URL,Build,Product`r`nKB5137299,https://generic.example.test/generic.msu,,`r`n`r`n kb5137299 , $signed , 26300 , client "
+    Push-Location $folder
+    try { $v=Invoke-OssPlan 'oss-packages.csv' } finally { Pop-Location }
+    Assert-Oss (($v | ConvertTo-Json -Depth 8) -notmatch 'Secret|NDP481|Expires') 'no signed URL or key in report'
+    $pkg=($NemesCatalog | Where-Object { $_.KB -eq 'KB5137299' -and $_.Build -eq 26300 }).WsusPayload
+    Assert-Oss ($v.State -ceq 'READY' -and $v.Source -eq 'OSS' -and $v.Directory -eq (Join-Path $folder Packages) -and
+        $test.Dns -eq 1 -and $test.Sent.Count -eq 1 -and $test.Sent[0].Pin -eq '203.0.113.3' -and
+        $test.Sent[0].Url -ceq $signed -and $test.Sent[0].Cab -and $test.Sent[0].Sha256 -ceq $pkg.SHA256 -and
+        $test.Sent[0].Size -eq $pkg.Size -and $test.Sent[0].Sha1 -eq [BitConverter]::ToString([Convert]::FromBase64String($pkg.Digest)).Replace('-','')) 'build and product override generic path with exact CAB pin'
+    Set-OssMap "KB,URL`nKB5137299,https://10.30.0.25:9443/net/NDP481.CAB"
+    $v=Invoke-OssPlan
+    Assert-Oss (!$test.Dns -and $v.State -eq 'READY' -and $test.Sent[0].Url -ceq 'https://10.30.0.25:9443/net/NDP481.CAB') 'numeric host avoids DNS'
+    Set-OssMap "KB,URL`nKB5137299,$signed"
+    foreach ($failure in 'MISSING','ACCESS_DENIED','HASH_ERROR','SIGNATURE_ERROR','FAILED') {
+        $test.State=$failure
+        $v=Invoke-OssPlan
+        Assert-Oss ($v.State -eq 'INCOMPLETE' -and $v.Items[0].State -eq $failure -and $test.Sent.Count -eq 1 -and !$v.Directory) 'no fallback after errors'
+        $sample=@{Downloads=$v;Summary=@{};SummaryEn=@{}}
+        Add-DownloadSummary $sample $sample.Summary
+        Add-DownloadSummary $sample $sample.SummaryEn -English
+        $lines=(Get-DownloadLines $sample) -join "`n"
+        Assert-Oss ($lines -match 'OSS 补丁包 / OSS packages' -and $lines -match 'oss.corp.test' -and $lines -notmatch 'WSUS|Secret|NDP481|Expires') 'bilingual OSS guidance'
+    }
+    $test.State='VERIFIED'
+    $test.FailDns=$true
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[0].Diagnostic.Code -eq 'OSS_DNS' -and $v.State -eq 'INCOMPLETE' -and !$test.Sent) 'DNS errors block GET'
+    $test.FailDns=$false
+    Set-OssMap "KB,URL,Build,Product`nKB5137299,http://oss.corp.test:80/other.msu,26200,Client"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[0].State -eq 'NO_LOCATION' -and !$test.Dns -and !$test.Sent) 'wrong platform makes no request'
+    Set-OssMap "KB,URL`nKB5137299,http://oss.corp.test:80/net.msu"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[0].PackageType -ceq 'MSU' -and !$test.Sent[0].Cab -and $v.Items[0].SHA256 -ne $pkg.SHA256) 'MSU uses a separate pin'
+    foreach ($state in 'INSTALLED','PENDING','REVIEW') {
+        $test.Inventory.KB5137299=$state
+        $v=Invoke-OssPlan
+        Assert-Oss ($v.Items[0].State -eq $state -and !$test.Dns -and !$test.Sent) 'covered, pending or uncertain update skipped'
+    }
+    $data.Decision.Plan=@{MissingKBs=''; MissingCount=0}
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'NOT_NEEDED' -and !$test.Dns -and !$test.Sent) 'no applicable updates'
+    $data.Build=20348; $data.ProductType=3; $data.UBR=0
+    $data.Decision.Plan.MissingKBs='KB5143584'
+    Set-OssMap "KB,URL`nKB5143584,http://oss.corp.test:80/target.msu`nKB5062572,http://oss.corp.test:80/prereq.cab"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'READY' -and $test.Dns -eq 1 -and ($test.Sent.Url -join ',') -ceq 'http://oss.corp.test:80/prereq.cab,http://oss.corp.test:80/target.msu') 'resolve once and fetch prerequisites first'
+    Set-OssMap "KB,URL`nKB5143584,https://10.11.12.13/target.msu`nKB5062572,http://oss.corp.test:80/prereq.cab"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'READY' -and $test.Dns -eq 1 -and ($test.Sent.Pin -join ',') -ceq '203.0.113.3,' -and
+        $test.Sent[1].Url -ceq 'https://10.11.12.13/target.msu') 'independent hosts per KB'
+    $test.State='HASH_ERROR'
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[1].State -eq 'BLOCKED' -and $test.Sent.Count -eq 1) 'failed prerequisite blocks dependent'
+    $test.State='CACHED'
+    $data.Build=14393; $data.UBR=9999; $data.Decision.Plan.MissingKBs='KB5134786'
+    Set-OssMap "KB,URL`nKB5134786,http://oss.corp.test:80/base.msu`nKB5143581,http://oss.corp.test:80/newer.msu"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[-1].KB -eq 'KB5143581' -and $v.Items[-1].ForKB -eq 'KB5134786' -and $v.Items[-1].State -eq 'CACHED') 'pinned superseding update'
+    $data.Build=26100; $data.Decision.Plan.MissingKBs='KB5143580'
+    Set-OssMap "KB,URL`nKB5143580,http://oss.corp.test:80/not-pinned.cab"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[-1].State -eq 'UNSUPPORTED' -and !$test.Dns -and !$test.Sent) 'cannot invent a CAB for an MSU-only entry'
+    Assert-Oss (!$test.Soap) 'never start a WSUS session'
+} finally { [IO.Directory]::Delete($folder,$true) }
+Write-Host 'PASS  OSS map, transfer policy and local KB selection / OSS 配置、传输与本机补丁选取测试通过'

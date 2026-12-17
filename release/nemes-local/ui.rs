@@ -119,6 +119,13 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
     if item.is_none() && diagnostic.is_null() && matches!(state, "NOT_NEEDED" | "READY") {
         return None;
     }
+    let oss = value["Source"] == "OSS";
+    let diagnostic = if oss {
+        item.and_then(|(_, r, _)| r.get("Diagnostic"))
+            .unwrap_or(diagnostic)
+    } else {
+        diagnostic
+    };
     let mut lines = Vec::new();
     if let Some((_, row, code)) = item {
         let kb = row["KB"].as_str().filter(|s| !s.is_empty());
@@ -144,7 +151,7 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
         *details = details.replacen(&format!("\n{heading}"), "", 1);
         lines.push(heading.clone());
     }
-    let response = if !diagnostic.is_null() || state == "WSUS_ERROR" {
+    let response = if !oss && (!diagnostic.is_null() || state == "WSUS_ERROR") {
         crate::nemes_local::server_response(diagnostic, true)
     } else {
         item.and_then(|(_, row, _)| crate::nemes_local::server_response(row, false))
@@ -167,7 +174,11 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
             lines.push(en.to_owned());
         }
     } else if let Some((_, _, code)) = item {
-        lines.push(crate::nemes_local::download_label("DownloadItem", code));
+        if let Some((zh, en)) = crate::nemes_local::oss_item_message(value, code) {
+            lines.push(format!("{zh}\n{en}"));
+        } else {
+            lines.push(crate::nemes_local::download_label("DownloadItem", code));
+        }
     } else {
         lines.push(crate::nemes_local::download_label("Download", state));
     }
@@ -182,7 +193,10 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
         }
     }
     if let Some(server) = value["Server"].as_str().filter(|s| !s.is_empty()) {
-        lines.push(format!("WSUS    {server}"));
+        lines.push(format!(
+            "{}    {server}",
+            if oss { "OSS · CSV" } else { "WSUS" }
+        ));
     }
     Some(lines.join("\n"))
 }
@@ -474,22 +488,33 @@ impl CveView<'_> {
     }
 }
 
-pub(super) const WSUS_BUTTON: &str = "WSUS 地址 / WSUS";
+pub(super) const WSUS_BUTTON: &str = "下载配置 / Download settings";
 pub(super) const DOWNLOAD_BUTTON: &str = "下载补丁 / Download patches";
 pub(super) const PACKAGES_BUTTON: &str = "打开补丁目录 / Open packages";
 pub(super) const WSUS_NOTE: &str = "只下载，不安装或重启 / Download only. No reboot.";
 
-pub(super) fn wsus_status(url: &str) -> &str {
+pub(super) fn source_status(url: &str, oss: bool) -> String {
     if url.is_empty() {
-        "离线 / Offline"
+        "离线 / Offline".to_owned()
+    } else if oss {
+        format!(
+            "OSS   {}",
+            std::path::Path::new(url)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("CSV")
+        )
     } else {
-        url
+        url.to_owned()
     }
 }
 
 pub(super) fn wsus_warning(url: &str, settings: WsusOptions) -> Option<&'static str> {
     if url.is_empty() {
         return None;
+    }
+    if settings.oss {
+        return Some("请核对 CSV 下载来源，HTTP 为明文 / Verify CSV sources. HTTP is unencrypted.");
     }
     if settings.allow_registration {
         return Some(if url.starts_with("http://") {
@@ -975,7 +1000,7 @@ impl Dashboard {
     }
 
     fn wsus_settings(&self, compact: bool, cx: &mut Context<Self>) -> Div {
-        let value = wsus_status(&self.wsus_url);
+        let value = source_status(&self.wsus_url, self.wsus_options.oss);
         let hint = match &self.phase {
             Phase::Running(_) => "正在离线扫描 / Offline scan in progress",
             _ if self.downloading => "正在下载并校验 / Downloading and verifying",
@@ -1096,7 +1121,15 @@ impl Dashboard {
             .px_6()
             .py_4()
             .gap_3()
-            .child(label("扫描不连接 WSUS，报告按需导出。\nScans stay offline. Export reports on demand.", 13., MUTED).flex_1().min_w_0())
+            .child(
+                label(
+                    "扫描全程离线，报告按需导出。\nScans stay offline. Export reports on demand.",
+                    13.,
+                    MUTED,
+                )
+                .flex_1()
+                .min_w_0(),
+            )
             .child(self.button("开始扫描 / Start scan", Action::Scan, cx));
         col().items_center().child(
             panel()
@@ -1154,7 +1187,7 @@ impl Dashboard {
                     )),
             );
         }
-        let source = "扫描不连接 WSUS / Scanning does not contact WSUS";
+        let source = "扫描全程离线 / Scans stay offline";
         col()
             .items_center()
             .pt_4()
@@ -1796,9 +1829,9 @@ mod tests {
 
     #[test]
     fn wsus_status_distinguishes_offline_from_an_explicit_server() {
-        assert_eq!(wsus_status(""), "离线 / Offline");
+        assert_eq!(source_status("", false), "离线 / Offline");
         let origin = "https://wsus.example.test:8531";
-        assert_eq!(wsus_status(origin), origin);
+        assert_eq!(source_status(origin, false), origin);
     }
 
     #[test]
