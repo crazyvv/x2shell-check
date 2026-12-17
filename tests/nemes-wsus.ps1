@@ -262,8 +262,34 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
     $wsusResults.SyncUpdates='<NewUpdates/><Truncated>false</Truncated>'
     $wsusResults.GetExtendedUpdateInfo2="<Updates><Update><ID>44</ID><Xml><![CDATA[$childCore$plainCab]]></Xml></Update></Updates>$cabLocation"
     $result=Test-WsusLive
-    Assert-Wsus ($result.State -ceq 'QUERY_ONLY' -and $result.Items[0].LocationSource -ceq 'GET_EXTENDED_UPDATE_INFO' -and
+    Assert-Wsus ($result.State -ceq 'QUERY_ONLY' -and $result.Items[0].LocationSource -ceq 'GET_EXTENDED_UPDATE_INFO2' -and
         $probe.GetExtendedUpdateInfo2 -match $localId -and $probe.GetExtendedUpdateInfo2 -match 'FileUrl' -and $probe.GetExtendedUpdateInfo2 -notmatch '>Core<' -and $calls -notcontains 'GET') 'global child lookup, no transfer'
+    foreach ($partial in '<Updates/>','<Updates><Update><ID>44</ID></Update></Updates>',"<Updates><Update><ID>44</ID><Xml><![CDATA[$plainCab]]></Xml></Update></Updates>") {
+        $wsusResults.GetExtendedUpdateInfo2=$partial+$cabLocation
+        $result=Test-WsusLive
+        $row=$result.Items[0]
+        Assert-Wsus ($result.State -ceq 'QUERY_ONLY' -and $row.CabOffered -and !$row.MsuOffered -and
+            $row.LocationSource -ceq 'GET_EXTENDED_UPDATE_INFO2' -and $row.MetadataState -ceq 'NOT_OFFERED' -and
+            !$row.RevisionNumber -and !$probe.GetFileLocations.Contains($child.Digest) -and
+            $probe.GetExtendedUpdateInfo2.Contains('<EncryptedData>YWJj</EncryptedData>')) 'identity-free response binds a pinned digest only and keeps previous cookie'
+    }
+    # The Windows 11 cumulative update and checkpoint share an update identity.
+    $pins=@($NemesCatalog | Where-Object { $_.Build -eq 26300 -and $_.KB -in 'KB5043080','KB5143579' } | ForEach-Object { $_.WsusPayload })
+    $pinTrace=@{Packages=$pins; Metadata=@{}}
+    $parts=foreach ($pin in $pins) {
+        $pinTrace.Metadata[$pin.Digest]=@{}
+        "<FileLocation><FileDigest>$($pin.Digest)</FileDigest><Url>https://10.20.30.40:8531/Content/$($pin.Name)</Url></FileLocation>"
+    }
+    $wsusResults.GetExtendedUpdateInfo2='<FileLocations>'+($parts -join '')+'</FileLocations>'
+    $pinMap=[hashtable]::new([StringComparer]::Ordinal)
+    Add-NemesExtendedById $wsusPost $pinTrace '<cookie/>' ([ordered]@{}) ([xml]'<Config/>').DocumentElement $pinMap
+    Assert-Wsus ($pinMap.Count -eq 2 -and $pinMap[$pins[0].Digest] -ne $pinMap[$pins[1].Digest]) 'separate digests under one child revision'
+    $wsusResults.GetExtendedUpdateInfo2="<Updates><Update><ID>44</ID><Xml><![CDATA[$revisedFile]]></Xml></Update></Updates>$revisionUrl"
+    $result=Test-WsusLive
+    Assert-Wsus ($result.Items[0].State -ceq 'NO_LOCATION' -and !$probe.GetFileLocations.Contains($first)) 'unbound XML cannot authorize an unknown digest'
+    $wsusResults.GetExtendedUpdateInfo2=$cabLocation.Replace('</FileLocations>',($cabLocation.Replace('<FileLocations>','').Replace('pinned.cab','other.cab')))
+    $result=Test-WsusLive
+    Assert-Wsus ($result.State -ceq 'WSUS_ERROR' -and $calls -notcontains 'GetFileLocations') 'conflicting digest locations are rejected'
     $wsusResults.GetExtendedUpdateInfo2='<Updates/>'
     $wsusResults.GetFileLocations=$cabLocation
     $result=Test-WsusLive

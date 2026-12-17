@@ -395,7 +395,9 @@ fn synchronize(
             <SkipSoftwareSync>false</SkipSoftwareSync></parameters>"
         );
         let complete = call(host, "SyncUpdates", &request, |reply| {
-            *cookie = cookie_xml(required(reply, "NewCookie")?)?;
+            if let Some(next) = optional(reply, "NewCookie")? {
+                *cookie = cookie_xml(next)?;
+            }
             page(reply, &mut cache, target, requested)
         })?;
         if complete {
@@ -536,6 +538,12 @@ impl Records {
             if excluded.contains(&id) {
                 continue;
             }
+            if matches!(requests[0], Query::Global(_))
+                && optional(row, "Xml")?.is_none_or(|xml| !xml.has_children())
+            {
+                // The server may provide only digest-bound locations.
+                continue;
+            }
             fragments.entry(id).or_default().push_str(text(row, "Xml")?);
             ensure!(
                 fragments.len() <= requests.len(),
@@ -641,7 +649,9 @@ fn fetch(
     cookie: &str,
     max: usize,
     queries: &[Query<'_>],
-) -> Result<Vec<LiveUpdate>> {
+    pinned: &HashMap<Identity, Vec<String>>,
+) -> Result<(Vec<LiveUpdate>, HashMap<String, String>)> {
+    let mut direct = HashMap::new();
     if queries.len() > MAX_REQUESTED {
         return Err(
             anyhow::Error::new(TransportError("SOAP_SYNC_LIMIT", 0)).context(Phase("SyncUpdates"))
@@ -677,56 +687,76 @@ fn fetch(
             )?;
         }
         params.push_str("</infoTypes>");
-        call(post, method, &params, |reply| records.receive(reply, chunk))?;
+        call(post, method, &params, |reply| {
+            records.receive(reply, chunk)?;
+            // FileLocations may be returned without Core/UpdateIdentity. A
+            // pinned digest in this batch identifies bytes, never a deployment.
+            if !pinned.is_empty() && out_of_scope(reply)?.is_empty() {
+                let urls = file_locations(reply)?;
+                for digest in chunk.iter().filter_map(|q| pinned.get(q.key())).flatten() {
+                    if let Some(url) = urls.get(digest) {
+                        ensure!(
+                            direct
+                                .insert(digest.clone(), url.clone())
+                                .is_none_or(|old| old == *url),
+                            "Conflicting WSUS locations"
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })?;
     }
-    Ok(records.finish())
+    Ok((records.finish(), direct))
 }
 
-pub(crate) fn extended_by_id(
-    hostname: &str,
-    identities: &[(String, u32)],
-    mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-) -> Result<Vec<LiveUpdate>> {
-    if identities.is_empty() {
-        return Ok(Vec::new());
+impl<F> Session<'_, F>
+where
+    F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+{
+    pub(crate) fn extended_by_id(
+        &mut self,
+        identities: &[(String, u32)],
+        pinned: &HashMap<Identity, Vec<String>>,
+    ) -> Result<(Vec<LiveUpdate>, HashMap<String, String>)> {
+        if identities.is_empty() {
+            return Ok(Default::default());
+        }
+        ensure!(
+            identities.len() <= MAX_REQUESTED,
+            "Too many WSUS identities"
+        );
+        let keys = identities
+            .iter()
+            .map(|(id, rev)| {
+                ensure!((1..=i32::MAX as u32).contains(rev), "Invalid WSUS revision");
+                Ok((guid(id)?, *rev))
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        let queries = keys.iter().map(Query::Global).collect::<Vec<_>>();
+        let (post, cookie, max) = self.connect()?;
+        fetch(post, cookie, max, &queries, pinned)
     }
-    ensure!(
-        identities.len() <= MAX_REQUESTED,
-        "Too many WSUS identities"
-    );
-    let keys = identities
-        .iter()
-        .map(|(id, rev)| {
-            ensure!((1..=i32::MAX as u32).contains(rev), "Invalid WSUS revision");
-            Ok((guid(id)?, *rev))
-        })
-        .collect::<Result<BTreeSet<_>>>()?;
-    let queries = keys.iter().map(Query::Global).collect::<Vec<_>>();
-    with_session(hostname, &mut post, |post, cookie, max| {
-        fetch(post, &cookie, max, &queries)
-    })
-}
 
-pub(crate) fn discover(
-    hostname: &str,
-    update_ids: &[String],
-    build: u64,
-    server: bool,
-    mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-) -> Result<Vec<LiveUpdate>> {
-    if update_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    ensure!(
-        update_ids.len() <= MAX_REQUESTED && build > 0,
-        "Invalid WSUS discovery request"
-    );
-    let requested = update_ids
-        .iter()
-        .map(|id| guid(id))
-        .collect::<Result<HashSet<_>>>()?;
-    with_session(hostname, &mut post, |post, mut cookie, max| {
-        let cache = synchronize(post, &mut cookie, Target { build, server }, &requested)?;
+    pub(crate) fn discover(
+        &mut self,
+        update_ids: &[String],
+        build: u64,
+        server: bool,
+    ) -> Result<Vec<LiveUpdate>> {
+        if update_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        ensure!(
+            update_ids.len() <= MAX_REQUESTED && build > 0,
+            "Invalid WSUS discovery request"
+        );
+        let requested = update_ids
+            .iter()
+            .map(|id| guid(id))
+            .collect::<Result<HashSet<_>>>()?;
+        let (post, cookie, max) = self.connect()?;
+        let cache = synchronize(post, cookie, Target { build, server }, &requested)?;
         let mut targets = HashSet::new();
         let mut children = HashSet::<&Identity>::new();
         for entry in cache
@@ -741,8 +771,8 @@ pub(crate) fn discover(
             .filter(|(_, e)| e.deployed && (e.selected || children.contains(&e.key)))
             .map(|(id, e)| Query::Local(*id, e))
             .collect::<Vec<_>>();
-        let mut updates = fetch(post, &cookie, max, &queries)?;
+        let (mut updates, _) = fetch(post, cookie, max, &queries, &HashMap::new())?;
         updates.retain(|u| targets.contains(&(u.id.clone(), u.revision)));
         Ok(updates)
-    })
+    }
 }

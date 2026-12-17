@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "wsus/sync.rs"]
 mod sync;
-pub(super) use sync::{LiveFile, LiveUpdate, discover, extended_by_id};
+pub(super) use sync::{LiveFile, LiveUpdate};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TransportSecurity {
@@ -627,30 +627,44 @@ fn exchange<T>(
     parse(result)
 }
 
-/// Resolve only known, canonical SHA-1 identifiers from the local catalog.
-/// A location is untrusted until the caller validates its origin and contents.
-pub(super) fn locations(
-    hostname: &str,
-    digests: &[String],
-    mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-) -> Result<HashMap<String, String>> {
-    if digests.is_empty() {
-        return Ok(HashMap::new());
-    }
-    ensure!(digests.len() <= 256, "Invalid WSUS request");
-    let mut requested = HashSet::new();
-    let mut files = String::new();
-    for digest in digests {
-        ensure!(
-            digest.len() == 28 && STANDARD.decode(digest).is_ok_and(|bytes| bytes.len() == 20),
-            "Invalid WSUS digest"
-        );
-        if requested.insert(digest.as_str()) {
-            files.push_str(&format!("<base64Binary>{digest}</base64Binary>"));
-        }
-    }
+// One authorization per query. Keep the same client identity and updated
+// cookie across sync, direct identity lookup and the final digest request.
+pub(super) struct Session<'a, F> {
+    post: &'a mut F,
+    hostname: &'a str,
+    client_id: &'a str,
+    ticket: Option<(String, usize)>,
+}
 
-    with_session(hostname, &mut post, |post, cookie, _| {
+impl<F> Session<'_, F>
+where
+    F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+{
+    fn connect(&mut self) -> Result<(&mut F, &mut String, usize)> {
+        if self.ticket.is_none() {
+            self.ticket = Some(session(self.hostname, self.client_id, self.post)?);
+        }
+        let (cookie, max) = self.ticket.as_mut().unwrap();
+        Ok((self.post, cookie, *max))
+    }
+    pub(super) fn locations(&mut self, digests: &[String]) -> Result<HashMap<String, String>> {
+        if digests.is_empty() {
+            return Ok(HashMap::new());
+        }
+        ensure!(digests.len() <= 256, "Invalid WSUS request");
+        let mut requested = HashSet::new();
+        let mut files = String::new();
+        for digest in digests {
+            ensure!(
+                digest.len() == 28 && STANDARD.decode(digest).is_ok_and(|bytes| bytes.len() == 20),
+                "Invalid WSUS digest"
+            );
+            if requested.insert(digest.as_str()) {
+                files.push_str(&format!("<base64Binary>{digest}</base64Binary>"));
+            }
+        }
+
+        let (post, cookie, _) = self.connect()?;
         let params = format!("{cookie}<fileDigests>{files}</fileDigests>");
         call(post, "GetFileLocations", &params, |reply| {
             let map = file_locations(reply)?;
@@ -660,15 +674,15 @@ pub(super) fn locations(
             );
             Ok(map)
         })
-    })
+    }
 }
 
 // A session restart must discard all revision IDs, file locations and cookies
 // from the previous attempt. The retry reuses the same client identity.
-fn with_session<T, F>(
+pub(super) fn with_session<T, F>(
     hostname: &str,
     post: &mut F,
-    mut query: impl FnMut(&mut F, String, usize) -> Result<T>,
+    mut query: impl FnMut(&mut Session<'_, F>) -> Result<T>,
 ) -> Result<T>
 where
     F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
@@ -676,8 +690,12 @@ where
     ensure!(dns_name(hostname), TransportError("CLIENT_NAME", 0));
     let id = client_id();
     for attempt in 0..=1 {
-        let result =
-            session(hostname, &id, post).and_then(|(cookie, max)| query(post, cookie, max));
+        let result = query(&mut Session {
+            post,
+            hostname,
+            client_id: &id,
+            ticket: None,
+        });
         if attempt == 0
             && result.as_ref().is_err_and(|err| {
                 matches!(
@@ -801,6 +819,32 @@ fn file_locations(reply: Node<'_, '_>) -> Result<HashMap<String, String>> {
 mod tests {
     use super::*;
 
+    fn locations(
+        host: &str,
+        digests: &[String],
+        mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+    ) -> Result<HashMap<String, String>> {
+        with_session(host, &mut post, |c| c.locations(digests))
+    }
+    fn discover(
+        host: &str,
+        ids: &[String],
+        build: u64,
+        server: bool,
+        mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Vec<LiveUpdate>> {
+        with_session(host, &mut post, |c| c.discover(ids, build, server))
+    }
+    fn extended_by_id(
+        host: &str,
+        ids: &[(String, u32)],
+        mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Vec<LiveUpdate>> {
+        with_session(host, &mut post, |c| {
+            c.extended_by_id(ids, &HashMap::new())
+                .map(|(updates, _)| updates)
+        })
+    }
     const FIRST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     const SECOND: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQE=";
     const CONFIG: &str = "<LastChange>2025-01-31T04:16:35.24Z</LastChange>\

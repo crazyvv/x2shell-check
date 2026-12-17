@@ -2730,14 +2730,17 @@ function Get-NemesBatchSize($Config) {
     $batch
 }
 
-function Add-NemesExtendedById($Post,$Trace,[string]$Cookie,$Selected,$Config) {
+function Add-NemesExtendedById($Post,$Trace,[string]$Cookie,$Selected,$Config,$Locations) {
     $batch=Get-NemesBatchSize $Config
     # Metadata for a catalog-pinned child can be queried without assuming any
     # server-local revision ID or registration state.
     $children=@{}
     foreach ($pkg in $Trace.Packages) {
         if ($pkg.RevisionNumber -and !($selected.Values | Where-Object { $_.UpdateID -eq $pkg.UpdateID -and $_.Files.Count })) {
-            $children[$pkg.UpdateID]=$pkg
+            # One revision can contain both a checkpoint and a cumulative MSU.
+            if (!$children[$pkg.UpdateID]) { $children[$pkg.UpdateID]=@{RevisionNumber=$pkg.RevisionNumber;Digests=@()} }
+            if ($children[$pkg.UpdateID].RevisionNumber -ne $pkg.RevisionNumber) { throw 'WSUS conflicting package revisions' }
+            $children[$pkg.UpdateID].Digests+=$pkg.Digest
         }
     }
     $types='<infoTypes><XmlUpdateFragmentType>Extended</XmlUpdateFragmentType><XmlUpdateFragmentType>FileUrl</XmlUpdateFragmentType></infoTypes>'
@@ -2745,20 +2748,36 @@ function Add-NemesExtendedById($Post,$Trace,[string]$Cookie,$Selected,$Config) {
     for ($i=0;$i -lt $keys.Count;$i+=$batch) {
         $Trace.Stage='GetExtendedUpdateInfo2'
         $pending=@{}
+        $pins=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $request=foreach ($id in $keys[$i..([Math]::Min($i+$batch,$keys.Count)-1)]) {
+            foreach ($digest in $children[$id].Digests) { [void]$pins.Add($digest) }
             $pending[$id]=$children[$id].RevisionNumber
             "<UpdateIdentity><UpdateID>$id</UpdateID><RevisionNumber>$($pending[$id])</RevisionNumber></UpdateIdentity>"
         }
         $reply=Invoke-NemesSoap $Post GetExtendedUpdateInfo2 ($Cookie+'<updateIDs>'+($request -join '')+'</updateIDs>'+$types)
         $urls=Get-NemesLocationsMap $reply
+        # Extended + FileUrl can omit the Core fragment containing UpdateIdentity.
+        # Retain only locations for exact pins in this batch. A URL alone is not
+        # evidence of a revision and cannot authorize new file hashes.
+        # 缺少更新标识时，只保留与本批内置摘要匹配的地址，不推断修订号。
+        foreach ($digest in $pins) {
+            if (!$urls.ContainsKey($digest)) { continue }
+            if ($Locations.ContainsKey($digest) -and $Locations[$digest] -cne $urls[$digest]) { throw 'WSUS conflicting locations' }
+            $Locations[$digest]=$urls[$digest]
+            $Trace.Metadata[$digest].Source='GET_EXTENDED_UPDATE_INFO2'
+            $Trace.Metadata[$digest].SourceDigest=$digest
+        }
         foreach ($item in (Get-NemesWsusArray $reply Updates Update)) {
+            $xml=Get-NemesSoapElement $item Xml -Optional
+            if (!$xml -or !$xml.PSBase.HasChildNodes) { continue }
             $root=Read-NemesMetadata $item
-            # Extended-only responses can omit UpdateIdentity. Never infer identity from order.
+            # Never infer identity from the order of updates.
             if (!$root.SelectSingleNode('UpdateIdentity')) { continue }
             $entry=Get-NemesMetadataIdentity $root
             $id=$entry.UpdateID
             if ($pending[$id] -ne $entry.RevisionNumber) { throw 'WSUS unrequested metadata' }
             $pending.Remove($id)
+            $entry.ByIdentity=$true
             Read-NemesUpdateFiles $entry $root $urls
             $selected[$id]=$entry
         }
@@ -2839,7 +2858,8 @@ function Set-NemesMetadata($Trace,$Records,$Locations) {
         if ($file.Url) {
             if ($Locations.ContainsKey($file.Digest) -and $Locations[$file.Digest] -cne $file.Url) { throw 'WSUS conflicting locations' }
             $Locations[$file.Digest]=$file.Url
-            $meta.Source='GET_EXTENDED_UPDATE_INFO'
+            $meta.Source=if ($target.ByIdentity) { 'GET_EXTENDED_UPDATE_INFO2' } else { 'GET_EXTENDED_UPDATE_INFO' }
+            $meta.SourceDigest=$file.Digest
         }
     }
 }
@@ -2950,7 +2970,7 @@ function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptbl
                 if ($phase -eq 'Sync') {
                     $cache=Get-NemesSyncUpdates $Post $Trace ([ref]$ticketXml)
                     $records=Get-NemesExtendedUpdates $Post $Trace $ticketXml $cache $config
-                } else { Add-NemesExtendedById $Post $Trace $ticketXml $records $config }
+                } else { Add-NemesExtendedById $Post $Trace $ticketXml $records $config $locations }
             } catch {
                 # Only explicit method unavailability or size limits allow a
                 # digest lookup. Never downgrade authorization or trust errors.
@@ -3232,7 +3252,7 @@ function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$Pinn
         Get-NemesMetadataText $row $meta.State
     }
     if (!$Locations.Contains($pkg.Digest)) { $row.State='NO_LOCATION'; return }
-    $row.LocationSource=if ($meta.Source) { $meta.Source } else { 'GET_FILE_LOCATIONS' }
+    $row.LocationSource=if ($meta.SourceDigest -ceq $pkg.Digest) { $meta.Source } else { 'GET_FILE_LOCATIONS' }
     $sha1=[BitConverter]::ToString([Convert]::FromBase64String($pkg.Digest)).Replace('-','')
     if ($sha1.Length -ne 40 -or $pkg.SHA256 -cnotmatch '\A[0-9a-fA-F]{64}\z') { $row.State='UNSUPPORTED'; return }
     $row.ContentSHA1=$sha1
