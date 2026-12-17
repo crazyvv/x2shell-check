@@ -239,7 +239,7 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
         FORMAT_NOTE,
         [10, top + 126, 384, 39],
         0,
-        "优先下载完整 CAB，仅有 MSU 时下载 MSU。下载不会安装，安装 CAB 需单独确认。\r\nThe app prefers a full CAB. If unavailable, it downloads a matching MSU.\r\nDownloads never install updates. Confirm CAB installation separately.",
+        "优先下载完整 CAB，仅有 MSU 时下载 MSU。安装步骤请点“手动安装”。\r\nThe app prefers a full CAB. If unavailable, it downloads a matching MSU.\r\nDownloads never install updates. See Manual install for steps.",
     );
     item(
         BUTTON,
@@ -741,7 +741,7 @@ mod tests {
             assert!(GetDlgItem(hwnd, 207).is_null());
             let policy = contents(FORMAT_NOTE);
             assert!(policy.contains("优先下载完整 CAB，仅有 MSU 时下载 MSU"));
-            assert!(policy.contains("Confirm CAB installation separately"));
+            assert!(policy.contains("See Manual install for steps"));
             // BM_CLICK relies on activation. Simulate the same checked state
             // and BN_CLICKED notifications without activating a hidden dialog.
             let notify = |id| {

@@ -2,11 +2,13 @@
 //! No proxy discovery, executable invocation, certificate downloads by WinTrust
 //! or updates to servicing policy. Diagnostic excerpts never affect decisions.
 
+mod diagnostic;
 use super::{
     downloads::{FetchResult, parse_url},
     safe_path,
     wsus::{TransportError, TransportSecurity},
 };
+use diagnostic::{Issue, Transfer};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -40,6 +42,7 @@ const MAX_SIZE: u64 = 8 << 30;
 const TIMEOUT_MS: i32 = 30_000;
 // An idle WSUS application pool may need to start before the first reply.
 const SOAP_TIMEOUT_MS: i32 = 60_000;
+const PACKAGE_TIMEOUT_MS: i32 = 90_000;
 const DEADLINE: Duration = Duration::from_secs(20 * 60);
 
 const MAX_SOAP: u64 = 4 << 20;
@@ -94,110 +97,97 @@ pub(super) fn fetch(
     pinned_ip: &str,
     skip_certificate_check: bool,
 ) -> FetchResult {
-    let failed = (FAILED, String::new(), String::new(), None);
     let expected = Expected { sha1, sha256, size };
-    // Reuse the planner's parser. Never pass the entire URL to a second parser.
+    let failure = |issue: Issue, server| {
+        (
+            issue.state,
+            String::new(),
+            String::new(),
+            server,
+            Some(issue.detail(size)),
+        )
+    };
     let Some((host, port, path)) = parse_url(url) else {
-        return failed;
+        return failure(Issue::new("Request", "URL_POLICY"), None);
     };
     let Some(name) = expected.filename(path.to_ascii_lowercase().ends_with(".cab")) else {
-        return failed;
+        return failure(Issue::new("Request", "PACKAGE_METADATA"), None);
     };
-    if !valid_address(host, pinned_ip) || port == 0 {
-        return failed;
-    }
     let https = url.starts_with("https://");
-    if !https && !url.starts_with("http://") {
-        return failed;
+    if !valid_address(host, pinned_ip) || port == 0 || (!https && !url.starts_with("http://")) {
+        return failure(Issue::new("Request", "AddressPolicy"), None);
     }
     let security = TransportSecurity {
         https,
         skip_certificate_check,
     };
     let mut message = None;
-    match acquire(dir, &name, expected, |file| {
-        let started = Instant::now();
-        let prepared =
-            prepare(host, port, path, pinned_ip, false, security).map_err(package_failure)?;
-        send(&prepared, None).map_err(package_failure)?;
+    let result = acquire(dir, &name, expected, |file| {
+        receive_package(file, size, &mut message, || {
+            prepare(host, port, path, pinned_ip, false, security)
+        })
+    });
+    match result {
+        Ok((state, measured)) => (state, name, measured, None, None),
+        Err(issue) => failure(issue, message),
+    }
+}
+
+// Only an idempotent content GET may be repeated, once, before any bytes
+// have reached disk. Keep the same location, pin, security and time budget.
+fn receive_package(
+    file: &mut File,
+    size: u64,
+    message: &mut Option<String>,
+    mut open: impl FnMut() -> HttpResult<Prepared>,
+) -> Transfer<()> {
+    let started = Instant::now();
+    let mut attempt = |file: &mut File| {
+        let prepared = open().map_err(Issue::http)?;
+        send(&prepared, None).map_err(Issue::http)?;
         receive(&prepared.request, Response::Package(size), file, started).map_err(|err| {
-            message = super::wsus::server_message(&err).map(str::to_owned);
+            *message = super::wsus::server_message(&err).map(str::to_owned);
             err.downcast_ref::<TransportError>()
                 .copied()
-                .map_or(FAILED, package_failure)
+                .map_or_else(|| Issue::new("Receive", "READ_FAILED"), Issue::http)
         })
-    }) {
-        Ok((state, measured)) => (state, name, measured, None),
-        Err(state) => (state, String::new(), String::new(), message),
+    };
+    let mut result = attempt(file);
+    if result.is_err_and(Issue::transient_get)
+        && file.stream_position().ok() == Some(0)
+        && file.metadata().is_ok_and(|m| m.len() == 0)
+        && started.elapsed() < DEADLINE
+    {
+        result = attempt(file);
     }
-}
-
-// Keep all path components pinned against renames and hold the verified file
-// read-only across both DISM calls. Reopen only a catalog-derived leaf name.
-#[cfg(feature = "desktop")]
-pub(super) fn lock_cab(path: &Path, sha1: &str, sha256: &str, size: u64) -> Outcome<Vec<File>> {
-    let expected = Expected { sha1, sha256, size };
-    let name = expected.filename(true).ok_or(FAILED)?;
-    if path.file_name().and_then(|n| n.to_str()) != Some(name.as_str()) {
-        return Err(FAILED);
-    }
-    let mut guards = lock_package_path(path)?;
-    verify(guards.last_mut().ok_or(FAILED)?, path, expected)?;
-    Ok(guards)
-}
-
-#[cfg(any(feature = "desktop", test))]
-fn lock_package_path(path: &Path) -> Outcome<Vec<File>> {
-    let path = safe_path(path, false).map_err(|_| FAILED)?;
-    let mut guards = Vec::new();
-    let mut parents = path.ancestors().skip(1).collect::<Vec<_>>();
-    while let Some(dir) = parents.pop() {
-        if dir.parent().is_none() {
-            continue;
-        }
-        let guard = OpenOptions::new()
-            .access_mode(0x81) // FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(dir)
-            .map_err(|_| FAILED)?;
-        check_handle(&guard, true)?;
-        guards.push(guard);
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&path)
-        .map_err(|_| FAILED)?;
-    check_handle(&file, false)?;
-    guards.push(file);
-    Ok(guards)
+    result.map_err(|issue| file.metadata().map_or(issue, |m| issue.bytes(m.len())))
 }
 
 fn acquire(
     dir: &Path,
     name: &str,
     expected: Expected<'_>,
-    receive: impl FnOnce(&mut File) -> Outcome<()>,
-) -> Outcome<(&'static str, String)> {
+    receive: impl FnOnce(&mut File) -> Transfer<()>,
+) -> Transfer<(&'static str, String)> {
     // Create only the leaf under the administrator-provisioned directory.
-    let dir = safe_path(dir, true).map_err(|_| FAILED)?;
+    let dir = safe_path(dir, true).map_err(|e| Issue::path("Directory", e))?;
     match fs::create_dir(&dir) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(FAILED),
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            return Err(Issue::io("Directory", "CREATE_DIRECTORY", e));
+        }
         _ => {}
     }
-    let dir = safe_path(&dir, false).map_err(|_| FAILED)?;
+    let dir = safe_path(&dir, false).map_err(|e| Issue::path("Directory", e))?;
     // Deny deletion/rename of the directory while its children are in use.
     let guard = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&dir)
-        .map_err(|_| FAILED)?;
-    check_handle(&guard, true)?;
+        .map_err(|e| Issue::io("Directory", "OPEN_DIRECTORY", e))?;
+    check_handle(&guard, true).map_err(|_| Issue::new("Directory", "UNSAFE_FILE"))?;
 
-    let target = safe_path(&dir.join(name), true).map_err(|_| FAILED)?;
+    let target = safe_path(&dir.join(name), true).map_err(|e| Issue::path("Cache", e))?;
     match OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -209,17 +199,20 @@ fn acquire(
             return Ok(("CACHED", measured));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(FAILED),
+        Err(e) => return Err(Issue::io("Cache", "OPEN_CACHE", e)),
     }
 
     let ext = if name.ends_with(".cab") { "cab" } else { "msu" };
     let path = dir.join(format!(".{:032x}.partial.{ext}", rand::random::<u128>()));
-    let mut temp = Staged::create(&path)?;
+    let mut temp = Staged::create(&path).map_err(|e| Issue::io("Create", "TEMP_CREATE", e))?;
     receive(&mut temp.file)?;
-    temp.file.sync_all().map_err(|_| FAILED)?;
+    temp.file
+        .sync_all()
+        .map_err(|e| Issue::io("Write", "FLUSH_FILE", e))?;
     // Validate the bytes on disk, through the original open handle.
     let measured = verify(&mut temp.file, &path, expected)?;
-    temp.publish(&target)?;
+    temp.publish(&target)
+        .map_err(|e| Issue::io("Publish", "RENAME_FILE", e).bytes(expected.size))?;
     Ok(("VERIFIED", measured))
 }
 
@@ -323,27 +316,43 @@ fn check_digests(source: &mut impl Read, expected: Expected<'_>) -> Outcome<Stri
     Ok(measured)
 }
 
-fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Outcome<String> {
-    check_handle(file, false)?;
-    let length = file.metadata().map_err(|_| FAILED)?.len();
+fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<String> {
+    check_handle(file, false).map_err(|_| Issue::new("Verify", "UNSAFE_FILE"))?;
+    let length = file
+        .metadata()
+        .map_err(|e| Issue::io("Verify", "FILE_INFO", e))?
+        .len();
     if !(1..=MAX_SIZE).contains(&length) || length != expected.size {
-        return Err(HASH_ERROR);
+        return Err(Issue::verification(HASH_ERROR, "SIZE_MISMATCH").bytes(length));
     }
-    file.rewind().map_err(|_| FAILED)?;
-    let measured = check_digests(file, expected)?;
-    file.rewind().map_err(|_| FAILED)?;
-    if !microsoft_signed(file, path) {
-        return Err("SIGNATURE_ERROR");
-    }
+    let read_error = |err| Issue::io("Verify", "READ_FILE", err).bytes(length);
+    file.rewind().map_err(read_error)?;
+    let measured = check_digests(file, expected).map_err(|state| {
+        Issue::verification(
+            state,
+            if state == HASH_ERROR {
+                "HASH_MISMATCH"
+            } else {
+                "HASH_READ"
+            },
+        )
+        .bytes(length)
+    })?;
+    file.rewind().map_err(read_error)?;
+    microsoft_signature(file, path).map_err(|status| {
+        Issue::verification("SIGNATURE_ERROR", "MICROSOFT_SIGNATURE")
+            .native(status)
+            .bytes(length)
+    })?;
     // Reject signed executables renamed to .msu. Legacy packages use a
     // cabinet, whereas recent cumulative updates can use a WIM container.
-    file.rewind().map_err(|_| FAILED)?;
+    file.rewind().map_err(read_error)?;
     let mut magic = [0u8; 8];
-    file.read_exact(&mut magic).map_err(|_| FAILED)?;
+    file.read_exact(&mut magic).map_err(read_error)?;
     if !package_header(&magic)
         || (path.extension().is_some_and(|v| v == "cab") && !magic.starts_with(b"MSCF"))
     {
-        return Err(FAILED);
+        return Err(Issue::new("Verify", "PACKAGE_FORMAT").bytes(length));
     }
     Ok(measured)
 }
@@ -360,7 +369,7 @@ struct Staged {
 }
 
 impl Staged {
-    fn create(path: &Path) -> Outcome<Self> {
+    fn create(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -368,15 +377,14 @@ impl Staged {
             .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .share_mode(FILE_SHARE_READ)
-            .open(path)
-            .map_err(|_| FAILED)?;
+            .open(path)?;
         Ok(Self {
             file,
             published: false,
         })
     }
 
-    fn publish(mut self, target: &Path) -> Outcome<()> {
+    fn publish(mut self, target: &Path) -> io::Result<()> {
         let name: Vec<u16> = target.as_os_str().encode_wide().collect();
         // FILE_RENAME_INFO has a flexible UTF-16 tail. Allocate aligned storage.
         let bytes = name.len() * size_of::<u16>();
@@ -400,7 +408,7 @@ impl Staged {
             )
         };
         if ok == 0 {
-            return Err(FAILED);
+            return Err(io::Error::last_os_error());
         }
         self.published = true;
         Ok(())
@@ -425,7 +433,11 @@ impl Drop for Staged {
     }
 }
 
+#[cfg(test)]
 fn microsoft_signed(file: &File, path: &Path) -> bool {
+    microsoft_signature(file, path).is_ok()
+}
+fn microsoft_signature(file: &File, path: &Path) -> Result<(), u32> {
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut source = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -450,12 +462,11 @@ fn microsoft_signed(file: &File, path: &Path) -> bool {
     // signer and chain are borrowed from this exact verification, never from
     // an independent query that could return another embedded certificate.
     unsafe {
-        let valid = WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast()) == 0
-            && !data.hWVTStateData.is_null()
-            && microsoft_publisher(&data);
+        let status = WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast());
+        let valid = status == 0 && !data.hWVTStateData.is_null() && microsoft_publisher(&data);
         data.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast());
-        valid
+        if valid { Ok(()) } else { Err(status as u32) }
     }
 }
 
@@ -516,8 +527,7 @@ unsafe fn microsoft_publisher(data: &WINTRUST_DATA) -> bool {
 
 type HttpResult<T> = Result<T, TransportError>;
 
-// The GET API returns package states, while SOAP queries preserve the exact
-// stage and error number for the operator. Never propagate untrusted headers.
+// Preserve stable item states alongside the transfer stage and native error.
 fn package_failure(err: TransportError) -> &'static str {
     match err {
         TransportError("HTTP", 404 | 410) => "MISSING",
@@ -703,6 +713,18 @@ fn prepare(
     if !valid_address(host, pinned_ip) || port == 0 {
         return Err(TransportError("AddressPolicy", 0));
     }
+    open_request(host, port, path, pinned_ip, soap, security)
+}
+
+// Production calls this only through prepare, after validating the pinned host.
+fn open_request(
+    host: &str,
+    port: u16,
+    path: &str,
+    pinned_ip: &str,
+    soap: bool,
+    security: TransportSecurity,
+) -> HttpResult<Prepared> {
     let host: Vec<_> = host.encode_utf16().chain([0]).collect();
     let path: Vec<_> = path.encode_utf16().chain([0]).collect();
     // SAFETY: strings are NUL terminated and parent handles outlive children.
@@ -718,7 +740,11 @@ fn prepare(
             ),
             "WinHttpOpen",
         )?;
-        let receive_ms = if soap { SOAP_TIMEOUT_MS } else { TIMEOUT_MS };
+        let receive_ms = if soap {
+            SOAP_TIMEOUT_MS
+        } else {
+            PACKAGE_TIMEOUT_MS
+        };
         if WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, receive_ms) == 0 {
             return Err(last_error("WinHttpSetTimeouts"));
         }
@@ -787,9 +813,8 @@ fn prepare(
                 return Err(last_error("WinHttpSetOption(RESOLUTION_HOSTNAME)"));
             }
         }
-        // This callback observes TLS failures on SOAP requests only.
         // Diagnostics are optional and do not change transport policy.
-        let tls_watch = (soap && security.https).then(|| {
+        let tls_watch = security.https.then(|| {
             let watch = TlsWatch::new();
             WinHttpSetStatusCallback(
                 request.0,
@@ -906,7 +931,15 @@ fn send(prepared: &Prepared, soap: Option<(&[u16], &[u8])>) -> HttpResult<()> {
             body.as_ptr().cast(),
             body.len() as u32,
         ),
-        None => (null(), 0, null(), 0),
+        None => {
+            let identity = w!("Accept-Encoding: identity\r\n");
+            (
+                identity,
+                "Accept-Encoding: identity\r\n".len() as u32,
+                null(),
+                0,
+            )
+        }
     };
     let request = &prepared.request;
     let watch = prepared.tls_watch.as_ref();
@@ -938,14 +971,16 @@ enum Response {
 impl Response {
     fn length(self, cl: Option<&str>, transfer: Option<&str>) -> Outcome<Option<u64>> {
         if let Some(encoding) = transfer {
-            // WinHTTP removes chunk framing. Only SOAP may be chunked.
-            return if matches!(self, Self::Soap)
-                && cl.is_none()
-                && encoding.eq_ignore_ascii_case("chunked")
-            {
-                Ok(None)
-            } else {
-                Err(FAILED)
+            // WinHTTP returns decoded bytes. Keep the catalog length as an
+            // exact hard limit even for chunked transfers. Never accept a
+            // second length field, another encoding or an unbounded body.
+            if cl.is_some() || !encoding.eq_ignore_ascii_case("chunked") {
+                return Err(FAILED);
+            }
+            return match self {
+                Self::Soap => Ok(None),
+                Self::Package(size) if (1..=MAX_SIZE).contains(&size) => Ok(Some(size)),
+                _ => Err(FAILED),
             };
         }
         let value = cl.ok_or(FAILED)?;
@@ -1056,10 +1091,13 @@ fn receive_body(
     output: &mut impl Write,
     started: Instant,
 ) -> HttpResult<()> {
-    if header(request, WINHTTP_QUERY_CONTENT_ENCODING, &mut 0)?.is_some()
-        || header(request, WINHTTP_QUERY_CONTENT_RANGE, &mut 0)?.is_some()
-    {
+    if single_header(request, WINHTTP_QUERY_CONTENT_ENCODING)?.is_some_and(|encoding| {
+        !matches!(kind, Response::Package(_)) || !encoding.eq_ignore_ascii_case("identity")
+    }) {
         return Err(TransportError("ResponseEncoding", 0));
+    }
+    if header(request, WINHTTP_QUERY_CONTENT_RANGE, &mut 0)?.is_some() {
+        return Err(TransportError("ContentRange", 0));
     }
     let framing_error = |state| {
         TransportError(
@@ -1118,9 +1156,9 @@ fn receive_body(
                 kind.mismatch()
             })
         })?;
-        output
-            .write_all(&buf[..count as usize])
-            .map_err(|_| TransportError("WriteBody", 0))?;
+        output.write_all(&buf[..count as usize]).map_err(|e| {
+            TransportError("WriteBody", e.raw_os_error().unwrap_or_default() as u32)
+        })?;
     }
 }
 
@@ -1139,21 +1177,161 @@ mod tests {
     const URL: &str =
         "https://10.1.2.3:8531/Content/AB/01020304050607080910111213141516171819AB.msu";
 
+    fn serve_get(
+        serve: impl FnOnce(std::net::TcpStream) + Send + 'static,
+    ) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(45)))
+                .unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                assert!(headers.len() < 16384);
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                headers.push(byte[0]);
+            }
+            let request = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /content/test.cab "));
+            assert!(request.contains("accept-encoding: identity"));
+            assert!(!request.contains("authorization:"));
+            serve(stream);
+        });
+        (port, worker)
+    }
+
+    fn loopback(port: u16) -> HttpResult<Prepared> {
+        open_request(
+            "127.0.0.1",
+            port,
+            "/Content/test.cab",
+            "",
+            false,
+            mode(false, false),
+        )
+    }
+
+    fn chunked(mut stream: std::net::TcpStream, mut data: impl Read) {
+        stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Encoding: identity\r\nConnection: close\r\n\r\n").unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let count = data.read(&mut buf).unwrap();
+            if count == 0 {
+                break;
+            }
+            write!(stream, "{count:x}\r\n").unwrap();
+            stream.write_all(&buf[..count]).unwrap();
+            stream.write_all(b"\r\n").unwrap();
+        }
+        stream.write_all(b"0\r\n\r\n").unwrap();
+    }
+
     #[test]
-    fn cab_preflight_locks_allow_readers_but_prevent_substitution() {
+    fn retry_get_once_only_before_writing() {
+        let timeout = TransportError("WinHttpReceiveResponse", ERROR_WINHTTP_TIMEOUT);
+        for (op, code) in [
+            ("HTTP", 503),
+            ("WinHttpSendRequest", 12175),
+            ("Deadline", 12002),
+            ("WriteBody", 12030),
+        ] {
+            assert!(!Issue::http(TransportError(op, code)).transient_get());
+        }
+        let mut file = tempfile::tempfile().unwrap();
+        let mut calls = 0;
+        let err = receive_package(&mut file, 4, &mut None, || {
+            calls += 1;
+            Err(timeout)
+        })
+        .unwrap_err();
+        assert_eq!(calls, 2);
+        assert_eq!(err.detail(4)["ReceivedBytes"], 0);
+        let (port, server) = serve_get(|stream| chunked(stream, &b"body"[..]));
+        calls = 0;
+        receive_package(&mut file, 4, &mut None, || {
+            calls += 1;
+            if calls == 1 {
+                Err(TransportError("WinHttpReadData", 12030))
+            } else {
+                loopback(port)
+            }
+        })
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(calls, 2);
+        file.rewind().unwrap();
+        let mut body = Vec::new();
+        file.read_to_end(&mut body).unwrap();
+        assert_eq!(body, b"body");
+        calls = 0;
+        let err = receive_package(&mut file, 8, &mut None, || {
+            calls += 1;
+            Err(timeout)
+        })
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(err.detail(8)["ReceivedBytes"], 4);
+    }
+
+    #[test]
+    fn status_error_keeps_server_text_without_retrying_or_writing() {
+        let (port, server) = serve_get(|mut stream| {
+            stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nbusy").unwrap();
+        });
+        let mut file = tempfile::tempfile().unwrap();
+        let mut message = None;
+        let mut calls = 0;
+        let err = receive_package(&mut file, 4, &mut message, || {
+            calls += 1;
+            assert_eq!(calls, 1);
+            loopback(port)
+        })
+        .unwrap_err();
+        server.join().unwrap();
+        assert!(message.unwrap().contains("503"));
+        assert_eq!(err.detail(4)["NativeCode"], 503);
+        assert_eq!(err.detail(4)["ReceivedBytes"], 0);
+    }
+
+    #[test]
+    #[ignore = "requires a pinned Microsoft CAB from the optional Windows verification workflow"]
+    fn kb5137299_real_cab_transfer() {
+        let expected = Expected {
+            sha1: "3713B1ADD8E422F548A8AD47E75862B49760C06A",
+            sha256: "8D24EB435883469C0BF203FD992C9F7AAA786E4DB3883414D94B21434129FF08",
+            size: 106487352,
+        };
+        let mut cab = File::open(std::env::var_os("NEMES_TEST_CAB").unwrap()).unwrap();
+        check_digests(&mut cab, expected).unwrap();
+        cab.rewind().unwrap();
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("Packages");
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("inert.cab");
-        fs::write(&path, b"inert").unwrap();
-        let handles = lock_package_path(&path).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"inert");
-        assert!(fs::write(&path, b"other").is_err());
-        assert!(fs::rename(&path, dir.join("swap.cab")).is_err());
-        assert!(fs::rename(&dir, root.path().join("swap")).is_err());
-        drop(handles);
-        fs::write(&path, b"released").unwrap();
-        fs::rename(&dir, root.path().join("unlocked")).unwrap();
+        let name = expected.filename(true).unwrap();
+        let (port, server) = serve_get(move |stream| {
+            // Simulate a cold WSUS content service beyond the old 30-second timeout.
+            std::thread::sleep(Duration::from_secs(35));
+            chunked(stream, cab);
+        });
+        let mut calls = 0;
+        let result = acquire(&dir, &name, expected, |file| {
+            receive_package(file, expected.size, &mut None, || {
+                calls += 1;
+                assert_eq!(calls, 1, "cold response must succeed on the first GET");
+                loopback(port)
+            })
+        })
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(result, ("VERIFIED", expected.sha256.to_string()));
+        let cached = acquire(&dir, &name, expected, |_| panic!("unexpected GET")).unwrap();
+        assert_eq!(cached, ("CACHED", expected.sha256.to_string()));
+        println!("Rust CAB VERIFIED and CACHED after 35s to first byte, one chunked GET");
     }
 
     #[test]
@@ -1168,10 +1346,9 @@ mod tests {
             (URL, "", 0),
             (URL, &hash, MAX_SIZE + 1),
         ] {
-            assert_eq!(
-                fetch(&dir, url, "", digest, size, "", false),
-                (FAILED, String::new(), String::new(), None)
-            );
+            let problem = fetch(&dir, url, "", digest, size, "", false);
+            assert_eq!(problem.0, FAILED);
+            assert_eq!(problem.4.unwrap()["Stage"], "Request");
         }
         for (url, pin) in [
             ("https://updates.example.test/patch.msu", ""),
@@ -1180,10 +1357,9 @@ mod tests {
             ("https://updates.example.test/patch.msu", "10.0.0.01"),
             (URL, "10.1.2.4"),
         ] {
-            assert_eq!(
-                fetch(&dir, url, "", &hash, 1, pin, true),
-                (FAILED, String::new(), String::new(), None)
-            );
+            let problem = fetch(&dir, url, "", &hash, 1, pin, true);
+            assert_eq!(problem.0, FAILED);
+            assert_eq!(problem.4.unwrap()["Code"], "AddressPolicy");
         }
         assert!(!dir.exists());
     }
@@ -1279,7 +1455,18 @@ mod tests {
         );
         assert_eq!(soap.length(Some("4194305"), None), Err("SOAP_SIZE_LIMIT"));
         assert!(package.length(Some("8589934593"), None).is_err());
-        assert!(package.length(None, Some("chunked")).is_err());
+        assert_eq!(package.length(None, Some("chunked")), Ok(Some(MAX_SIZE)));
+        assert_eq!(
+            Response::Package(106487352).length(None, Some("Chunked")),
+            Ok(Some(106487352))
+        );
+        for size in [0, MAX_SIZE + 1] {
+            assert!(
+                Response::Package(size)
+                    .length(None, Some("chunked"))
+                    .is_err()
+            );
+        }
         for mode in [soap, package] {
             for bad in [
                 None,
@@ -1459,7 +1646,7 @@ mod tests {
                 let port = if https { 8531 } else { 8530 };
                 let prepared =
                     prepare("10.1.2.3", port, path, "", soap, mode(https, skip)).unwrap();
-                assert_eq!(prepared.tls_watch.is_some(), soap && https);
+                assert_eq!(prepared.tls_watch.is_some(), https);
                 assert!(prepare("127.0.0.1", port, path, "", soap, mode(https, skip)).is_err());
                 if supports_pin {
                     prepare(
@@ -1517,14 +1704,17 @@ mod tests {
         ] {
             assert_eq!(
                 acquire(&dir, &name, expected, |file| {
-                    file.write_all(data).map_err(|_| FAILED)
-                }),
+                    file.write_all(data)
+                        .map_err(|e| Issue::io("Write", "WriteBody", e))
+                })
+                .map_err(|issue| issue.state),
                 Err(state)
             );
             assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
             fs::write(&target, data).unwrap();
             assert_eq!(
-                acquire(&dir, &name, expected, |_| panic!("unexpected transfer")),
+                acquire(&dir, &name, expected, |_| panic!("unexpected transfer"))
+                    .map_err(|issue| issue.state),
                 Err(state)
             );
             assert_eq!(fs::read(&target).unwrap(), data);
@@ -1533,7 +1723,8 @@ mod tests {
         fs::write(&target, data).unwrap();
         fs::hard_link(&target, root.path().join("alias")).unwrap();
         assert_eq!(
-            acquire(&dir, &name, expected, |_| panic!("unexpected transfer")),
+            acquire(&dir, &name, expected, |_| panic!("unexpected transfer"))
+                .map_err(|issue| issue.state),
             Err(FAILED)
         );
     }
@@ -1545,7 +1736,7 @@ mod tests {
         let target = root.path().join("final.msu");
         let staged = Staged::create(&path).unwrap();
         fs::write(&target, b"already present").unwrap();
-        assert_eq!(staged.publish(&target), Err(FAILED));
+        assert!(staged.publish(&target).is_err());
         assert!(!path.exists());
         assert_eq!(fs::read(&target).unwrap(), b"already present");
         let mut staged = Staged::create(&path).unwrap();
@@ -1586,7 +1777,7 @@ mod tests {
         staged.file.rewind().unwrap();
         assert!(microsoft_signed(&staged.file, &staging_path));
         assert_eq!(
-            verify(&mut staged.file, &staging_path, expected),
+            verify(&mut staged.file, &staging_path, expected).map_err(|issue| issue.state),
             Err(FAILED)
         );
         drop(staged);
@@ -1595,21 +1786,21 @@ mod tests {
         let dir = root.path().join("Packages");
         assert_eq!(
             acquire(&dir, &name, expected, |file| {
-                file.write_all(&data).map_err(|_| FAILED)
-            }),
+                file.write_all(&data)
+                    .map_err(|e| Issue::io("Write", "WriteBody", e))
+            })
+            .map_err(|issue| issue.state),
             Err(FAILED)
         );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::write(dir.join(&name), &data).unwrap();
-        assert_eq!(
-            fetch(&dir, URL, "", &digest, size, "", true),
-            (FAILED, String::new(), String::new(), None)
-        );
+        let err = fetch(&dir, URL, "", &digest, size, "", true);
+        assert_eq!(err.0, FAILED);
+        assert_eq!(err.4.unwrap()["Code"], "PACKAGE_FORMAT");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::write(dir.join(&name), vec![0; data.len()]).unwrap();
-        assert_eq!(
-            fetch(&dir, URL, "", &digest, size, "", true),
-            (HASH_ERROR, String::new(), String::new(), None)
-        );
+        let err = fetch(&dir, URL, "", &digest, size, "", true);
+        assert_eq!(err.0, HASH_ERROR);
+        assert_eq!(err.4.unwrap()["Code"], "HASH_MISMATCH");
     }
 }

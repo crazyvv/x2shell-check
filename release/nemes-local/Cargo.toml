@@ -1,6 +1,6 @@
 [package]
 name = "nemes-local"
-version = "2.6.3"
+version = "2.6.4"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -8,7 +8,7 @@ autobins = false
 
 # Build only the Windows local checker. No library or server. Optional access to an internal package source.
 [[bin]]
-name = "x2shell-check"
+name = "IIS-check"
 path = "../../src/nemes_local_main.rs"
 
 [features]

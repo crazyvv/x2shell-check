@@ -4,7 +4,24 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
-## 2.6.3 文件选择与 CAB 安装 / File selection and CAB installation
+## 2.6.4 文件传输诊断与手动安装 / Transfer diagnostics and manual installation
+
+KB5137299 已返回 CAB 地址，随后显示 `FAILED`，无服务端原文。仅凭旧版结果无法判断是网络、文件权限、缓存还是校验问题。请在目标 WSUS 上复测，以新诊断和同期日志为准。
+
+A KB5137299 lookup returned a CAB URL, then the download showed `FAILED` without a server excerpt. This earlier result cannot distinguish network, permissions, cache or verification failures. Recheck on the target WSUS and compare the new diagnostics with logs from the same period.
+
+| 复核项 / Check | 预期与排障 | Expected behavior and troubleshooting |
+| --- | --- | --- |
+| 独立版 / Standalone | 检查 `nemes-local-v2.6.4-windows-x86_64.zip` 中的 `IIS-check.exe`、`START-HERE.txt` 和 `NOTICES.txt`。完整版仍使用 `x2shell-check.exe`。 | Verify that `nemes-local-v2.6.4-windows-x86_64.zip` contains `IIS-check.exe`, `START-HERE.txt` and `NOTICES.txt`. The full edition still uses `x2shell-check.exe`. |
+| `Downloads.Items[].TransferDiagnostic` | 核对 `Stage`、`Code`，以及可用的 `NativeCode`、`ReceivedBytes` 和 `ExpectedBytes`。`ServerMessage` 只摘录实际服务端错误，不用本机错误填充。 | Inspect `Stage`, `Code` and any `NativeCode`, `ReceivedBytes` and `ExpectedBytes`. Only actual server errors supply `ServerMessage`. Local failures never populate it. |
+| `Request` / `Response` / `Receive` | 对照 IIS 日志和传输字节数，检查超时、截断和错误响应。标准 HTTP `chunked` 解码后必须精确匹配预期大小。 | Compare IIS logs and byte counts for timeouts, truncated bodies or error responses. Standard HTTP chunked transfers must match the expected size exactly after decoding. |
+| 下载重试 / Transfer retries | 补丁 GET 等待响应和读取均为 90 秒。仅连接短暂中断或超时且尚未写入任何文件数据时，对同一 URL 最多重试一次。不得换源、降级或跳过校验。 | Package GET response waits and reads have a 90-second timeout. Permit one retry at the same URL only for a transient disconnect or timeout before any file data has been written. Keep the source, protocol and verification unchanged. |
+| `Directory` / `Create` / `Write` / `Publish` | 核对目录安全性、创建及重命名权限、空间与文件占用。写入失败不可将临时文件作为可安装包。 | Check directory safety, create and rename permissions, space and file locks. A failed write must never make a temporary file eligible for installation. |
+| `Cache` / `Verify` | 复查缓存及新文件的大小、SHA-256 和微软签名。校验失败停止，不变更系统设置。 | Recheck size, SHA-256 and Microsoft signature for cached and new files. Failed verification stops the item without changing system settings. |
+| CAB 返回 404/410 / CAB returns 404/410 | 若改取 MSU，查看 `CabTransferDiagnostic` 和可用的 `CabServerMessage` 了解首次失败，再核对最终文件状态。 | When trying an MSU next, review `CabTransferDiagnostic` and any `CabServerMessage` for the initial failure, then check the final file status. |
+| 手动安装 / Manual install | GPUI 和 Win32 在未下载或下载失败时也能打开双语指引，展示 CAB 和 MSU 的手动安装模板。Rust 程序与 PowerShell 脚本均不调用安装程序或重启主机。 | GPUI and Win32 show bilingual CAB and MSU instructions and templates even before downloading or after a failure. Neither the Rust application nor the PowerShell script launches an installer or reboots the host. |
+
+## 2.6.3 文件选择 / File selection
 
 ### 查询顺序 / Query order
 
@@ -19,12 +36,9 @@ Patch compliance, signs of compromise and attribution are separate questions. Ve
 
 | 场景 / Scenario | 预期行为 | Expected behavior |
 | --- | --- | --- |
-| 文件选择 / File selection | 有匹配的完整 x64 WSUS CAB 时直接下载。只有对应的完整 MSU 时下载 MSU。若 CAB 地址返回 HTTP 404/410，可尝试同一更新的 MSU。其他传输错误、来源被拒或校验失败均停止该项。 | Download the pinned full x64 WSUS CAB first. If only a full MSU matches, download it directly. If the CAB URL returns HTTP 404/410, try an available MSU for the same update. Stop the item for other transfer errors, rejected sources or failed verification. |
+| 文件选择 / File selection | 有匹配的完整 x64 WSUS CAB 时直接下载。只有对应的完整 MSU 时下载 MSU。若 CAB 地址返回 HTTP 404/410，可尝试同一更新的 MSU。其他传输错误、来源被拒或校验失败均不改取 MSU。 | Download the pinned full x64 WSUS CAB first. If only a full MSU matches, download it directly. If the CAB URL returns HTTP 404/410, try an available MSU for the same update. Do not switch to an MSU for other transfer errors, rejected sources or failed verification. |
 | 文件缺失 / Missing file | CAB 返回 404/410 后改取 MSU 时，核对 `CabMissing` 与 `CabServerMessage`（如有），再看 `PackageType` 与 `State`。 | When the client tries an MSU after a CAB returns 404/410, check `CabMissing` and any `CabServerMessage`, then `PackageType` and `State`. |
 | 复制 / Copy | **复制命令** 仅取 `VERIFIED` 或 `CACHED` 文件的命令。每行以 `#` 开头，核实后逐条执行。**复制 MSU 地址** 仅复制去重后的微软更新目录链接。 | **Copy commands** takes commands only for `VERIFIED` or `CACHED` files. Each line starts with `#`. Review and uncomment one at a time. **Copy MSU link** copies unique Microsoft Update Catalog links without opening them. |
-| 明确授权 / Explicit authorization | GPUI 和 Win32 都需另点 **自动安装 CAB**，确认框默认选“否”。PowerShell 需同时指定 `-WsusUrl` 和 `-InstallCab`，不再次确认，与 `-WsusQueryOnly` 互斥。完整版 Rust 命令行仅下载。 | GPUI and Win32 require a separate **Install CAB** action with **No** selected by default. PowerShell requires `-InstallCab` with `-WsusUrl`, does not prompt again and rejects `-WsusQueryOnly` in that mode. The full Rust CLI supports downloads only. |
-| 安装范围 / Installation scope | 仅处理本轮 `READY` 计划中的 CAB。复核本机版本、前置包、目录、大小、SHA-256 和微软签名。用 DISM `/English /Online /Get-PackageInfo` 确认适用后，才按顺序执行 `/Online /Add-Package /Quiet /NoRestart`。不自动安装 MSU。 | Process only CABs in the current `READY` plan. Recheck local Windows version, prerequisites, directory, size, SHA-256 and Microsoft signature. Verify applicability via DISM `/English /Online /Get-PackageInfo` before running `/Online /Add-Package /Quiet /NoRestart` in order. Never install MSUs automatically. |
-| 停止与复扫 / Stop and rescan | 缺前置包、校验或安装失败、需要重启时停止。核对 `Downloads.CabInstall` 的 `State` 和 `Items`。不自动重启、不修改更新源、不改写本轮扫描结论。按需重启并复扫。 | Stop on unmet prerequisites, failed checks, installation errors or a required reboot. Inspect `State` and `Items` under `Downloads.CabInstall`. The program leaves the update source and verdict unchanged and never reboots the host. Schedule any required reboot and rescan. |
 
 ## 2.6.2 图形版登记默认值与字段诊断 / GUI registration default and field diagnostics
 
@@ -76,9 +90,9 @@ The designated WSUS may retain registration data. HTTP can expose the hostname, 
 
 ### 旧版查询边界 / Historical query scope
 
-下面记录 2.6.0 至 2.6.2 的查询顺序、CAB 备包选项及旧版安装限制。2.6.3 用户请查看[现行操作指南](../../release/nemes-local/START-HERE.txt)。
+下面记录 2.6.0 至 2.6.2 的查询顺序、CAB 备包选项及旧版安装限制。2.6.4 用户请查看[现行操作指南](../../release/nemes-local/START-HERE.txt)。
 
-The following records the query order, CAB staging option and installation restrictions in 2.6.0 through 2.6.2. For 2.6.3, follow the [current operator guide](../../release/nemes-local/START-HERE.txt).
+The following records the query order, CAB staging option and installation restrictions in 2.6.0 through 2.6.2. For 2.6.4, follow the [current operator guide](../../release/nemes-local/START-HERE.txt).
 
 | 操作 / Action | 复核要点 | Expected behavior |
 | --- | --- | --- |

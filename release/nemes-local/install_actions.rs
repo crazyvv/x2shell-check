@@ -1,28 +1,23 @@
-//! Both renderers expose only actions for the latest in-memory download.
-//! Neither copying nor starting a fresh scan can trigger an installation.
-use crate::DownloadUpdate;
-use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
-use std::sync::mpsc::{self, Receiver};
+//! Shared offline instructions and clipboard actions. The GUI never executes commands.
+use anyhow::{Result, bail};
+use serde_json::Value;
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, HWND},
+    Foundation::{GlobalFree, HWND, LPARAM, WPARAM},
     System::{
         DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        LibraryLoader::GetModuleHandleW,
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
     },
     UI::{
-        Input::KeyboardAndMouse::GetActiveWindow,
-        WindowsAndMessaging::{IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW},
+        Controls::EM_SETSEL,
+        Input::KeyboardAndMouse::{GetActiveWindow, SetFocus},
+        WindowsAndMessaging::*,
     },
 };
 
-pub(crate) const INSTALL: &str = "自动安装 CAB / Install CAB";
+pub(crate) const MANUAL: &str = "手动安装 / Manual install";
 pub(crate) const COMMANDS: &str = "复制命令 / Copy commands";
 pub(crate) const LINKS: &str = "复制 MSU 地址 / Copy MSU link";
-pub(crate) const INSTALLING: &str =
-    "正在安装 CAB，请勿关闭窗口 / Installing CAB. Keep this window open.";
-pub(crate) const INTERRUPTED: &str =
-    "CAB 安装结果未知，请重新扫描 / CAB installation status unknown. Scan again.";
 const CATALOG: &str = "https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=";
 
 #[derive(Clone, Copy)]
@@ -31,20 +26,11 @@ pub(crate) enum CopyKind {
     Links,
 }
 
-#[derive(Clone)]
-pub(crate) struct Plan {
-    data: Value,
-    confirmation: String,
-}
-
 #[derive(Default)]
 pub(crate) struct Actions {
-    pub(crate) plan: Option<Plan>,
     pub(crate) commands: String,
     pub(crate) links: String,
-    pub(crate) status: Option<String>,
     pub(crate) verified: String,
-    blocked: bool,
 }
 
 fn catalog_url(url: &str) -> bool {
@@ -60,54 +46,11 @@ fn catalog_url(url: &str) -> bool {
     })
 }
 
-fn installation_status(install: &Value, scanned: bool) -> Option<String> {
-    let title = match install["State"].as_str()? {
-        "COMPLETED" => "CAB 处理完成 / CAB processing completed",
-        "REBOOT_REQUIRED" => "CAB 安装需要重启 / CAB installation requires a reboot",
-        "BLOCKED" => "CAB 安装已阻止 / CAB installation blocked",
-        "FAILED" => "CAB 安装失败 / CAB installation failed",
-        _ => INTERRUPTED,
-    };
-    let mut lines = vec![title.to_owned()];
-    // Put the stopping KB and exact reason ahead of the longer package report.
-    if let Some(step) = install["Items"].as_array().and_then(|items| items.last())
-        && matches!(
-            step["State"].as_str(),
-            Some("BLOCKED" | "FAILED" | "REBOOT_REQUIRED")
-        )
-    {
-        let kb = step["KB"].as_str().unwrap_or_default();
-        let code = step["ExitCode"].as_u64().map_or(String::new(), |n| {
-            format!("   ·   退出码 / Exit code    {n}")
-        });
-        lines[0].push_str(&format!("    {kb}{code}"));
-        for key in ["Message", "MessageEn"] {
-            if let Some(message) = step[key].as_str() {
-                lines.push(message.to_owned());
-            }
-        }
-    } else if install["State"] != "COMPLETED" {
-        for key in ["Message", "MessageEn"] {
-            if let Some(message) = install[key].as_str() {
-                lines.push(message.to_owned());
-            }
-        }
-    }
-    lines.push(if scanned {
-        "已有结论反映安装前状态。请重新扫描核实。 / Earlier results predate installation. Run a new scan to verify."
-    } else {
-        "请开始扫描以核实当前补丁状态。 / Start a scan to verify the current patch status."
-    }.to_owned());
-    Some(lines.join("\n"))
-}
-
 impl Actions {
-    pub(crate) fn new(downloads: &Value, scanned: bool) -> Self {
-        let status = installation_status(&downloads["CabInstall"], scanned);
+    pub(crate) fn new(downloads: &Value) -> Self {
         let mut packages = Vec::new();
         let mut commands = Vec::new();
         let mut links = Vec::new();
-        let mut has_cab = false;
         for row in downloads["Items"].as_array().into_iter().flatten() {
             if let Some(url) = row["MsuCatalogUrl"].as_str().filter(|s| catalog_url(s))
                 && !links.contains(&url)
@@ -117,22 +60,18 @@ impl Actions {
             if !matches!(row["State"].as_str(), Some("CACHED" | "VERIFIED")) {
                 continue;
             }
-            has_cab |= row["PackageType"] == "CAB";
-            let kb = row["KB"]
-                .as_str()
-                .filter(|s| {
-                    s.len() == 9
-                        && s.starts_with("KB")
-                        && s[2..].bytes().all(|b| b.is_ascii_digit())
-                })
-                .unwrap_or_default();
+            let Some(kb) = row["KB"].as_str().filter(|s| {
+                s.len() == 9 && s.starts_with("KB") && s[2..].bytes().all(|b| b.is_ascii_digit())
+            }) else {
+                continue;
+            };
             let kind = match row["PackageType"].as_str() {
                 Some("CAB") => "CAB",
                 Some("MSU") => "MSU",
-                _ => "",
+                _ => continue,
             };
             let package = format!("{kb} {kind}");
-            if !kb.is_empty() && !packages.contains(&package) {
+            if !packages.contains(&package) {
                 packages.push(package.clone());
             }
             // Keep every copied line inert, including commands after a
@@ -152,42 +91,23 @@ impl Actions {
                 commands.push(format!("# {package}    {label}\r\n# {line}"));
             }
         }
-        let plan = if has_cab && status.is_none() && downloads["CabInstall"]["Requested"] != true {
-            crate::nemes_local::cab_install_prompt(downloads)
-                .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
-                .map(|confirmation| Plan {
-                    data: downloads.clone(),
-                    confirmation,
-                })
-        } else {
-            None
-        };
         Self {
-            blocked: has_cab && plan.is_none() && status.is_none(),
-            plan,
             verified: packages.join("   ·   "),
             commands: commands.join("\r\n"),
             links: links.join("\r\n"),
-            status,
         }
     }
 
     pub(crate) fn available(&self) -> bool {
-        self.plan.is_some() || !self.commands.is_empty() || !self.links.is_empty()
+        !self.commands.is_empty() || !self.links.is_empty()
     }
 
-    pub(crate) fn hint(&self) -> String {
-        let mut lines = Vec::new();
-        if self.blocked {
-            lines.push("本机无法自动安装。请核对管理员权限、目标系统和下载完整性。\nCAB installation unavailable. Check admin rights, target OS and package completeness.");
+    pub(crate) fn hint(&self) -> &'static str {
+        if self.commands.is_empty() {
+            "仅复制 Microsoft 更新目录地址，不会联网。 / Copies Microsoft Update Catalog links without opening them."
+        } else {
+            "复制的 PowerShell 命令均以 # 开头。请先预检，逐条核实后移除 #。\nPowerShell commands are copied as comments. Run prechecks first. Review and uncomment one command at a time."
         }
-        if !self.commands.is_empty() {
-            lines.push(
-            "复制的 PowerShell 命令均以 # 开头。请先预检，逐条核实后移除 #。\nPowerShell commands are copied as comments. Run prechecks first. Review and uncomment one command at a time.");
-        } else if !self.links.is_empty() {
-            lines.push("仅复制 Microsoft 更新目录地址，不会联网。 / Copies Microsoft Update Catalog links without opening them.");
-        }
-        lines.join("\n")
     }
 
     pub(crate) fn text(&self, kind: CopyKind) -> &str {
@@ -246,73 +166,159 @@ fn write_clipboard(text: &str) -> bool {
     }
 }
 
-fn confirm(message: &str) -> Result<bool> {
-    let wide: Vec<_> = message.encode_utf16().chain([0]).collect();
-    // SAFETY: both strings outlive the modal call on the UI thread.
-    let answer = unsafe {
-        let parent: HWND = GetActiveWindow();
-        if parent.is_null() {
-            return Ok(false);
-        }
-        MessageBoxW(
-            parent,
-            wide.as_ptr(),
-            windows_sys::w!("确认安装 CAB / Confirm CAB installation"),
-            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
-        )
-    };
-    match answer {
-        IDYES => Ok(true),
-        IDNO => Ok(false),
-        _ => bail!("无法确认，未开始安装 / Confirmation unavailable. Installation did not start."),
+const GUIDE: &str = r#"1   获取完整补丁 / Get the full package
+
+下载成功后，点击“打开补丁目录”。下载失败时，请联系安全团队获取完整安装包，或在获准联网的电脑上按 KB 搜索 Microsoft Update Catalog，选择适用的 MSU。可用“复制 MSU 地址”复制目录链接。
+After downloading, select Open packages. If the download fails, ask your security team for a complete package or use an approved online computer to search Microsoft Update Catalog by KB for a matching MSU. Use Copy MSU link if available.
+
+2   核对目标 / Check the target
+
+核对 Windows 版本、内部版本号、架构、.NET 分支、前置包、微软签名和可信 SHA-256。请先安装必要前置包。不要安装残缺、差分或未验证的文件。
+Verify Windows version, build, architecture, .NET branch, prerequisites, Microsoft signature and trusted SHA-256. Install prerequisites first. Never use partial, delta or unverified files.
+
+3   在目标机以管理员身份打开 PowerShell / Open elevated PowerShell on the target
+
+已校验的补丁可在主窗口点击“复制命令”。下方仅为模板。请将 <CAB> 或 <MSU> 替换为文件的完整路径（含扩展名），保留引号。文件移动后也要更新路径。仅执行对应格式的命令，逐条核对并移除行首 #。
+Use Copy commands in the main window for verified packages. The examples below are templates. Replace <CAB> or <MSU> with the full file path including its extension. Keep the quotes. Update the path if the file has moved. Choose the matching format and uncomment one line at a time after review.
+
+CAB    先运行预检。仅当 Applicable 为 Yes、尚未安装且没有待重启时才执行安装。
+Run the precheck first. Install only when Applicable is Yes, the update is missing and no restart is pending.
+# & "$env:SystemRoot\System32\dism.exe" /Online /English /Get-PackageInfo '/PackagePath:<CAB>'
+# & "$env:SystemRoot\System32\dism.exe" /Online /Add-Package '/PackagePath:<CAB>' /Quiet /NoRestart
+
+MSU    比对可信哈希后可双击安装，或使用下方命令。不要为同一更新重复安装 CAB 和 MSU。
+Compare the hash with a trusted source. Double-click the verified MSU or use the command below. Choose only one format per update.
+# Get-FileHash -LiteralPath '<MSU>' -Algorithm SHA256
+# & "$env:SystemRoot\System32\wusa.exe" '<MSU>' /quiet /norestart
+
+4   安装后复查 / Verify after installation
+
+核对安装结果，安排整机重启后重新扫描。下载成功仅表示补丁文件已备好。
+Check the installation result, schedule a full restart, then scan again. A successful download only means the file is ready."#;
+
+const GUIDE_ID: i32 = 501;
+const SMALLER: isize = 113;
+
+fn guide_template(font: u16) -> Vec<u32> {
+    fn text(out: &mut Vec<u16>, value: &str) {
+        out.extend(value.encode_utf16().chain([0]));
     }
+    let style =
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | (DS_MODALFRAME | DS_SETFONT | DS_CENTER) as u32;
+    let mut words = vec![
+        style as u16,
+        (style >> 16) as u16,
+        0,
+        0,
+        2,
+        0,
+        0,
+        428,
+        258,
+        0,
+        0,
+    ];
+    text(&mut words, MANUAL);
+    words.push(font);
+    text(&mut words, "Segoe UI");
+    for (id, class, rect, extra, title) in [
+        (
+            GUIDE_ID,
+            0x81,
+            [9, 9, 410, 214],
+            WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+            "",
+        ),
+        (
+            IDOK,
+            0x80,
+            [338, 229, 81, 20],
+            BS_DEFPUSHBUTTON as u32,
+            "关闭 / Close",
+        ),
+    ] {
+        if words.len() % 2 != 0 {
+            words.push(0);
+        }
+        let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | extra;
+        words.extend([style as u16, (style >> 16) as u16, 0, 0]);
+        words.extend(rect);
+        words.extend([id as u16, 0xffff, class]);
+        text(&mut words, title);
+        words.push(0);
+    }
+    // Both DLGTEMPLATE and its controls require DWORD alignment.
+    if words.len() % 2 != 0 {
+        words.push(0);
+    }
+    words
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[lo, hi]| *lo as u32 | ((*hi as u32) << 16))
+        .collect()
 }
 
-impl Plan {
-    pub(crate) fn interrupted(mut self) -> Value {
-        self.data["CabInstall"] = json!({
-            "Requested":true,"State":"FAILED","Items":[],
-            "Message":"安装线程中断，请核对系统更新记录。",
-            "MessageEn":"The installer stopped unexpectedly. Check the system update history."
-        });
-        self.data
-    }
-
-    pub(crate) fn start(self) -> Result<Option<Receiver<DownloadUpdate>>> {
-        self.start_with(confirm, |data, progress| {
-            crate::nemes_local::install_cabs(data, progress)
-        })
-    }
-
-    fn start_with(
-        self,
-        ask: fn(&str) -> Result<bool>,
-        run: fn(Value, &mut dyn FnMut(String)) -> Value,
-    ) -> Result<Option<Receiver<DownloadUpdate>>> {
-        if !ask(&self.confirmation)? {
-            return Ok(None);
+unsafe extern "system" fn guide_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+    // SAFETY: USER32 supplies a live dialog on its owner thread.
+    unsafe {
+        match msg {
+            WM_INITDIALOG => {
+                if lp > 6 && crate::address::oversized(hwnd) {
+                    EndDialog(hwnd, SMALLER);
+                    return 1;
+                }
+                let body = GetDlgItem(hwnd, GUIDE_ID);
+                let guide: Vec<_> = GUIDE
+                    .replace('\n', "\r\n")
+                    .encode_utf16()
+                    .chain([0])
+                    .collect();
+                if SetWindowTextW(body, guide.as_ptr()) == 0 {
+                    EndDialog(hwnd, -1);
+                    return 1;
+                }
+                SetFocus(body);
+                SendMessageW(body, EM_SETSEL, 0, 0);
+                return 0;
+            }
+            WM_COMMAND if wp == IDOK as usize || wp == IDCANCEL as usize => {
+                EndDialog(hwnd, 1);
+            }
+            WM_CLOSE => {
+                EndDialog(hwnd, 1);
+            }
+            _ => return 0,
         }
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("cab-install".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(|| {
-                    run(self.data.clone(), &mut |line| {
-                        let _ = tx.send(DownloadUpdate::Progress(line));
-                    })
-                })
-                .unwrap_or_else(|_| self.interrupted());
-                let _ = tx.send(DownloadUpdate::Finished(Ok(result)));
-            })
-            .context("无法启动 CAB 安装 / Cannot start CAB installation")?;
-        Ok(Some(rx))
     }
+    1
+}
+
+pub(crate) fn show_manual() -> Result<()> {
+    for size in (6..=10).rev() {
+        let template = guide_template(size);
+        // SAFETY: the DWORD-aligned template remains alive throughout this modal call.
+        match unsafe {
+            DialogBoxIndirectParamW(
+                GetModuleHandleW(std::ptr::null()),
+                template.as_ptr().cast(),
+                GetActiveWindow(),
+                Some(guide_proc),
+                size as isize,
+            )
+        } {
+            1 => return Ok(()),
+            SMALLER => continue,
+            _ => break,
+        }
+    }
+    bail!("无法显示手动安装步骤 / Cannot display manual installation steps.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use serde_json::json;
 
     #[test]
     fn copy_uses_only_validated_rows_and_inert_command_lines() {
@@ -326,9 +332,8 @@ mod tests {
             {"State":"CACHED","MsuCatalogUrl":"https://example.com/","InstallCommand":"bad\r\nline"},
             {"State":"VERIFIED","InstallCommand":"bad\u{2028}line"},
             {"State":"SIGNATURE_ERROR","InstallCommand":"unverified"}
-        ],"CabInstall":{"Requested":true,"State":"COMPLETED"}});
-        let actions = Actions::new(&data, false);
-        assert!(actions.plan.is_none());
+        ]});
+        let actions = Actions::new(&data);
         assert_eq!(actions.links, link);
         assert_eq!(actions.verified, "KB1234567 MSU   ·   KB1234568 CAB");
         assert!(actions.commands.lines().all(|line| line.starts_with("# ")));
@@ -339,48 +344,30 @@ mod tests {
             .step_by(2)
             .collect::<Vec<_>>();
         assert_eq!(copied, ["# first", "# inspect", "# second"]);
-        assert!(!Actions::new(&json!({"State":"NOT_NEEDED"}), false).available());
+        assert!(!Actions::new(&json!({"State":"NOT_NEEDED"})).available());
     }
 
     #[test]
-    fn installation_requires_consent_and_runs_off_the_ui_thread() {
-        let plan = Plan {
-            data: json!({"Mode":"MANUAL"}),
-            confirmation: "CAB?".to_owned(),
-        };
-        assert!(
-            plan.clone()
-                .start_with(|_| Ok(false), |_, _| unreachable!())
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            plan.clone()
-                .start_with(|_| bail!("no dialog"), |_, _| unreachable!())
-                .is_err()
-        );
-        let rx = plan.start_with(
-            |message| Ok(message == "CAB?"),
-            |mut data, progress| {
-                assert_eq!(std::thread::current().name(), Some("cab-install"));
-                progress("sample progress".to_owned());
-                data["CabInstall"] = json!({"Requested":true,"State":"BLOCKED","Items":[
-                    {"KB":"KB1234567","State":"BLOCKED","ExitCode":123,"MessageEn":"Preflight stopped."}
-                ]});
-                data
-            },
-        ).unwrap().unwrap();
-        let receive = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(matches!(receive(), DownloadUpdate::Progress(line) if line == "sample progress"));
-        let DownloadUpdate::Finished(Ok(value)) = receive() else {
-            panic!("expected installation result")
-        };
-        assert_eq!(value["Mode"], "MANUAL");
-        let actions = Actions::new(&value, false);
-        let message = actions.status.unwrap();
-        for fragment in ["KB1234567", "123", "Preflight stopped.", "Start a scan"] {
-            assert!(message.contains(fragment));
+    fn guide_is_offline_and_unverified_packages_supply_no_commands() {
+        for word in [
+            "Microsoft Update Catalog",
+            "PowerShell",
+            "CAB",
+            "MSU",
+            "/Get-PackageInfo",
+            "/Add-Package",
+            "wusa.exe",
+            "替换",
+            "Replace",
+        ] {
+            assert!(GUIDE.contains(word));
         }
-        assert!(actions.plan.is_none());
+        for state in ["NO_LOCATION", "FAILED", "HASH_ERROR", "SIGNATURE_ERROR"] {
+            let result = Actions::new(
+                &json!({"Items":[{"KB":"KB5137299","PackageType":"CAB","State":state,
+                "PrecheckCommand":"ignore","InstallCommand":"ignore"}]}),
+            );
+            assert!(result.commands.is_empty() && result.verified.is_empty());
+        }
     }
 }

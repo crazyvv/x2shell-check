@@ -1,5 +1,6 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.3
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.4
+独立版程序 / Standalone executable    IIS-check.exe
 
 基线来源 / Baseline source
 --------------------------
@@ -10,16 +11,19 @@ MSRC CVRF data. Verify any later superseding updates separately.
 
 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
 
-安装范围 / Installation scope
------------------------------
+下载与手动安装 / Downloads and manual installation
+--------------------------------------------------
 程序优先下载已核验的完整 WSUS CAB。没有匹配的 CAB 地址或该地址返回 HTTP 404/410 时，
-程序可下载对应的完整 MSU。下载不代表适用于本机。只有用户明确确认后，图形版才会用 DISM
-安装通过校验且适用于本机的 CAB。程序不会自动重启，也不会更改更新源。
+程序可下载对应的完整 MSU。标准分块传输（chunked）仍须通过大小、SHA-256 和微软签名校验。
+下载不能证明适用于本机。图形版、Rust 命令行及 PowerShell 脚本均不调用安装程序，
+不改更新源，不重启主机。即使尚未下载或下载失败，也可点击“手动安装”查看操作指引。
 The client prefers a verified full WSUS CAB. If no matching CAB location is
 available or its URL returns HTTP 404/410, it may download a full MSU instead.
-A download alone cannot establish local applicability. The desktop app uses
-Windows DISM to install verified, applicable CABs only after confirmation.
-It never reboots automatically or changes the update source.
+Standard chunked transfers still require size, SHA-256 and Microsoft signature
+verification. A download cannot establish local applicability. The GUI, Rust
+CLI and PowerShell script never launch installers, change the update source
+or reboot the host. Select Manual install in the GUI to see instructions even
+before downloading or after a failure.
 
 参考项目与许可 / References and licenses
 ----------------------------------------

@@ -10,7 +10,7 @@ use gpui::{
     ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, ScrollHandle,
     Stateful, Window, div, prelude::*, px, rgb,
 };
-use install_actions::{Actions, CopyKind, Plan};
+use install_actions::{Actions, CopyKind};
 use serde_json::Value;
 use std::{
     sync::{atomic::Ordering, mpsc::TryRecvError},
@@ -51,18 +51,12 @@ enum Action {
     Lookback(u32),
     Wsus,
     Download,
-    Install,
+    Manual,
     CopyPackage(CopyKind),
     OpenPackages,
     Scan,
     Open(bool),
     Copy,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Transfer {
-    Download,
-    Install,
 }
 
 enum Phase {
@@ -95,6 +89,7 @@ impl Phase {
 // A scan preview is never passed here, even if its plan is incomplete.
 fn download_problem(value: &Value, details: &mut String) -> Option<String> {
     let state = value["State"].as_str().unwrap_or("UNKNOWN");
+    let diagnostic = &value["Diagnostic"];
     let item = value["Items"]
         .as_array()
         .into_iter()
@@ -103,20 +98,24 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
             let code = row["State"].as_str()?;
             let priority = match code {
                 "INSTALLED" | "CACHED" | "VERIFIED" => return None,
-                "BLOCKED" | "PLANNED" => 3,
-                "PENDING" | "REVIEW" => 2,
+                // A failed MSU lookup can be specific to one KB. Never
+                // attribute the query error to a different file transfer.
+                "WSUS_ERROR" if row["Diagnostic"].is_object() => 0,
+                "WSUS_ERROR" if diagnostic.is_object() => 1,
+                "BLOCKED" | "PLANNED" => 6,
+                "PENDING" | "REVIEW" => 5,
+                _ if row["TransferDiagnostic"].is_object() => 2,
                 _ if row["ServerMessage"]
                     .as_str()
                     .is_some_and(|s| !s.trim().is_empty()) =>
                 {
-                    0
+                    3
                 }
-                _ => 1,
+                _ => 4,
             };
             Some((priority, row, code))
         })
         .min_by_key(|(priority, _, _)| *priority);
-    let diagnostic = &value["Diagnostic"];
     if item.is_none() && diagnostic.is_null() && matches!(state, "NOT_NEEDED" | "READY") {
         return None;
     }
@@ -128,18 +127,22 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
             (Some(a), Some(b)) if a != b => format!("{a} → {b}"),
             _ => kb.or(requested).unwrap_or("—").to_owned(),
         };
-        lines.push(format!("{name}   ·   {code}"));
-        for key in ["Metadata", "MetadataEn"] {
-            if let Some(detail) = row[key].as_str() {
-                *details = details.replacen(&format!("\n{detail}"), "", 1);
-                lines.push(detail.to_owned());
-            }
-        }
+        let kind = row["PackageType"]
+            .as_str()
+            .map(|s| format!(" {s}"))
+            .unwrap_or_default();
+        lines.push(format!("{name}{kind}   ·   {code}"));
     } else {
         lines.push(state.to_owned());
     }
     if let Some(reason) = diagnostic["Summary"].as_str().filter(|s| !s.is_empty()) {
         lines.push(reason.to_owned());
+    }
+    let transfer =
+        item.and_then(|(_, row, _)| crate::nemes_local::transfer_lines(&row["TransferDiagnostic"]));
+    if let Some([heading, _, _]) = &transfer {
+        *details = details.replacen(&format!("\n{heading}"), "", 1);
+        lines.push(heading.clone());
     }
     let response = if !diagnostic.is_null() || state == "WSUS_ERROR" {
         crate::nemes_local::server_response(diagnostic, true)
@@ -153,7 +156,12 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
         lines.push(response);
         lines.push("客户端提示 / Client guidance".to_owned());
     }
-    if let Some(message) = diagnostic["Message"].as_str().filter(|s| !s.is_empty()) {
+    if let Some([_, zh, en]) = transfer {
+        for message in [zh, en].into_iter().filter(|s| !s.is_empty()) {
+            *details = details.replacen(&format!("\n{message}"), "", 1);
+            lines.push(message);
+        }
+    } else if let Some(message) = diagnostic["Message"].as_str().filter(|s| !s.is_empty()) {
         lines.push(message.to_owned());
         if let Some(en) = diagnostic["MessageEn"].as_str() {
             lines.push(en.to_owned());
@@ -162,6 +170,16 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
         lines.push(crate::nemes_local::download_label("DownloadItem", code));
     } else {
         lines.push(crate::nemes_local::download_label("Download", state));
+    }
+    // A matched location is supporting evidence, not a successful transfer.
+    // Keep the concrete failure above even a long metadata explanation.
+    if let Some((_, row, _)) = item {
+        for key in ["Metadata", "MetadataEn"] {
+            if let Some(detail) = row[key].as_str() {
+                *details = details.replacen(&format!("\n{detail}"), "", 1);
+                lines.push(detail.to_owned());
+            }
+        }
     }
     if let Some(server) = value["Server"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("WSUS    {server}"));
@@ -184,7 +202,6 @@ impl DownloadResult {
                 actions: Actions::default(),
             },
             Ok(value) => {
-                let scanned = check.is_some();
                 let (outcome, mut details) = if let Some(check) = check {
                     check.apply_downloads(value);
                     (&check.data["Downloads"], download_lines(&check.data))
@@ -192,7 +209,7 @@ impl DownloadResult {
                     (&value, crate::standalone_status(&value))
                 };
                 let problem = download_problem(outcome, &mut details);
-                let actions = Actions::new(outcome, scanned);
+                let actions = Actions::new(outcome);
                 Self {
                     problem,
                     details,
@@ -212,7 +229,7 @@ pub(super) struct Dashboard {
     wsus_url: String,
     wsus_options: WsusOptions,
     in_dialog: bool,
-    transfer: Option<Transfer>,
+    downloading: bool,
     download_result: Option<DownloadResult>,
     started: Instant,
     seconds: u64,
@@ -568,7 +585,7 @@ fn color(code: i32) -> u32 {
 
 impl Dashboard {
     fn busy(&self) -> bool {
-        self.in_dialog || self.transfer.is_some() || matches!(self.phase, Phase::Running(_))
+        self.in_dialog || self.downloading || matches!(self.phase, Phase::Running(_))
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -590,7 +607,7 @@ impl Dashboard {
             wsus_url: String::new(),
             wsus_options: WsusOptions::default(),
             in_dialog: false,
-            transfer: None,
+            downloading: false,
             download_result: None,
             started: Instant::now(),
             seconds: 0,
@@ -663,7 +680,7 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.transfer = None;
+        self.downloading = false;
         self.notice.clear();
         window.set_window_title(&self.phase.title());
         let check = match &mut self.phase {
@@ -671,10 +688,7 @@ impl Dashboard {
             _ => None,
         };
         let outcome = DownloadResult::finish(result, check);
-        if outcome.problem.is_some()
-            || outcome.actions.available()
-            || outcome.actions.status.is_some()
-        {
+        if outcome.problem.is_some() || outcome.actions.available() {
             // This panel is the first scrollable child in every phase. Keep
             // long diagnostics in the scroll area, away from the action bar.
             self.scroll.set_offset(Default::default());
@@ -692,16 +706,8 @@ impl Dashboard {
         self.download_result = Some(outcome);
     }
 
-    fn start_transfer(&mut self, plan: Option<Plan>, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = if plan.is_some() {
-            Transfer::Install
-        } else {
-            Transfer::Download
-        };
-        let input = match kind {
-            Transfer::Download => self.phase.download_input(),
-            Transfer::Install => None,
-        };
+    fn start_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.phase.download_input();
         let mut url = self.wsus_url.clone();
         let mut settings = self.wsus_options;
         self.in_dialog = true;
@@ -709,10 +715,7 @@ impl Dashboard {
         // Native dialogs pump window messages. Release GPUI borrows before opening
         // the address prompt or package picker, including for a pre-scan download.
         cx.spawn_in(window, async move |this, cx| {
-            let choice = match plan {
-                Some(plan) => plan.start(),
-                None => crate::choose_download(input, &mut url, &mut settings),
-            };
+            let choice = crate::choose_download(input, &mut url, &mut settings);
             let Ok(Some(updates)) = this.update_in(cx, |this, window, cx| {
                 this.in_dialog = false;
                 // Applying an address takes effect even if the package picker is cancelled.
@@ -721,26 +724,13 @@ impl Dashboard {
                 cx.notify();
                 match choice {
                     Ok(Some(updates)) => {
-                        this.transfer = Some(kind);
-                        match kind {
-                            Transfer::Download => {
-                                this.download_result = None;
-                                this.notice = "正在准备补丁包 / Preparing packages".into();
-                                window.set_window_title("NemesIIS Local | Downloading");
-                            }
-                            Transfer::Install => {
-                                this.scroll.set_offset(Default::default());
-                                this.notice = install_actions::INSTALLING.into();
-                                window.set_window_title("NemesIIS Local | Installing");
-                            }
-                        }
+                        this.downloading = true;
+                        this.download_result = None;
+                        this.notice = "正在准备补丁包 / Preparing packages".into();
+                        window.set_window_title("NemesIIS Local | Downloading");
                         Some(updates)
                     }
                     Ok(None) => None,
-                    Err(err) if kind == Transfer::Install => {
-                        this.notice = format!("{err:#}");
-                        None
-                    }
                     Err(err) => {
                         this.finish_download(Err(err), window, cx);
                         None
@@ -762,18 +752,11 @@ impl Dashboard {
                     match update {
                         DownloadUpdate::Progress(message) => this.notice = message,
                         DownloadUpdate::Finished(result) => {
-                            let result = if kind == Transfer::Install && result.is_err() {
-                                this.download_result.as_mut()
-                                    .and_then(|r| r.actions.plan.take())
-                                    .map_or(result, |p| Ok(p.interrupted()))
-                            } else {
-                                result
-                            };
                             this.finish_download(result, window, cx);
                         }
                     }
                     cx.notify();
-                    this.transfer.is_some()
+                    this.downloading
                 });
                 if !matches!(active, Ok(true)) {
                     break;
@@ -830,15 +813,21 @@ impl Dashboard {
                 .detach();
             }
             Action::Scan => self.begin(window, cx),
-            Action::Download => self.start_transfer(None, window, cx),
-            Action::Install => {
-                if let Some(plan) = self
-                    .download_result
-                    .as_ref()
-                    .and_then(|r| r.actions.plan.clone())
-                {
-                    self.start_transfer(Some(plan), window, cx);
-                }
+            Action::Download => self.start_download(window, cx),
+            Action::Manual => {
+                self.in_dialog = true;
+                window.focus(&self.focus, cx);
+                cx.spawn(async move |this, cx| {
+                    let result = install_actions::show_manual();
+                    let _ = this.update(cx, |view, cx| {
+                        view.in_dialog = false;
+                        if let Err(err) = result {
+                            view.notice = format!("{err:#}");
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             Action::CopyPackage(kind) => {
                 if let Some(result) = &self.download_result {
@@ -922,10 +911,6 @@ impl Dashboard {
             || matches!(action, Action::Lookback(days) if self.days == days);
         let enabled = !self.busy()
             && match action {
-                Action::Install => self
-                    .download_result
-                    .as_ref()
-                    .is_some_and(|r| r.actions.plan.is_some()),
                 Action::CopyPackage(kind) => self
                     .download_result
                     .as_ref()
@@ -951,7 +936,7 @@ impl Dashboard {
             Action::Wsus => "wsus".into(),
             Action::Scan => "scan".into(),
             Action::Download => "download".into(),
-            Action::Install => "install-cab".into(),
+            Action::Manual => "manual-install".into(),
             Action::CopyPackage(CopyKind::Commands) => "copy-commands".into(),
             Action::CopyPackage(CopyKind::Links) => "copy-msu".into(),
             Action::OpenPackages => "packages".into(),
@@ -992,10 +977,8 @@ impl Dashboard {
     fn wsus_settings(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let value = wsus_status(&self.wsus_url);
         let hint = match &self.phase {
-            _ if self.transfer == Some(Transfer::Download) => {
-                "正在下载并校验 / Downloading and verifying"
-            }
-            _ if self.transfer == Some(Transfer::Install) => "正在安装 CAB / Installing CAB",
+            Phase::Running(_) => "正在离线扫描 / Offline scan in progress",
+            _ if self.downloading => "正在下载并校验 / Downloading and verifying",
             _ if self
                 .download_result
                 .as_ref()
@@ -1018,7 +1001,7 @@ impl Dashboard {
         let wsus = self.button(WSUS_BUTTON, Action::Wsus, cx).flex_shrink_0();
         let download = self
             .button(
-                if self.transfer == Some(Transfer::Download) {
+                if self.downloading {
                     "下载中 / Downloading"
                 } else {
                     DOWNLOAD_BUTTON
@@ -1027,11 +1010,14 @@ impl Dashboard {
                 cx,
             )
             .flex_shrink_0();
+        let manual = self
+            .button(install_actions::MANUAL, Action::Manual, cx)
+            .flex_shrink_0();
         let packages = self
             .button(PACKAGES_BUTTON, Action::OpenPackages, cx)
             .flex_shrink_0();
         if compact {
-            // Keep both actions together and give the endpoint a full line on small desktops.
+            // Keep the three package actions together on small desktops.
             return col()
                 .w_full()
                 .min_w_0()
@@ -1039,6 +1025,7 @@ impl Dashboard {
                 .child(
                     row()
                         .gap_2()
+                        .child(wsus)
                         .child(address.min_w_0().flex_1())
                         .child(label(hint, 13., MUTED).flex_shrink_0()),
                 )
@@ -1046,10 +1033,10 @@ impl Dashboard {
                 .child(
                     row()
                         .gap_2()
-                        .child(wsus)
-                        .child(div().flex_1())
-                        .child(download)
-                        .child(packages),
+                        .flex_wrap()
+                        .child(download.flex_1())
+                        .child(packages.flex_1())
+                        .child(manual.flex_1()),
                 );
         }
         row()
@@ -1070,6 +1057,7 @@ impl Dashboard {
             )
             .child(download)
             .child(packages)
+            .child(manual)
     }
 
     fn welcome(&self, cx: &mut Context<Self>) -> Div {
@@ -1536,7 +1524,7 @@ impl Render for Dashboard {
         // Manual downloads have a scrollable result, but no security verdict or report.
         let welcome = matches!(self.phase, Phase::Idle)
             && self.download_result.is_none()
-            && self.transfer.is_none();
+            && !self.downloading;
         if let Some(problem) = self
             .download_result
             .as_ref()
@@ -1552,47 +1540,36 @@ impl Render for Dashboard {
                     .child(label(problem, 14., INK)),
             );
         }
-        if let Some(result) = &self.download_result {
+        if let Some(result) = &self.download_result
+            && result.actions.available()
+        {
             let actions = &result.actions;
-            if self.transfer == Some(Transfer::Install) {
-                content = content.child(panel().p_3().child(bold(
-                    install_actions::INSTALLING,
-                    15.,
-                    OCHRE,
-                )));
-            } else if actions.available() || actions.status.is_some() {
-                let mut card = panel().p_3().gap_2();
-                if let Some(status) = &actions.status {
-                    card = card.child(bold(status, 14., INK));
-                } else if !actions.verified.is_empty() {
-                    card = card.child(bold(
-                        format!("已校验 / Verified    {}", actions.verified),
-                        14.,
-                        TEAL,
-                    ));
-                }
-                if actions.available() {
-                    card = card
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(self.button(install_actions::INSTALL, Action::Install, cx))
-                                .child(self.button(
-                                    install_actions::COMMANDS,
-                                    Action::CopyPackage(CopyKind::Commands),
-                                    cx,
-                                ))
-                                .child(self.button(
-                                    install_actions::LINKS,
-                                    Action::CopyPackage(CopyKind::Links),
-                                    cx,
-                                )),
-                        )
-                        .child(label(actions.hint(), 13., MUTED));
-                }
-                content = content.child(card);
+            let mut card = panel().p_3().gap_2();
+            if !actions.verified.is_empty() {
+                card = card.child(bold(
+                    format!("已校验 / Verified    {}", actions.verified),
+                    14.,
+                    TEAL,
+                ));
             }
+            content = content.child(
+                card.child(
+                    row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.button(
+                            install_actions::COMMANDS,
+                            Action::CopyPackage(CopyKind::Commands),
+                            cx,
+                        ))
+                        .child(self.button(
+                            install_actions::LINKS,
+                            Action::CopyPackage(CopyKind::Links),
+                            cx,
+                        )),
+                )
+                .child(label(actions.hint(), 13., MUTED)),
+            );
         }
         let controls = !welcome && !matches!(self.phase, Phase::Running(_));
         if controls {
@@ -1671,7 +1648,7 @@ impl Render for Dashboard {
                         content =
                             content.child(panel().p_3().child(label(&result.details, 14., INK)));
                     }
-                } else if self.transfer.is_none()
+                } else if !self.downloading
                     && !matches!(
                         data["Downloads"]["State"].as_str(),
                         None | Some("OFFLINE" | "DISABLED")
@@ -1769,7 +1746,7 @@ impl Render for Dashboard {
             .when(!self.notice.is_empty(), |view| {
                 view.child(label(&self.notice, 13., INK).bg(rgb(ICE)).px_4().py_2())
             })
-            .when(controls, |v| {
+            .when(!welcome, |v| {
                 v.child(
                     row()
                         .flex_shrink_0()
@@ -1883,6 +1860,47 @@ mod tests {
                 problem_text(&json!({"State":state,"Items":[{"State":"INSTALLED"}]})).is_none()
             );
         }
+    }
+
+    #[test]
+    fn focused_transfer_explains_timeout_before_metadata_and_keeps_other_packages() {
+        let value = json!({"State":"INCOMPLETE","Items":[
+            {"KB":"KB1","State":"BLOCKED"},
+            {"KB":"KB2","State":"FAILED","PackageType":"CAB",
+             "Metadata":"文件地址已定位","MetadataEn":"File URL located",
+             "TransferDiagnostic":{"Stage":"Receive","Code":"TIMEOUT","NativeCode":12002,
+                "ReceivedBytes":256,"ExpectedBytes":8192,
+                "Message":"读取超时。","MessageEn":"Read timed out."}},
+            {"KB":"KB3","State":"FAILED","ServerMessage":"503 Unavailable"}
+        ]});
+        let view = DownloadResult::finish(Ok(value), None);
+        let first = view.problem.unwrap();
+        assert!(first.starts_with("KB2 CAB   ·   FAILED"));
+        assert!(first.contains("Receive / TIMEOUT (12002)"));
+        assert!(first.contains("256 B") && first.contains("8192 B"));
+        assert!(first.contains("读取超时。"));
+        assert!(first.find("Read timed out.").unwrap() < first.find("File URL located").unwrap());
+        assert!(!first.contains("Server response") && !first.contains("No server error text"));
+        assert!(view.details.contains("503 Unavailable"));
+        assert!(!view.details.contains("12002") && !view.details.contains("Read timed out."));
+    }
+
+    #[test]
+    fn file_server_response_and_client_explanation_are_separate() {
+        let value = json!({"State":"INCOMPLETE","Items":[{
+            "KB":"KB1","State":"ACCESS_DENIED","ServerMessage":"HTTP 403 Forbidden",
+            "TransferDiagnostic":{"Stage":"Response","Code":"HTTP_403",
+                "Message":"检查权限。","MessageEn":"Check permissions."}
+        }]});
+        let view = DownloadResult::finish(Ok(value), None);
+        let first = view.problem.unwrap();
+        assert!(first.contains("Response / HTTP_403"));
+        assert!(
+            first.find("Server response    HTTP 403 Forbidden").unwrap()
+                < first.find("Client guidance").unwrap()
+        );
+        assert!(first.contains("Check permissions."));
+        assert!(!view.details.contains("HTTP 403") && !view.details.contains("HTTP_403"));
     }
 
     #[test]

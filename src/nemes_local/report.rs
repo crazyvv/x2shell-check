@@ -188,8 +188,42 @@ const DOWNLOAD_FIELDS: &[(&str, &str)] = &[
     ("补丁包目录", "PackageDirectory"),
 ];
 
+// Shared by the explicit WSUS query, scan summaries and package results.
+// These are instructions, never commands for an unverified file.
+pub(super) const MANUAL_STEPS: &[(&str, &str)] = &[
+    (
+        "手动安装步骤（仅适用于目标机缺少的更新）",
+        "Manual installation steps for missing, applicable updates only",
+    ),
+    (
+        "1. 核对目标系统、架构、.NET 版本和前置包。如未取得已核验文件，请从 Microsoft 更新目录或可信内网源手动获取完整包，核对 SHA-256 和微软签名。不要安装校验失败的文件。",
+        "1. Check the target OS, architecture, .NET version and prerequisites. If no verified file is available, obtain a full package from Microsoft Update Catalog or a trusted internal source. Verify SHA-256 and the Microsoft signature. Never install a file that failed verification.",
+    ),
+    (
+        "2. 对于 CAB，请在目标机以管理员身份打开 PowerShell，用 DISM /Online /Get-PackageInfo 预检，用 /PackagePath 指定实际文件。仅在预检成功、Applicable 为 Yes、前置条件满足、尚未安装且无待重启时，才对同一文件执行 DISM /Online /Add-Package /NoRestart。",
+        "2. For a CAB, open elevated PowerShell on the target. Use DISM /Online /Get-PackageInfo with /PackagePath pointing to the actual CAB. Run DISM /Online /Add-Package /NoRestart on that file only if preflight succeeds, Applicable is Yes, prerequisites are met, the package is not installed and no reboot is pending.",
+    ),
+    (
+        "3. MSU 可在目标机双击已核验的文件，按安装向导操作。无需为同一更新重复安装 CAB 和 MSU。",
+        "3. For an MSU, double-click the verified file on the target and follow the installer. Do not install both formats for the same update.",
+    ),
+    (
+        "4. 按更新要求整机重启，然后重新扫描，核实补丁是否生效。",
+        "4. Reboot the computer as required by the update, then scan again to verify the fix.",
+    ),
+];
+
 // The transport supplies a bounded, redacted excerpt. Keep it one literal
 // line so server text cannot add UI entries, terminal controls or CSV rows.
+fn one_line(raw: &str) -> String {
+    raw.replace(
+        |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'),
+        " ",
+    )
+    .trim()
+    .to_owned()
+}
+
 // Never use a client diagnostic (Message/MessageEn) in place of server text.
 pub(crate) fn server_response(value: &Value, missing: bool) -> Option<String> {
     // RegisterComputer was never sent when local field validation failed.
@@ -197,16 +231,15 @@ pub(crate) fn server_response(value: &Value, missing: bool) -> Option<String> {
         return None;
     }
     if let Some(raw) = value["ServerMessage"].as_str() {
-        let safe = raw.replace(
-            |c: char| {
-                c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            },
-            " ",
-        );
-        let message = safe.trim();
+        let message = one_line(raw);
         if !message.is_empty() {
             return Some(format!("服务端原文 / Server response    {message}"));
         }
+    }
+    // A disk error or timeout may have no HTTP response at all. In that
+    // case the transfer diagnostic already explains why the file failed.
+    if value["TransferDiagnostic"].is_object() {
+        return None;
     }
     (missing
         || matches!(
@@ -214,6 +247,44 @@ pub(crate) fn server_response(value: &Value, missing: bool) -> Option<String> {
             Some("FAILED" | "ACCESS_DENIED" | "MISSING")
         ))
     .then(|| "未收到服务端错误原文 / No server error text received".to_owned())
+}
+
+// The two reports and both desktop renderers share one heading and one
+// explanation per language. Do not infer the cause from the KB's metadata.
+pub(crate) fn transfer_lines(detail: &Value) -> Option<[String; 3]> {
+    let stage = detail["Stage"].as_str()?;
+    let code = detail["Code"].as_str()?;
+    let scope = match stage {
+        "Request" if matches!(code, "URL_POLICY" | "AddressPolicy" | "PACKAGE_METADATA") => {
+            "请求校验 / Request validation"
+        }
+        "Request" | "Response" | "Receive" => "网络传输 / Network transfer",
+        "Directory" | "Cache" | "Create" | "Write" | "Publish" => "本地文件 / Local file",
+        "Verify" => "文件校验 / File verification",
+        _ => "补丁下载 / Package transfer",
+    };
+    let mut heading = format!("{scope}    {} / {}", one_line(stage), one_line(code));
+    if let Some(n) = detail["NativeCode"].as_u64() {
+        heading.push_str(&format!(" ({n})"));
+    }
+    let mut sizes = Vec::new();
+    for (key, name) in [
+        ("ReceivedBytes", "已接收 / Received"),
+        ("ExpectedBytes", "预期 / Expected"),
+    ] {
+        if let Some(bytes) = detail[key].as_u64() {
+            sizes.push(format!("{name}    {bytes} B"));
+        }
+    }
+    if !sizes.is_empty() {
+        heading.push('\n');
+        heading.push_str(&sizes.join("    "));
+    }
+    Some([
+        heading,
+        one_line(detail["Message"].as_str().unwrap_or_default()),
+        one_line(detail["MessageEn"].as_str().unwrap_or_default()),
+    ])
 }
 
 fn package_values(data: &Value, english: bool) -> [String; 4] {
@@ -248,40 +319,6 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
             "已尝试向 WSUS 登记本机，未确认成功。".into()
         });
     }
-    let install = &download["CabInstall"];
-    if install["Requested"] == true {
-        let title = if english {
-            "CAB installation"
-        } else {
-            "CAB 安装"
-        };
-        let key = if english { "MessageEn" } else { "Message" };
-        results.push(format!(
-            "{title} · {}    {}",
-            text(&install["State"]),
-            text(&install[key])
-        ));
-        for step in rows(&install["Items"]) {
-            let code = step["ExitCode"]
-                .as_u64()
-                .map(|n| format!(" · {n}"))
-                .unwrap_or_default();
-            results.push(format!(
-                "{} · {}{code}    {}",
-                text(&step["KB"]),
-                text(&step["State"]),
-                text(&step[key])
-            ));
-        }
-        results.push(
-            if english {
-                "Any earlier scan reflects the pre-install state. Scan again to verify."
-            } else {
-                "已有扫描结果反映安装前状态，请重新扫描核实。"
-            }
-            .to_owned(),
-        );
-    }
     // Keep the query failure once per request, ahead of the individual KBs.
     let detail = &download["Diagnostic"];
     if let (Some(stage), Some(code)) = (detail["Stage"].as_str(), detail["Code"].as_str()) {
@@ -315,11 +352,34 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         } else {
             format!("{for_kb} -> {actual}")
         };
-        let label = localized("DownloadItem", &text(&item["State"]));
-        let file = text(&item["File"]);
-        results.push(format!("{name} {label} {file}").trim_end().to_owned());
+        let diagnostic = &item["TransferDiagnostic"];
+        if let Some([heading, zh, en]) = transfer_lines(diagnostic) {
+            let kind = item["PackageType"]
+                .as_str()
+                .map(|s| format!(" {s}"))
+                .unwrap_or_default();
+            results.push(format!("{name}{kind} · {}", text(&item["State"])));
+            results.push(heading);
+            if let Some(response) = server_response(item, false) {
+                results.push(response);
+            }
+            results.push(if english { en } else { zh });
+        } else {
+            let label = localized("DownloadItem", &text(&item["State"]));
+            let file = text(&item["File"]);
+            results.push(format!("{name} {label} {file}").trim_end().to_owned());
+            if let Some(response) = server_response(item, false) {
+                results.push(response);
+            }
+        }
         if let Some(detail) = item[if english { "MetadataEn" } else { "Metadata" }].as_str() {
             results.push(detail.to_owned());
+        }
+        if item["CabTransferDiagnostic"] != *diagnostic
+            && let Some([heading, zh, en]) = transfer_lines(&item["CabTransferDiagnostic"])
+        {
+            results.push(format!("此前 CAB 请求 / Earlier CAB attempt    {heading}"));
+            results.push(if english { en } else { zh });
         }
         if let Some(raw) = item["CabServerMessage"].as_str()
             && item["ServerMessage"] != raw
@@ -327,23 +387,24 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         {
             results.push(format!("CAB · {message}"));
         }
-        if let Some(command) = item["InstallCommand"].as_str() {
-            if let Some(precheck) = item["PrecheckCommand"].as_str() {
-                let hint = match (item["PackageType"] == "MSU", english) {
-                    (true, true) => {
-                        "Compare the SHA-256 hash with the filename before installing the MSU."
-                    }
-                    (true, false) => "安装 MSU 前，请核对 SHA-256 是否与文件名一致。",
-                    (false, true) => {
-                        "Run CAB preflight in elevated PowerShell. Install only if DISM succeeds, Applicable is Yes, prerequisites are met and the package is neither installed nor pending. If uncertain, obtain a full MSU."
-                    }
-                    (false, false) => {
-                        "在管理员 PowerShell 中预检 CAB。仅在 DISM 成功、Applicable 为 Yes、前置条件满足、尚未安装且无挂起状态时安装。无法核实时请获取完整 MSU。"
-                    }
-                };
-                results.push(hint.to_owned());
-                results.push(precheck.to_owned());
-            }
+        if matches!(item["State"].as_str(), Some("VERIFIED" | "CACHED"))
+            && let Some(command) = item["InstallCommand"].as_str()
+            && let Some(precheck) = item["PrecheckCommand"].as_str()
+        {
+            let hint = match (item["PackageType"] == "MSU", english) {
+                (true, true) => {
+                    "Compare the SHA-256 hash with the filename before installing the MSU."
+                }
+                (true, false) => "安装 MSU 前，请核对 SHA-256 是否与文件名一致。",
+                (false, true) => {
+                    "Run CAB preflight in elevated PowerShell. Install only if DISM succeeds, Applicable is Yes, prerequisites are met and the package is neither installed nor pending. If uncertain, obtain a full MSU."
+                }
+                (false, false) => {
+                    "在管理员 PowerShell 中预检 CAB。仅在 DISM 成功、Applicable 为 Yes、前置条件满足、尚未安装且无挂起状态时安装。无法核实时请获取完整 MSU。"
+                }
+            };
+            results.push(hint.to_owned());
+            results.push(precheck.to_owned());
             results.push(
                 if english {
                     "Manual installation in elevated PowerShell on the target computer"
@@ -357,9 +418,26 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         if let Some(url) = item["MsuCatalogUrl"].as_str() {
             results.push(format!("MSU 目录参考 / Catalog reference    {url}"));
         }
-        if let Some(response) = server_response(item, false) {
-            results.push(response);
-        }
+    }
+    if !rows(&download["Items"]).is_empty()
+        || matches!(
+            download["State"].as_str(),
+            Some(
+                "QUERY_ONLY"
+                    | "WSUS_ERROR"
+                    | "CONFIG_ERROR"
+                    | "INCOMPLETE"
+                    | "PLANNED"
+                    | "REVIEW"
+                    | "READY"
+            )
+        )
+    {
+        results.extend(
+            MANUAL_STEPS
+                .iter()
+                .map(|&(zh, en)| if english { en } else { zh }.to_owned()),
+        );
     }
     [
         download["State"].as_str().unwrap_or("OFFLINE").to_owned(),
@@ -1672,30 +1750,52 @@ mod tests {
     }
 
     #[test]
-    fn cab_commands_and_install_outcome_preserve_the_scan() -> Result<()> {
-        let mut data = json!({"Decision":{"PatchState":"VULNERABLE_UNPATCHED"},
-          "Downloads":{"State":"READY","Items":[{"KB":"KB5137299","State":"VERIFIED","PackageType":"CAB",
-              "CabServerMessage":"HTTP/1.1 404 Not Found", "PrecheckCommand":"& dism /Get-PackageInfo", "InstallCommand":"& dism /Add-Package /NoRestart"}],
-          "CabInstall":{"Requested":true,"State":"REBOOT_REQUIRED","Message":"需要重启","MessageEn":"Restart needed",
-              "Items":[{"KB":"KB5137299","State":"REBOOT_REQUIRED","ExitCode":3010,"Message":"已安装","MessageEn":"Installed"}]}}});
-        add_summary(&mut data);
-        let mut csv = Vec::new();
-        write_csv(&data, &mut csv)?;
-        for s in [download_lines(&data), html(&data), String::from_utf8(csv)?] {
-            for hint in [
-                "/Get-PackageInfo",
-                "/Add-Package",
-                "/NoRestart",
-                "Restart needed",
-                "需要重启",
-                "KB5137299",
-                "3010",
-                "404 Not Found",
+    fn manual_guidance_survives_missing_files_and_only_verified_files_get_commands() -> Result<()> {
+        for (state, item) in [
+            ("PLANNED", "PLANNED"),
+            ("QUERY_ONLY", "QUERY_ONLY"),
+            ("WSUS_ERROR", "WSUS_ERROR"),
+            ("INCOMPLETE", "FAILED"),
+            ("READY", "VERIFIED"),
+            ("READY", "CACHED"),
+        ] {
+            let mut data = json!({"Decision":{"PatchState":"VULNERABLE_UNPATCHED"},
+            "Downloads":{"State":state,"Items":[
+                {"KB":"KB5137299","State":item,"PackageType":"CAB",
+                 "PrecheckCommand":"& dism /Get-PackageInfo /PackagePath:actual.cab",
+                 "InstallCommand":"& dism /Add-Package /NoRestart /PackagePath:actual.cab"},
+                {"KB":"KB5143580","State":"INSTALLED"}
+            ]}});
+            add_summary(&mut data);
+            let mut csv = Vec::new();
+            write_csv(&data, &mut csv)?;
+            for s in [
+                download_lines(&data),
+                console(&data),
+                html(&data),
+                String::from_utf8(csv)?,
             ] {
-                assert!(s.contains(hint), "missing {hint}");
+                assert_eq!(s.matches("Manual installation steps").count(), 1);
+                for hint in [
+                    "手动安装步骤",
+                    "Microsoft Update Catalog",
+                    "/Get-PackageInfo",
+                    "Applicable is Yes",
+                    "no reboot is pending",
+                    "/Add-Package /NoRestart",
+                    "double-click",
+                    "整机重启",
+                    "scan again",
+                ] {
+                    assert!(s.contains(hint), "missing {hint} for {item}");
+                }
+                assert_eq!(
+                    s.contains("/PackagePath:actual.cab"),
+                    matches!(item, "VERIFIED" | "CACHED")
+                );
             }
+            assert_eq!(data["Decision"]["PatchState"], "VULNERABLE_UNPATCHED");
         }
-        assert_eq!(data["Decision"]["PatchState"], "VULNERABLE_UNPATCHED");
         Ok(())
     }
 
@@ -1741,6 +1841,76 @@ mod tests {
         assert!(lines.find("HTTP 503").unwrap() < lines.find("KB2").unwrap());
         assert_eq!(lines.matches("No server error text received").count(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn file_transfer_diagnostics_reach_the_gui_and_both_report_languages() -> Result<()> {
+        let mut data = json!({"Downloads":{"State":"INCOMPLETE","Items":[
+            {"KB":"KB5137299","PackageType":"CAB","State":"FAILED",
+             "Metadata":"已定位 CAB","MetadataEn":"CAB location found",
+             "TransferDiagnostic":{"Stage":"Write","Code":"DISK_FULL","NativeCode":112,
+                "ReceivedBytes":0,"ExpectedBytes":5000000000_u64,
+                "Message":"请检查剩余空间。","MessageEn":"Check free space."}},
+            {"KB":"KB5143580","PackageType":"MSU","State":"ACCESS_DENIED",
+             "ServerMessage":"HTTP 403 <forbidden>",
+             "TransferDiagnostic":{"Stage":"Response","Code":"HTTP_403",
+                 "Message":"请检查权限。","MessageEn":"Check permissions."}}
+        ]}});
+        add_summary(&mut data);
+        let local = "本地文件 / Local file    Write / DISK_FULL (112)";
+        let network = "网络传输 / Network transfer    Response / HTTP_403";
+        let size = "已接收 / Received    0 B    预期 / Expected    5000000000 B";
+        let lines = download_lines(&data);
+        assert!(lines.find(local).unwrap() < lines.find("CAB location found").unwrap());
+        assert!(
+            lines.find("HTTP 403 <forbidden>").unwrap() < lines.find("Check permissions.").unwrap()
+        );
+        assert_eq!(lines.matches("服务端原文 / Server response").count(), 1);
+        assert!(lines.contains("KB5137299 CAB · FAILED") && lines.contains("KB5143580 MSU"));
+        let page = html(&data);
+        assert!(page.contains("HTTP 403 &lt;forbidden&gt;") && !page.contains("<forbidden>"));
+        let mut csv = vec![];
+        write_csv(&data, &mut csv)?;
+        for output in [lines, page, String::from_utf8(csv)?] {
+            for expected in [
+                local,
+                network,
+                size,
+                "请检查剩余空间。",
+                "Check free space.",
+                "Check permissions.",
+            ] {
+                assert!(output.contains(expected), "missing {expected}");
+            }
+            assert!(!output.contains("No server error text received"));
+            assert!(!output.contains("下载或本地文件操作失败"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_cab_diagnostics_identify_the_attempt_without_duplicating_the_final_error() {
+        let detail = json!({"Stage":"Response","Code":"HTTP_404","Message":"文件缺失","MessageEn":"Missing file"});
+        let mut data = json!({"Downloads":{"State":"INCOMPLETE","Items":[{
+            "KB":"KB5137299","State":"MISSING","PackageType":"CAB",
+            "ServerMessage":"404 Not Found","CabServerMessage":"404 Not Found",
+            "TransferDiagnostic":detail,"CabTransferDiagnostic":detail
+        }]}});
+        summarize_downloads(&mut data);
+        let lines = download_lines(&data);
+        assert_eq!(lines.matches("HTTP_404").count(), 1);
+        assert_eq!(lines.matches("404 Not Found").count(), 1);
+        let item = &mut data["Downloads"]["Items"][0];
+        item["PackageType"] = json!("MSU");
+        item["ServerMessage"] = Value::Null;
+        item["State"] = json!("SIGNATURE_ERROR");
+        item["TransferDiagnostic"] = json!({"Stage":"Verify","Code":"SIGNATURE_ERROR",
+            "Message":"签名无效","MessageEn":"Invalid signature."});
+        summarize_downloads(&mut data);
+        let lines = download_lines(&data);
+        assert!(lines.contains("文件校验 / File verification    Verify / SIGNATURE_ERROR"));
+        assert!(lines.contains("Earlier CAB attempt") && lines.contains("HTTP_404"));
+        assert_eq!(lines.matches("404 Not Found").count(), 1);
     }
 
     #[test]

@@ -1,8 +1,5 @@
 //! Target-scoped WSUS metadata and file queries. Nothing is registered with Windows Update.
 //! Only explicit server locations can be downloaded. Never construct a content path.
-#[cfg(any(feature = "desktop", test))]
-#[path = "cab_install.rs"]
-pub(crate) mod cab_install;
 #[path = "offers.rs"]
 mod offers;
 use super::wsus::{TransportError, TransportSecurity};
@@ -508,8 +505,9 @@ enum Order<'a> {
     Manual(&'a Selection),
 }
 
-// Transfer state, local name, verified SHA-256 and optional server error.
-pub(super) type FetchResult = (&'static str, String, String, Option<String>);
+// Keep the literal server excerpt separate from the local cause and guidance.
+// Neither diagnostic field is used to decide whether to retry or trust a file.
+pub(super) type FetchResult = (&'static str, String, String, Option<String>, Option<Value>);
 
 // Keep the optional MSU lookup inside the original authorization session.
 // A normal CAB download never queries an MSU or repeats registration.
@@ -532,13 +530,16 @@ fn retrieve(
         announce(format!(
             "正在获取并校验 {kb} {kind} / Retrieving and verifying {kb} {kind}"
         ));
-        let (state, file, hash, message) = fetch(&url, &package);
+        let (state, file, hash, message, diagnostic) = fetch(&url, &package);
         // Only retry an explicit HTTP 404/410, with the MSU for this KB.
         // Never substitute another KB or bypass integrity or policy errors.
         if state == "MISSING" && package.is_cab() {
             row["CabMissing"] = json!(true);
             if let Some(raw) = message {
                 row["CabServerMessage"] = Value::String(raw);
+            }
+            if let Some(detail) = diagnostic {
+                row["CabTransferDiagnostic"] = detail;
             }
             let base = packages
                 .iter()
@@ -553,7 +554,14 @@ fn retrieve(
             row["CabOffered"] = json!(true);
             selected = match alternative {
                 Err("NO_LOCATION") => {
-                    row["ServerMessage"] = row["CabServerMessage"].clone();
+                    // No MSU transfer took place. The missing CAB is still
+                    // the final file failure, so retain its original cause.
+                    if let Some(raw) = row.get("CabServerMessage") {
+                        row["ServerMessage"] = raw.clone();
+                    }
+                    if let Some(detail) = row.get("CabTransferDiagnostic") {
+                        row["TransferDiagnostic"] = detail.clone();
+                    }
                     return Err("MISSING");
                 }
                 result => result?,
@@ -572,10 +580,13 @@ fn retrieve(
             }
             continue;
         }
-        if let Some(message) = message {
-            row["ServerMessage"] = Value::String(message);
-        }
         if !matches!(state, "CACHED" | "VERIFIED") {
+            if let Some(raw) = message {
+                row["ServerMessage"] = Value::String(raw);
+            }
+            if let Some(detail) = diagnostic {
+                row["TransferDiagnostic"] = detail;
+            }
             return Err(state);
         }
         row["Build"] = json!(package.build);
@@ -587,8 +598,8 @@ fn retrieve(
     }
 }
 
-// These strings are for the operator. Automatic installation never interprets
-// them. Only verified, locally generated hash filenames can enter a command.
+// Display commands for manual use only. Never execute them. Only verified,
+// locally generated hash filenames can enter a command.
 fn add_commands(row: &mut Value, dir: &Path) {
     if !matches!(row["State"].as_str(), Some("VERIFIED" | "CACHED")) {
         return;
@@ -1047,7 +1058,7 @@ impl CatalogGroup {
         let Some((host, port)) = origin_parts(&origin) else {
             return "请填写 WSUS 地址 / Enter a WSUS address.".into();
         };
-        match resolve(host, port).and_then(|ip| {
+        let mut summary = match resolve(host, port).and_then(|ip| {
             probe_host(&self.packages, &origin, settings, &ip, |offers, _| {
                 Ok(self.query_summary(offers, &origin, settings))
             })
@@ -1066,7 +1077,11 @@ impl CatalogGroup {
                 }
                 lines.join("\r\n")
             }
+        };
+        for (zh, en) in super::report::MANUAL_STEPS {
+            summary.push_str(&format!("\r\n{zh}\r\n{en}"));
         }
+        summary
     }
 
     fn query_summary(&self, offers: &Offers, origin: &str, settings: WsusOptions) -> String {
@@ -1308,7 +1323,13 @@ mod tests {
                 |_, package| {
                     fetched += 1;
                     assert_eq!(package.kb, "KB5134786");
-                    ("CACHED", "checked.msu".into(), package.sha256.clone(), None)
+                    (
+                        "CACHED",
+                        "checked.msu".into(),
+                        package.sha256.clone(),
+                        None,
+                        None,
+                    )
                 },
             );
             assert_eq!(fetched, usize::from(expected == "CACHED"));
@@ -1384,11 +1405,22 @@ mod tests {
                     calls += 1;
                     if calls == 1 {
                         assert!(url.ends_with(".cab") && file.sha256 == cab.sha256);
+                        if state == "FAILED" {
+                            return (
+                                state,
+                                String::new(),
+                                String::new(),
+                                None,
+                                Some(json!({"Stage":"Write","Code":"WriteBody","NativeCode":112,
+                                    "ReceivedBytes":512,"ExpectedBytes":file.size})),
+                            );
+                        }
                         return (
                             state,
                             format!("{}.cab", file.sha256),
                             file.sha256.clone(),
                             Some("HTTP failure".into()),
+                            Some(json!({"Stage":"Response","Code":"HTTP_ERROR"})),
                         );
                     }
                     assert!(url.ends_with(".msu") && file.sha256 == p.sha256);
@@ -1396,6 +1428,7 @@ mod tests {
                         "VERIFIED",
                         format!("{}.msu", file.sha256),
                         file.sha256.clone(),
+                        None,
                         None,
                     )
                 },
@@ -1406,12 +1439,26 @@ mod tests {
                 assert!(out.is_ok());
                 assert_eq!(row["PackageType"], "MSU");
                 assert_eq!(row["CabServerMessage"], "HTTP failure");
+                assert_eq!(row["CabTransferDiagnostic"]["Code"], "HTTP_ERROR");
+                assert!(row.get("ServerMessage").is_none());
+                assert!(row.get("TransferDiagnostic").is_none());
                 assert_eq!(row["CabMissing"], true);
                 assert_eq!(row["Build"], 26300);
             } else if state != "VERIFIED" {
                 assert_eq!(out, Err(state));
+                if state == "FAILED" {
+                    assert_eq!(row["TransferDiagnostic"]["NativeCode"], 112);
+                    assert_eq!(row["TransferDiagnostic"]["ReceivedBytes"], 512);
+                    assert_eq!(row["TransferDiagnostic"]["ExpectedBytes"], cab.size);
+                    assert!(row.get("ServerMessage").is_none());
+                } else {
+                    assert_eq!(row["TransferDiagnostic"]["Stage"], "Response");
+                    assert_eq!(row["ServerMessage"], "HTTP failure");
+                }
             } else {
                 assert_eq!(row["PackageType"], "CAB");
+                assert!(row.get("TransferDiagnostic").is_none());
+                assert!(row.get("ServerMessage").is_none());
             }
         }
     }
@@ -1453,6 +1500,7 @@ mod tests {
                         String::new(),
                         String::new(),
                         Some("HTTP/1.1 404 Not Found".into()),
+                        Some(json!({"Stage":"Response","Code":"HTTP_404"})),
                     )
                 },
             );
@@ -1462,6 +1510,9 @@ mod tests {
                 result["Items"][0]["CabServerMessage"],
                 "HTTP/1.1 404 Not Found"
             );
+            let row = &result["Items"][0];
+            assert_eq!(row["CabTransferDiagnostic"]["Code"], "HTTP_404");
+            assert_eq!(row["TransferDiagnostic"].is_object(), !failed);
             assert_eq!(result["Diagnostic"].is_object(), failed);
             assert!(result["Items"][0]["InstallCommand"].is_null());
         }
@@ -1523,7 +1574,7 @@ mod tests {
                 &mut |url, _| {
                     assert_eq!(url, raw);
                     calls += 1;
-                    ("MISSING", String::new(), String::new(), None)
+                    ("MISSING", String::new(), String::new(), None, None)
                 },
             );
             assert_eq!(result, Err(expected));
@@ -1560,9 +1611,9 @@ mod tests {
             },
             |_, p| {
                 if p.kb == "KB5062572" {
-                    ("HASH_ERROR", String::new(), String::new(), None)
+                    ("HASH_ERROR", String::new(), String::new(), None, None)
                 } else {
-                    ("VERIFIED", "full.msu".into(), p.sha256.clone(), None)
+                    ("VERIFIED", "full.msu".into(), p.sha256.clone(), None, None)
                 }
             },
         );
@@ -1807,12 +1858,13 @@ mod tests {
                 |_, p| {
                     calls.push(p.kb.clone());
                     if ubr == 3000 {
-                        ("HASH_ERROR", String::new(), String::new(), None)
+                        ("HASH_ERROR", String::new(), String::new(), None, None)
                     } else {
                         (
                             "VERIFIED",
                             format!("{}.msu", p.sha256),
                             p.sha256.clone(),
+                            None,
                             None,
                         )
                     }
@@ -1855,7 +1907,7 @@ mod tests {
                 |_, p| {
                     calls += 1;
                     assert_eq!(p.kb, "KB5143581");
-                    ("SIGNATURE_ERROR", String::new(), String::new(), None)
+                    ("SIGNATURE_ERROR", String::new(), String::new(), None, None)
                 },
             );
             assert_eq!(

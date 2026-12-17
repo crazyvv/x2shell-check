@@ -52,7 +52,9 @@ $scratch=Join-Path $env:RUNNER_TEMP ("nemesiis-" + [guid]::NewGuid().ToString('N
 # Run a single copied EXE from a separate empty working directory, outside the checkout.
 # 仅复制 EXE 到带中文和空格的目录，从仓库外的另一空目录启动。
 $exeFolder=Join-Path $scratch '本机 自查'
-$exe=Join-Path $exeFolder 'x2shell-check.exe'
+$binaryName=if ($Standalone) { 'IIS-check' } else { 'x2shell-check' }
+Assert-Test ([IO.Path]::GetFileName($ExecutablePath) -ceq "$binaryName.exe") 'expected executable name'
+$exe=Join-Path $exeFolder "$binaryName.exe"
 $working=Join-Path $scratch 'working'
 $extraWeb=Join-Path $scratch '附加 站点'
 $secondWeb=Join-Path $scratch 'second-site'
@@ -141,14 +143,15 @@ public static class NemesWindow {
     private static extern IntPtr SendScalar(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out UIntPtr result);
     [DllImport("user32.dll", EntryPoint="GetWindowLongW", ExactSpelling=true)]
     private static extern int GetWindowLong(IntPtr hwnd, int index);
+    private const string ManualDialog = "手动安装 / Manual install";
     private const string WsusDialog = "WSUS 地址 / WSUS address";
     private const string DetailsDialog = "本机登记信息 / Local registration details";
     private const string DownloadDialog = "下载补丁 / Download patches";
     private const string WsusOrigin = "https://wsus.example.test:8443";
     private static bool Click(IntPtr hwnd, uint expectedPid, int id) {
-        // Never open Explorer, install a CAB, change the clipboard, contact WSUS or confirm a transfer.
-        if ((id >= 20 && id <= 23) || id == 107 || id == 202 || id == 203 ||
-            (id == 1 && ReadText(hwnd, 128) != WsusDialog)) return false;
+        // Never open Explorer, change the clipboard, contact WSUS or confirm a transfer.
+        if ((id == 20 || id == 22 || id == 23) || id == 107 || id == 202 || id == 203 ||
+            (id == 1 && ReadText(hwnd, 128) != WsusDialog && ReadText(hwnd, 128) != ManualDialog)) return false;
         IntPtr button = Button(hwnd, expectedPid, id, true);
         return button != IntPtr.Zero && PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
     }
@@ -158,7 +161,7 @@ public static class NemesWindow {
             System.Threading.Thread.Sleep(50);
             IntPtr dialog = FindWindow("#32770", caption);
             if (dialog != IntPtr.Zero && OwnedBy(dialog, expectedPid) && IsWindowVisible(dialog) &&
-                Button(dialog, expectedPid, 2, true) != IntPtr.Zero) return dialog;
+                Button(dialog, expectedPid, caption == ManualDialog ? 1 : 2, true) != IntPtr.Zero) return dialog;
         }
         return IntPtr.Zero;
     }
@@ -416,9 +419,9 @@ public static class NemesWindow {
         return query != IntPtr.Zero && ReadText(query, 128).Contains("Query WSUS") &&
             ReadText(GetDlgItem(dialog, 205), 256).Contains("Preferred format and size") &&
             GetDlgItem(dialog, 207) == IntPtr.Zero &&
-            policy.Contains("优先下载完整 CAB，仅有 MSU 时下载 MSU") && policy.Contains("安装 CAB 需单独确认") &&
+            policy.Contains("优先下载完整 CAB，仅有 MSU 时下载 MSU") && policy.Contains("安装步骤请点“手动安装”") &&
             policy.Contains("prefers a full CAB") && policy.Contains("downloads a matching MSU") &&
-            policy.Contains("Confirm CAB installation separately") &&
+            policy.Contains("See Manual install for steps") &&
             result != IntPtr.Zero && OwnedBy(result, pid) && IsWindowVisible(result) &&
             GetClassName(result, kind, kind.Capacity) != 0 && kind.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
             (GetWindowLong(result, Style) & OutputStyle) == OutputStyle &&
@@ -461,9 +464,23 @@ public static class NemesWindow {
     public static bool CheckFolderButton(IntPtr hwnd, uint expectedPid, bool enabled) {
         return Button(hwnd, expectedPid, 12, enabled) != IntPtr.Zero;
     }
+    public static bool ReadManualGuide(IntPtr hwnd, uint pid) {
+        IntPtr dialog = OpenDialog(hwnd, pid, 21, ManualDialog);
+        if (dialog == IntPtr.Zero) return false;
+        IntPtr guide = GetDlgItem(dialog, 501);
+        string text = ReadText(guide, 8192);
+        return OwnedBy(guide, pid) && IsWindowVisible(guide) &&
+            (GetWindowLong(guide, -16) & 0x0800) != 0 && // ES_READONLY
+            text.Contains("获取完整补丁") && text.Contains("Microsoft Update Catalog") &&
+            text.Contains("/Get-PackageInfo") && text.Contains("/Add-Package") &&
+            text.Contains("wusa.exe") && text.Contains("Verify after installation") &&
+            CloseDialog(hwnd, pid, dialog, 1, "离线 / Offline");
+    }
     public static bool CheckPackageControls(IntPtr hwnd, uint expectedPid) {
         // Inspect only. No packages have been downloaded during this integration test.
-        for (int id=21; id<=23; id++) {
+        IntPtr manual = Button(hwnd, expectedPid, 21, true);
+        if (manual == IntPtr.Zero || ReadText(manual, 128) != ManualDialog) return false;
+        for (int id=22; id<=23; id++) {
             IntPtr action = GetDlgItem(hwnd, id);
             if (action == IntPtr.Zero || !OwnedBy(action, expectedPid) ||
                 IsWindowVisible(action) || IsWindowEnabled(action)) return false;
@@ -610,7 +627,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
         # Open and cancel the picker even if this runner has no missing updates.
         # 无论有无缺项，均进入选包窗口并取消，禁止确认下载。
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'Win32 enables manual package selection on every scan result'
-        Assert-Test ([NemesWindow]::CheckPackageControls($Window,$App.Id)) 'Open packages stays available before report export and install/copy actions stay hidden'
+        Assert-Test ([NemesWindow]::CheckPackageControls($Window,$App.Id)) 'Open packages and Manual install available before export, copy actions hidden'
         Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id,$os.BuildNumber)) 'picker shows offline baseline, optional WSUS lookup and recommended build without querying on open or selection'
         Assert-Test ([NemesWindow]::CheckSavedRegistration($Window,$App.Id)) 'registration survives scanning and resets on edits to an applied host, port or protocol'
         Assert-Test ([NemesWindow]::SetWsus($Window,$App.Id,$true)) 'the saved registration opt-out survives reopening and can be cleared on results'
@@ -656,7 +673,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
     Assert-Test ($scan.FinishedUtc -and ([datetimeoffset]$scan.FinishedUtc) -le $completedBy.AddMilliseconds(100)) 'editing the address and exporting use the already completed scan'
     if ($Compat) {
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'manual package selection remains available after report export'
-        Assert-Test ([NemesWindow]::CheckPackageControls($Window,$App.Id)) 'exporting a report does not enable install or copy actions'
+        Assert-Test ([NemesWindow]::CheckPackageControls($Window,$App.Id)) 'exporting a report does not enable copy actions'
         Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id,$os.BuildNumber)) 'open and cancel manual selection with the local system recommended after export'
         Assert-Test ([NemesWindow]::CheckFolderButton($Window,$App.Id,$true)) 'canceling selection preserves the exported report'
         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'canceling package selection preserves update policy'
@@ -705,13 +722,15 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'Win32 report button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'Win32 download button is enabled before scanning or entering an address'
-                        Assert-Test ([NemesWindow]::CheckPackageControls($window,$App.Id)) 'Open packages is enabled and install/copy actions are hidden before scanning'
+                        Assert-Test ([NemesWindow]::CheckPackageControls($window,$App.Id)) 'Open packages and Manual install are available before scanning, copy actions hidden'
+                        Assert-Test ([NemesWindow]::ReadManualGuide($window,$App.Id)) 'read-only CAB and MSU manual instructions open before any WSUS setup'
+                        Write-Host 'PASS  Offline CAB and MSU guide / 下载前可查看手动安装步骤'
                         Assert-Test ([NemesWindow]::CancelAddressPrompt($window,$App.Id)) 'Download opens address entry and Cancel leaves the address empty'
                         Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'verify address defaults, automatic local WSUS preflight and nine read-only registration fields'
                         Write-Host 'PASS  WSUS local precheck and nine registration fields / 本机登记预检、九项来源和只读状态验证通过，未联网'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'configured WSUS enables selection before scanning'
                         Assert-Test ([NemesWindow]::CancelPackageSelection($window,$App.Id,$os.BuildNumber)) 'recommend the local Windows Server build and select a KB before scanning, then cancel without a transfer'
-                        Assert-Test ([NemesWindow]::CheckPackageControls($window,$App.Id)) 'canceling package selection leaves install/copy actions hidden and disabled'
+                        Assert-Test ([NemesWindow]::CheckPackageControls($window,$App.Id)) 'canceling package selection leaves copy actions hidden and disabled'
                         Write-Host 'PASS  Full CAB preferred, MSU fallback shown, selection canceled / 已显示优先完整 CAB、仅有 MSU 时下载 MSU。取消后未下载或安装，未改动剪贴板'
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'a canceled download creates no scan result'
                         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the WSUS dialog preserves update policy'
@@ -1322,7 +1341,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
         # 仅在 Rust 测试中重放，发布的 EXE 无模拟入口。
         $env:NEMESIIS_ABSENT_REPORT=$jsonPath
         try {
-            $testArgs=@('test','--locked','--offline','--bin','x2shell-check')
+            $testArgs=@('test','--locked','--offline','--bin',$binaryName)
             if ($Standalone) {
                 $testArgs+=@('--release','--manifest-path',$env:MANIFEST,'--target',$env:TARGET)
             }
