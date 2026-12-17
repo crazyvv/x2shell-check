@@ -11,7 +11,7 @@
     "UNAVAILABLE": "配置不可读或受策略限制"
   },
   "PatchState": {
-    "NOT_APPLICABLE": "不适用（未安装 Windows IIS Web 服务）",
+    "NOT_APPLICABLE": "不适用",
     "PATCHED": "补丁与整机重启已核实",
     "VULNERABLE_UNPATCHED": "组件版本低于修复基线",
     "PATCHED_PENDING_RESTART": "已检出补丁，待整机重启",
@@ -42,6 +42,7 @@
     "WU": "Windows 更新要求重启"
   },
   "State": {
+    "NOT_APPLICABLE": "不适用",
     "FIXED": "版本达到修复基线",
     "OLD": "版本低于修复基线",
     "UNKNOWN": "版本未核实"
@@ -125,11 +126,13 @@
     "SubStatus": "HTTP 子状态码"
   },
   "ComponentState": {
+    "NOT_APPLICABLE": "不适用",
     "FIXED": "适用文件均达标",
     "OLD": "存在旧版组件",
     "UNKNOWN": "磁盘版本待核实"
   },
   "RuntimeState": {
+    "NOT_APPLICABLE": "不适用",
     "FIXED": "加载版本达标",
     "OLD": "已加载旧版组件",
     "UNKNOWN": "加载版本待核实",

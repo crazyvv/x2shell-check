@@ -24,14 +24,13 @@ use nemes_local::{Assessment, Options};
 use std::{
     os::windows::ffi::OsStrExt,
     path::Path,
-    ptr::null,
     sync::{
         atomic::{AtomicI32, Ordering},
         mpsc::{self, Receiver},
     },
 };
 use windows_sys::Win32::UI::{
-    Shell::ShellExecuteW,
+    Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW},
     WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL},
 };
 
@@ -47,16 +46,16 @@ enum Update {
 
 fn stage_name(stage: u8) -> &'static str {
     match stage {
-        1 => "系统、事件与更新 / Host, events and updates",
-        2 => "IIS、工作进程与持久化 / IIS, workers and persistence",
+        1 => "系统、事件与 .NET / Host, events and .NET",
+        2 => "IIS、工作进程与适用更新 / IIS, workers and applicable updates",
         3 => "访问日志与文件 / Request logs and files",
-        4 => "生成本机报告 / Writing local reports",
+        4 => "汇总检查结果 / Preparing results",
         _ => "准备检查 / Preparing",
     }
 }
 
 // WMI, Windows event handles and the inventory all live on the same worker.
-// Send the actual assessment to the UI only after all three files have been written.
+// Send the in-memory assessment to the UI without creating any output files.
 fn start_check(days: u32) -> Receiver<Update> {
     let (sender, receiver) = mpsc::channel();
     let worker = sender.clone();
@@ -86,13 +85,8 @@ fn start_check(days: u32) -> Receiver<Update> {
 }
 
 // Invoked only by explicit user action. No shell commands, report data or URL arguments.
-fn open_report(folder: &Path, is_folder: bool) -> Result<()> {
-    let path = if is_folder {
-        folder.to_owned()
-    } else {
-        folder.join("report.html")
-    };
-    let path = nemes_local::safe_path(&path, false)?;
+fn open_report(target_path: &Path, is_folder: bool) -> Result<()> {
+    let path = nemes_local::safe_path(target_path, false)?;
     ensure!(
         if is_folder {
             path.is_dir()
@@ -102,21 +96,23 @@ fn open_report(folder: &Path, is_folder: bool) -> Result<()> {
         "报告已移动或删除 / Report moved or deleted"
     );
     let target: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: verb and path are valid NUL-terminated strings throughout the call.
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            windows_sys::w!("open"),
-            target.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpVerb: windows_sys::w!("open"),
+        lpFile: target.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
     };
-    ensure!(
-        result as isize > 32,
-        "无法打开报告或目录 / Cannot open the report or folder"
-    );
+    // SAFETY: verb and path are valid NUL-terminated strings throughout the call.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        let message = if is_folder {
+            "无法打开目录 / Cannot open the folder"
+        } else {
+            "HTML 已保存，请在报告目录中手动打开 report.html。 / HTML saved. Open report.html in the report folder."
+        };
+        return Err(std::io::Error::last_os_error()).context(message);
+    }
     Ok(())
 }
 

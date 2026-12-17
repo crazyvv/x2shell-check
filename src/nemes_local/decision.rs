@@ -37,8 +37,30 @@ fn patch_result(
         "ApplicableKBs":applicable.join(","),"EvidenceKBs":evidence.join(",")})
 }
 
+pub(super) fn iis_scope(data: &Value) -> &'static str {
+    match data["WebServiceInstalled"].as_bool() {
+        Some(true) => "APPLICABLE",
+        Some(false)
+            if data["WebRoleInstalled"] == false
+                && data["IISInstalled"].is_boolean()
+                && rows(&data["Workers"]).is_empty()
+                && !rows(&data["GapGuide"])
+                    .iter()
+                    .any(|g| g["Area"] == "Worker")
+                && data["Elevated"] == true =>
+        {
+            "NOT_APPLICABLE"
+        }
+        _ => "UNKNOWN",
+    }
+}
+
 fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
     let advice = match state {
+        "NOT_APPLICABLE" => "未安装 .NET Framework，本项无需安装补丁或重启。",
+        "UNKNOWN" if rows(&data["Baseline"]["KBs"]).is_empty() => {
+            "未能确认 .NET Framework 的安装状态或适用版本。请核对组件记录、支持范围和访问权限。"
+        }
         "PATCHED" => "适用的 .NET 更新、磁盘组件和整机重启已核实。",
         "VULNERABLE_UNPATCHED" => {
             "发现低于修复基线的组件。核对适用 .NET 更新，完成整机重启后复查。"
@@ -75,7 +97,7 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
     {
         minima.push(v);
     }
-    if let Some(v) = base["CLR4"].as_str() {
+    if let Some(v) = base["CLR4"].as_str().filter(|s| !s.is_empty()) {
         minima.push(v);
     }
     result["Version"] = json!(versions.join(", "));
@@ -83,7 +105,19 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
     result
 }
 
-fn iis_result(data: &Value, runtime: &str) -> Value {
+fn iis_result(data: &Value) -> Value {
+    let scope = iis_scope(data);
+    if scope != "APPLICABLE" {
+        let advice = if scope == "NOT_APPLICABLE" {
+            "未安装 IIS Web 角色和 W3SVC，本项无需安装补丁或重启。"
+        } else {
+            "无法确定 IIS 服务适用性，请核实 Web 角色、W3SVC、工作进程及权限。"
+        };
+        let mut result = patch_result("CVE-2026-105519", scope, scope, advice, &Value::Null, &[]);
+        result["Minimum"] = json!("");
+        result["Version"] = json!("");
+        return result;
+    }
     let base = &data["IISBaseline"];
     let updates = rows(&data["IISUpdates"]);
     let row = &data["IISUpdates"][0];
@@ -120,17 +154,7 @@ fn iis_result(data: &Value, runtime: &str) -> Value {
         && (row["Hotpatch"] == true) == hot
         && row["EvidenceConflict"] == false
         && row["Incomplete"] == false;
-    let web = data["WebServiceInstalled"].as_bool();
-    let absent = web == Some(false)
-        && data["WebRoleInstalled"] == false
-        && data["IISInstalled"].is_boolean()
-        && runtime == "NO_WORKER"
-        && data["Elevated"] == true;
-    // A Windows update can be present on a machine without IIS. Retain that
-    // evidence while marking this specific server role out of scope.
-    let restart = if absent {
-        "NOT_APPLICABLE"
-    } else if !valid || web != Some(true) || data["Elevated"] != true {
+    let restart = if !valid || data["Elevated"] != true {
         "UNKNOWN"
     } else {
         match (
@@ -144,12 +168,7 @@ fn iis_result(data: &Value, runtime: &str) -> Value {
             _ => "UNKNOWN",
         }
     };
-    let (state, advice) = if absent {
-        (
-            "NOT_APPLICABLE",
-            "未安装 IIS Web 角色和 W3SVC，无工作进程。仍建议保持 Windows 更新。",
-        )
-    } else if web != Some(true) || data["Elevated"] != true {
+    let (state, advice) = if data["Elevated"] != true {
         (
             "UNKNOWN",
             "无法确定 IIS 服务适用性，请核实 Web 角色、W3SVC、工作进程及权限。",
@@ -165,10 +184,7 @@ fn iis_result(data: &Value, runtime: &str) -> Value {
             "IIS 更新安装晚于本次启动。请在完成所有适用更新后整机重启并复查。",
         )
     } else if restart == "NOT_REQUIRED" {
-        (
-            "PATCHED",
-            "已核实 IIS 热补丁和对应系统版本。此项无需重启，仍须单独核对 .NET 更新。",
-        )
+        ("PATCHED", "已核实 IIS 热补丁和对应系统版本，本项无需重启。")
     } else if restart == "VERIFIED" && ubr.zip(floor).is_some_and(|(u, f)| u >= f) {
         ("PATCHED", "Windows 更新、系统版本及更新后整机重启已核实。")
     } else if ubr
@@ -180,7 +196,7 @@ fn iis_result(data: &Value, runtime: &str) -> Value {
     {
         (
             "VULNERABLE_UNPATCHED",
-            "Windows 版本低于 IIS 修复基线。安装适用的 Windows 安全更新并整机重启，另行核对 .NET 修复。",
+            "Windows 版本低于 IIS 修复基线。请安装适用的 Windows 安全更新并整机重启。",
         )
     } else {
         (
@@ -194,25 +210,78 @@ fn iis_result(data: &Value, runtime: &str) -> Value {
     result
 }
 
-// Reference set for both CVEs, not a list of absent updates. Only build
-// 14393 ships the applicable legacy Framework fix inside the Windows LCU.
-fn standard_plan(data: &Value) -> Value {
+// A registration alone cannot identify a missing package. Confirm a vulnerable
+// version on the branch serviced by that exact KB before recommending installation.
+fn old_branch(data: &Value, kb: &str) -> bool {
+    let split = rows(&data["Baseline"]["KBs"]).len() > 1;
+    rows(&data["Disk"]).iter().any(|d| {
+        d["State"] == "OLD"
+            && (!split
+                || match kb {
+                    "KB5134786" | "KB5138063" => d["CLR"] == "2",
+                    "KB5137295" | "KB5137297" => d["CLR"] == "4",
+                    _ => false,
+                })
+    })
+}
+
+fn package_plan(data: &Value, patch: &str, iis: &Value) -> Value {
     let net = rows(&data["Baseline"]["KBs"]);
-    let os = data["IISBaseline"]["KBs"][0].as_str().unwrap_or_default();
-    if net.is_empty() || os.is_empty() {
-        return json!({"KBs":"","Count":null});
-    }
+    let os = iis["ApplicableKBs"].as_str().unwrap_or_default();
+    let scope_known = (patch == "NOT_APPLICABLE"
+        || (!net.is_empty()
+            && data["Net35Known"] != false
+            && (data["Net35Known"] != true || data["Net4Installed"].is_boolean())))
+        && (iis["PatchState"] == "NOT_APPLICABLE" || !os.is_empty());
     let mut packages = Vec::new();
-    for kb in net.iter().filter_map(Value::as_str) {
-        if data["Build"] == 14393 && kb == "KB5134786" && os == "KB5143581" {
-            continue;
-        }
-        if kb != os && !packages.contains(&kb) {
+    let mut covered = Vec::new();
+    let mut missing = Vec::new();
+    let mut unverified = Vec::new();
+    let os_kb = (!os.is_empty()).then_some(os);
+    for kb in net.iter().filter_map(Value::as_str).chain(os_kb) {
+        let windows = os_kb == Some(kb);
+        // Only when IIS applies does the 14393 Windows update also belong to
+        // the plan. On a Framework-only host KB5134786 itself is sufficient.
+        let merged = data["Build"] == 14393 && kb == "KB5134786" && os == "KB5143581";
+        if !merged && !packages.contains(&kb) {
             packages.push(kb);
         }
+        let source = if windows { "IISUpdates" } else { "Updates" };
+        let row = rows(&data[source])
+            .iter()
+            .find(|u| u["KB"] == kb)
+            .unwrap_or(&Value::Null);
+        let reliable = data["Elevated"] == true
+            && row["Incomplete"] == false
+            && row["EvidenceConflict"] == false;
+        if reliable
+            && row["Found"] == true
+            && row["CurrentState"] == "INSTALLED"
+            && let Some(actual) = row["EvidenceKB"].as_str().filter(|s| !s.is_empty())
+            && (row["Hotpatch"] != true || iis["Restart"] == "NOT_REQUIRED")
+        {
+            if !covered.contains(&actual) {
+                covered.push(actual);
+            }
+        } else if !merged {
+            let outdated = if windows {
+                iis["PatchState"] == "VULNERABLE_UNPATCHED"
+            } else {
+                old_branch(data, kb)
+            };
+            if reliable && row["Found"] == false && outdated {
+                missing.push(kb);
+            } else {
+                unverified.push(kb);
+            }
+        }
     }
-    packages.push(os);
-    json!({"KBs":packages.join(", "),"Count":packages.len()})
+    json!({
+        "KBs":packages.join(", "), "Count":scope_known.then_some(packages.len()),
+        "CoveredKBs":covered.join(", "), "MissingKBs":missing.join(", "),
+        "MissingCount":(scope_known && unverified.is_empty()).then_some(missing.len()),
+        "UnverifiedKBs":unverified.join(", ")
+    })
 }
 
 pub(super) fn decide(data: &Value) -> Value {
@@ -230,7 +299,18 @@ pub(super) fn decide(data: &Value) -> Value {
     let gaps = rows(&data["GapGuide"]);
     let has_gap = |area: &str| gaps.iter().any(|g| g["Area"] == area);
     // Current on-disk files and observed image loads have separate evidence.
-    let component = if old {
+    let no_framework = data["FrameworkInstalled"] == false
+        && data["Net35Known"] == true
+        && data["Net35"] == false
+        && data["Net4Installed"] == false
+        && data["Elevated"] == true
+        && kbs.is_empty()
+        && disk.is_empty()
+        && !has_gap("DLL")
+        && workers.iter().all(|w| w["State"] == "NOT_APPLICABLE");
+    let component = if no_framework {
+        "NOT_APPLICABLE"
+    } else if old {
         "OLD"
     } else if fixed && !has_gap("DLL") {
         "FIXED"
@@ -239,6 +319,8 @@ pub(super) fn decide(data: &Value) -> Value {
     };
     let runtime = if stale {
         "OLD"
+    } else if no_framework && !workers.is_empty() && !has_gap("Worker") {
+        "NOT_APPLICABLE"
     } else if has_gap("Worker") || workers.iter().any(|w| w["State"] != "FIXED") {
         "UNKNOWN"
     } else if workers.is_empty() {
@@ -249,8 +331,14 @@ pub(super) fn decide(data: &Value) -> Value {
     let patch_gap = gaps
         .iter()
         .any(|g| matches!(g["Area"].as_str(), Some("Host" | "Update" | "DLL" | "Boot")));
-    let reboot = data["Restart"].as_str().unwrap_or("UNKNOWN");
-    let patch = if old || (stale && (!fixed || !all_updates)) {
+    let reboot = if no_framework {
+        "NOT_APPLICABLE"
+    } else {
+        data["Restart"].as_str().unwrap_or("UNKNOWN")
+    };
+    let patch = if no_framework {
+        "NOT_APPLICABLE"
+    } else if old || (stale && (!fixed || !all_updates)) {
         "VULNERABLE_UNPATCHED"
     } else if all_updates && fixed && reboot == "PENDING" {
         "PATCHED_PENDING_RESTART"
@@ -293,6 +381,15 @@ pub(super) fn decide(data: &Value) -> Value {
     } else {
         "LIMITED"
     };
+    let iis = iis_result(data);
+    let os = iis["PatchState"].as_str().unwrap_or("UNKNOWN");
+    let os_advice = iis["Advice"].as_str().unwrap();
+    let audit_gap = gaps.iter().any(|g| {
+        !matches!(
+            g["Area"].as_str(),
+            Some("HashScope" | "QueryScope" | "DefenderScope")
+        )
+    });
     let (rank, code, advice) = if incident == "CORRELATED" {
         (
             "紧急",
@@ -323,6 +420,8 @@ pub(super) fn decide(data: &Value) -> Value {
             2,
             "无法确认 IIS Web 服务安装状态。请核对服务、角色和访问权限，再评估组件风险。",
         )
+    } else if no_framework && signals > 0 {
+        ("待核实", 2, "请保全日志和主机证据，复核下方线索。")
     } else if patch == "PATCHED" && signals > 0 {
         (
             "待核实",
@@ -332,14 +431,23 @@ pub(super) fn decide(data: &Value) -> Value {
     } else if web == Some(false) {
         // Historical audit gaps remain visible. For a host without an IIS
         // web server they do not invalidate verified local remediation.
-        if data["WebRoleInstalled"] != false
-            || !data["IISInstalled"].is_boolean()
-            || runtime != "NO_WORKER"
-        {
+        if os != "NOT_APPLICABLE" {
             (
                 "待核实",
                 2,
                 "未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。",
+            )
+        } else if no_framework {
+            (
+                "通过",
+                0,
+                "未安装 .NET Framework 和 IIS Web 服务，两项均不适用，无需安装对应补丁。历史审计覆盖单独列示。",
+            )
+        } else if kbs.is_empty() {
+            (
+                "待核实",
+                2,
+                "未能确认 .NET Framework 的安装状态或适用版本。请核对组件记录、支持范围和访问权限。",
             )
         } else if patch == "PATCHED" {
             (
@@ -363,6 +471,12 @@ pub(super) fn decide(data: &Value) -> Value {
         }
     } else {
         match patch {
+            "NOT_APPLICABLE" if audit_gap => ("待核实", 2, "IIS 更新已核实，请复核审计缺口。"),
+            "NOT_APPLICABLE" => (
+                "已修复",
+                0,
+                "未安装 .NET Framework。IIS 更新和 Windows 版本已核实。",
+            ),
             "VULNERABLE_UNPATCHED" => (
                 "高危",
                 1,
@@ -385,21 +499,11 @@ pub(super) fn decide(data: &Value) -> Value {
             ),
             // Size limits and optional query fields or Defender history affect coverage
             // but do not create an incident or invalidate the patch evidence.
-            "PATCHED"
-                if data["AspNet"] != "有相关配置"
-                    || gaps.iter().any(|g| {
-                        !matches!(
-                            g["Area"].as_str(),
-                            Some("HashScope" | "QueryScope" | "DefenderScope")
-                        )
-                    }) =>
-            {
-                (
-                    "待核实",
-                    2,
-                    "补丁与整机重启已核实。请按下方采集缺口和应用范围补证。",
-                )
-            }
+            "PATCHED" if data["AspNet"] != "有相关配置" || audit_gap => (
+                "待核实",
+                2,
+                "补丁与整机重启已核实。请按下方采集缺口和应用范围补证。",
+            ),
             "PATCHED" if !gaps.is_empty() => (
                 "已修复",
                 0,
@@ -422,9 +526,6 @@ pub(super) fn decide(data: &Value) -> Value {
             ),
         }
     };
-    let iis = iis_result(data, runtime);
-    let os = iis["PatchState"].as_str().unwrap_or("UNKNOWN");
-    let os_advice = iis["Advice"].as_str().unwrap();
     // An incident always wins. On an IIS host the more urgent outstanding
     // repair wins, even if the other CVE has complete evidence.
     let (rank, code, advice) = match (web, code, os) {
@@ -438,6 +539,7 @@ pub(super) fn decide(data: &Value) -> Value {
         (Some(true), 1, _) => (rank, code, advice),
         (Some(true), _, "PATCHED_PENDING_RESTART") => ("较高", 4, os_advice),
         (Some(true), 4, _) => (rank, code, advice),
+        (Some(true), _, "UNKNOWN") if no_framework => ("待核实", 2, os_advice),
         (Some(true), _, "UNKNOWN") if patch == "PATCHED" => (
             "待核实",
             2,
@@ -448,7 +550,7 @@ pub(super) fn decide(data: &Value) -> Value {
             2,
             ".NET 和 IIS 均需核实。请按两项结果分别核对组件、更新和整机重启证据。",
         ),
-        (Some(true), 0, "PATCHED") => (
+        (Some(true), 0, "PATCHED") if !no_framework => (
             "已修复",
             0,
             ".NET 和 IIS 两项修复均已核实。保留报告，另行核对历史审计覆盖。",
@@ -466,14 +568,16 @@ pub(super) fn decide(data: &Value) -> Value {
     };
     let action = if signals > 0
         && code != 5
-        && (patch != "PATCHED" || web.is_none() || (web == Some(true) && os != "PATCHED"))
+        && ((!no_framework && patch != "PATCHED")
+            || web.is_none()
+            || (web == Some(true) && os != "PATCHED"))
     {
         format!("{advice} 另有 {signals} 条线索需复核，请先保全日志和主机证据。")
     } else {
         advice.to_owned()
     };
     let mut result = json!({"Risk":rank,"RiskEn":en(rank),"ExitCode":code,"Advice":action,"AdviceEn":en(&action)});
-    result["Plan"] = standard_plan(data);
+    result["Plan"] = package_plan(data, patch, &iis);
     result["Framework"] = framework_result(data, patch, reboot);
     result["IIS"] = iis;
     for (key, value) in [
@@ -618,5 +722,90 @@ mod tests {
         d["Updates"][1]["Found"] = json!(false);
         assert_eq!(decide(&d)["PatchState"], "UNKNOWN");
         assert!(decide(&d)["AdviceEn"].as_str().unwrap().is_ascii());
+    }
+
+    #[test]
+    fn confirmed_absence_removes_a_component_but_not_a_finding() {
+        let mut d = verified();
+        d["FrameworkInstalled"] = json!(false);
+        d["Net35Known"] = json!(true);
+        d["Net35"] = json!(false);
+        d["Net4Installed"] = json!(false);
+        d["Baseline"] = Value::Null;
+        d["Disk"] = json!([]);
+        d["Updates"] = json!([]);
+        d["AspNet"] = json!("未检出 IIS 配置");
+        d["Workers"] = json!([{"State":"NOT_APPLICABLE"}]);
+        let only_iis = decide(&d);
+        assert_eq!(only_iis["Framework"]["Restart"], "NOT_APPLICABLE");
+        assert_eq!(only_iis["RuntimeState"], "NOT_APPLICABLE");
+        assert_eq!(only_iis["Plan"]["KBs"], "KB5143582");
+        assert_eq!(only_iis["Plan"]["CoveredKBs"], "KB5143582");
+        assert_eq!(only_iis["Plan"]["MissingCount"], 0);
+        assert_eq!(only_iis["ExitCode"], 0);
+        d["Workers"] = json!([]);
+        for key in ["WebServiceInstalled", "WebRoleInstalled", "IISInstalled"] {
+            d[key] = json!(false);
+        }
+        let absent = decide(&d);
+        assert_eq!(absent["ComponentState"], "NOT_APPLICABLE");
+        for cve in ["Framework", "IIS"] {
+            assert_eq!(absent[cve]["PatchState"], "NOT_APPLICABLE");
+            assert_eq!(absent[cve]["ApplicableKBs"], "");
+            assert_eq!(absent[cve]["EvidenceKBs"], "");
+            assert_eq!(absent[cve]["Minimum"], "");
+        }
+        assert_eq!(absent["Plan"]["Count"], 0);
+        assert_eq!(absent["Plan"]["MissingCount"], 0);
+        assert_eq!(absent["Plan"]["CoveredKBs"], "");
+        assert_eq!(absent["ExitCode"], 0);
+        d["Counts"]["Process"] = json!(1);
+        assert_eq!(decide(&d)["ExitCode"], 2);
+        d["Counts"]["Incident"] = json!(1);
+        assert_eq!(decide(&d)["ExitCode"], 5);
+        d["Counts"] = json!({});
+        d["Net4Installed"] = Value::Null;
+        let unknown = decide(&d);
+        assert_eq!(unknown["Framework"]["PatchState"], "UNKNOWN");
+        assert!(unknown["Plan"]["Count"].is_null());
+        assert!(unknown["Plan"]["MissingCount"].is_null());
+        assert_eq!(unknown["ExitCode"], 2);
+    }
+
+    #[test]
+    fn missing_packages_need_matching_old_versions_and_complete_installation_evidence() {
+        let mut d = verified();
+        d["Build"] = json!(14393);
+        d["Baseline"]["KBs"] = json!(["KB5137295", "KB5134786"]);
+        d["Updates"] = json!([
+            {"KB":"KB5137295","Found":false,"Incomplete":false,"EvidenceConflict":false},
+            {"KB":"KB5134786","Found":false,"Incomplete":false,"EvidenceConflict":false}
+        ]);
+        d["Disk"][1]["State"] = json!("OLD");
+        for k in ["WebServiceInstalled", "WebRoleInstalled", "IISInstalled"] {
+            d[k] = json!(false);
+        }
+        let only_net = decide(&d);
+        assert_eq!(only_net["Plan"]["KBs"], "KB5137295, KB5134786");
+        assert_eq!(only_net["Plan"]["MissingKBs"], "KB5134786");
+        assert_eq!(only_net["Plan"]["UnverifiedKBs"], "KB5137295");
+        assert!(only_net["Plan"]["MissingCount"].is_null());
+        d["Updates"][1]["Incomplete"] = json!(true);
+        assert_eq!(decide(&d)["Plan"]["MissingKBs"], "");
+        d["Updates"][1]["Incomplete"] = json!(false);
+        d["Disk"][0]["State"] = json!("OLD");
+        d["WebServiceInstalled"] = json!(true);
+        d["IISBaseline"] = json!({"KBs":["KB5143581"],"Minimum":"10.0.14393.9784"});
+        d["IISUpdates"] =
+            json!([{"KB":"KB5143581","Found":false,"Incomplete":false,"EvidenceConflict":false}]);
+        let both = decide(&d);
+        assert_eq!(both["Plan"]["KBs"], "KB5137295, KB5143581");
+        assert_eq!(both["Plan"]["MissingKBs"], "KB5137295, KB5143581");
+        assert_eq!(both["Plan"]["MissingCount"], 2);
+        d["IISUpdates"][0]["EvidenceConflict"] = json!(true);
+        let conflict = decide(&d);
+        assert_eq!(conflict["Plan"]["MissingKBs"], "KB5137295");
+        assert_eq!(conflict["Plan"]["UnverifiedKBs"], "KB5143581");
+        assert!(conflict["Plan"]["MissingCount"].is_null());
     }
 }

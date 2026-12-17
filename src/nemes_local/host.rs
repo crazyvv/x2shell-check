@@ -1,6 +1,6 @@
 //! Local Windows servicing evidence. The CLR directory names do not identify
 //! the installed .NET servicing branch. Read the product registration instead.
-use super::{Scan, events::Event, reg_dword, reg_exists, reg_string, safe_path};
+use super::{Scan, events::Event, reg_dword, reg_exists, reg_string, registry, safe_path};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, Utc};
 use regex::Regex;
@@ -78,6 +78,24 @@ fn framework_line(release: Option<u32>, installed: bool, version: &str) -> &'sta
     }
 }
 
+// A missing key and an existing key with missing or contradictory values
+// are different states. The latter must never exempt a component from review.
+fn ndp_state(install: Option<u32>, release: Option<u32>) -> Option<bool> {
+    match (install, release) {
+        (Some(0), None) => Some(false),
+        (Some(1), _) | (None, Some(1..)) => Some(true),
+        _ => None,
+    }
+}
+
+fn framework_installed(net35: Option<bool>, net4: Option<bool>) -> Option<bool> {
+    match (net35, net4) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
 // Match the per-product CVRF snapshot bundled with the standalone checker.
 // Keep the CLR 2 and CLR 4 floors separate, including split servicing packages.
 struct Baseline {
@@ -95,6 +113,15 @@ fn baseline(build: u32, product: u32, line: &str, net35: bool) -> Option<Baselin
     }
     let legacy = matches!(line, "4.6.2" | "4.7" | "4.7.1" | "4.7.2");
     let kbs: &'static [&'static str] = match (build, line) {
+        // With no 4.x registration or files, use the OS's in-box servicing
+        // package for 3.5 only. An unknown 4.x state must not enter this path.
+        (14393, "未安装") if net35 => &["KB5134786"],
+        (17763, "未安装") if net35 => &["KB5137290"],
+        (19044 | 19045, "未安装") if net35 => &["KB5137288"],
+        (20348, "未安装") if net35 => &["KB5137287"],
+        (26100 | 26200, "未安装") if net35 => &["KB5137282"],
+        (26300, "未安装") if net35 => &["KB5137299"],
+        (28000, "未安装") if net35 => &["KB5138063"],
         (14393, _) if legacy => &["KB5134786"],
         (14393, "4.8") if net35 => &["KB5137295", "KB5134786"],
         (14393, "4.8") => &["KB5137295"],
@@ -116,6 +143,7 @@ fn baseline(build: u32, product: u32, line: &str, net35: bool) -> Option<Baselin
         _ => "2.0.50727.9192",
     };
     let clr4 = match line {
+        "未安装" => "",
         "4.8" => "4.8.4813.0",
         "4.8.1" if build == 26300 => "4.8.10011.0",
         "4.8.1" => "4.8.9366.0",
@@ -246,9 +274,7 @@ fn inspect_dll(s: &mut Scan, path: &Path, clr: &str, bits: &str) {
     };
     let net35 = s.data["Net35"] == true;
     let state = disk_state(&version, &s.data["Baseline"], clr, net35);
-    if clr == "2" && !net35 {
-        s.gap("DLL", "检测到 CLR2 文件，.NET 3.5 安装状态待核实");
-    } else if state == "UNKNOWN" {
+    if state == "UNKNOWN" {
         s.gap("DLL", "DLL 文件版本与可核实的分支不一致");
     }
     s.push(
@@ -262,8 +288,14 @@ fn inspect_dll(s: &mut Scan, path: &Path, clr: &str, bits: &str) {
 
 fn disk_evidence(s: &mut Scan) {
     let windows = s.windows.clone();
+    let clr2 = s.data["Net35"] == true;
+    let clr4 = s.data["Net4Installed"] == true;
+    let active = |clr: &str| if clr == "2" { clr2 } else { clr4 };
     for (framework, bits) in [("Framework", "32"), ("Framework64", "64")] {
         for (version, clr) in [("v2.0.50727", "2"), ("v4.0.30319", "4")] {
+            if !active(clr) {
+                continue;
+            }
             let path = windows
                 .join("Microsoft.NET")
                 .join(framework)
@@ -274,6 +306,9 @@ fn disk_evidence(s: &mut Scan) {
     }
     let mut count = 4;
     'gac: for dir in ["assembly", r"Microsoft.NET\assembly"] {
+        if (dir == "assembly" && !clr2) || (dir != "assembly" && !clr4) {
+            continue;
+        }
         for (location, bits) in [
             ("GAC_32", "32"),
             ("GAC_64", "64"),
@@ -320,12 +355,14 @@ fn disk_evidence(s: &mut Scan) {
                 } else {
                     "4"
                 };
-                inspect_dll(s, &entry.path().join("System.Web.dll"), clr, bits);
+                if active(clr) {
+                    inspect_dll(s, &entry.path().join("System.Web.dll"), clr, bits);
+                }
             }
         }
     }
     for clr in ["4", "2"] {
-        if clr == "2" && s.data["Net35"] != true {
+        if !active(clr) {
             continue;
         }
         for bits in ["32", "64"] {
@@ -686,32 +723,115 @@ fn machine(s: &mut Scan, wmi: Option<&WMIConnection>) -> Option<DateTime<Utc>> {
     Some(boot)
 }
 
-fn framework(s: &mut Scan) -> Option<Baseline> {
-    const V35: &str = r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5";
-    const FULL: &str = r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full";
-    let release = reg_dword(FULL, "Release");
-    let net4 = framework_line(
+#[derive(Default)]
+struct Ndp {
+    install: Option<u32>,
+    release: Option<u32>,
+    version: String,
+}
+
+fn ndp(branch: &str) -> io::Result<Ndp> {
+    let path = format!(r"SOFTWARE\Microsoft\NET Framework Setup\NDP\{branch}");
+    let key = match registry(&path) {
+        Ok(key) => key,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(Ndp {
+                install: Some(0),
+                ..Default::default()
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let dword = |name| match key.get_value::<u32, _>(name) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let install = dword("Install")?;
+    let release = if branch == "v3.5" {
+        None
+    } else {
+        dword("Release")?
+    };
+    let version = if branch == r"v4\Full" && install == Some(1) && release.is_none() {
+        key.get_value("Version").unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok(Ndp {
+        install,
         release,
-        reg_dword(FULL, "Install") == Some(1),
-        &reg_string(FULL, "Version").unwrap_or_default(),
-    );
-    let install35 = reg_dword(V35, "Install");
-    if install35.is_none() && !matches!(reg_exists(V35), Ok(false)) {
-        s.gap_en(
-            "Host",
-            ".NET Framework 3.5 安装记录不可读",
-            "Cannot confirm .NET Framework 3.5 registration.",
-        );
+        version,
+    })
+}
+
+// A missing Full key alone does not prove that 4.x was uninstalled.
+fn clr4_absent(windows: &Path) -> Result<bool> {
+    let client = ndp(r"v4\Client")?;
+    if ndp_state(client.install, client.release) != Some(false) {
+        return Ok(false);
     }
-    let net35 = install35 == Some(1);
-    s.data["Net35"] = json!(net35);
+    for dir in ["Framework", "Framework64"] {
+        let path = windows
+            .join("Microsoft.NET")
+            .join(dir)
+            .join(r"v4.0.30319\System.Web.dll");
+        if safe_path(&path, true)?.try_exists()? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn framework(s: &mut Scan) -> Option<Baseline> {
+    let net35 = ndp("v3.5")
+        .ok()
+        .and_then(|reg| ndp_state(reg.install, None));
+    if net35.is_none() {
+        s.gap("Host", "无法确认 .NET Framework 3.5 安装状态");
+    }
+    let full = ndp(r"v4\Full").unwrap_or_default();
+    let mut installed = ndp_state(full.install, full.release);
+    if full.install == Some(0) {
+        match clr4_absent(&s.windows) {
+            Ok(true) if full.release.is_none() => {}
+            Ok(_) => {
+                s.gap("Host", ".NET Framework 4.x 注册信息与组件证据不一致");
+                installed = None;
+            }
+            Err(_) => {
+                s.gap("Host", "无法确认 .NET Framework 4.x 安装状态");
+                installed = None;
+            }
+        }
+    } else if installed.is_none() {
+        s.gap("Host", "无法确认 .NET Framework 4.x 安装状态");
+    }
+    let net4 = match installed {
+        Some(true) => framework_line(full.release, full.install == Some(1), &full.version),
+        Some(false) => "未安装",
+        None => "未知",
+    };
+    let presence = framework_installed(net35, installed);
+    s.data["FrameworkInstalled"] = json!(presence);
+    s.data["Net35Known"] = json!(net35.is_some());
+    s.data["Net35"] = json!(net35 == Some(true));
+    s.data["Net4Installed"] = json!(installed);
     s.data["Net4"] = json!(net4);
-    s.data["Release"] = json!(release.unwrap_or_default());
+    s.data["Release"] = json!(full.release.unwrap_or_default());
+    if presence == Some(false) {
+        s.data["Restart"] = json!("NOT_APPLICABLE");
+        return None;
+    }
+    // An unreadable 4.x registration must not fall back to the CLR 2-only KB.
+    if presence.is_none() || installed.is_none() {
+        return None;
+    }
     let base = baseline(
         s.data["Build"].as_u64().unwrap_or_default() as u32,
         s.data["ProductType"].as_u64().unwrap_or_default() as u32,
         net4,
-        net35,
+        net35 == Some(true),
     );
     if let Some(b) = &base {
         s.data["Baseline"] = json!({"KBs":b.kbs,"CLR2":b.clr2,"CLR4":b.clr4});
@@ -1088,7 +1208,15 @@ fn updates(
     s.data["Restart"] = json!(restart);
 }
 
-pub(super) fn collect(s: &mut Scan, events: &[Event]) {
+pub(super) struct Inventory {
+    wmi: Option<WMIConnection>,
+    boot: Option<DateTime<Utc>>,
+    net: Option<Baseline>,
+}
+
+// The worker checks need the boot time and installed CLR branches. Defer the
+// update queries until the web service, role and active workers are known.
+pub(super) fn inventory(s: &mut Scan) -> Inventory {
     const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     // Both fixed WQL queries use the local ROOT\CIMV2 namespace.
     let wmi = WMIConnection::new().ok();
@@ -1112,15 +1240,37 @@ pub(super) fn collect(s: &mut Scan, events: &[Event]) {
         }
     }
     let build = s.data["Build"].as_u64().unwrap_or_default() as u32;
-    let product = s.data["ProductType"].as_u64().unwrap_or_default() as u32;
-    let iis = iis_baseline(build, product);
-    s.data["IISBaseline"] = json!(iis.map(|base| base.report(build)));
     let ubr = reg_dword(NT, "UBR").filter(|_| {
         reg_string(NT, "CurrentBuildNumber").and_then(|text| text.parse::<u32>().ok())
             == Some(build)
     });
     s.data["UBR"] = json!(ubr);
     let net = framework(s);
+    if s.data["FrameworkInstalled"] == true {
+        if s.expired() {
+            s.gap("DLL", "超时未采集");
+        } else {
+            disk_evidence(s);
+        }
+    }
+    Inventory { wmi, boot, net }
+}
+
+pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
+    let Inventory { wmi, boot, net } = host;
+    // A loaded CLR 4 module can invalidate a provisional 3.5-only baseline.
+    let net = net.filter(|_| !s.data["Baseline"].is_null());
+    let build = s.data["Build"].as_u64().unwrap_or_default() as u32;
+    let product = s.data["ProductType"].as_u64().unwrap_or_default() as u32;
+    let iis = match super::decision::iis_scope(&s.data) {
+        "APPLICABLE" => iis_baseline(build, product),
+        "NOT_APPLICABLE" => {
+            s.data["IISRestart"] = json!("NOT_APPLICABLE");
+            None
+        }
+        _ => None,
+    };
+    s.data["IISBaseline"] = json!(iis.map(|base| base.report(build)));
     if net.is_some() || iis.is_some() {
         if s.expired() {
             s.gap("Update", "超时未采集");
@@ -1135,17 +1285,56 @@ pub(super) fn collect(s: &mut Scan, events: &[Event]) {
             );
         }
     }
-    if s.expired() {
-        s.gap("DLL", "超时未采集");
-    } else {
-        disk_evidence(s);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn absence_needs_two_negative_registrations() {
+        assert_eq!(ndp_state(Some(0), None), Some(false));
+        assert_eq!(ndp_state(Some(1), None), Some(true));
+        assert_eq!(ndp_state(None, Some(528040)), Some(true));
+        assert_eq!(ndp_state(None, None), None);
+        assert_eq!(ndp_state(Some(0), Some(528040)), None);
+        assert_eq!(ndp_state(Some(2), None), None);
+        for v in [Some(true), Some(false), None] {
+            assert_eq!(framework_installed(Some(false), v), v);
+            assert_eq!(framework_installed(v, Some(false)), v);
+            assert_eq!(framework_installed(v, Some(true)), Some(true));
+            assert_eq!(framework_installed(Some(true), v), Some(true));
+        }
+        assert_eq!(framework_installed(None, None), None);
+    }
+
+    #[test]
+    fn confirmed_clr2_only_uses_the_in_box_package_without_a_clr4_requirement() {
+        for (build, product, kb) in [
+            (14393, 3, "KB5134786"),
+            (17763, 2, "KB5137290"),
+            (19044, 1, "KB5137288"),
+            (19045, 1, "KB5137288"),
+            (20348, 3, "KB5137287"),
+            (26100, 3, "KB5137282"),
+            (26100, 1, "KB5137282"),
+            (26200, 1, "KB5137282"),
+            (26300, 1, "KB5137299"),
+            (28000, 1, "KB5138063"),
+        ] {
+            let base = baseline(build, product, "未安装", true).unwrap();
+            assert_eq!(base.kbs, &[kb]);
+            assert_eq!(base.clr4, "");
+            let data = json!({"CLR2":base.clr2,"CLR4":base.clr4});
+            assert_eq!(disk_state(base.clr2, &data, "2", true), "FIXED");
+            assert_eq!(version_state("4.8.4813.0", &data), "UNKNOWN");
+            assert!(baseline(build, product, "未安装", false).is_none());
+            assert!(baseline(build, product, "未知", true).is_none());
+            assert!(baseline(build, product, "4.0", true).is_none());
+        }
+        assert!(baseline(9600, 3, "未安装", true).is_none());
+    }
 
     #[test]
     fn windows_update_baselines_follow_product_and_build() {
@@ -1570,31 +1759,81 @@ mod tests {
         for case in cases {
             let build = case["build"].as_u64().unwrap() as u32;
             let product = case["product"].as_u64().unwrap() as u32;
-            let net = baseline(build, product, case["net"].as_str().unwrap(), true).unwrap();
-            let os = iis_baseline(build, product).unwrap();
+            let web = case["noIis"] != true;
+            let net35 = case["noFramework"] != true && case["noNet35"] != true;
+            let line = case["net"].as_str().unwrap_or("未安装");
+            let net4 = line != "未安装";
+            let net = baseline(build, product, line, net35);
+            let mut d = json!({
+                "Elevated":true, "Build":build, "UBR":case["ubr"],
+                "Net35":net35,"Net35Known":true,"Net4":line,"Net4Installed":net4,
+                "FrameworkInstalled":net35 || net4,
+                "AspNet":if web && (net35 || net4) { "有相关配置" } else { "未知" },
+                "WebServiceInstalled":web,"WebRoleInstalled":web,"IISInstalled":web,"Workers":[],
+                "Disk":[],"Updates":[],"IISUpdates":[],
+                "Restart":if net35 || net4 { "UNKNOWN" } else { "NOT_APPLICABLE" },
+                "IISRestart":if web { "UNKNOWN" } else { "NOT_APPLICABLE" },
+                "Counts":{"Incident":u8::from(case["incident"]==true)}
+            });
+            let mut events = Vec::new();
+            let date = if let Some(kb) = case["postBootKB"].as_str() {
+                for id in [43u32, 19] {
+                    events.push(Event {
+                        channel: "Update".into(),
+                        id,
+                        record: u64::from(100 - id),
+                        at: boot + Duration::seconds(3600 - i64::from(id)),
+                        fields: HashMap::from([
+                            ("updateTitle".into(), format!("Windows ({kb})")),
+                            (
+                                "updateGuid".into(),
+                                "e3c4ad5d-9483-4047-bf60-7241ca82a751".into(),
+                            ),
+                            ("updateRevisionNumber".into(), "3".into()),
+                        ]),
+                    });
+                }
+                "2026-12-14"
+            } else if case["undated"] == true {
+                ""
+            } else {
+                "2026-12-12"
+            };
+            let complete = case["failCbs"] != true;
             let mut inventory = HashMap::new();
             for value in case["installed"].as_array().unwrap() {
                 let kb = value.as_str().unwrap();
                 let mut row = Registration::default();
-                row.add_qfe(kb, "2026-12-12", now);
+                row.add_qfe(kb, date, now);
                 inventory.insert(kb.to_owned(), row);
             }
-            let updates = net
-                .kbs
-                .iter()
-                .map(|kb| update_row(kb, build, &inventory, &[], Some(boot), now, true))
-                .collect::<Vec<_>>();
-            let iis = os.evidence(build, &inventory, &[], Some(boot), now, true);
-            let reboot = os.restart(&iis, case["ubr"].as_u64().map(|v| v as u32));
-            let web = case["noIis"] != true;
-            let mut d = json!({
-                "Elevated":true, "Build":build, "UBR":case["ubr"], "Net35":true, "AspNet":"有相关配置",
-                "WebServiceInstalled":web,"WebRoleInstalled":web,"IISInstalled":web,"Workers":[],
-                "Baseline":{"KBs":net.kbs,"CLR2":net.clr2,"CLR4":net.clr4},
-                "Disk":[{"Version":net.clr2,"State":"FIXED"},{"Version":net.clr4,"State":"FIXED"}],
-                "Updates":updates,"Restart":restart_state(&updates),"IISUpdates":[iis],"IISRestart":reboot,
-                "IISBaseline":os.report(build),"Counts":{"Incident":u8::from(case["incident"]==true)}
-            });
+            if let Some(net) = net {
+                let updates = net
+                    .kbs
+                    .iter()
+                    .map(|kb| update_row(kb, build, &inventory, &events, Some(boot), now, complete))
+                    .collect::<Vec<_>>();
+                d["Baseline"] = json!({"KBs":net.kbs,"CLR2":net.clr2,"CLR4":net.clr4});
+                d["Restart"] = json!(restart_state(&updates));
+                d["Updates"] = Value::Array(updates);
+                for (clr, active, floor) in [("2", net35, net.clr2), ("4", net4, net.clr4)] {
+                    if active {
+                        let v = case[format!("old{clr}")].as_str().unwrap_or(floor);
+                        let state = disk_state(v, &d["Baseline"], clr, net35);
+                        d["Disk"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"CLR":clr,"Version":v,"State":state}));
+                    }
+                }
+            }
+            if super::super::decision::iis_scope(&d) == "APPLICABLE" {
+                let os = iis_baseline(build, product).unwrap();
+                let row = os.evidence(build, &inventory, &events, Some(boot), now, complete);
+                d["IISRestart"] = json!(os.restart(&row, case["ubr"].as_u64().map(|v| v as u32)));
+                d["IISUpdates"] = json!([row]);
+                d["IISBaseline"] = os.report(build);
+            }
             if let Some(area) = case["gap"].as_str() {
                 d["GapGuide"] = json!([{"Area":area}]);
             }
@@ -1610,15 +1849,15 @@ mod tests {
                 case["name"]
             );
             assert_eq!(result["ExitCode"], case["exit"], "{}", case["name"]);
-            assert_eq!(result["Plan"]["KBs"], case["plan"], "{}", case["name"]);
-            assert_eq!(
-                result["Plan"]["Count"],
-                case["plan"].as_str().unwrap().split(", ").count()
-            );
+            assert_eq!(result["Plan"], case["plan"], "{}", case["name"]);
             if let Some(state) = case["restart"].as_str() {
                 assert_eq!(result["IIS"]["Restart"], state);
             }
             for cve in ["Framework", "IIS"] {
+                if result[cve]["PatchState"] == "NOT_APPLICABLE" {
+                    assert_eq!(result[cve]["ApplicableKBs"], "");
+                    assert_eq!(result[cve]["EvidenceKBs"], "");
+                }
                 assert!(result[cve]["AdviceEn"].as_str().unwrap().is_ascii());
                 assert!(result[cve]["PatchStateEn"].as_str().unwrap().is_ascii());
                 assert!(!result[cve]["Advice"].as_str().unwrap().is_ascii());

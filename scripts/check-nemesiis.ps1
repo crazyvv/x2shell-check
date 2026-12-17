@@ -29,8 +29,14 @@
   分别查看 Decision.Framework（.NET 漏洞）和 Decision.IIS（Windows IIS 漏洞）。原 PatchState、Updates 和 Restart 字段仍指 .NET。
   The overall risk includes both checks and shared incident evidence. IIS Express and Visual Studio require separate review.
   综合等级考虑两项检查和共用入侵线索。IIS Express 与 Visual Studio 请另行核查。
-  NOT_APPLICABLE means the Windows IIS Web Server role and W3SVC are absent. NOT_REQUIRED identifies a verified reboot-free IIS hotpatch.
-  NOT_APPLICABLE 表示未安装 Windows IIS Web 角色和 W3SVC。NOT_REQUIRED 仅指已核实的免重启 IIS 热补丁。
+  NOT_APPLICABLE means that the corresponding component (.NET Framework or Windows IIS Web Server) is confirmed absent.
+  NOT_APPLICABLE 表示已确认未安装对应组件（.NET Framework 或 Windows IIS Web 服务器）。
+  NOT_REQUIRED identifies a verified IIS hotpatch that takes effect without a reboot.
+  NOT_REQUIRED 仅指已核实的免重启 IIS 热补丁。
+  Decision.Plan.KBs lists applicable updates. CoveredKBs lists actual installed packages. MissingKBs lists updates to install.
+  Decision.Plan.KBs 列出本机适用的更新，CoveredKBs 列出检出的安装包，MissingKBs 列出需补装的更新。
+  MissingCount is null when the count is unverified. Check UnverifiedKBs and coverage gaps before closing the case.
+  MissingCount 为 null 表示缺失数量待核实。请查看 UnverifiedKBs 和采集缺口后再判断是否完成整改。
   The check distinguishes IIS components, the World Wide Web Publishing Service (W3SVC) and W3C logging.
   脚本分别核对 IIS 组件、万维网发布服务（W3SVC）和 W3C 日志配置。
   Missing logs alone cannot establish that IIS is absent. A stopped service is still installed.
@@ -43,8 +49,8 @@
   入侵判定单列可疑请求、主机线索、关联行为与已知恶意哈希。请结合执行、处置和部署记录复核。
   CoverageState=LIMITED means that one or more checks have gaps. Review GapGuide before closing the case.
   CoverageState=LIMITED 表示部分检查有缺口。请按 GapGuide 逐项补证。
-  Pass means IIS Web Server and W3SVC are absent, patch and reboot evidence is verified and there are no findings to review.
-  通过表示已确认未安装 IIS Web 服务器和 W3SVC，补丁与重启证据达标，未见需复核线索。
+  Pass means IIS Web Server and W3SVC are absent, any applicable .NET updates and reboot evidence are verified and there are no findings to review.
+  通过表示已确认未安装 IIS Web 服务器和 W3SVC，适用的 .NET 补丁与重启证据达标，未见需复核线索。
   If the current QFE registration has no usable date, matching events 43 and 19 for the same KB, update ID and revision before boot can verify the order.
   已确认当前安装但 QFE 日期缺失时，可用本次启动前同一 KB、更新标识和修订号的配对事件 43 和 19 核实安装顺序。
   UNKNOWN means there is insufficient evidence to confirm the patch status.
@@ -177,11 +183,13 @@ $NemesLabelsZh = [ordered]@{
         SKIPPED='已跳过注册表读取'; READ='已读取注册表可见项'; UNAVAILABLE='配置不可读或受策略限制'
     }
     ComponentState = @{
+        NOT_APPLICABLE='不适用'
         FIXED='适用文件均达标'
         OLD='存在旧版组件'
         UNKNOWN='磁盘版本待核实'
     }
     RuntimeState = @{
+        NOT_APPLICABLE='不适用'
         FIXED='加载版本达标'
         OLD='已加载旧版组件'
         UNKNOWN='加载版本待核实'
@@ -205,7 +213,7 @@ $NemesLabelsZh = [ordered]@{
         CONFLICT='更新证据冲突'
     }
     PatchState = @{
-        NOT_APPLICABLE='不适用（未安装 Windows IIS Web 服务）'
+        NOT_APPLICABLE='不适用'
         PATCHED='补丁与整机重启已核实'; VULNERABLE_UNPATCHED='组件版本低于修复基线'
         PATCHED_PENDING_RESTART='已检出补丁，待整机重启'; UNKNOWN='补丁状态待核实'
         PATCHED_STALE_WORKER='磁盘已达标，工作进程加载了旧版本'
@@ -221,7 +229,7 @@ $NemesLabelsZh = [ordered]@{
         TIME_UNKNOWN='启动或安装时间缺失或无效'
     }
     Pending = @{ CBS='组件维护服务要求重启'; WU='Windows 更新要求重启' }
-    State = @{ FIXED='版本达到修复基线'; OLD='版本低于修复基线'; UNKNOWN='版本未核实' }
+    State = @{ NOT_APPLICABLE='不适用'; FIXED='版本达到修复基线'; OLD='版本低于修复基线'; UNKNOWN='版本未核实' }
     Precision = @{ CBS='已安装 CBS 包时间与 QFE 日期一致'; Event19='更新成功事件 19'; Day='仅精确到本地日期'; Unknown='安装时间未知' }
     W3SVC = @{
         Running='运行中'; Stopped='已停止'; Paused='已暂停'; StartPending='正在启动'
@@ -260,6 +268,20 @@ $NemesLabelsZh = [ordered]@{
 # Translate only known messages. Never rewrite a site name, host, path or certificate subject.
 # 仅翻译工具生成的文案，站点名、主机名、路径和证书主体保留原文。
 $NemesEnglish = @{
+    '未加载 System.Web 模块' = 'No System.Web module loaded'
+    '已加载的 System.Web 模块与 .NET 安装记录不一致' = 'A loaded System.Web module conflicts with .NET Framework installation records.'
+    '.NET Framework 4.x 注册信息与组件证据不一致' = '.NET Framework 4.x registration conflicts with component evidence.'
+    '无法确认 .NET Framework 4.x 安装状态' = 'Could not verify the .NET Framework 4.x installation state.'
+    '无法确认 .NET Framework 3.5 安装状态' = 'Could not verify the .NET Framework 3.5 installation state.'
+    '未能确认 .NET Framework 的安装状态或适用版本。请核对组件记录、支持范围和访问权限。' = 'Could not establish .NET Framework installation or the applicable version. Check component records, support coverage and access rights.'
+    '请保全日志和主机证据，复核下方线索。' = 'Preserve logs and host evidence and review the findings below.'
+    'IIS 更新已核实，请复核审计缺口。' = 'The IIS update is verified. Review the audit gaps.'
+    '未安装 .NET Framework。IIS 更新和 Windows 版本已核实。' = '.NET Framework is absent. The IIS update and Windows version are verified.'
+    '未安装 .NET Framework 和 IIS Web 服务，两项均不适用，无需安装对应补丁。历史审计覆盖单独列示。' = 'Neither .NET Framework nor IIS Web Server is installed. Neither check requires a patch. Historical audit coverage is shown separately.'
+    'Windows 版本低于 IIS 修复基线。请安装适用的 Windows 安全更新并整机重启。' = 'The Windows version is below the IIS baseline. Install the applicable Windows security update and reboot the host.'
+    '已核实 IIS 热补丁和对应系统版本，本项无需重启。' = 'The IIS hotpatch and matching OS version are verified. This fix needs no reboot.'
+    '未安装 IIS Web 角色和 W3SVC，本项无需安装补丁或重启。' = 'The IIS Web Server role and W3SVC are absent. This check requires no update or reboot.'
+    '未安装 .NET Framework，本项无需安装补丁或重启。' = '.NET Framework is absent. This check requires no update or reboot.'
     '不适用（未安装 Windows IIS Web 服务）' = 'Not applicable (Windows IIS web service absent)'
     '热补丁无需整机重启' = 'No reboot required for this hotpatch'
     'CVE-2026-105519 可疑请求组合，需对照 IIS 错误与授权日志复核' = 'Suspicious request pattern associated with CVE-2026-105519. Review IIS error and authorization logs.'
@@ -666,13 +688,14 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.2.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.3.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
         IIS = '未知'; W3SVC = '未知'; AspNet = '未知'; Net35 = $false; Net4 = ''; Release = 0
+        FrameworkInstalled = $null; Net4Installed = $null; Net35Known = $null
         IISInstalled = $null; WebServiceInstalled = $null; WebRoleInstalled = $null; IISEvidence = @(); W3CLogging = '未知'
         Sites = [Collections.Generic.List[object]]::new()
         Modules = [Collections.Generic.List[object]]::new()
@@ -740,31 +763,39 @@ function Get-Baseline([int]$Build, [int]$ProductType, [string]$Line, [bool]$Net3
     if ($ProductType -ne 1 -and $Build -notin 14393,17763,20348,26100) { return }
     if ($ProductType -eq 1 -and $Build -eq 20348) { return }
     $legacy = $Line -in '4.6.2','4.7','4.7.1','4.7.2'
+    # A missing or unreadable 4.x registration cannot select the 3.5-only package.
+    # 只有确认未安装 4.x，才可单独选用 3.5 的更新。
+    $only35 = $Net35 -and $Line -eq '未安装'
     $kb = $null
     $v2 = '2.0.50727.9192'
     $v4 = if ($legacy) { '4.7.4152.0' } elseif ($Line -eq '4.8') { '4.8.4813.0' } elseif ($Line -eq '4.8.1') { '4.8.9366.0' }
+    if ($only35) { $v4='' }
     switch ($Build) {
         14393 {
             $v2 = '2.0.50727.8990'
-            if ($legacy) { $kb = 'KB5134786' }
+            if ($legacy -or $only35) { $kb = 'KB5134786' }
             if ($Line -eq '4.8') { $kb='KB5137295'; if ($Net35) { $kb=@($kb,'KB5134786') } }
         }
         17763 {
             $v2 = '2.0.50727.9077'
-            if ($legacy -and ($ProductType -ne 1 -or $Line -eq '4.7.2')) { $kb = 'KB5137290' }
+            if ($only35 -or ($legacy -and ($ProductType -ne 1 -or $Line -eq '4.7.2'))) { $kb = 'KB5137290' }
             if ($Line -eq '4.8') { $kb = 'KB5137289' }
         }
         { $_ -in 19044,19045 } {
-            if ($Line -eq '4.8') { $kb='KB5137288' }
+            if ($only35 -or $Line -eq '4.8') { $kb='KB5137288' }
             if ($Line -eq '4.8.1') { $kb='KB5137285' }
         }
         20348 {
-            if ($Line -eq '4.8') { $kb='KB5137287' }
+            if ($only35 -or $Line -eq '4.8') { $kb='KB5137287' }
             if ($Line -eq '4.8.1') { $kb='KB5137284' }
         }
-        { $_ -in 26100,26200 } { if ($Line -eq '4.8.1') { $kb='KB5137282' } }
-        26300 { if ($Line -eq '4.8.1') { $kb='KB5137299'; $v4='4.8.10011.0' } }
+        { $_ -in 26100,26200 } { if ($only35 -or $Line -eq '4.8.1') { $kb='KB5137282' } }
+        26300 {
+            if ($only35 -or $Line -eq '4.8.1') { $kb='KB5137299' }
+            if ($Line -eq '4.8.1') { $v4='4.8.10011.0' }
+        }
         28000 {
+            if ($only35) { $kb='KB5138063' }
             if ($Line -eq '4.8.1') { $kb='KB5137297'; if ($Net35) { $kb=@($kb,'KB5138063') } }
         }
     }
@@ -885,8 +916,18 @@ function New-PatchDecision($Cve,$State,$Restart,$Advice,$Base,$Updates,$Minimum,
     }
 }
 
+function Get-IisScope($Data) {
+    if ($Data.WebServiceInstalled -eq $true) { return 'APPLICABLE' }
+    if ($Data.WebServiceInstalled -eq $false -and $Data.WebRoleInstalled -eq $false -and
+        $null -ne $Data.IISInstalled -and !$Data.Workers.Count -and
+        !($Data.Gaps.Keys -like 'Worker | *') -and $Data.Elevated) { return 'NOT_APPLICABLE' }
+    return 'UNKNOWN'
+}
+
 function Get-FrameworkDecision($Data,$State) {
     $advice=switch ($State) {
+        NOT_APPLICABLE { '未安装 .NET Framework，本项无需安装补丁或重启。' }
+        { $_ -eq 'UNKNOWN' -and !$Data.Baseline.KBs.Count } { '未能确认 .NET Framework 的安装状态或适用版本。请核对组件记录、支持范围和访问权限。' }
         PATCHED { '适用的 .NET 更新、磁盘组件和整机重启已核实。' }
         VULNERABLE_UNPATCHED { '发现低于修复基线的组件。核对适用 .NET 更新，完成整机重启后复查。' }
         PATCHED_PENDING_RESTART { '适用更新安装在本次启动之后。请按下方更新编号核对时间，安排整机重启后复查。' }
@@ -898,10 +939,17 @@ function Get-FrameworkDecision($Data,$State) {
         if ($Data.Baseline.CLR4) { $Data.Baseline.CLR4 }
     )
     $versions=@($Data.Disk | Where-Object Version | ForEach-Object Version | Select-Object -Unique)
-    New-PatchDecision 'CVE-2026-142748' $State $Data.Restart $advice $Data.Baseline $Data.Updates ($minima -join ', ') ($versions -join ', ')
+    $restart=if ($State -eq 'NOT_APPLICABLE') { 'NOT_APPLICABLE' } else { $Data.Restart }
+    New-PatchDecision 'CVE-2026-142748' $State $restart $advice $Data.Baseline $Data.Updates ($minima -join ', ') ($versions -join ', ')
 }
 
-function Get-IisDecision($Data,$Runtime) {
+function Get-IisDecision($Data) {
+    $scope=Get-IisScope $Data
+    if ($scope -ne 'APPLICABLE') {
+        $advice=if ($scope -eq 'NOT_APPLICABLE') { '未安装 IIS Web 角色和 W3SVC，本项无需安装补丁或重启。' }
+            else { '无法确定 IIS 服务适用性，请核实 Web 角色、W3SVC、工作进程及权限。' }
+        return New-PatchDecision 'CVE-2026-105519' $scope $scope $advice $null @() '' ''
+    }
     $base=$Data.IISBaseline
     $row=if ($Data.IISUpdates.Count) { $Data.IISUpdates[0] }
     $kb=if ($base.KBs.Count) { $base.KBs[0] }
@@ -917,51 +965,77 @@ function Get-IisDecision($Data,$Runtime) {
     $valid=$Data.IISUpdates.Count -eq 1 -and $kb -and $row.KB -eq $kb -and $row.Found -eq $true -and
         $row.CurrentState -eq 'INSTALLED' -and ($row.EvidenceKB -eq $kb -or $hot -or $successor) -and
         ([bool]$row.Hotpatch -eq $hot) -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false
-    $absent=$Data.WebServiceInstalled -eq $false -and $Data.WebRoleInstalled -eq $false -and
-        $null -ne $Data.IISInstalled -and $Runtime -eq 'NO_WORKER' -and $Data.Elevated
     $restart='UNKNOWN'
-    if ($absent) { $restart='NOT_APPLICABLE' }
-    elseif ($valid -and $Data.WebServiceInstalled -and $Data.Elevated) {
+    if ($valid -and $Data.Elevated) {
         if ($hot -and $Data.IISRestart -eq 'NOT_REQUIRED' -and $null -ne $ubr -and $ubr -eq $floor) { $restart='NOT_REQUIRED' }
         elseif (!$hot -and $Data.IISRestart -eq 'VERIFIED' -and $row.BootRelation -eq 'BEFORE_BOOT') { $restart='VERIFIED' }
         elseif (!$hot -and $Data.IISRestart -eq 'PENDING' -and $row.BootRelation -eq 'AFTER_BOOT') { $restart='PENDING' }
     }
     $state='UNKNOWN'
-    if ($absent) {
-        $state='NOT_APPLICABLE'; $advice='未安装 IIS Web 角色和 W3SVC，无工作进程。仍建议保持 Windows 更新。'
-    } elseif (!$Data.WebServiceInstalled -or !$Data.Elevated) {
+    if (!$Data.Elevated) {
         $advice='无法确定 IIS 服务适用性，请核实 Web 角色、W3SVC、工作进程及权限。'
     } elseif (!$kb -or $null -eq $floor) {
         $advice='当前系统没有匹配的 IIS 补丁基线，请核对微软公告及支持范围。'
     } elseif ($restart -eq 'PENDING') {
         $state='PATCHED_PENDING_RESTART'; $advice='IIS 更新安装晚于本次启动。请在完成所有适用更新后整机重启并复查。'
     } elseif ($restart -eq 'NOT_REQUIRED') {
-        $state='PATCHED'; $advice='已核实 IIS 热补丁和对应系统版本。此项无需重启，仍须单独核对 .NET 更新。'
+        $state='PATCHED'; $advice='已核实 IIS 热补丁和对应系统版本，本项无需重启。'
     } elseif ($restart -eq 'VERIFIED' -and $null -ne $ubr -and $ubr -ge $floor) {
         $state='PATCHED'; $advice='Windows 更新、系统版本及更新后整机重启已核实。'
     } elseif ($null -ne $ubr -and $ubr -lt $floor -and ($null -eq $hotFloor -or $ubr -ne $hotFloor) -and
               $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false) {
-        $state='VULNERABLE_UNPATCHED'; $advice='Windows 版本低于 IIS 修复基线。安装适用的 Windows 安全更新并整机重启，另行核对 .NET 修复。'
+        $state='VULNERABLE_UNPATCHED'; $advice='Windows 版本低于 IIS 修复基线。请安装适用的 Windows 安全更新并整机重启。'
     } else {
         $advice='核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。'
     }
     New-PatchDecision 'CVE-2026-105519' $state $restart $advice $base $Data.IISUpdates $minimum $version
 }
 
-# Reference package set for both CVEs, including IIS. This is not a missing-KB list.
-# 双漏洞常规补丁组合，含 IIS。仅 14393 的旧 .NET 修复可与系统包合并。
-function Get-StandardPlan($Data) {
-    if (!$Data.Baseline.KBs.Count -or !$Data.IISBaseline.KBs.Count) {
-        return [pscustomobject]@{ KBs=''; Count=$null }
+# Only recommend a missing package if the corresponding installed branch is old.
+# 分包更新需比对对应分支的组件版本。没有登记记录时，版本达标或信息未知都需复核。
+function Test-OutdatedBranch($Data,$KB) {
+    foreach ($file in $Data.Disk) {
+        if ($file.State -ne 'OLD') { continue }
+        if ($Data.Baseline.KBs.Count -eq 1 -or
+            ($KB -in 'KB5134786','KB5138063' -and $file.CLR -eq '2') -or
+            ($KB -in 'KB5137295','KB5137297' -and $file.CLR -eq '4')) { return $true }
     }
-    $osKB=$Data.IISBaseline.KBs[0]
-    $packages=@()
-    foreach ($kb in $Data.Baseline.KBs) {
-        if ($Data.Build -eq 14393 -and $kb -eq 'KB5134786' -and $osKB -eq 'KB5143581') { continue }
-        if ($kb -ne $osKB -and $kb -notin $packages) { $packages+=$kb }
+    return $false
+}
+
+function Get-StandardPlan($Data,$Patch,$Iis) {
+    $osKB=$Iis.ApplicableKBs
+    $scopeKnown=($Patch -eq 'NOT_APPLICABLE' -or ($Data.Baseline.KBs.Count -and
+        $Data.Net35Known -ne $false -and (!$Data.Net35Known -or $null -ne $Data.Net4Installed))) -and
+        ($Iis.PatchState -eq 'NOT_APPLICABLE' -or $osKB)
+    $packages=@(); $covered=@(); $missing=@(); $unverified=@()
+    $candidates=@()
+    if ($Data.Baseline.KBs.Count) { $candidates+=$Data.Baseline.KBs }
+    if ($osKB) { $candidates+=$osKB }
+    foreach ($kb in $candidates) {
+        $windows=$kb -eq $osKB
+        # On build 14393 the Windows update also covers KB5134786 when IIS applies.
+        # 14393 上仅在 IIS 适用时合并 KB5134786 与 KB5143581。
+        $merged=$Data.Build -eq 14393 -and $kb -eq 'KB5134786' -and $osKB -eq 'KB5143581'
+        if (!$merged -and $kb -notin $packages) { $packages+=$kb }
+        $row=if ($windows) { $Data.IISUpdates | Where-Object KB -eq $kb | Select-Object -First 1 }
+            else { $Data.Updates | Where-Object KB -eq $kb | Select-Object -First 1 }
+        $reliable=$Data.Elevated -and $row.Incomplete -eq $false -and $row.EvidenceConflict -eq $false
+        if ($reliable -and $row.Found -and $row.CurrentState -eq 'INSTALLED' -and $row.EvidenceKB -and
+            (!$row.Hotpatch -or $Iis.Restart -eq 'NOT_REQUIRED')) {
+            if ($row.EvidenceKB -notin $covered) { $covered+=$row.EvidenceKB }
+        } elseif (!$merged) {
+            $old=if ($windows) { $Iis.PatchState -eq 'VULNERABLE_UNPATCHED' } else { Test-OutdatedBranch $Data $kb }
+            if ($reliable -and $row.Found -eq $false -and $old) { $missing+=$kb }
+            else { $unverified+=$kb }
+        }
     }
-    $packages+=$osKB
-    [pscustomobject]@{ KBs=$packages -join ', '; Count=$packages.Count }
+    [pscustomobject][ordered]@{
+        KBs=$packages -join ', '; Count=$(if ($scopeKnown) { $packages.Count } else { $null })
+        CoveredKBs=$covered -join ', '; MissingKBs=$missing -join ', '
+        MissingCount=$(if ($scopeKnown -and !$unverified.Count) { $missing.Count } else { $null })
+        UnverifiedKBs=$unverified -join ', '
+    }
 }
 
 function Get-Decision($Data) {
@@ -973,10 +1047,16 @@ function Get-Decision($Data) {
     $foundKBs = @($Data.Updates | Where-Object Found | ForEach-Object KB)
     $allUpdates = $Data.Baseline -and $Data.Baseline.KBs.Count -and
         !@($Data.Baseline.KBs | Where-Object { $_ -notin $foundKBs }).Count
-    $component = if ($old) { 'OLD' } elseif ($diskUnknown -or ($Data.Gaps.Keys -like 'DLL | *')) { 'UNKNOWN' } else { 'FIXED' }
-    $runtime = if ($stale) { 'OLD' } elseif ($unknownWorker -or ($Data.Gaps.Keys -like 'Worker | *')) { 'UNKNOWN' }
+    $noFramework=$Data.FrameworkInstalled -eq $false -and $Data.Net35Known -eq $true -and $Data.Net35 -eq $false -and
+        $Data.Net4Installed -eq $false -and $Data.Elevated -and !$Data.Baseline.KBs.Count -and !$Data.Disk.Count -and
+        !($Data.Gaps.Keys -like 'DLL | *') -and !@($Data.Workers | Where-Object State -ne 'NOT_APPLICABLE').Count
+    $component = if ($noFramework) { 'NOT_APPLICABLE' } elseif ($old) { 'OLD' } elseif ($diskUnknown -or ($Data.Gaps.Keys -like 'DLL | *')) { 'UNKNOWN' } else { 'FIXED' }
+    $runtime = if ($stale) { 'OLD' }
+        elseif ($noFramework -and $Data.Workers.Count -and !($Data.Gaps.Keys -like 'Worker | *')) { 'NOT_APPLICABLE' }
+        elseif ($unknownWorker -or ($Data.Gaps.Keys -like 'Worker | *')) { 'UNKNOWN' }
         elseif (!$Data.Workers.Count) { 'NO_WORKER' } else { 'FIXED' }
-    $patch = if ($old -or ($stale -and ($diskUnknown -or !$allUpdates))) { 'VULNERABLE_UNPATCHED' }
+    $patch = if ($noFramework) { 'NOT_APPLICABLE' }
+        elseif ($old -or ($stale -and ($diskUnknown -or !$allUpdates))) { 'VULNERABLE_UNPATCHED' }
         elseif ($allUpdates -and !$diskUnknown -and $Data.Restart -eq 'PENDING') { 'PATCHED_PENDING_RESTART' }
         elseif ($stale) { 'PATCHED_STALE_WORKER' }
         elseif (!$Data.Baseline -or !$Data.Elevated -or $patchGaps -or $diskUnknown -or
@@ -988,10 +1068,13 @@ function Get-Decision($Data) {
     $coverage = if ($Data.Gaps.Count) { 'LIMITED' } else { 'COMPLETE' }
     $incident = if ($Data.Counts.Incident) { 'CORRELATED' }
         elseif ($Data.Counts.MaliciousFile) { 'MALICIOUS_FILE' }
-        elseif ($signals -gt $Data.Counts.Request) { 'REVIEW' }
+        elseif ($signals -gt [int]$Data.Counts.Request) { 'REVIEW' }
         elseif ($signals) { 'ATTEMPT' }
         elseif (@($Data.Gaps.Keys | Where-Object { $_ -notmatch '^(DLL|Update|Boot) \|' }).Count) { 'INCOMPLETE' }
         else { 'NO_INDICATORS' }
+    $iis=Get-IisDecision $Data
+    $os=$iis.PatchState
+    $auditGap=@($Data.Gaps.Keys | Where-Object { $_ -notmatch '^(HashScope|QueryScope|DefenderScope) \|' }).Count
     if ($incident -eq 'CORRELATED') {
         $rank='紧急'; $code=5; $action='存在关联入侵线索。立即保全证据并启动应急复核，评估隔离和 MachineKey 轮换。'
     } elseif ($incident -eq 'MALICIOUS_FILE') {
@@ -1002,13 +1085,19 @@ function Get-Decision($Data) {
         $rank='待核实'; $code=2; $action='本次未取得管理员权限，无法核实 IIS 与补丁状态。请以管理员身份重新运行自查。'
     } elseif ($null -eq $Data.WebServiceInstalled) {
         $rank='待核实'; $code=2; $action='无法确认 IIS Web 服务安装状态。请核对服务、角色和访问权限，再评估组件风险。'
+    } elseif ($noFramework -and $signals) {
+        $rank='待核实'; $code=2; $action='请保全日志和主机证据，复核下方线索。'
     } elseif ($patch -eq 'PATCHED' -and $signals) {
         $rank='待核实'; $code=2; $action='补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。'
     } elseif ($Data.WebServiceInstalled -eq $false) {
         # Keep historical coverage gaps visible separately from local remediation.
         # 无 Web 服务器时单独保留历史审计缺口，不影响已核实的本机整改结果。
-        if ($Data.WebRoleInstalled -ne $false -or $null -eq $Data.IISInstalled -or $runtime -ne 'NO_WORKER') {
+        if ($os -ne 'NOT_APPLICABLE') {
             $rank='待核实'; $code=2; $action='未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。'
+        } elseif ($noFramework) {
+            $rank='通过'; $code=0; $action='未安装 .NET Framework 和 IIS Web 服务，两项均不适用，无需安装对应补丁。历史审计覆盖单独列示。'
+        } elseif (!$Data.Baseline.KBs.Count) {
+            $rank='待核实'; $code=2; $action='未能确认 .NET Framework 的安装状态或适用版本。请核对组件记录、支持范围和访问权限。'
         } elseif ($patch -eq 'PATCHED') {
             $rank='通过'; $code=0; $action='本机整改通过。未安装 IIS Web 服务器和 W3SVC，适用的 .NET 更新、组件版本和补丁后整机重启均已核实。历史审计覆盖单独列示。'
         } else {
@@ -1019,6 +1108,10 @@ function Get-Decision($Data) {
                 elseif ($Data.Restart -ne 'VERIFIED') { '未安装 W3SVC，适用更新已登记，磁盘组件达标。仅重启顺序未确认，请查看各 KB 的安装与启动时间。' }
                 else { '未安装 W3SVC，磁盘组件和重启顺序已核实。请查看系统与补丁采集缺口。' }
         }
+    } elseif ($noFramework -and $auditGap) {
+        $rank='待核实'; $code=2; $action='IIS 更新已核实，请复核审计缺口。'
+    } elseif ($noFramework) {
+        $rank='已修复'; $code=0; $action='未安装 .NET Framework。IIS 更新和 Windows 版本已核实。'
     } elseif ($patch -eq 'VULNERABLE_UNPATCHED') {
         $rank='高危'; $code=1; $action='发现低于修复基线的组件。核对适用 .NET 更新，完成整机重启后复查。'
     } elseif ($patch -eq 'PATCHED_PENDING_RESTART') {
@@ -1029,8 +1122,7 @@ function Get-Decision($Data) {
         $rank='待核实'; $code=2; $action='无法确认更新和开机的先后顺序。请按更新编号核对安装记录和上次整机启动时间。'
     } elseif ($patch -eq 'PATCHED' -and $runtime -eq 'UNKNOWN') {
         $rank='待核实'; $code=2; $action='重启顺序已核实，工作进程加载版本仍待确认。请按进程号核对模块加载记录。'
-    } elseif ($patch -eq 'PATCHED' -and ($Data.AspNet -ne '有相关配置' -or
-        @($Data.Gaps.Keys | Where-Object { $_ -notmatch '^(HashScope|QueryScope|DefenderScope) \|' }).Count)) {
+    } elseif ($patch -eq 'PATCHED' -and ($Data.AspNet -ne '有相关配置' -or $auditGap)) {
         $rank='待核实'; $code=2; $action='补丁与整机重启已核实。请按下方采集缺口和应用范围补证。'
     } elseif ($patch -ne 'PATCHED') {
         $rank='待核实'; $code=2; $action='核对适用范围、补丁证据和采集缺口，结合 HIDS、EDR、WAF 与变更记录复核线索。'
@@ -1039,8 +1131,6 @@ function Get-Decision($Data) {
     } else {
         $rank='已修复'; $code=0; $action='补丁与重启证据符合基线，本次范围内未发现入侵线索。保留报告并复核外部审计记录。'
     }
-    $iis=Get-IisDecision $Data $runtime
-    $os=$iis.PatchState
     if ($code -ne 5 -and $Data.WebServiceInstalled -eq $true) {
         if ($os -eq 'VULNERABLE_UNPATCHED') {
             $action=if ($code -eq 1) { '.NET 和 IIS 均低于修复基线。按各自适用的 KB 完成更新后，整机重启并复查。' } else { $iis.Advice }
@@ -1049,19 +1139,20 @@ function Get-Decision($Data) {
             $rank='较高'; $code=4; $action=$iis.Advice
         } elseif ($code -notin 1,4 -and $os -eq 'UNKNOWN') {
             $rank='待核实'; $code=2
-            $action=if ($patch -eq 'PATCHED') { '.NET 更新已生效，IIS 更新仍需核实。请核对 Windows 补丁、系统版本和重启证据。' }
+            $action=if ($noFramework) { $iis.Advice }
+                elseif ($patch -eq 'PATCHED') { '.NET 更新已生效，IIS 更新仍需核实。请核对 Windows 补丁、系统版本和重启证据。' }
                 else { '.NET 和 IIS 均需核实。请按两项结果分别核对组件、更新和整机重启证据。' }
-        } elseif ($code -eq 0 -and $os -eq 'PATCHED') {
+        } elseif ($code -eq 0 -and $os -eq 'PATCHED' -and !$noFramework) {
             $action='.NET 和 IIS 两项修复均已核实。保留报告，另行核对历史审计覆盖。'
         } elseif ($code -eq 2 -and $patch -eq 'PATCHED' -and $iis.Restart -eq 'NOT_REQUIRED' -and $signals) {
             $action='.NET 和 IIS 更新均已核实，仍有审计缺口或线索。请保全日志并逐项复核。'
         }
     }
-    if ($signals -and $code -ne 5 -and ($patch -ne 'PATCHED' -or $null -eq $Data.WebServiceInstalled -or ($Data.WebServiceInstalled -and $os -ne 'PATCHED'))) {
+    if ($signals -and $code -ne 5 -and ((!$noFramework -and $patch -ne 'PATCHED') -or $null -eq $Data.WebServiceInstalled -or ($Data.WebServiceInstalled -and $os -ne 'PATCHED'))) {
         $action+=" 另有 $signals 条线索需复核，请先保全日志和主机证据。"
     }
     $result=[ordered]@{ Risk=$rank; ExitCode=$code; Advice=$action; RiskEn=Get-CheckEnglish $rank; AdviceEn=Get-CheckEnglish $action
-        Framework=Get-FrameworkDecision $Data $patch; IIS=$iis; Plan=Get-StandardPlan $Data }
+        Framework=Get-FrameworkDecision $Data $patch; IIS=$iis; Plan=Get-StandardPlan $Data $patch $iis }
     $states=[ordered]@{ PatchState=$patch; ComponentState=$component; RuntimeState=$runtime; IncidentState=$incident; CoverageState=$coverage }
     foreach ($key in $states.Keys) {
         $value=$states[$key]
@@ -1100,15 +1191,58 @@ function Read-Registry([string]$Key) {
 
 function Get-FrameworkEvidence {
     $ndp = 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP'
-    $full = Read-Registry "$ndp\v4\Full"
-    $r.Release = [int]$full.Release
-    # Later 4.x releases share the v4.0.30319 directory. Only identify original
-    # 4.0 from an installed Full profile with an explicit version and no Release value.
-    # 4.x 共用 CLR 4 目录。仅在 Full 已安装、版本明确且没有 Release 时认定为 4.0。
-    $r.Net4 = if ($null -eq $full.Release -and $full.Install -eq 1 -and $full.Version -match '^4\.0(?:\.\d+){0,2}$') {
-        '4.0'
-    } else { Get-NetLine $r.Release }
-    $r.Net35 = (Read-Registry "$ndp\v3.5").Install -eq 1
+    # Read independently so a denied registry query never becomes a negative result.
+    # 分别读取两个分支。访问失败不等同于未安装。
+    $r.Net35Known=$false
+    try {
+        $v35=Read-Registry "$ndp\v3.5"
+        if ($null -eq $v35 -or ($v35.Install -is [int] -and $v35.Install -in 0,1)) {
+            $r.Net35=($v35.Install -eq 1)
+            $r.Net35Known=$true
+        }
+    } catch { $r.Net35Known=$false }
+    if (!$r.Net35Known) { Add-Gap Host '无法确认 .NET Framework 3.5 安装状态' }
+
+    $r.Net4='未知'
+    $conflict=$false
+    try {
+        $full=Read-Registry "$ndp\v4\Full"
+        $r.Release=[int]$full.Release
+        if ($null -eq $full -or ($full.Install -is [int] -and $full.Install -eq 0)) {
+            # The Full key alone can be missing on a damaged installation.
+            # 注册表可能损坏。确认没有 Client 记录和标准目录中的 CLR4 组件。
+            $client=Read-Registry "$ndp\v4\Client"
+            $conflict=$null -ne $full.Release -or ($null -ne $client -and
+                ($client.Install -isnot [int] -or $client.Install -ne 0 -or $null -ne $client.Release))
+            foreach ($fw in 'Framework','Framework64') {
+                if ($fw -eq 'Framework64' -and ![Environment]::Is64BitOperatingSystem) { continue }
+                $path=Resolve-LocalPath "$env:windir\Microsoft.NET\$fw\v4.0.30319\System.Web.dll" -AllowMissing
+                if (Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop) { $conflict=$true }
+            }
+            if (!$conflict) {
+                $r.Net4Installed=$false
+                $r.Net4='未安装'
+            }
+        } elseif (($null -eq $full.Release -or ($full.Release -is [int] -and $full.Release -ge 0)) -and
+                  (($full.Install -is [int] -and $full.Install -eq 1) -or ($null -eq $full.Install -and $r.Release -gt 0))) {
+            $r.Net4Installed=$true
+            # All 4.x releases share v4.0.30319. Only trust 4.0 with an explicit version.
+            # 4.x 共用 CLR 4 目录。仅在版本明确且没有 Release 时认定为 4.0。
+            $r.Net4=if ($null -eq $full.Release -and $full.Version -match '^4\.0(?:\.\d+){0,2}$') {
+                '4.0'
+            } else { Get-NetLine $r.Release }
+        }
+    } catch { $r.Net4Installed=$null }
+    if ($conflict) { Add-Gap Host '.NET Framework 4.x 注册信息与组件证据不一致' }
+    elseif ($null -eq $r.Net4Installed) { Add-Gap Host '无法确认 .NET Framework 4.x 安装状态' }
+
+    if ($r.Net4Installed -or $r.Net35) { $r.FrameworkInstalled=$true }
+    elseif ($r.Net4Installed -eq $false -and $r.Net35Known) {
+        $r.FrameworkInstalled=$false
+        $r.Restart='NOT_APPLICABLE'
+        return
+    }
+    if ($null -eq $r.Net4Installed -or $null -eq $r.FrameworkInstalled) { return }
     $r.Baseline = Get-Baseline $r.Build $r.ProductType $r.Net4 $r.Net35
     if ($r.Net4 -eq '4.0') {
         Add-Gap Host '检出 .NET Framework 4.0，当前基线未覆盖此版本，请核对系统支持状态和适用更新'
@@ -1313,8 +1447,15 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
 }
 
 function Get-UpdateEvidence {
-    $iisBase=Get-IisBaseline $r.Build $r.ProductType
+    # Resolve scope after checking the role, service and active workers.
+    # 先核实 Web 角色、服务和工作进程，再选择适用的 Windows 更新。
+    $iisScope=Get-IisScope $r
+    $iisBase=if ($iisScope -eq 'APPLICABLE') { Get-IisBaseline $r.Build $r.ProductType }
+    $r.IISRestart=if ($iisScope -eq 'NOT_APPLICABLE') { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
+    $r.IISUpdates=@()
     $r.IISBaseline=$iisBase
+    $r.Restart=if ($r.FrameworkInstalled -eq $false) { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
+    $r.Updates=@()
     if (!$r.Baseline -and !$iisBase) { return }
     $inventory=@{}
     $now=([datetimeoffset]$r.StartUtc).UtcDateTime
@@ -1390,7 +1531,6 @@ function Get-UpdateEvidence {
 
     # One inventory, independent KBs and event timelines for .NET and Windows.
     # 共用一次采集，分别匹配 .NET 和 Windows 的当前安装记录与时间线。
-    $r.Updates=@()
     $allKBs=@()
     if ($r.Baseline) { $allKBs+=$r.Baseline.KBs }
     if ($windowsKB) { $allKBs+=$windowsKB }
@@ -1473,13 +1613,19 @@ function Get-DllVersion([string]$Path) {
 }
 
 function Get-DiskEvidence {
+    $branches=@()
+    if ($r.Net4Installed) { $branches+='4' }
+    if ($r.Net35) { $branches+='2' }
+    if (!$branches.Count) { return }
     $files = @{}
     foreach ($fw in 'Framework','Framework64') {
-        foreach ($ver in 'v2.0.50727','v4.0.30319') {
+        foreach ($branch in $branches) {
+            $ver=if ($branch -eq '2') { 'v2.0.50727' } else { 'v4.0.30319' }
             $files["$env:windir\Microsoft.NET\$fw\$ver\System.Web.dll"] = $true
         }
     }
-    foreach ($dir in "$env:windir\assembly","$env:windir\Microsoft.NET\assembly") {
+    foreach ($branch in $branches) {
+        $dir=if ($branch -eq '2') { "$env:windir\assembly" } else { "$env:windir\Microsoft.NET\assembly" }
         foreach ($gac in 'GAC_32','GAC_64','GAC_MSIL','GAC') {
             try {
                 $root = Resolve-LocalPath "$dir\$gac\System.Web" -AllowMissing
@@ -1493,24 +1639,20 @@ function Get-DiskEvidence {
     }
     foreach ($path in ($files.Keys | Sort-Object)) {
         try {
+            $clr = if ($path -match '\\(v?2\.0\.|v2\.0_)') { '2' } else { '4' }
+            if ($clr -notin $branches) { continue }
             $safe = Resolve-LocalPath $path -AllowMissing
             if (!(Test-Path -LiteralPath $safe -PathType Leaf -ErrorAction Stop)) { continue }
             $result = Get-VersionResult (Get-DllVersion $safe) $r.Baseline
             $bits = if ($path -match '\\(GAC_64|Framework64)\\') { '64' }
                 elseif ($path -match '\\(GAC_32|Framework)\\') { '32' } else { 'MSIL' }
-            $clr = if ($path -match '\\(v?2\.0\.|v2\.0_)') { '2' } else { '4' }
-            if ($clr -eq '2' -and !$r.Net35) {
-                $result.State='UNKNOWN'
-                Add-Gap DLL '检测到 CLR2 文件，.NET 3.5 安装状态待核实'
-            } elseif (!$result.Version.StartsWith("$clr.") -or $result.State -eq 'UNKNOWN') {
+            if (!$result.Version.StartsWith("$clr.") -or $result.State -eq 'UNKNOWN') {
                 $result.State='UNKNOWN'
                 Add-Gap DLL 'DLL 文件版本与可核实的分支不一致'
             }
             $r.Disk.Add([pscustomobject]@{Path=$safe; CLR=$clr; Bits=$bits; Version=$result.Version; Minimum=$result.Minimum; State=$result.State})
         } catch { Add-Gap DLL 'System.Web.dll 读取失败' }
     }
-    $branches = @('4')
-    if ($r.Net35) { $branches += '2' }
     foreach ($branch in $branches) {
         foreach ($bit in '32','64') {
             if ($bit -eq '64' -and ![Environment]::Is64BitOperatingSystem) { continue }
@@ -2117,6 +2259,30 @@ function Get-WorkerRow($ProcessId, [datetime]$Started, $ModulePath, $PathVersion
         Sysmon7=($hits.Record -join ','); ConflictingVersions=$conflict }
 }
 
+function Resolve-WorkerFramework($Entry) {
+    # Live module evidence can contradict otherwise negative installation checks.
+    # 若实际加载的模块与注册表不一致，不把缺少安装记录视为不适用。
+    $versions=@($Entry.PathVersion) + @([string]$Entry.LoadVersion -split ',')
+    $clr2=($versions -match '^2\.').Count -gt 0
+    $clr4=($versions -match '^4\.').Count -gt 0
+    $absent=$r.FrameworkInstalled -eq $false
+    $unidentified=$absent -and !$clr2 -and !$clr4
+    $conflict2=$r.Net35Known -and !$r.Net35 -and $clr2
+    $conflict4=$r.Net4Installed -eq $false -and $clr4
+    if (!$absent -and !$conflict2 -and !$conflict4) { return }
+    if ($unidentified -or $conflict2) { $r.Net35Known=$false }
+    if ($unidentified -or $conflict4) {
+        $r.Net4Installed=$null
+        $r.Net4='未知'
+        $r.Baseline=$null
+    }
+    if ($absent) {
+        $r.FrameworkInstalled=$null
+        $r.Restart='UNKNOWN'
+    }
+    Add-Gap Host '已加载的 System.Web 模块与 .NET 安装记录不一致'
+}
+
 function Get-LiveProcesses {
     $procs = @(Get-CimInstance -ClassName Win32_Process -Property Name,ProcessId,ParentProcessId,CreationDate,ExecutablePath -OperationTimeoutSec 15 -ErrorAction Stop)
     if (!$procs.Count) { Add-Gap Worker '进程清单为空'; return }
@@ -2151,11 +2317,18 @@ function Get-LiveProcesses {
             # 比较微秒精度的 CIM 创建时间，排除进程号复用。
             if (!$worker.CreationDate -or [Math]::Abs(($start-$worker.CreationDate.ToUniversalTime()).Ticks) -ge 10) { throw '进程变更' }
             $paths = @($proc.Modules | Where-Object { $_.ModuleName -match '^System\.Web(?:\.ni)?\.dll$' } | ForEach-Object FileName)
+            if (!$paths.Count -and $r.FrameworkInstalled -eq $false) {
+                $r.Workers.Add([pscustomobject]@{ WorkerPID=$procId; StartedUtc=$start.ToString('o')
+                    Module='未加载 System.Web 模块'; PathVersion=$null; LoadVersion=$null; State='NOT_APPLICABLE'
+                    Sysmon7=$null; ConflictingVersions=$false })
+                continue
+            }
             if (!$paths.Count) { throw '未枚举到 System.Web 模块' }
             foreach ($path in $paths) {
                 $diskVersion = $null
                 try { $diskVersion=Get-DllVersion $path } catch { Add-Gap Worker '无法读取模块路径版本' }
                 $entry = Get-WorkerRow $procId $start $path $diskVersion $loads[[string]$procId]
+                Resolve-WorkerFramework $entry
                 $r.Workers.Add($entry)
                 if ($entry.ConflictingVersions) { Add-Gap Worker '同一工作进程和模块路径有相互矛盾的加载版本' }
                 elseif ($entry.State -eq 'UNKNOWN') { Add-Gap Worker '缺少可核实的 Sysmon 7 加载版本或路径版本' }
@@ -2779,17 +2952,21 @@ function New-Summary($Data) {
     $total=0
     foreach ($kind in $c.Keys) { if ($kind -ne 'Inventory') { $total+=$c[$kind] } }
     $missing=@($Data.Updates | Where-Object { !$_.Found } | ForEach-Object KB)
-    $dll=if (@($Data.Disk | Where-Object State -eq 'OLD').Count) { '低于基线' }
+    $restart=if ($Data.Decision.Framework.Restart) { $Data.Decision.Framework.Restart } else { $Data.Restart }
+    $dll=if ($Data.Decision.ComponentState -eq 'NOT_APPLICABLE') { '不适用' }
+        elseif (@($Data.Disk | Where-Object State -eq 'OLD').Count) { '低于基线' }
         elseif (!$Data.Disk.Count -or $gapAreas -contains 'DLL' -or @($Data.Disk | Where-Object State -eq 'UNKNOWN').Count) { '未核实' }
         else { '达到基线' }
-    $loaded=if (@($Data.Workers | Where-Object State -eq 'OLD').Count) { '发现旧版本' }
+    $loaded=if ($Data.Decision.RuntimeState -eq 'NOT_APPLICABLE') { '不适用' }
+        elseif (@($Data.Workers | Where-Object State -eq 'OLD').Count) { '发现旧版本' }
         elseif ($gapAreas -contains 'Worker' -or @($Data.Workers | Where-Object State -eq 'UNKNOWN').Count) { '未核实' }
         elseif (!$Data.Workers.Count) { '未见运行中的 w3wp' } else { '已见达标加载记录' }
+    $net35=if ($Data.Net35Known -ne $false) { $Data.Net35 }
     $summary=[ordered]@{
         主机=$Data.Host; 采集UTC=$Data.StartUtc; CVE=$Data.CVE; 等级=$Data.Decision.Risk; 补丁状态=$Data.Decision.PatchState
-        操作系统=$Data.OS; IIS=$Data.IIS; W3SVC=$Data.W3SVC; ASPNET=$Data.AspNet; Net35=$Data.Net35; Net4=$Data.Net4
+        操作系统=$Data.OS; IIS=$Data.IIS; W3SVC=$Data.W3SVC; ASPNET=$Data.AspNet; Net35=$net35; Net4=$Data.Net4
         适用KB=($Data.Baseline.KBs -join ','); 检出KB=(($Data.Updates | Where-Object Found | ForEach-Object KB) -join ',')
-        未检出KB=($missing -join ','); DLL版本=$dll; 整机启动UTC=$Data.BootUtc; 重启验证=$Data.Restart
+        未检出KB=($missing -join ','); DLL版本=$dll; 整机启动UTC=$Data.BootUtc; 重启验证=$restart
         待重启标志=($Data.Pending -join ','); 加载版本=$loaded; 回溯天数=$Data.Days
         可疑请求=(Get-StatusText $c.Request $logGap); 入侵关联线索=(Get-StatusText $c.Incident ($auditGap -or $fileGap))
         异常进程=(Get-StatusText $c.Process $procGap); 可疑WebShell=(Get-StatusText $c.WebShell $fileGap)
@@ -2797,9 +2974,10 @@ function New-Summary($Data) {
         日志覆盖=if ($auditGap) { '有缺口' } else { '未见明显缺口' }
         缺口种类=$Data.Gaps.Count; 建议=$Data.Decision.Advice; 退出码=$Data.Decision.ExitCode; 工具版本=$Data.ToolVersion
         补丁状态说明=$Data.Decision.PatchStateZh
-        重启验证说明=if ($NemesLabelsZh.Restart[$Data.Restart]) { $NemesLabelsZh.Restart[$Data.Restart] } else { '未核实' }
+        重启验证说明=if ($Data.Decision.Framework.RestartZh) { $Data.Decision.Framework.RestartZh }
+            elseif ($restart -and $NemesLabelsZh.Restart[$restart]) { $NemesLabelsZh.Restart[$restart] } else { '未核实' }
         W3SVC说明=if ($NemesLabelsZh.W3SVC[$Data.W3SVC]) { $NemesLabelsZh.W3SVC[$Data.W3SVC] } else { $Data.W3SVC }
-        Net35说明=if ($Data.Net35) { '检出安装记录' } else { '未检出安装记录' }
+        Net35说明=if ($null -eq $net35) { '待核实' } elseif ($net35) { '检出安装记录' } else { '未检出安装记录' }
         待重启标志说明=(($Data.Pending | ForEach-Object { $NemesLabelsZh.Pending[$_] }) -join '、')
         IIS组件=if ($null -eq $Data.IISInstalled) { '待核实' } elseif ($Data.IISInstalled) { '已检出' } else { '未检出' }
         Web服务安装=if ($null -eq $Data.WebServiceInstalled) { '待核实' } elseif ($Data.WebServiceInstalled) { '已安装' } else { '未安装' }
@@ -2864,11 +3042,30 @@ $CveNames=& {
     $names['常规补丁数量']='StandardKBCount'
     $names
 }
-$PlanTitle='双漏洞常规补丁组合（含 IIS，非缺失清单） / Standard package set for both CVEs including IIS, for reference only'
+$ActionNames=[ordered]@{
+    已安装KB='CoveredKBs';需补装KB='MissingKBs';需补装数量='MissingCount';待核实KB='UnverifiedKBs'
+}
 
-function Format-StandardPackages($SummaryEn) {
-    if (!$SummaryEn.StandardKBs) { return '未匹配 / No baseline' }
-    "$($SummaryEn.StandardKBCount) · $($SummaryEn.StandardKBs)"
+function Format-PackageCount($Count, $Ids) {
+    if ($null -eq $Count) {
+        if ($Ids) { return "$Ids · 数量待核实 / Count unverified" }
+        return '数量待核实 / Count unverified'
+    }
+    if ($Ids) { return "$Count · $Ids" }
+    if ($Count -eq 0) { return '0 · 无 / None' }
+    '数量待核实 / Count unverified'
+}
+
+function Get-PackageLines($SummaryEn) {
+    $partial=$null -eq $SummaryEn.StandardKBCount -or $null -eq $SummaryEn.MissingCount
+    [ordered]@{
+        '需补装 / Missing KBs'=Format-PackageCount $SummaryEn.MissingCount $SummaryEn.MissingKBs
+        '本机适用 / Applicable KBs'=Format-PackageCount $SummaryEn.StandardKBCount $SummaryEn.StandardKBs
+        '已安装 / Installed KBs'=if ($SummaryEn.CoveredKBs) { $SummaryEn.CoveredKBs }
+            elseif ($partial) { '未确认 / Unconfirmed' } else { '无 / None' }
+        '待核实 / Unverified KBs'=if ($SummaryEn.UnverifiedKBs) { $SummaryEn.UnverifiedKBs }
+            elseif ($partial) { '范围待核实 / Scope unverified' } else { '无 / None' }
+    }
 }
 
 function Add-CveSummary($Data, $OutputFields, [switch]$English) {
@@ -2895,6 +3092,11 @@ function Add-CveSummary($Data, $OutputFields, [switch]$English) {
         $OutputFields.常规补丁组合=$Data.Decision.Plan.KBs
         $OutputFields.常规补丁数量=$Data.Decision.Plan.Count
     }
+    foreach ($zh in $ActionNames.Keys) {
+        $key=$ActionNames[$zh]
+        $name=if ($English) { $key } else { $zh }
+        $OutputFields[$name]=$Data.Decision.Plan.$key
+    }
 }
 
 function Add-ReportLanguages($Data) {
@@ -2910,7 +3112,7 @@ function Add-ReportLanguages($Data) {
     }
     $en=[ordered]@{}
     foreach ($field in $Data.Summary.PSObject.Properties) {
-        if ($CveNames.Contains($field.Name)) { continue }
+        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name)) { continue }
         $val=$field.Value
         if ($val -is [string] -and $field.Name -notin '主机','操作系统') { $val=Get-CheckEnglish $val }
         $key=if ($EvidenceNames.Contains($field.Name)) { $EvidenceNames[$field.Name] } else { $SummaryNames[$field.Name] }
@@ -2921,6 +3123,7 @@ function Add-ReportLanguages($Data) {
         if ($description) { $en[$EvidenceNames[$EvidenceStates[$key]+'说明']]=$description }
     }
     if ($Data.Decision.AdviceEn) { $en.Advice=$Data.Decision.AdviceEn }
+    if ($Data.Decision.Framework.RestartEn) { $en.RestartDescription=$Data.Decision.Framework.RestartEn }
     Add-CveSummary $Data $en -English
     $Data.SummaryEn=[pscustomobject]$en
     $Data.Decision | Add-Member -Force -NotePropertyMembers @{
@@ -2946,7 +3149,7 @@ function ConvertTo-SafeCsv($Row,$English) {
     $safe=[ordered]@{}
     # Append each pair of new language blocks after all existing columns.
     # 原有中英文列位置不变，新增列全部追加到末尾。
-    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames) {
+    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames) {
         foreach ($record in $Row,$English) {
             if (!$record) { continue }
             $prefix=if ($record -eq $English) { 'EN_' } else { '' }
@@ -3047,6 +3250,11 @@ function New-ReportHtml($Data) {
     $hostName=ConvertTo-SafeText $Data.Host
     $color=if ($Data.Decision.ExitCode -eq 0) { '#006f6d' } elseif ($Data.Decision.ExitCode -in 1,3,5) { '#a52c36' } else { '#955500' }
     $service=Format-ReportValue $s.W3SVC W3SVC
+    $plan=Get-PackageLines $en
+    $planRows=foreach ($label in $plan.Keys) {
+        "<div><small>$(ConvertTo-SafeText $label)</small><strong>$(ConvertTo-SafeText $plan[$label])</strong></div>"
+    }
+    $osVersion=if ($Data.Build -and $null -ne $Data.UBR) { "10.0.$($Data.Build).$($Data.UBR)" } else { $en.IISObservedVersion }
     $when=ConvertTo-SafeText ($Data.StartUtc.Substring(0,19).Replace('T',' '))
     [void]$h.Append(@"
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -3084,8 +3292,11 @@ code{font-family:Consolas,monospace;font-size:12px;color:#426071;display:block;m
 .results a{text-decoration:none}.results a:hover,.results a:focus-visible{background:#edf8f7;text-decoration:underline}
 .action{padding:12px 20px;background:#e9f6f4;border-block:1px solid #cbdfdd;font-size:15px}
 .action b{display:block;color:#005a58;font-size:13px;margin-bottom:3px}
-.plan{display:flex;align-items:center;flex-wrap:wrap;gap:4px 15px;padding:9px 18px;border-bottom:1px solid var(--line)}
-.plan strong{font-variant-numeric:tabular-nums}
+.plan{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border-top:1px solid var(--line)}
+.plan>div{background:white;padding:9px 18px}
+.plan strong{display:block;margin-top:3px;font-variant-numeric:tabular-nums}
+.plan>div:first-child{background:#f6fafc;border-left:5px solid var(--navy);padding-left:15px}
+.plan>div:first-child small{font-weight:700;color:var(--navy)}
 .checks{grid-template-columns:repeat(3,minmax(0,1fr))}
 .checks>div{position:relative;padding:12px 18px 12px 36px}
 .checks>div:before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;border-radius:50%;background:var(--tone,#8296a7)}
@@ -3106,12 +3317,13 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
 @media(min-width:960px){#signals dl{grid-template-columns:repeat(4,1fr)}#host dl{grid-template-columns:repeat(3,1fr)}}
 .note,.empty,details{padding:12px 16px}.note p+p{margin-top:10px}.note{margin-top:12px}details{margin-top:16px}summary{cursor:pointer;font-weight:600}
 @media(max-width:920px){
+  .plan{grid-template-columns:repeat(2,minmax(0,1fr))}.plan>div{padding:7px 10px}.plan>div:first-child{padding-left:6px}
   body{padding:12px}.results>*,.results .grade{padding:10px}.grade strong,.results .metric{font-size:22px}
   .checks>div{padding:10px 12px 10px 24px}.checks>div:before{left:10px;top:15px;width:8px;height:8px}
 }
 @media(max-width:700px){
   body{padding:8px;font-size:13px}header{margin-bottom:8px;gap:2px}h1{font-size:15px}h1 b{font-size:18px;margin-right:8px}
-  small,dt,.bar,.action b{font-size:12px}.bar,.action,.plan{padding:8px 10px}.action{font-size:14px}
+  small,dt,.bar,.action b{font-size:12px}.bar,.action{padding:8px 10px}.action{font-size:14px}
   .bar strong{font-size:15px}.results,.checks{grid-template-columns:repeat(2,minmax(0,1fr))}
   .results strong,.checks strong{font-size:14px;margin-top:2px}.grade strong{font-size:20px}.grade span[lang=en]{margin-left:6px}
   .results>*,.results .grade,.checks>div{padding:7px 9px}.checks>div:before{display:none}
@@ -3121,7 +3333,7 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
   code{font-size:11px}dl{grid-template-columns:1fr 1fr}.cve>div{font-size:12px}
 }
 @media(max-width:410px){
-  .bar,.action,.plan{padding:6px 8px;line-height:1.3}.bar{gap:3px}.action{font-size:13px}
+  .bar,.action,.plan>div{padding:6px 8px;line-height:1.3}.bar{gap:3px}.action{font-size:13px}
   .results strong,.checks strong{font-size:13px;margin-top:1px;line-height:1.28}
   .results>*,.results .grade,.checks>div{padding:5px 7px}
   .overview span[lang=en]{line-height:1.25}.grade strong,.results .metric{font-size:18px}
@@ -3145,12 +3357,12 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
 <a href="#signals"><small>需复核线索 / Findings</small><strong class="metric">$(ConvertTo-SafeText $s.需复核线索数)</strong></a>
 <a href="#gaps"><small>采集缺口 / Coverage gaps</small><strong class="metric">$(ConvertTo-SafeText $s.缺口种类)</strong></a></div>
 </div>
+<div class="plan">$($planRows -join '')</div>
 <div class="action"><b>处置建议 / Next steps</b>$(Format-Pair $s.建议 $en.Advice)</div>
-<div class="plan"><small>$(ConvertTo-SafeText $PlanTitle)</small><strong>$(ConvertTo-SafeText (Format-StandardPackages $en))</strong></div>
 <div class="checks">
 <div><small>IIS Web 服务 / IIS web service</small><strong>$(Format-Pair $s.Web服务安装 $en.WebServiceInstalled)</strong><code>W3SVC　$service</code></div>
 <div data-state="$(ConvertTo-SafeText $s.组件状态)"><small>磁盘组件 / On-disk component</small><strong>$(Format-Pair $s.组件状态说明 $en.ComponentDescription)</strong><code>System.Web.dll</code></div>
-<div><small>系统版本 / Windows build</small><strong>$(Format-Pair $s.IIS实际版本 $en.IISObservedVersion)</strong><code>Build + UBR</code></div>
+<div><small>系统版本 / Windows build</small><strong>$(Format-Pair $osVersion $osVersion)</strong><code>Build + UBR</code></div>
 <div data-state="$(ConvertTo-SafeText $s.运行时状态)"><small>加载版本 / Loaded version</small><strong>$(Format-Pair $s.运行时状态说明 $en.RuntimeDescription)</strong></div>
 <div data-state="$(ConvertTo-SafeText $s.入侵线索状态)"><small>入侵线索 / Indicators of compromise</small><strong>$(Format-Pair $s.入侵线索状态说明 $en.IncidentDescription)</strong></div>
 <div data-state="$(ConvertTo-SafeText $s.采集覆盖状态)"><small>采集覆盖 / Coverage</small><strong>$(Format-Pair $s.采集覆盖状态说明 $en.CoverageDescription)</strong></div>
@@ -3254,7 +3466,9 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
         QfeDate='QFE 日期（本地）|QFE date (local)';CbsDate='CBS 日期（本地）|CBS date (local)'
     }
     foreach ($updateKey in 'Updates','IISUpdates') {
-        $component=if ($updateKey -eq 'IISUpdates') { 'Windows IIS' } else { '.NET Framework' }
+        $scope=if ($updateKey -eq 'IISUpdates') { 'IIS' } else { 'Framework' }
+        if (!$Data.$updateKey.Count -and $Data.Decision.$scope.PatchState -eq 'NOT_APPLICABLE') { continue }
+        $component=if ($scope -eq 'IIS') { 'Windows IIS' } else { '.NET Framework' }
         Add-Table $h "$component · 更新与重启依据 / Update and reboot evidence" $Data.$updateKey $updateColumns @{CurrentState='CurrentState';Precision='Precision';BootRelation='BootRelation'}
         if ($Data.$updateKey.Count) {
             Add-Table $h '更新事件与本机日期 / Update events and local dates' $Data.$updateKey $eventColumns
@@ -3281,8 +3495,8 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
 <h2>手动修复方案 / Manual remediation</h2>
 <div class="note">
 <p>先保全可疑主机证据，优先处理公网服务、Exchange 和 SharePoint。备份应用和数据，按系统版本与每个 .NET 分支核对上方 KB，再通过 Windows Update 或微软离线安装包安装缺失更新。同步更新部署镜像和模板。<span lang="en">Preserve evidence on suspicious hosts first. Prioritize internet-facing services, Exchange and SharePoint. Back up applications and data. Match KBs to the OS and each .NET branch, install missing updates through Windows Update or Microsoft offline packages, and refresh deployment images and templates.</span></p>
-<p>分别核对 12 月 8 日 .NET 更新和 12 月 10 日 Windows 带外更新或已确认的替代包。14393 上 KB5143581 可覆盖 KB5134786，但 .NET 4.8 仍需 KB5137295 或其适用替代更新。<span lang="en">Check the December 8 .NET update and December 10 Windows out-of-band update separately, including verified replacements. On build 14393, KB5143581 covers KB5134786. .NET 4.8 still requires KB5137295 or an applicable superseding update.</span></p>
-<p>常规补丁组合按安装 IIS 的场景列出，已由经核实的替代更新或适用热补丁覆盖的 KB 无需重复安装。<span lang="en">The standard package set assumes IIS is installed. Skip any KB already covered by a verified superseding update or applicable hotpatch.</span></p>
+<p>按已安装的 .NET Framework 分支核对 12 月 8 日更新。仅在安装 IIS Web 服务时核对 12 月 10 日 Windows 带外更新。已确认的替代更新可计入覆盖范围。同一更新可修复两项时，补装清单只列一次。<span lang="en">Check the December 8 update for each installed .NET Framework branch. Check the December 10 Windows out-of-band update for IIS only when the IIS web service is installed. Verified replacements count toward coverage. A single update that fixes both issues appears only once in the missing list.</span></p>
+<p>先核实本机安装的组件，只补装“需补装”中列出的更新。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看两项检查的版本和重启结论。<span lang="en">Check the installed components and install only the KBs under Missing KBs. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for both checks.</span></p>
 <p>常规更新可一并安装后整机重启一次。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Install all applicable regular updates, then perform a full reboot. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
 </div>
 <h2>临时缓解措施（无法立即升级时） / Temporary mitigations · CVE-2026-142748</h2>
@@ -3347,9 +3561,8 @@ function Invoke-NemesIISCheck {
     $loads=@{}; $traces=@{}; $processHits=@{}
     $outputRoot=if ($OutputDirectory) { Resolve-LocalPath $OutputDirectory -AllowMissing } else { Resolve-LocalPath $PSScriptRoot }
 
-    Write-Host "[1/3] Checking the host, updates and reboot history / 正在核对本机环境、补丁和整机重启记录"
+    Write-Host "[1/3] Checking the host, .NET Framework and IIS / 正在核对本机环境、.NET Framework 和 IIS"
     Invoke-Collection Host { Get-HostEvidence }
-    Invoke-Collection Update { Get-UpdateEvidence }
     Invoke-Collection DLL { Get-DiskEvidence }
     Invoke-Collection IIS { Get-IisEvidence }
     foreach ($extra in $WebRoot) { Add-Root $webDirs $extra Web }
@@ -3369,11 +3582,12 @@ function Invoke-NemesIISCheck {
     $r.WebRoots=@($webDirs.Keys)
     $r.OtherRoots=@($otherDirs.Keys)
 
-    Write-Host "[2/3] Checking IIS workers and audit events over the last $Days day(s) / 正在检查 IIS 工作进程和近 $Days 天的审计事件"
+    Write-Host "[2/3] Checking workers, applicable updates and $Days day(s) of audit history / 正在检查工作进程、适用补丁和近 $Days 天的审计事件"
     $sysmon='Microsoft-Windows-Sysmon/Operational'
     Invoke-Collection Sysmon1 { Get-AuditChannel Sysmon1 $sysmon @(1) }
     Invoke-Collection Sysmon7 { Get-AuditChannel Sysmon7 $sysmon @(7) }
     Invoke-Collection Worker { Get-LiveProcesses }
+    Invoke-Collection Update { Get-UpdateEvidence }
     Invoke-Collection Sysmon7 { Find-Correlations }
     Invoke-Collection Account { Get-AuditChannel Account Security @(4720,4728,4732,4756,4698,4702,1102) }
     Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
@@ -3398,7 +3612,8 @@ function Invoke-NemesIISCheck {
     Write-Host "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  $($en.IISPatchState)  $($zh.IIS补丁状态说明) / $($en.IISPatchDescription)"
     Write-Host "  整机重启 / Server reboot  $($en.IISRestart)  $($zh.IIS重启验证说明) / $($en.IISRestartDescription)"
     Write-Host "需复核线索 / Findings  $($en.FindingCount)    采集缺口 / Coverage gaps  $($en.GapTypes)"
-    Write-Host "$PlanTitle  $(Format-StandardPackages $en)"
+    $plan=Get-PackageLines $en
+    foreach ($label in $plan.Keys) { Write-Host "$label  $($plan[$label])" }
     Write-Host "处置建议  $($zh.建议)"
     Write-Host "Next steps  $($en.Advice)"
     Write-Host "IIS Web 服务 / IIS web service  $($zh.Web服务安装) / $($en.WebServiceInstalled)    W3SVC  $($zh.W3SVC说明) / $($en.ServiceDescription)"

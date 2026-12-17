@@ -4,6 +4,16 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.3.0 组件适用性与按需导出 / Component scope and on-demand export
+
+先确认 IIS Web 服务、.NET Framework 3.5 和 4.x 的安装状态。仅为适用的组件列出基线，按已确认的替代关系合并。已覆盖、明确缺失和待核实分别列出。缺少关键证据时，数量未知与零项有明确区别。即使两项漏洞均不适用，仍保留独立的入侵线索判定。
+
+Check the IIS web service and .NET Framework 3.5 and 4.x independently. Include only applicable baselines and merge verified replacements. Report covered, missing and unverified updates separately. An unknown total is distinct from zero. Evidence of compromise is assessed even if neither CVE applies.
+
+桌面版扫描结果保留在内存中。点击“生成并查看报告”或按 F8 后，才创建本次报告目录，写入 HTML、JSON 和 CSV 并打开 HTML。关闭或重新扫描会丢弃未导出的结果。PowerShell 和命令行版本仍自动导出。
+
+The desktop app keeps scan results in memory. Select **Generate and view report** or press F8 to create the report folder, save HTML, JSON and CSV, and open the HTML report. Closing or rescanning discards unsaved results. PowerShell and command-line checks still export automatically.
+
 ## 2.2.0 补丁关系与独立判定 / Update relationships and independent checks
 
 基线采用 [MSRC 2026 年 12 月 CVRF](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) 的 12 月 16 日快照。完整对照表及处置步骤见[双语指南第 5、6 节](../../release/nemes-local/START-HERE.txt)。
