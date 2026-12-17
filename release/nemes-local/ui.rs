@@ -1,8 +1,8 @@
 //! The window presents the same assessment as the exported report. No risk rules live here.
 use crate::{
-    EXIT, Update,
+    DownloadUpdate, EXIT, Update,
     nemes_local::{Assessment, Options, download_lines, package_lines},
-    open_report, stage_name, start_check,
+    open_report, stage_name, start_check, start_download,
 };
 use gpui::{
     ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, ScrollHandle,
@@ -47,6 +47,7 @@ enum Action {
     Days,
     Lookback(u32),
     Wsus,
+    Download,
     Scan,
     Open(bool),
     Copy,
@@ -65,6 +66,7 @@ pub(super) struct Dashboard {
     days: u32,
     wsus_url: String,
     choosing_wsus: bool,
+    downloading: bool,
     started: Instant,
     seconds: u64,
     notice: String,
@@ -226,6 +228,7 @@ impl CveView<'_> {
 }
 
 pub(super) const WSUS_BUTTON: &str = "WSUS 地址 / WSUS";
+pub(super) const DOWNLOAD_BUTTON: &str = "下载补丁 / Download patches";
 pub(super) const WSUS_NOTE: &str = "只下载，不安装或重启 / Download only. No reboot.";
 
 pub(super) fn wsus_status(url: &str) -> &str {
@@ -302,13 +305,24 @@ fn color(code: i32) -> u32 {
 }
 
 impl Dashboard {
+    fn busy(&self) -> bool {
+        self.choosing_wsus || self.downloading || matches!(self.phase, Phase::Running(_))
+    }
+
+    fn enabled(&self, action: Action) -> bool {
+        !self.busy()
+            && (!matches!(action, Action::Download)
+                || (!self.wsus_url.is_empty()
+                    && matches!(&self.phase, Phase::Complete(check) if check.can_download())))
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let entity = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             entity.upgrade().is_none_or(|view| {
                 let view = view.read(cx);
-                !view.choosing_wsus && !matches!(view.phase, Phase::Running(_))
+                !view.busy()
             })
         });
         // Opening the window must not collect evidence or create a report.
@@ -320,6 +334,7 @@ impl Dashboard {
             days: Options::default().days,
             wsus_url: String::new(),
             choosing_wsus: false,
+            downloading: false,
             started: Instant::now(),
             seconds: 0,
             notice: String::new(),
@@ -338,7 +353,7 @@ impl Dashboard {
         self.notice.clear();
         EXIT.store(3, Ordering::Relaxed);
         window.set_window_title("NemesIIS Local | Scanning");
-        let updates = start_check(self.days, self.wsus_url.clone());
+        let updates = start_check(self.days);
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -387,8 +402,64 @@ impl Dashboard {
         .detach();
     }
 
+    fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Complete(check) = &self.phase else {
+            return;
+        };
+        let updates = match start_download(check, &self.wsus_url) {
+            Ok(updates) => updates,
+            Err(err) => {
+                self.notice = format!("{err:#}");
+                return;
+            }
+        };
+        window.focus(&self.focus, cx);
+        self.downloading = true;
+        self.notice =
+            "正在核对缺失补丁和前置包 / Checking missing updates and prerequisites".into();
+        window.set_window_title("NemesIIS Local | Downloading");
+        // Keep the assessment and any exported files intact until a new result arrives.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                let update = match updates.try_recv() {
+                    Ok(update) => update,
+                    Err(TryRecvError::Empty) => continue,
+                    Err(TryRecvError::Disconnected) => DownloadUpdate::Finished(Err(anyhow::anyhow!(
+                        "下载线程意外退出，请重试 / Download worker stopped unexpectedly. Retry."
+                    ))),
+                };
+                let active = this.update_in(cx, |this, window, cx| {
+                    match update {
+                        DownloadUpdate::Progress(message) => this.notice = message,
+                        DownloadUpdate::Finished(result) => {
+                            this.downloading = false;
+                            if let Phase::Complete(check) = &mut this.phase {
+                                window.set_window_title(&format!("NemesIIS Local | Result {}", check.code));
+                                match result {
+                                    Ok(value) => {
+                                        check.apply_downloads(value);
+                                        this.scroll.set_offset(Default::default());
+                                        this.notice = download_lines(&check.data)
+                                            .lines().next().unwrap_or_default().into();
+                                    }
+                                    Err(err) => this.notice = format!("{err:#}"),
+                                }
+                            }
+                        }
+                    }
+                    cx.notify();
+                    this.downloading
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        }).detach();
+    }
+
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if self.choosing_wsus || matches!(self.phase, Phase::Running(_)) {
+        if !self.enabled(action) {
             return;
         }
         self.notice.clear();
@@ -429,6 +500,7 @@ impl Dashboard {
                 .detach();
             }
             Action::Scan => self.begin(window, cx),
+            Action::Download => self.download(window, cx),
             Action::Open(folder) => {
                 if let Phase::Complete(check) = &mut self.phase {
                     // Shell handlers may pump Windows messages. Release the view borrow first.
@@ -443,7 +515,7 @@ impl Dashboard {
                     cx.spawn(async move |this, cx| {
                         if let Err(err) = open_report(&path, folder) {
                             let _ = this.update(cx, |view, cx| {
-                                if matches!(&view.phase, Phase::Complete(check)
+                                if !view.downloading && matches!(&view.phase, Phase::Complete(check)
                                     if check.folder.as_deref() == Some(path.as_path()) || check.folder.as_deref() == path.parent()) {
                                     view.notice = format!("{err:#}");
                                 }
@@ -479,9 +551,12 @@ impl Dashboard {
             || (matches!(action, Action::Scan) && matches!(self.phase, Phase::Failed(_)));
         let selected = matches!(action, Action::View(tab) if self.tab == tab)
             || matches!(action, Action::Lookback(days) if self.days == days);
-        let (fg, bg, edge, hover) = if primary {
+        let enabled = self.enabled(action);
+        let (fg, bg, edge, hover) = if !enabled {
+            (MUTED, 0xeff3f6, LINE, 0xeff3f6)
+        } else if primary {
             (PAPER, TEAL, TEAL, 0x005b59)
-        } else if selected {
+        } else if selected || matches!(action, Action::Download) {
             (TEAL, ICE, 0xa9dcd6, 0xd6eeec)
         } else {
             (INK, PAPER, LINE, 0xeff5f8)
@@ -495,14 +570,14 @@ impl Dashboard {
             Action::Days => "days".into(),
             Action::Wsus => "wsus".into(),
             Action::Scan => "scan".into(),
+            Action::Download => "download".into(),
             Action::Open(false) => "report".into(),
             Action::Open(true) => "folder".into(),
             Action::Copy => "copy".into(),
         };
         row()
             .id(id)
-            .focusable()
-            .tab_stop(true)
+            .when(enabled, |v| v.focusable().tab_stop(true).cursor_pointer())
             .role(Role::Button)
             .aria_label(name.clone())
             .justify_center()
@@ -511,30 +586,46 @@ impl Dashboard {
             .when(start, |v| v.w(px(205.)).flex_shrink_0())
             .when(matches!(action, Action::Lookback(_)), |v| v.flex_1())
             .rounded_md()
-            .cursor_pointer()
             .bg(rgb(bg))
             .border_1()
             .border_color(rgb(edge))
             .hover(move |style| style.bg(rgb(hover)))
             .focus_visible(|style| style.border_color(rgb(0x2375ea)).border_2())
-            .on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    if !event.is_held {
-                        this.act(action, window, cx);
-                    }
-                    cx.stop_propagation();
-                }
-            }))
+            .when(enabled, |v| {
+                v.on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            if !event.is_held {
+                                this.act(action, window, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
             .child(bold(name, if start { 16. } else { 13. }, fg))
     }
 
     fn wsus_settings(&self, cx: &mut Context<Self>) -> Div {
         let value = wsus_status(&self.wsus_url);
-        let title = if matches!(self.phase, Phase::Idle) {
-            value.to_owned()
-        } else {
-            format!("下次扫描 / Next scan    {value}")
+        let hint = match &self.phase {
+            _ if self.downloading => "正在下载并校验 / Downloading and verifying",
+            Phase::Complete(check) if check.data["Downloads"]["State"] == "READY" => {
+                "补丁包已就绪 / Packages ready"
+            }
+            Phase::Complete(check) if !check.can_download() => {
+                "暂无可下载项 / No eligible downloads"
+            }
+            Phase::Complete(_) if self.wsus_url.is_empty() => "请先填写地址 / Set a WSUS address",
+            Phase::Complete(check)
+                if matches!(
+                    check.data["Downloads"]["State"].as_str(),
+                    Some("INCOMPLETE" | "CONFIG_ERROR" | "WSUS_ERROR")
+                ) =>
+            {
+                "核对详情后可重试 / Check details and retry"
+            }
+            Phase::Complete(_) => WSUS_NOTE,
+            _ => "扫描后可手动下载 / Scan first to download",
         };
         row()
             .flex_1()
@@ -546,8 +637,20 @@ impl Dashboard {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(bold(title, 14., INK).truncate())
-                    .child(label(WSUS_NOTE, 13., MUTED)),
+                    .child(bold(value, 14., INK).truncate())
+                    .child(label(hint, 13., MUTED)),
+            )
+            .child(
+                self.button(
+                    if self.downloading {
+                        "下载中 / Downloading"
+                    } else {
+                        DOWNLOAD_BUTTON
+                    },
+                    Action::Download,
+                    cx,
+                )
+                .flex_shrink_0(),
             )
     }
 
@@ -573,10 +676,13 @@ impl Dashboard {
                     .child(bold("就绪 / Ready", 13., TEAL))))
             .child(label("分别核对 .NET Framework 和 Windows IIS 的补丁与重启记录，排查可疑请求、进程和文件。", 15., INK))
             .child(label("Check .NET Framework and Windows IIS updates and reboots separately. Review suspicious requests, processes and files.", 14., MUTED));
-        let scope = col().px_6().pb_6().gap_3()
+        let scope = col()
+            .px_6()
+            .pb_4()
+            .gap_3()
             .child(bold("日志与文件回溯范围 / Log and file lookback", 14., INK))
             .child(choices)
-            .child(label("扫描结果仅保留在窗口中。点击“生成并查看报告”后才会保存 HTML、JSON 和 CSV。\nResults stay in memory until you choose to export HTML, JSON and CSV.", 13., MUTED));
+            .child(self.wsus_settings(cx));
         let actions = row()
             .border_t_1()
             .border_color(rgb(LINE))
@@ -584,7 +690,7 @@ impl Dashboard {
             .px_6()
             .py_4()
             .gap_3()
-            .child(self.wsus_settings(cx))
+            .child(label("扫描不连接 WSUS，报告按需导出。\nScans stay offline. Export reports on demand.", 13., MUTED).flex_1().min_w_0())
             .child(self.button("开始扫描 / Start scan", Action::Scan, cx));
         col().items_center().child(
             panel()
@@ -642,7 +748,7 @@ impl Dashboard {
                     )),
             );
         }
-        let source = format!("WSUS    {}", wsus_status(&self.wsus_url));
+        let source = "扫描不连接 WSUS / Scanning does not contact WSUS";
         col()
             .items_center()
             .pt_4()

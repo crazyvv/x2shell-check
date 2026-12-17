@@ -4,6 +4,12 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.4.1 独立下载按钮 / Separate download button
+
+[GPUI](../../release/nemes-local/ui.rs) 和 [Win32](../../release/nemes-local/compat.rs) 在本机生成补丁及前置包计划。扫描、复查和设置地址均不连接 WSUS。存在可下载项时，`Downloads.State` 为 `PLANNED`，待下载项的 `State` 也为 `PLANNED`。完成扫描并设置地址后，点击 **下载补丁** 才会在后台发起查询。下载不安装补丁、不重启、不修改更新源。若要保存下载结果，需再次导出，原报告保留。PowerShell 和完整版命令行仍在明确指定地址后自动下载。
+
+[GPUI](../../release/nemes-local/ui.rs) and [Win32](../../release/nemes-local/compat.rs) plan packages and prerequisites locally. Scanning, rescanning and setting an address never contact WSUS. When packages are eligible, `Downloads.State` and each pending download's `State` are `PLANNED`. After the scan, set the address if needed and select **Download patches** to start a background query. The client leaves the update source unchanged and never installs or reboots. Export again to save the download results while preserving the prior report. PowerShell and the full CLI still download automatically when explicitly given a WSUS address.
+
 ## 2.4.0 直接查询内网 WSUS / Direct intranet WSUS queries
 
 所有入口[默认离线](../../README.md#内网下载--wsus-downloads)。启用后仅以 `Decision.Plan.MissingKBs` 为起点，按系统版本、产品类型及[内置目录](../../src/nemes_local/wsus-catalog.json)核对替代包与前置包。重新读取 QFE 和 CBS，必要时检查系统修订号或服务堆栈版本。已满足的前置条件跳过下载，待核实或失败的前置项会阻止对应包下载。下载结果独立记录，不改写漏洞判定、重启证据或退出码。

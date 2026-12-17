@@ -137,7 +137,7 @@ public static class NemesWindow {
     private static extern IntPtr FindWindow(string kind, string caption);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint="SendMessageTimeoutW", ExactSpelling=true)]
     private static extern IntPtr SendText(IntPtr hwnd, uint message, IntPtr wParam, string text, uint flags, uint timeoutMs, out UIntPtr result);
-    // Apply a reserved test hostname and then clear it without scanning or resolving it.
+    // The address is deliberately reserved. Only the address dialog is exercised, never the download action.
     public static bool SetWsus(IntPtr hwnd, uint expectedPid, bool clear) {
         IntPtr button = Button(hwnd, expectedPid, 16, true);
         if (button == IntPtr.Zero || !PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero)) return false;
@@ -158,6 +158,15 @@ public static class NemesWindow {
                 if (ReadText(GetDlgItem(hwnd, 17), 256) == (clear ? "离线 / Offline" : address)) return true;
             }
             break;
+        }
+        return false;
+    }
+    public static bool CheckDownloadButton(IntPtr hwnd, uint expectedPid, bool enabled) {
+        // The parent refreshes the button just after it updates the address field.
+        for (int i = 0; i < 20; i++) {
+            IntPtr button = Button(hwnd, expectedPid, 19, enabled);
+            if (button != IntPtr.Zero && ReadText(button, 128) == "下载补丁 / Download patches") return true;
+            System.Threading.Thread.Sleep(50);
         }
         return false;
     }
@@ -302,9 +311,21 @@ function Assert-NoGuiExport([string[]]$Prior) {
 }
 
 function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compat, [string[]]$Prior, [long]$Before) {
+    $completedBy=[datetimeoffset]::UtcNow
     Assert-NoGuiExport $Prior
     if ($Compat) {
         Assert-Test ([NemesWindow]::CheckFolderButton($Window,$App.Id,$false)) 'Win32 folder button stays disabled for an in-memory result'
+        # Capture the actual button state before changing the address. Compare it with the exported plan below.
+        # 先记录扫描完成时的下载按钮状态，导出后对照本机补丁计划。全程不点击下载。
+        $downloadEnabled=[NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)
+        Assert-Test ($downloadEnabled -or [NemesWindow]::CheckDownloadButton($Window,$App.Id,$false)) 'Win32 displays the independent download button on results'
+        Assert-Test ([NemesWindow]::SetWsus($Window,$App.Id,$true)) 'the pre-scan address survives scanning and can be cleared on results'
+        Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$false)) 'clearing the address disables downloading'
+        Assert-Test ([NemesWindow]::SetWsus($Window,$App.Id,$false)) 'Win32 can reapply the address after scanning'
+        Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$downloadEnabled)) 'reapplying the address restores prior download eligibility'
+        Assert-Test ([NemesWindow]::HasDualResult($Window,$App.Id)) 'editing the address preserves scan results'
+        Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'address edits after scanning preserve update policy'
+        Assert-NoGuiExport $Prior
     }
 
     # Audit only the scan. The explicit report action may launch a registered browser.
@@ -312,7 +333,6 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
     if ($Before) { Test-NativeScanProcesses $App $Before }
     else { Start-Sleep -Seconds 1 }
     Assert-NoGuiExport $Prior
-    $exportUtc=[datetimeoffset]::UtcNow
     if ($Compat) {
         Assert-Test ([NemesWindow]::CheckReportButton($Window,$App.Id,$true)) 'click the enabled Win32 Generate and view report button'
     } else {
@@ -337,7 +357,12 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
     Start-Sleep -Seconds 1
     try { $scan=[IO.File]::ReadAllText((Join-Path $folder 'result.json')) | ConvertFrom-Json }
     catch { throw 'Unable to parse the exported GUI scan JSON' }
-    Assert-Test ($scan.FinishedUtc -and ([datetimeoffset]$scan.FinishedUtc) -le $exportUtc.AddMilliseconds(100)) 'export uses the already completed scan'
+    Assert-Test ($scan.FinishedUtc -and ([datetimeoffset]$scan.FinishedUtc) -le $completedBy.AddMilliseconds(100)) 'editing the address and exporting use the already completed scan'
+    if ($Compat) {
+        $planned=@($scan.Downloads.Items | Where-Object { $_.State -ceq 'PLANNED' }).Count -gt 0
+        Assert-Test ($planned -eq $downloadEnabled -and [NemesWindow]::CheckDownloadButton($Window,$App.Id,$planned)) 'only a planned package and configured address enable downloads before and after export'
+        Write-Host "PASS  Independent WSUS download button / WSUS 独立下载按钮  enabled=$planned  state=$($scan.Downloads.State)"
+    }
     $App.Refresh()
     Assert-Test (!$App.HasExited -and $App.MainWindowHandle -eq $Window -and
         $App.MainWindowTitle -ceq "NemesIIS Local | Result $($scan.Decision.ExitCode)") 'report action preserves the result window and verdict'
@@ -378,10 +403,11 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                     if ($compat) {
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'Win32 report button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
+                        Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$false)) 'Win32 download button is visible and disabled before scanning'
                         Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'Win32 WSUS dialog applies a server address'
-                        Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$true)) 'Win32 WSUS dialog restores offline mode'
+                        Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$false)) 'an address alone cannot enable downloading before scanning'
                         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the WSUS dialog preserves update policy'
-                        Write-Host 'PASS  WSUS address and Clear / 输入并清空地址，系统更新策略未变'
+                        Write-Host 'PASS  Configured WSUS before scan / 已填写 WSUS 地址，下载按钮尚未启用'
                         $click=$false
                         foreach ($days in 30,90,7,14,30) {
                             Assert-Test ([NemesWindow]::CheckDaysButton($window,$App.Id,$click,"回溯 / Days $days")) "Win32 lookback button shows $days days"
@@ -440,9 +466,20 @@ function Assert-English([string]$Value, [string]$Field) {
 
 function Test-HostPlan($Report, $Csv, [string]$Overview) {
     Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the client preserves update policy'
-    Assert-Test ($Report.Downloads.State -ceq 'OFFLINE' -and $Report.SummaryEn.DownloadState -ceq 'OFFLINE' -and
-        !$Report.Downloads.Server -and !$Report.Downloads.Directory -and !$Report.Downloads.Items.Count -and
-        $Csv.下载状态 -ceq 'OFFLINE') 'no WSUS address means offline with no staged packages'
+    $downloads=$Report.Downloads
+    Assert-Test (!$downloads.Server -and !$downloads.Directory -and $downloads.State -ceq $Report.SummaryEn.DownloadState -and
+        $Csv.下载状态 -ceq $downloads.State -and $Csv.EN_DownloadState -ceq $downloads.State) 'offline results agree in JSON and CSV with no WSUS request or published files'
+    if ($Standalone -and $Report.Engine -ceq 'Rust') {
+        $planned=@($downloads.Items | Where-Object { $_.State -ceq 'PLANNED' }).Count -gt 0
+        Assert-Test ($downloads.State -cin 'PLANNED','NOT_NEEDED','READY','REVIEW','INCOMPLETE' -and
+            ($downloads.State -ceq 'PLANNED') -eq $planned) 'GUI computes local package eligibility without downloading'
+        foreach ($item in $downloads.Items) {
+            Assert-Test ($item.State -cin 'PLANNED','INSTALLED','REVIEW','PENDING','UNSUPPORTED','BLOCKED' -and
+                !$item.File -and !$item.SHA256) 'only local evidence is recorded before an explicit download'
+        }
+    } else {
+        Assert-Test ($downloads.State -ceq 'OFFLINE' -and !$downloads.Items.Count) 'PowerShell and CLI with no WSUS address stay offline'
+    }
     $plan=$Report.Decision.Plan
     $keys=@{常规补丁组合='KBs'; 常规补丁数量='Count'; 已安装KB='CoveredKBs'
         需补装KB='MissingKBs'; 需补装数量='MissingCount'; 待核实KB='UnverifiedKBs'}
@@ -902,7 +939,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
         $env:PSModulePath=$savedModules
         $defenderAfter=Get-TestDefenderService
         Assert-Test ($defenderBefore.Status -ceq $defenderAfter.Status -and
-            $defenderBefore.StartType -ceq $defenderAfter.StartType) "$Entry left Defender service state and startup type unchanged"
+            $defenderBefore.StartType -ceq $defenderAfter.StartType) "$Entry $Scenario Defender changed from $($defenderBefore.Status)/$($defenderBefore.StartType) to $($defenderAfter.Status)/$($defenderAfter.StartType)"
     }
     if ($before -and !$gui) { Test-NativeScanProcesses $run $before }
     Assert-Test ($run.ExitCode -in 0,1,2,4,5,6) "$Entry exited with $($run.ExitCode) in $Scenario"

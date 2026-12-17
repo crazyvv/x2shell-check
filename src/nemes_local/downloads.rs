@@ -245,6 +245,37 @@ impl Plan<'_> {
         }
         self.items.push(json!({"ForKB":kb,"KB":evidence,"Prerequisite":depth>0,"State":state,"File":"","SHA256":""}));
     }
+    fn prepare(&mut self, mut announce: impl FnMut(String)) {
+        let missing = list(&self.data["Decision"]["Plan"]["MissingKBs"]);
+        for target in &missing {
+            self.visit(target, 0)
+        }
+        let deps = self
+            .items
+            .iter()
+            .filter(|i| i["Prerequisite"] == true && i["State"] != "INSTALLED")
+            .filter_map(|i| i["KB"].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        announce(format!(
+            "需补装 / Missing KBs  {}\n前置包 / Prerequisites  {}",
+            missing.join(", "),
+            if deps.is_empty() { "—" } else { &deps }
+        ));
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    fn preview(mut self, announce: impl FnMut(String)) -> Value {
+        self.prepare(announce);
+        let state = if !self.needs.is_empty() {
+            "PLANNED"
+        } else if self.items.iter().all(success) {
+            "NOT_NEEDED"
+        } else {
+            "INCOMPLETE"
+        };
+        result(state, "", &self.items, "")
+    }
 }
 
 fn result(state: &str, server: &str, items: &[Value], directory: &str) -> Value {
@@ -266,22 +297,8 @@ fn stage(
     lookup: impl FnOnce(&[String]) -> Result<Locations>,
     mut fetch: impl FnMut(&str, &Package) -> (&'static str, String, String),
 ) -> Value {
-    let missing = list(&data["Decision"]["Plan"]["MissingKBs"]);
-    for target in &missing {
-        plan.visit(target, 0)
-    }
+    plan.prepare(&mut announce);
     let mut items = plan.items;
-    let deps = items
-        .iter()
-        .filter(|i| i["Prerequisite"] == true && i["State"] != "INSTALLED")
-        .filter_map(|i| i["KB"].as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    announce(format!(
-        "需补装 / Missing KBs  {}\n前置包 / Prerequisites  {}",
-        missing.join(", "),
-        if deps.is_empty() { "—" } else { &deps }
-    ));
     let locations = if plan.needs.is_empty() {
         Ok(Locations::new())
     } else {
@@ -324,6 +341,10 @@ fn stage(
             items[n]["State"] = json!("UNSUPPORTED");
             continue;
         }
+        announce(format!(
+            "正在获取并校验 {} / Retrieving and verifying {}",
+            selected.kb, selected.kb
+        ));
         let (state, file, hash) = fetch(&url, selected);
         items[n]["State"] = json!(state);
         if matches!(state, "CACHED" | "VERIFIED") {
@@ -351,19 +372,14 @@ fn stage(
     )
 }
 
-pub(super) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Value {
-    use super::{package_inventory, transfer, wsus};
-    let Ok(origin) = wsus_origin(input) else {
-        return result("CONFIG_ERROR", "", &[], "");
-    };
-    if origin.is_empty() {
-        return result("OFFLINE", "", &[], "");
-    }
-    let empty = |state| result(state, &origin, &[], "");
+// Only read local inventory here. The desktop scan has no WSUS origin or transport.
+// When the operator clicks Download, refresh registrations before contacting WSUS.
+fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
+    use super::package_inventory;
     let decision = &data["Decision"]["Plan"];
     let missing = list(&decision["MissingKBs"]);
     if missing.is_empty() {
-        return empty(if decision["MissingCount"] == 0 {
+        return Err(if decision["MissingCount"] == 0 {
             "NOT_NEEDED"
         } else {
             "REVIEW"
@@ -373,11 +389,8 @@ pub(super) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Va
         || !matches!(data["ProductType"].as_u64(), Some(1..=3))
         || !package_inventory::x64()
     {
-        return empty("REVIEW");
+        return Err("REVIEW");
     }
-    let Ok(dir) = package_inventory::folder() else {
-        return empty("CONFIG_ERROR");
-    };
     let mut keys: Vec<_> = CATALOG
         .iter()
         .filter(|p| p.build == data["Build"].as_u64().unwrap_or_default())
@@ -385,7 +398,7 @@ pub(super) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Va
         .collect();
     keys.extend(missing.into_iter().map(str::to_owned));
     let Ok(mut inventory) = package_inventory::states(&keys) else {
-        return empty("REVIEW");
+        return Err("REVIEW");
     };
     for kb in list(&decision["CoveredKBs"]) {
         if inventory.get(kb) == Some(&"ABSENT") {
@@ -400,16 +413,66 @@ pub(super) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Va
     } else {
         None
     };
-    let (host, port) = origin_parts(&origin).unwrap();
-    // DNS and all network traffic start only after the local plan is finalized.
-    let pin = std::cell::OnceCell::<String>::new();
-    let plan = Plan {
+    Ok(Plan {
         data,
         inventory,
         ssu,
         items: vec![],
         needs: vec![],
+    })
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(super) fn preview(data: &Value, announce: impl FnMut(String)) -> Value {
+    match inventory(data) {
+        Ok(plan) => plan.preview(announce),
+        Err(state) => result(state, "", &[], ""),
+    }
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(super) fn actionable(downloads: &Value) -> bool {
+    // Transient failures can be retried, but covered, pending and unknown
+    // packages must not independently enable a new request.
+    match downloads["State"].as_str() {
+        Some("CONFIG_ERROR" | "WSUS_ERROR") => true,
+        Some("PLANNED" | "INCOMPLETE") => downloads["Items"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                matches!(
+                    row["State"].as_str(),
+                    Some(
+                        "PLANNED"
+                            | "MISSING"
+                            | "SOURCE_REJECTED"
+                            | "HASH_ERROR"
+                            | "SIGNATURE_ERROR"
+                            | "FAILED"
+                    )
+                )
+            })
+        }),
+        _ => false,
+    }
+}
+
+pub(crate) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Value {
+    use super::{package_inventory, transfer, wsus};
+    let Ok(origin) = wsus_origin(input) else {
+        return result("CONFIG_ERROR", "", &[], "");
     };
+    if origin.is_empty() {
+        return result("OFFLINE", "", &[], "");
+    }
+    let plan = match inventory(data) {
+        Ok(plan) => plan,
+        Err(state) => return result(state, &origin, &[], ""),
+    };
+    let Ok(dir) = package_inventory::folder() else {
+        return result("CONFIG_ERROR", &origin, &[], "");
+    };
+    let (host, port) = origin_parts(&origin).unwrap();
+    // DNS and all network traffic start only after the local plan is finalized.
+    let pin = std::cell::OnceCell::<String>::new();
     stage(
         data,
         &origin,
@@ -460,6 +523,49 @@ mod tests {
             ssu: None,
             items: vec![],
             needs: vec![],
+        }
+    }
+
+    #[test]
+    fn desktop_preview_is_local_and_only_offers_actionable_packages() {
+        let data = server(Some(3000));
+        let mut messages = Vec::new();
+        let pending = plan(&data).preview(|m| messages.push(m));
+        assert_eq!(pending["State"], "PLANNED");
+        assert_eq!(pending["Server"], "");
+        assert_eq!(pending["Directory"], "");
+        assert!(actionable(&pending));
+        assert!(messages[0].contains("KB5062572"));
+        assert_eq!(pending["Items"][0]["KB"], "KB5062572");
+        assert_eq!(pending["Items"][1]["KB"], "KB5143584");
+        for state in ["INSTALLED", "PENDING", "REVIEW"] {
+            let mut local = plan(&data);
+            local.inventory.insert("KB5143584".into(), state);
+            assert!(!actionable(&local.preview(|_| {})));
+        }
+        let unknown = server(None);
+        let blocked = plan(&unknown).preview(|_| {});
+        assert_eq!(blocked["Items"][1]["State"], "BLOCKED");
+        assert!(!actionable(&blocked));
+        let covered = json!({"Decision":{"Plan":{"MissingKBs":"","MissingCount":0}}});
+        let empty = preview(&covered, |_| unreachable!());
+        assert_eq!(empty["State"], "NOT_NEEDED");
+        assert!(!actionable(&empty));
+        assert!(actionable(&result("WSUS_ERROR", ORIGIN, &[], "")));
+        assert!(!actionable(&result("READY", ORIGIN, &[], "")));
+        for state in [
+            "MISSING",
+            "SOURCE_REJECTED",
+            "HASH_ERROR",
+            "SIGNATURE_ERROR",
+            "FAILED",
+        ] {
+            assert!(actionable(&result(
+                "INCOMPLETE",
+                ORIGIN,
+                &[json!({"State":state})],
+                ""
+            )));
         }
     }
 
