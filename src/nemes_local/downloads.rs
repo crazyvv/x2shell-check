@@ -35,6 +35,118 @@ static CATALOG: LazyLock<Vec<Package>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("wsus-catalog.json")).expect("embedded MSU catalog")
 });
 
+// Manual selection is an exact list of trusted catalog entries, separate from
+// the local machine's applicability verdict, CBS registrations and prerequisites.
+#[cfg(any(feature = "desktop", test))]
+pub(crate) struct CatalogGroup {
+    pub label: String,
+    build: u64,
+    product: &'static str,
+    packages: Vec<&'static Package>,
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) struct Selection {
+    target: String,
+    packages: Vec<&'static Package>,
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn catalog_groups() -> Vec<CatalogGroup> {
+    let mut groups: Vec<CatalogGroup> = Vec::new();
+    for package in CATALOG.iter() {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|g| g.build == package.build && g.product == package.product)
+        {
+            group.packages.push(package);
+            continue;
+        }
+        let name = match (package.product.as_str(), package.build) {
+            ("Server", 14393) => "Windows Server 2016",
+            ("Server", 17763) => "Windows Server 2019",
+            ("Server", 20348) => "Windows Server 2022",
+            ("Server", 26100) => "Windows Server 2025",
+            ("Client", 14393) => "Windows 10 1607",
+            ("Client", 17763) => "Windows 10 1809",
+            ("Client", 19044) => "Windows 10 21H2",
+            ("Client", 19045) => "Windows 10 22H2",
+            ("Client", 26100) => "Windows 11 24H2",
+            ("Client", 26200) => "Windows 11 25H2",
+            ("Client", 26300) => "Windows 11 26H2",
+            ("Client", 28000) => "Windows 11 26H1",
+            _ => continue,
+        };
+        groups.push(CatalogGroup {
+            label: format!("{name}   ·   Build {}   ·   x64", package.build),
+            build: package.build,
+            product: &package.product,
+            packages: vec![package],
+        });
+    }
+    groups.sort_by_key(|g| (g.product != "Server", g.build));
+    groups
+}
+
+#[cfg(any(feature = "desktop", test))]
+impl CatalogGroup {
+    pub fn matches(&self, data: &Value) -> bool {
+        data["Build"] == self.build
+            && matches!(
+                (self.product, data["ProductType"].as_u64()),
+                ("Server", Some(2 | 3)) | ("Client", Some(1))
+            )
+    }
+
+    pub fn labels(&self) -> Vec<String> {
+        self.packages
+            .iter()
+            .map(|p| {
+                let role = match p.kb.as_str() {
+                    "KB5134786" => ".NET 3.5 / 4.6.2–4.7.2",
+                    "KB5137290" => ".NET 3.5 / 4.7.2",
+                    "KB5137287" | "KB5137288" => ".NET 3.5 / 4.8",
+                    "KB5137282" | "KB5137299" => ".NET 3.5 / 4.8.1",
+                    "KB5137295" | "KB5137289" => ".NET 4.8",
+                    "KB5137284" | "KB5137285" | "KB5137297" => ".NET 4.8.1",
+                    _ if p.minimum_ssu.is_some() || p.minimum_ubr.is_some() => {
+                        "前置包 / Prerequisite"
+                    }
+                    _ => "Windows / IIS",
+                };
+                let replaces = p
+                    .supersedes
+                    .as_ref()
+                    .map_or_else(String::new, |kb| format!("   ·   替代 / Replaces {kb}"));
+                format!(
+                    "{}   ·   {role}   ·   {} MiB{replaces}",
+                    p.kb,
+                    p.size.div_ceil(1024 * 1024)
+                )
+            })
+            .collect()
+    }
+
+    pub fn select(&self, indices: &[usize]) -> Result<Selection> {
+        let invalid = "请选择有效的补丁 / Select valid packages";
+        ensure!(
+            !indices.is_empty() && indices.len() <= self.packages.len(),
+            invalid
+        );
+        let packages: Vec<_> = self
+            .packages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| indices.contains(&i).then_some(*p))
+            .collect();
+        ensure!(packages.len() == indices.len(), invalid);
+        Ok(Selection {
+            target: self.label.clone(),
+            packages,
+        })
+    }
+}
+
 fn private_ip(host: &str) -> bool {
     host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private())
 }
@@ -288,44 +400,83 @@ fn success(item: &Value) -> bool {
     )
 }
 
+enum Order<'a> {
+    Missing(Plan<'a>),
+    #[cfg(any(feature = "desktop", test))]
+    Manual(&'a Selection),
+}
+
 fn stage(
-    data: &Value,
     origin: &str,
     dir: &Path,
-    mut plan: Plan<'_>,
+    order: Order<'_>,
     mut announce: impl FnMut(String),
     lookup: impl FnOnce(&[String]) -> Result<Locations>,
     mut fetch: impl FnMut(&str, &Package) -> (&'static str, String, String),
 ) -> Value {
-    plan.prepare(&mut announce);
-    let mut items = plan.items;
-    let locations = if plan.needs.is_empty() {
+    let automatic = matches!(order, Order::Missing(_));
+    let (mut items, needs, choices) = match order {
+        Order::Missing(mut plan) => {
+            plan.prepare(&mut announce);
+            let choices = plan
+                .items
+                .iter()
+                .map(|item| {
+                    let kb = item["ForKB"].as_str().unwrap_or_default();
+                    candidates(plan.data, kb)
+                })
+                .collect::<Vec<_>>();
+            (plan.items, plan.needs, choices)
+        }
+        #[cfg(any(feature = "desktop", test))]
+        Order::Manual(selection) => {
+            announce(format!(
+                "手动选择 / Manual selection    {}",
+                selection.target
+            ));
+            let items = selection.packages.iter().map(|p| {
+                json!({"ForKB":p.kb,"KB":p.kb,"Prerequisite":p.minimum_ubr.is_some() || p.minimum_ssu.is_some(),"State":"PLANNED","File":"","SHA256":""})
+            }).collect();
+            let needs = selection
+                .packages
+                .iter()
+                .map(|p| p.digest.clone())
+                .collect();
+            let choices = selection.packages.iter().map(|p| vec![*p]).collect();
+            (items, needs, choices)
+        }
+    };
+    let locations = if needs.is_empty() {
         Ok(Locations::new())
     } else {
-        lookup(&plan.needs)
+        lookup(&needs)
     };
     let mut files = false;
-    for n in 0..items.len() {
+    for (n, packages) in choices.into_iter().enumerate() {
         if items[n]["State"] != "PLANNED" {
             continue;
         }
-        let kb = items[n]["ForKB"].as_str().unwrap();
-        let Some(package) = find(data, kb) else {
-            unreachable!()
-        };
-        if !package
-            .prerequisites
-            .iter()
-            .all(|dep| items[..n].iter().any(|i| i["ForKB"] == *dep && success(i)))
-        {
-            items[n]["State"] = json!("BLOCKED");
-            continue;
+        // Only the automatic plan has prerequisite ordering. A manual request
+        // can retrieve a single file even for a different, already patched host.
+        if automatic {
+            let Some(package) = packages.last() else {
+                items[n]["State"] = json!("UNSUPPORTED");
+                continue;
+            };
+            if !package
+                .prerequisites
+                .iter()
+                .all(|dep| items[..n].iter().any(|i| i["ForKB"] == *dep && success(i)))
+            {
+                items[n]["State"] = json!("BLOCKED");
+                continue;
+            }
         }
         let Ok(ref urls) = locations else {
             items[n]["State"] = json!("WSUS_ERROR");
             continue;
         };
-        let Some((selected, raw)) = candidates(data, kb)
+        let Some((selected, raw)) = packages
             .into_iter()
             .find_map(|p| urls.get(&p.digest).map(|url| (p, url)))
         else {
@@ -456,7 +607,6 @@ pub(super) fn actionable(downloads: &Value) -> bool {
 }
 
 pub(crate) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Value {
-    use super::{package_inventory, transfer, wsus};
     let Ok(origin) = wsus_origin(input) else {
         return result("CONFIG_ERROR", "", &[], "");
     };
@@ -467,28 +617,55 @@ pub(crate) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Va
         Ok(plan) => plan,
         Err(state) => return result(state, &origin, &[], ""),
     };
+    transfer_order(
+        data["Host"].as_str().unwrap_or_default(),
+        &origin,
+        Order::Missing(plan),
+        announce,
+    )
+}
+
+#[cfg(any(feature = "desktop", test))]
+impl Selection {
+    pub fn download(&self, input: &str, announce: impl FnMut(String)) -> Value {
+        let Ok(origin) = wsus_origin(input) else {
+            return result("CONFIG_ERROR", "", &[], "");
+        };
+        if origin.is_empty() {
+            return result("OFFLINE", "", &[], "");
+        }
+        let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into());
+        let mut outcome = transfer_order(&host, &origin, Order::Manual(self), announce);
+        outcome["Mode"] = json!("MANUAL");
+        outcome["Target"] = json!(self.target);
+        outcome
+    }
+}
+
+fn transfer_order(
+    computer: &str,
+    origin: &str,
+    order: Order<'_>,
+    announce: impl FnMut(String),
+) -> Value {
+    use super::{package_inventory, transfer, wsus};
     let Ok(dir) = package_inventory::folder() else {
-        return result("CONFIG_ERROR", &origin, &[], "");
+        return result("CONFIG_ERROR", origin, &[], "");
     };
-    let (host, port) = origin_parts(&origin).unwrap();
+    let (host, port) = origin_parts(origin).unwrap();
     // DNS and all network traffic start only after the local plan is finalized.
     let pin = std::cell::OnceCell::<String>::new();
     stage(
-        data,
-        &origin,
+        origin,
         &dir,
-        plan,
+        order,
         announce,
         |digests| {
             let ip = resolve(host, port)?;
             pin.set(ip).unwrap();
-            wsus::locations(
-                data["Host"].as_str().unwrap_or_default(),
-                digests,
-                |path, action, xml| {
-                    transfer::post(host, port, pin.get().unwrap(), path, action, xml)
-                },
-            )
+            wsus::locations(computer, digests, |path, action, xml| {
+                transfer::post(host, port, pin.get().unwrap(), path, action, xml)
+            })
         },
         |url, p| {
             let digest = STANDARD.decode(&p.digest).expect("embedded WSUS digest");
@@ -524,6 +701,152 @@ mod tests {
             items: vec![],
             needs: vec![],
         }
+    }
+
+    #[test]
+    fn manual_picker_scopes_every_entry_to_one_build_and_product() -> Result<()> {
+        let groups = catalog_groups();
+        let mut rows = 0;
+        for group in &groups {
+            let labels = group.labels();
+            assert!((1..=5).contains(&labels.len()));
+            assert!(group.select(&[]).is_err());
+            assert!(group.select(&[0, 0]).is_err());
+            assert!(group.select(&[labels.len()]).is_err());
+            for (i, label) in labels.iter().enumerate() {
+                let selected = group.select(&[i])?;
+                let p = selected.packages[0];
+                assert_eq!(selected.packages.len(), 1);
+                assert!(label.contains(&p.kb));
+                assert!(label.contains("MiB"));
+                assert_eq!(group.build, p.build);
+                assert_eq!(group.product, p.product);
+                assert!(selected.target.contains(&p.build.to_string()));
+                rows += 1;
+            }
+        }
+        assert_eq!(rows, CATALOG.len());
+        // The same build is shared by Server 2025 and Windows 11.
+        for (product, expected) in [(1, "Windows 11"), (2, "Server 2025"), (3, "Server 2025")] {
+            let host = json!({"Build":26100,"ProductType":product});
+            let mut matches = groups.iter().filter(|g| g.matches(&host));
+            assert!(matches.next().unwrap().label.contains(expected));
+            assert!(matches.next().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn manual_download_needs_no_scan_and_requests_only_the_exact_selection() -> Result<()> {
+        let groups = catalog_groups();
+        let server = groups
+            .iter()
+            .find(|g| g.label.contains("Server 2016"))
+            .unwrap();
+        // The automatic plan would prefer KB5143581 and check KB5062560.
+        // Here neither may be substituted or pulled in without selection.
+        let row = server
+            .labels()
+            .iter()
+            .position(|s| s.starts_with("KB5134786"))
+            .unwrap();
+        let selected = server.select(&[row])?;
+        assert_eq!(
+            selected.download("", |_| unreachable!())["State"],
+            "OFFLINE"
+        );
+        assert_eq!(
+            selected.download("https://192.1.1.1:8531", |_| unreachable!())["State"],
+            "CONFIG_ERROR"
+        );
+        for (source, expected) in [
+            (
+                "https://wsus.example.test:8531/Content/aa/full.msu",
+                "CACHED",
+            ),
+            (
+                "https://wsus.example.test:443/Content/aa/full.msu",
+                "SOURCE_REJECTED",
+            ),
+            (
+                "https://other.example.test:8531/full.msu",
+                "SOURCE_REJECTED",
+            ),
+            (
+                "https://wsus.example.test:8531/delta.cab",
+                "SOURCE_REJECTED",
+            ),
+            ("", "MISSING"),
+        ] {
+            let mut fetched = 0;
+            let result = stage(
+                ORIGIN,
+                Path::new("Packages"),
+                Order::Manual(&selected),
+                |_| {},
+                |needs| {
+                    assert_eq!(needs, std::slice::from_ref(&selected.packages[0].digest));
+                    let mut locations = Locations::new();
+                    if !source.is_empty() {
+                        locations.insert(needs[0].clone(), source.into());
+                    }
+                    Ok(locations)
+                },
+                |_, package| {
+                    fetched += 1;
+                    assert_eq!(package.kb, "KB5134786");
+                    ("CACHED", "checked.msu".into(), package.sha256.clone())
+                },
+            );
+            assert_eq!(fetched, usize::from(expected == "CACHED"));
+            assert_eq!(result["Items"].as_array().unwrap().len(), 1);
+            assert_eq!(result["Items"][0]["KB"], "KB5134786");
+            assert_eq!(result["Items"][0]["State"], expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn manual_download_keeps_multiple_selections_independent() -> Result<()> {
+        let groups = catalog_groups();
+        let server = groups
+            .iter()
+            .find(|g| g.label.contains("Server 2022"))
+            .unwrap();
+        let rows: Vec<_> = server
+            .labels()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                (s.starts_with("KB5062572") || s.starts_with("KB5143584")).then_some(i)
+            })
+            .collect();
+        let selected = server.select(&rows)?;
+        let result = stage(
+            ORIGIN,
+            Path::new("Packages"),
+            Order::Manual(&selected),
+            |_| {},
+            |needs| {
+                assert_eq!(needs.len(), 2);
+                Ok(needs
+                    .iter()
+                    .map(|d| (d.clone(), format!("{ORIGIN}/Content/aa/full.msu")))
+                    .collect())
+            },
+            |_, p| {
+                if p.kb == "KB5062572" {
+                    ("HASH_ERROR", String::new(), String::new())
+                } else {
+                    ("VERIFIED", "full.msu".into(), p.sha256.clone())
+                }
+            },
+        );
+        assert_eq!(result["State"], "INCOMPLETE");
+        assert_eq!(result["Items"][0]["Prerequisite"], true);
+        assert_eq!(result["Items"][0]["State"], "HASH_ERROR");
+        assert_eq!(result["Items"][1]["State"], "VERIFIED");
+        Ok(())
     }
 
     #[test]
@@ -655,10 +978,9 @@ mod tests {
             let mut p = plan(&data);
             p.inventory.insert(kb.into(), state);
             let status = stage(
-                &data,
                 ORIGIN,
                 Path::new("Packages"),
-                p,
+                Order::Missing(p),
                 |_| {},
                 |_| unreachable!(),
                 |_, _| unreachable!(),
@@ -688,10 +1010,9 @@ mod tests {
             let data = server(Some(ubr));
             let mut calls = Vec::new();
             let outcome = stage(
-                &data,
                 ORIGIN,
                 Path::new("Packages"),
-                plan(&data),
+                Order::Missing(plan(&data)),
                 |_| {},
                 |ids| {
                     assert_eq!(ids.len(), if ubr == 5800 { 1 } else { 2 });
@@ -727,10 +1048,9 @@ mod tests {
         ] {
             let mut calls = 0;
             let result = stage(
-                &data,
                 ORIGIN,
                 Path::new("Packages"),
-                plan(&data),
+                Order::Missing(plan(&data)),
                 |_| {},
                 |ids| {
                     assert_eq!(ids.len(), 2);

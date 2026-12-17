@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.1
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.2
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -51,26 +51,55 @@ Use a desktop session and do not deploy this app as a background service.
 
 可选的内网 WSUS 补丁下载 / Optional intranet WSUS downloads
 -----------------------------------------------------------------
-GPUI 和 Win32 的扫描、复查均在本机列出确认缺失的 KB 和必要前置包。
-即使已设置地址，扫描和复查也不会连接 WSUS。
-GPUI and Win32 list confirmed missing KBs and required prerequisites locally.
-Scans and rescans always run offline, even when a WSUS address is set.
+无需先扫描即可下载。GPUI 和 Win32 窗口空闲时都能点击“下载补丁”，
+包括未发现漏洞、本机已安装补丁或上次下载已完成的情况。
+In GPUI and Win32, select Download patches whenever the app is idle.
+You can do this before scanning, after a clean scan or after a successful
+download, even if this host already has the update.
 
-1. 扫描前后均可点击“WSUS 地址”，输入可信的内网地址，例如
-   https://wsus.corp.example:8531，再点“应用”。不要附加路径、账号或密码。
-   “取消”保留原地址，“清空”删除地址。设置地址不会联网，仅本次运行有效。
-   Before or after scanning, select WSUS, enter a trusted HTTPS address such as
-   https://wsus.corp.example:8531 and select Apply. Omit paths and credentials.
-   Cancel keeps the previous address. Clear removes it. These actions make no
-   network requests. The setting lasts for this session.
+1. 填写 WSUS 地址 / Set the WSUS address
 
-2. 扫描完成、有可下载项且已设置地址时，“下载补丁”按钮才可用。
-   点击后程序在后台查询 WSUS 并下载。WSUS 可能记录主机名和客户端 ID。
-   导出的报告可能包含内网地址。
-   Download patches becomes available once the scan has found eligible packages
-   and you have set a server address. Select it to query WSUS and download in
-   the background. WSUS may log the hostname and client ID. Exported reports
-   may include the internal server address.
+   点击“WSUS 地址”。尚未设置时，点击“下载补丁”会先打开地址窗口。
+   在上方一行输入可信的私网 IPv4、完整域名或 HTTPS 地址。不要附加路径或凭据。
+   下方三栏实时显示解析结果。省略协议或端口时分别补全 https 和 8531。
+   Select WSUS. Download patches opens the same dialog if no address is set.
+   Enter a trusted private IPv4 address, fully qualified domain name or HTTPS
+   origin on the top line. Omit paths and credentials. The three fields below
+   update as you type. The defaults are https and port 8531.
+
+   输入 / Input                      协议 / Protocol   地址 / Host          端口 / Port
+   192.168.1.1                       https             192.168.1.1          8531
+   wsus.corp.example                 https             wsus.corp.example    8531
+   https://wsus.corp.example:8443    https             wsus.corp.example    8443
+
+   “应用”仅保存到本次运行。“取消”保留原地址，“清空”删除地址。
+   192.1.1.1 可以预览，但不属于 RFC 1918 私网地址，无法应用。
+   Apply saves the address for this session. Cancel keeps the previous address.
+   Clear removes it. The dialog previews 192.1.1.1 but blocks Apply because
+   this IP is outside the RFC 1918 private ranges.
+
+2. 选择下载方式 / Choose packages
+
+   下载所选 / Download selected
+   选择目标 Windows 版本和内部版本号（Build），勾选所需 KB，再点“下载所选”。
+   可以为其他主机备包。所需前置包请单独勾选。程序只下载指定包，不自动替换。
+   Select the target Windows version and build. Check the exact KBs you need,
+   including any prerequisites, then select Download selected. You can prepare
+   packages for another host. The app makes no automatic additions or substitutions.
+
+   下载缺项 / Download missing
+   本机扫描确认有可下载的缺项时，也可点“下载缺项”。程序重新核对安装记录，
+   跳过已覆盖的更新，按需下载仍缺失的补丁和必要前置包。
+   If a scan identifies eligible missing updates, select Download missing
+   to recheck local installation records, skip covered updates and retrieve
+   outstanding packages and required prerequisites.
+
+扫描、复查、填写地址和选包均离线。确认下载后，WSUS 可能记录主机名和客户端 ID。
+手动选包不改变本机适用清单或漏洞结论。下载不会自动生成报告。
+Scanning, rescanning, editing the address and selecting KBs stay offline.
+When you confirm a download, WSUS may log the hostname and client ID.
+Manual selections leave the local plan and verdict unchanged. Downloading
+never triggers report export.
 
 下载时，程序按内置文件摘要通过 MS-WUSP 查询位置，无需另行部署清单。
 仅下载支持的完整 x64 MSU，校验大小、SHA-256 和微软签名后保存在 EXE 旁的
@@ -94,16 +123,18 @@ trusted certificate listing that IP in its Subject Alternative Name (SAN).
 Files must use HTTPS on the same host and port. Use your enterprise update
 process if WSUS offers only HTTP, another port, CAB files or deltas.
 
-下载结果见 result.json 的 Downloads.State 和 Downloads.Items，汇总字段为
-SummaryEn.DownloadState。PLANNED 表示已列入本机计划、尚未下载。
+未扫描时在窗口查看下载结果。扫描后下载并导出报告，可在 result.json 查看
+Downloads.State、Downloads.Items 和 SummaryEn.DownloadState。报告可能包含内网地址。
+PLANNED 表示已列入本机计划、尚未下载。
 READY 表示所选项已满足或补丁包已备好。INCOMPLETE 时逐项检查前置包和文件校验。
 WSUS_ERROR 时核对解析、证书和 WSUS 服务。
 MISSING 表示 WSUS 缺包，UNSUPPORTED 表示内置目录缺少可核验的包，
 SOURCE_REJECTED 表示文件地址不符合上述限制。下载不改变安全结论或退出码。
 请按变更流程安装，按需整机重启并复查。
-In result.json, see Downloads.State and Downloads.Items. The summary field is
-SummaryEn.DownloadState. PLANNED means the local plan includes packages that
-the checker has yet to download. READY means the selected requirements are
+Before scanning, review download results in the window. If you download after
+a scan, export the report to see Downloads.State, Downloads.Items and
+SummaryEn.DownloadState in result.json. Reports may include the intranet address.
+PLANNED means a package is awaiting download. READY means the selected requirements are
 satisfied or the files are available. For INCOMPLETE, check prerequisites and
 file validation.
 For WSUS_ERROR, check DNS, certificates and WSUS services. MISSING means WSUS

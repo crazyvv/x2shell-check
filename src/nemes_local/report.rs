@@ -122,6 +122,14 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
     let download = &data["Downloads"];
     let mut prerequisites = Vec::new();
     let mut results = Vec::new();
+    if download["Mode"] == "MANUAL" {
+        let title = if english {
+            "Manual selection only"
+        } else {
+            "手动选包，仅供备包"
+        };
+        results.push(format!("{title}    {}", text(&download["Target"])));
+    }
     for item in rows(&download["Items"]) {
         let actual = text(&item["KB"]);
         let for_kb = text(&item["ForKB"]);
@@ -148,6 +156,17 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         results.join("\n"),
         text(&download["Directory"]),
     ]
+}
+
+pub(crate) fn summarize_downloads(data: &mut Value) {
+    for ((zh, en), (a, b)) in DOWNLOAD_FIELDS.iter().zip(
+        package_values(data, false)
+            .into_iter()
+            .zip(package_values(data, true)),
+    ) {
+        data["Summary"][*zh] = json!(a);
+        data["SummaryEn"][*en] = json!(b);
+    }
 }
 
 pub(crate) fn download_lines(data: &Value) -> String {
@@ -556,16 +575,9 @@ pub(super) fn add_summary(data: &mut Value) {
         summary[zh] = decision["Plan"][key].clone();
         english[en] = summary[zh].clone();
     }
-    for ((zh, en), (a, b)) in DOWNLOAD_FIELDS.iter().zip(
-        package_values(data, false)
-            .into_iter()
-            .zip(package_values(data, true)),
-    ) {
-        summary[*zh] = json!(a);
-        english[*en] = json!(b);
-    }
     data["Summary"] = summary;
     data["SummaryEn"] = english;
+    summarize_downloads(data);
     for (table, field, translated) in [
         ("Sites", "LogFormat", "LogFormatEn"),
         ("Channels", "State", "StateEn"),
