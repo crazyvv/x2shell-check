@@ -63,7 +63,7 @@ jobs:
           fi
           tr -d '\r' < SHA256SUMS | cmp - ../expected
           sha256sum --check ../expected
-          unzip -Z1 "$archive" | LC_ALL=C sort | diff -u <(printf '%s\n' IIS-check.exe NOTICES.txt START-HERE.txt) -
+          unzip -Z1 "$archive" | LC_ALL=C sort | diff -u <(printf '%s\n' IIS-check.exe NOTICES.txt START-HERE.txt oss-packages.example.csv) -
           for file in "${files[@]}"; do
             gh release view "$TAG" --json isDraft,assets > ../draft.json
             jq -e '.isDraft' ../draft.json

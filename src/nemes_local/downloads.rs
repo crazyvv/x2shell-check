@@ -1,11 +1,16 @@
-//! Target-scoped WSUS metadata and file queries. Nothing is registered with Windows Update.
-//! Only explicit server locations can be downloaded. Never construct a content path.
+//! Target-scoped WSUS and OSS file queries. Nothing is registered with Windows Update.
+//! WSUS returns explicit locations. An OSS mapping only chooses an object path for an embedded package.
 #[path = "offers.rs"]
 mod offers;
+#[path = "oss.rs"]
+mod oss;
 use super::wsus::{TransportError, TransportSecurity};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use offers::{MsuLookup, Offers};
+#[cfg(feature = "desktop")]
+pub(crate) use oss::{oss_config_summary, oss_labels};
+pub(super) use oss::{parse_oss_url, valid_oss_address};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -200,6 +205,8 @@ fn dns_name(host: &str) -> bool {
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WsusOptions {
+    pub oss: bool,
+    pub oss_hash: [u8; 32],
     pub skip_certificate_check: bool,
     pub allow_http_content: bool,
     pub allow_registration: bool,
@@ -210,10 +217,20 @@ impl WsusOptions {
     // None denies registration. A permitted session can still have zero
     // manual entries and collect every required field from this host.
     fn registration(&self) -> Option<&super::registration::Supplement> {
-        self.allow_registration.then_some(&self.supplement)
+        (!self.oss && self.allow_registration).then_some(&self.supplement)
     }
 
     fn origin(&self, input: &str) -> Result<String> {
+        if self.oss {
+            ensure!(
+                !self.skip_certificate_check
+                    && !self.allow_http_content
+                    && !self.allow_registration,
+                "OSS 不能使用 WSUS 选项 / WSUS options are invalid for OSS"
+            );
+            ensure!(!input.is_empty(), "请选择 CSV / Select a CSV file");
+            return Ok(input.to_owned());
+        }
         let origin = wsus_origin(input)?;
         ensure!(
             (!self.allow_http_content && !self.skip_certificate_check)
@@ -598,29 +615,25 @@ fn retrieve(
     }
 }
 
-// Display commands for manual use only. Never execute them. Only verified,
-// locally generated hash filenames can enter a command.
-fn add_commands(row: &mut Value, dir: &Path) {
+// Both the clipboard and reports need the same safe, single-quoted
+// PowerShell literal. Never use a file name supplied by a server.
+pub(crate) fn manual_package_path(row: &Value, dir: &Path) -> Option<String> {
     if !matches!(row["State"].as_str(), Some("VERIFIED" | "CACHED")) {
-        return;
+        return None;
     }
-    let (Some(hash), Some(file), Some(kind)) = (
-        row["SHA256"].as_str(),
-        row["File"].as_str(),
-        row["PackageType"].as_str(),
-    ) else {
-        return;
-    };
+    let hash = row["SHA256"].as_str()?;
+    let file = row["File"].as_str()?;
+    let kind = row["PackageType"].as_str()?;
     if !matches!(kind, "MSU" | "CAB")
         || hash.len() != 64
         || !hash.bytes().all(|c| c.is_ascii_hexdigit())
         || file != format!("{hash}.{}", kind.to_ascii_lowercase())
         || !dir.is_absolute()
     {
-        return;
+        return None;
     }
     let path = dir.join(file);
-    let Some(raw) = path.to_str() else { return };
+    let raw = path.to_str()?;
     // Reject line breaks, smart quote tokens and invisible direction changes.
     if raw.chars().any(|c| {
         c.is_control()
@@ -628,10 +641,17 @@ fn add_commands(row: &mut Value, dir: &Path) {
         '"' | '\u{2018}'..='\u{201f}' | '\u{200b}'..='\u{200f}' |
         '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
     }) {
-        return;
+        return None;
     }
-    let path = raw.replace('\'', "''");
-    if kind == "CAB" {
+    Some(raw.replace('\'', "''"))
+}
+
+// Keep each report command self-contained for use independently of the GUI.
+fn add_commands(row: &mut Value, dir: &Path) {
+    let Some(path) = manual_package_path(row, dir) else {
+        return;
+    };
+    if row["PackageType"] == "CAB" {
         let exe = r#"& "$env:SystemRoot\System32\dism.exe""#;
         row["PrecheckCommand"] = json!(format!(
             "{exe} /English /Online /Get-PackageInfo '/PackagePath:{path}'"
@@ -675,17 +695,15 @@ fn stage(
     )
 }
 
-fn stage_session(
-    origin: &str,
-    dir: &Path,
-    order: Order<'_>,
-    settings: WsusOptions,
-    mut announce: impl FnMut(String),
-    lookup: impl FnOnce(&[&Package], &mut ProcessOffers<'_>) -> Result<()>,
-    mut fetch: impl FnMut(&str, &Package) -> FetchResult,
-) -> Value {
+struct PreparedOrder {
+    automatic: bool,
+    items: Vec<Value>,
+    choices: Vec<Vec<&'static Package>>,
+}
+
+fn prepare_order(order: Order<'_>, mut announce: impl FnMut(String)) -> PreparedOrder {
     let automatic = matches!(order, Order::Missing(_));
-    let (mut items, choices) = match order {
+    let (items, choices) = match order {
         Order::Missing(mut plan) => {
             plan.prepare(&mut announce);
             let choices = plan
@@ -711,6 +729,27 @@ fn stage_session(
             (items, choices)
         }
     };
+    PreparedOrder {
+        automatic,
+        items,
+        choices,
+    }
+}
+
+fn stage_session(
+    origin: &str,
+    dir: &Path,
+    order: Order<'_>,
+    settings: WsusOptions,
+    mut announce: impl FnMut(String),
+    lookup: impl FnOnce(&[&Package], &mut ProcessOffers<'_>) -> Result<()>,
+    mut fetch: impl FnMut(&str, &Package) -> FetchResult,
+) -> Value {
+    let PreparedOrder {
+        automatic,
+        mut items,
+        choices,
+    } = prepare_order(order, &mut announce);
     let mut needs = Vec::new();
     for (row, packages) in items.iter().zip(&choices) {
         if row["State"] == "PLANNED" {
@@ -932,14 +971,24 @@ pub(crate) fn run(
     announce: impl FnMut(String),
 ) -> Value {
     let Ok(origin) = settings.origin(input) else {
-        return result("CONFIG_ERROR", "", &[], "");
+        return if settings.oss {
+            oss::invalid_origin()
+        } else {
+            result("CONFIG_ERROR", "", &[], "")
+        };
     };
     if origin.is_empty() {
         return result("OFFLINE", "", &[], "");
     }
     let plan = match inventory(data) {
         Ok(plan) => plan,
-        Err(state) => return result(state, &origin, &[], ""),
+        Err(state) => {
+            let mut value = result(state, if settings.oss { "" } else { &origin }, &[], "");
+            if settings.oss {
+                value["Source"] = json!("OSS");
+            }
+            return value;
+        }
     };
     transfer_order(&origin, Order::Missing(plan), settings, announce)
 }
@@ -953,7 +1002,11 @@ impl Selection {
         announce: impl FnMut(String),
     ) -> Value {
         let Ok(origin) = settings.origin(input) else {
-            return result("CONFIG_ERROR", "", &[], "");
+            return if settings.oss {
+                oss::invalid_origin()
+            } else {
+                result("CONFIG_ERROR", "", &[], "")
+            };
         };
         if origin.is_empty() {
             return result("OFFLINE", "", &[], "");
@@ -968,6 +1021,9 @@ impl Selection {
 #[cfg(feature = "desktop")]
 pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String {
     use super::{transfer, wsus};
+    if settings.oss {
+        return "OSS 不使用 WSUS 连接测试 / OSS does not use the WSUS probe.".into();
+    }
     let Ok(origin) = settings.origin(input) else {
         return "请核对 WSUS 地址和协议选项 / Check the WSUS address and protocol settings.".into();
     };
@@ -1052,6 +1108,9 @@ fn probe_host<T>(
 impl CatalogGroup {
     #[cfg(feature = "desktop")]
     pub fn query(&self, input: &str, settings: WsusOptions) -> String {
+        if settings.oss {
+            return oss::query_summary(self, input, settings.oss_hash);
+        }
         let Ok(origin) = settings.origin(input) else {
             return "请核对 WSUS 地址和协议选项 / Check WSUS address and protocol settings.".into();
         };
@@ -1120,6 +1179,9 @@ fn transfer_order(
     settings: WsusOptions,
     announce: impl FnMut(String),
 ) -> Value {
+    if settings.oss {
+        return oss::transfer_order(origin, settings.oss_hash, order, announce);
+    }
     use super::{package_inventory, transfer};
     let Ok(dir) = package_inventory::folder() else {
         return result("CONFIG_ERROR", origin, &[], "");

@@ -297,9 +297,9 @@ x2shell-check collect > host-report.json
 
 **The public EXE lacks an Authenticode signature.** If SmartScreen flags the app, stop and ask your security team to verify its origin and compare SHA-256 against a trusted reference. A matching hash cannot establish publisher identity. Keep existing protections enabled.
 
-下载 [NemesIIS Local v2.6.5](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.5) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `IIS-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。完整版命令行仍使用 `x2shell-check.exe`。
+下载 [NemesIIS Local v2.7.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.7.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `IIS-check.exe` 并确认管理员权限**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。完整版命令行仍使用 `x2shell-check.exe`。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.6.5](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.6.5). Extract it into a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell. The full CLI still uses `x2shell-check.exe`.
+Download the Windows x64 ZIP from [NemesIIS Local v2.7.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.7.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe` and approve elevation**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell. The full CLI still uses `x2shell-check.exe`.
 
 扫描完成后，首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可切换本机、修复证据、线索、缺口四个标签。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。
 
@@ -317,7 +317,7 @@ To keep the results, select **Generate and view report** or press **F8** on the 
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
-[内网下载 / WSUS downloads](#内网下载--wsus-downloads) · [补丁安装 / Install packages](#补丁安装--install-packages) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.6.5 变更 / Review and changes](design/nemes-local/REVIEW.md)
+[下载配置 / Download settings](#下载配置--download-settings) · [OSS](#oss) · [WSUS](#内网下载--wsus-downloads) · [补丁安装 / Install packages](#补丁安装--install-packages) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.7.0 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -365,11 +365,88 @@ scripts/
 
 打开 `report.html` 看结论和采集缺口，回收 `summary.csv` 汇总每台主机，按需保留 `result.json` 核查证据。报告含主机名、路径、任务名称等内部信息，请限制目录权限。若脚本位于网站目录或只读目录，请用 `-OutputDirectory` 指定可写的非公开目录。JSON 使用本专项结构，独立于 Web 台的 Linux 采集导入格式。
 
+#### 下载配置 / Download settings
+
+打开 **下载配置**，选择 **OSS** 加载本地 CSV，或选择 **WSUS** 填写服务器地址。核对来源后点 **应用**。设置仅在本次运行有效。扫描、编辑和应用配置均离线。未配置来源时，点击 **下载补丁** 也会打开配置窗口。
+
+Open **Download settings**, select **OSS** to load a local CSV or **WSUS** to enter the server address. Review the source and select **Apply**. Settings last for this session. Scanning, editing and applying settings stay offline. **Download patches** also opens settings if no source is configured.
+
+| 需求 / Goal | 操作 | Steps |
+| --- | --- | --- |
+| 本机缺项 / Missing on this host | **开始扫描 → 下载补丁 → 下载缺项**。按系统和已安装组件复核缺失 KB，跳过已覆盖项，按需获取前置包。 | **Start scan → Download patches → Download missing**. The app rechecks applicable KBs for this OS and its components, skips covered updates and includes required prerequisites. |
+| 手动备包 / Manual selection | 图形版空闲时随时可点 **下载补丁**。选目标系统和 KB，必要前置包也要勾选，再点 **下载所选**。 | When the GUI is idle, select **Download patches**, choose a target and check each KB and prerequisite. Select **Download selected**. |
+
+##### OSS
+
+**配置并下载**
+
+1. 编辑 ZIP 中的 [`oss-packages.example.csv`](release/nemes-local/oss-packages.example.csv)，或准备自己的 CSV。示例含 50 条系统与补丁组合，地址均为占位符。为每个 KB 填写**完整下载 URL**，删除没有对应文件的行。将文件保存在本机固定盘，避免网络共享、符号链接和目录联接。
+2. 选择 **下载配置 → OSS**，点击 **选择 CSV**，或粘贴文件路径后点 **载入**。核对预览中的主机和 KB 映射后点 **应用**。无需另填域名、IP 或端口。程序核对已载入文件的摘要。修改配置或更新签名链接后，重新载入并应用。
+3. 扫描后点 **下载补丁 → 下载缺项**。选包页可点击 **核对清单** 离线查看匹配信息。下载时才会访问对应对象，核验文件大小、摘要和微软签名，将通过校验的文件保存到程序或脚本旁的 `Packages`。
+
+**Configure and download**
+
+1. Edit [`oss-packages.example.csv`](release/nemes-local/oss-packages.example.csv) from the ZIP or create your own CSV. The 50 example rows contain placeholder URLs. Enter the **full download URL** for each KB. Remove rows for unavailable files. Save it on a local fixed drive outside network shares, symlinks and junctions.
+2. In **Download settings → OSS**, click **Choose CSV** or paste the file path and click **Load**. Check the hosts and KB mappings in the preview and select **Apply**. The URLs supply hosts and ports. The app checks the loaded file's digest. Reload and reapply after editing the file or renewing signed URLs.
+3. After scanning, select **Download patches → Download missing**. Use **Review CSV** in the picker to check matches offline. The download retrieves the objects and verifies size, digests and Microsoft signatures. Verified files go into `Packages` beside the executable or script.
+
+简单映射用两列。前置包也需各自的地址。以下为示例地址，使用前请替换。
+
+Use two columns for simple mappings. Include prerequisites individually. Replace the following example URLs with actual addresses.
+
+```csv
+KB,URL
+KB5137299,http://patches.corp.example/updates/KB5137299.cab
+KB5137287,https://storage.corp.example:8443/updates/KB5137287.msu
+```
+
+需要按系统区分路径时，改用四列表头。下例适用于 Windows Server 2022，`KB5062572` 是 `KB5143584` 的前置包，仅在本机需要时下载。
+
+Use a four-column header to distinguish target systems. In this Windows Server 2022 example, `KB5062572` is a prerequisite for `KB5143584` and downloads only if needed on this host.
+
+```csv
+KB,URL,Build,Product
+KB5137287,https://patches.corp.example/server/20348/KB5137287.msu,20348,Server
+KB5062572,https://patches.corp.example/server/20348/KB5062572.msu,20348,Server
+KB5143584,https://patches.corp.example/server/20348/KB5143584.cab,20348,Server
+```
+
+| 项目 / Field | 填写规则 | Rules |
+| --- | --- | --- |
+| `KB` | `KB` 加 7 位数字。同一范围内每个 KB 只能出现一次。 | Use `KB` and seven digits. Each KB must be unique in its scope. |
+| `URL` | 每行可指定不同的 HTTP 或 HTTPS 主机和端口。主机使用完整域名或 IPv4。完整 URL 最长 2,048 个 ASCII 字符，不含用户信息或片段。 | Each row may use a different HTTP or HTTPS host and port. Use an FQDN or IPv4. Limit the full URL to 2,048 ASCII characters. Exclude user info and fragments. |
+| 路径 / Path | 最长 1,600 个字符，指向完整 `.cab` 或 `.msu`。每段仅用英文字母、数字、`.`、`_` 和 `-`。不允许空段、单独的 `.` 或 `..`。 | Use up to 1,600 characters pointing to a full `.cab` or `.msu`. Each segment allows letters, digits, `.`, `_` and `-`. Exclude empty segments and standalone `.` or `..`. |
+| 查询串 / Query | 可附带签名参数。仅用英文字母、数字、`-._~=&+/:` 和有效的 `%HH` 编码。禁用控制字符。 | Optional signed queries allow ASCII letters, digits, `-._~=&+/:` and valid `%HH` escapes. Control characters are excluded. |
+| `Build,Product` | 同时填写 4 至 6 位 Windows 内部版本号及 `Server` 或 `Client`，或同时留空。精确匹配优先于通用行。 | Supply the four- to six-digit Windows build number and `Server` or `Client` together, or leave both blank. An exact match takes precedence over a generic row. |
+| 文件 / File | UTF-8，可带 BOM。上限 256 KiB、1,024 行数据。忽略空行，不加引号。 | UTF-8 with optional BOM. Maximum 256 KiB and 1,024 data rows. Blank lines are ignored. Omit quotes. |
+
+**签名链接请用 HTTPS。** HTTP 会暴露请求路径、签名参数和文件内容。OSS 始终校验 HTTPS 证书。保护 CSV 的读写权限，给大文件的签名链接预留足够的有效期。预览和报告不显示签名查询参数。CSV 仅给出位置，校验信息取自内置目录。OSS 不跟随重定向，不调用 WSUS 查询、登记或回退。
+
+**Use HTTPS for signed URLs.** HTTP exposes paths, signed parameters and content. OSS always verifies HTTPS certificates. Restrict read and write access to the CSV. Allow signed links enough time for large transfers. Previews and reports omit signed query parameters. The CSV supplies locations only. The embedded catalog supplies verification data. OSS follows no redirects and never queries, registers with or falls back to WSUS.
+
+PowerShell 与完整版 Windows Rust 命令行分别使用以下命令下载本机缺项。不要混用 WSUS 参数。独立版 `IIS-check.exe` 只提供图形界面。
+
+For missing packages, use the command for PowerShell or the full Windows Rust CLI. Keep OSS and WSUS options separate. The standalone `IIS-check.exe` is GUI only.
+
+```powershell
+.\scripts\check-nemesiis.ps1 -OssCsv 'D:\Updates\packages.csv'
+.\x2shell-check.exe nemes-local --oss-csv 'D:\Updates\packages.csv'
+```
+
+**OSS 排障 / OSS troubleshooting**
+
+| 状态 / Status | 如何处理 | What to check |
+| --- | --- | --- |
+| `OSS_CONFIG` | 核对 CSV 路径、权限、表头和行号。若已修改，重新载入。 | Check the CSV path, permissions, header and indicated row. Reload after edits. |
+| `OSS_DNS` | 检查域名和 IPv4 解析结果，不可用回环、链路本地或元数据地址。 | Check the hostname and IPv4 answers. Avoid loopback, link-local and metadata addresses. |
+| `NO_LOCATION` / `UNSUPPORTED` | 先核对 KB 与系统匹配，再确认内置目录能核验目标文件格式。 | Confirm the KB and target match, then check whether the embedded catalog supports that package format. |
+| HTTP 403 / 404 | 检查对象读取权限、签名有效期、路径及大小写。刷新链接后重新载入 CSV。 | Check read permissions, signature expiry and exact path including case. Reload the CSV after renewing links. |
+
 #### 内网下载 / WSUS downloads
 
-**图形版可直接下载补丁，无需先扫描。** GPUI 和 Win32 空闲时都能打开 **下载补丁**。尚未设置地址时会先弹出 **WSUS 地址**。首次打开默认选择 **HTTP 8530**，流量以明文传输。服务器支持 TLS 时建议选择 **HTTPS 8531**。
+在 **下载配置 → WSUS** 中填写内网更新服务器。新地址默认为 **HTTP 8530**，流量以明文传输。服务器支持 TLS 时建议选择 **HTTPS 8531**。
 
-**Download patches** is available in GPUI and Win32 whenever the app is idle, even before scanning or after a pass. If needed, the **WSUS** dialog opens first. A new configuration starts with **HTTP 8530**, which sends traffic in cleartext. Prefer **HTTPS 8531** when the server supports TLS.
+In **Download settings → WSUS**, enter the internal update server. New WSUS entries default to **HTTP 8530**, which sends traffic in cleartext. Prefer **HTTPS 8531** when the server supports TLS.
 
 | 行 / Row | 图形版设置 | Desktop settings |
 | --- | --- | --- |
@@ -405,7 +482,7 @@ Reopening restores this session’s applied settings, including the registration
 
 **The GUI preselects Allow WSUS registration if required for new addresses**, including after clearing and reopening the dialog. Initial protocol, host and port entry preserves your choice, including an unchecked box. Clear it before **Apply** to prevent registration. Only **Query WSUS** or a download can register the host, and only when the applied option is checked and the server requires it. **Test connection** never registers the host.
 
-打开 **WSUS 地址** 时，图形版自动离线读取本机登记信息，不连接 WSUS、不登记。勾选登记后，可用 **查看 / 补录** 核对九项信息。自动读取的值只读且优先使用。只补录运行程序这台机器的实际缺项，切勿填写选包目标系统的信息。点 **保存** 后回到地址窗口点 **应用**。如出现 `REGISTRATION_INFO`，请按失败字段回此处补录。[查看九项字段说明](design/nemes-local/README.md#本机登记信息--local-registration-details)
+打开 **下载配置 → WSUS** 时，图形版自动离线读取本机登记信息，不连接 WSUS、不登记。勾选登记后，可用 **查看 / 补录** 核对九项信息。自动读取的值只读且优先使用。只补录运行程序这台机器的实际缺项，切勿填写选包目标系统的信息。点 **保存** 后回到地址窗口点 **应用**。如出现 `REGISTRATION_INFO`，请按失败字段回此处补录。[查看九项字段说明](design/nemes-local/README.md#本机登记信息--local-registration-details)
 
 Opening **WSUS** automatically reads local registration details offline without contacting WSUS or registering. With registration selected, choose **View / Fill in** to review nine fields. Automatic values are read-only and take precedence. Fill only missing values verified on the computer running the app. Never use the package target's details. Select **Save**, then **Apply** in the address dialog. For `REGISTRATION_INFO` return here to supply the missing field. [See the field guide](design/nemes-local/README.md#本机登记信息--local-registration-details).
 
@@ -449,9 +526,9 @@ The **Built-in offline baseline** lists the preferred package format and referen
 | **下载所选 / Download selected** | 选择目标系统及内部版本号，勾选需要的 KB。前置包需单独勾选。即使本机已安装或不适用，也可为其他主机备包。 | Choose the target OS and build, then select the exact KBs, including any prerequisites. You can prepare packages for another host regardless of local installation or applicability. |
 | **下载缺项 / Download missing** | 本机扫描有可下载的缺项时可用。重新核对安装记录，跳过已覆盖的更新，按需获取缺失补丁和必要前置包。 | Available when a scan identifies eligible missing updates. The app rechecks local records, skips covered updates and retrieves missing packages and required prerequisites. |
 
-**下载时固定优先选择完整 x64 WSUS CAB。** Rust 和 PowerShell 都会优先获取内置清单中已核验的 CAB。WSUS 只提供匹配的完整 MSU 时，直接下载 MSU。如果完整 CAB 请求返回 HTTP 404/410，程序会尝试同一更新的可用 MSU。续传失败、来源被拒或校验失败均不改取 MSU。下载成功不代表文件适用于本机，也不会触发安装。
+**使用 WSUS 下载时，优先选择完整 x64 CAB。** Rust 和 PowerShell 都会优先获取内置清单中已核验的 CAB。WSUS 只提供匹配的完整 MSU 时，直接下载 MSU。如果首次请求完整 CAB 时返回 HTTP 404/410，程序会尝试同一更新的可用 MSU。续传失败、来源被拒或校验失败均不改取 MSU。下载成功不代表文件适用于本机，也不会触发安装。
 
-**Both editions prefer full x64 WSUS CABs.** Rust and PowerShell select a verified CAB from the built-in catalog first. If WSUS offers only a matching full MSU, the client downloads that MSU directly. If the full CAB request returns HTTP 404/410, the client tries an available MSU for the same update. Failed range requests, source rejections and failed verification never trigger a switch to MSU. A successful download neither establishes local applicability nor starts installation.
+**WSUS downloads prefer full x64 CABs.** Rust and PowerShell select a verified CAB from the built-in catalog first. If WSUS offers only a matching full MSU, the client downloads that MSU directly. If the initial request for a full CAB returns HTTP 404/410, the client tries an available MSU for the same update. Failed range requests, source rejections and failed verification never trigger a switch to MSU. A successful download neither establishes local applicability nor starts installation.
 
 扫描、输入或应用地址、切换系统和选择 KB 均离线。图形版仅在测试连接、实时查询或确认下载时联系 WSUS。两种下载方式都会重新查询。选包、查询和下载均不改变本机补丁清单或安全结论，也不会自动生成报告。
 
@@ -494,9 +571,9 @@ Registration requires an explicit WSUS URL. The last two options require an expl
 
 **Package selection.** The tool uses only same-host file URLs returned by WSUS that meet the rules above. Only verified full x64 WSUS CABs in the built-in catalog qualify. Successful download does not establish installation or local applicability. Use your enterprise update process for other CABs, deltas and external hosts. A different revision of a full MSU requires metadata over validated HTTPS, the same UpdateID and KB, and verified file details. All files must pass size, SHA-256 and Microsoft signature checks.
 
-通过校验的文件保存在 EXE 或脚本旁的 `Packages`。点击 **下载补丁** 旁的 **打开补丁目录** 会按需在安全路径下创建并打开目录，不生成报告。仅支持 RFC 1918 私网 IPv4。无需另发清单，不调用 Windows 更新代理（WUA），不改更新源或策略，不自动重启。`Downloads.State` 独立于安全结论和退出码。详见[操作指南](release/nemes-local/START-HERE.txt)。
+通过校验的文件保存在 EXE 或脚本旁的 `Packages`。点击 **下载补丁** 旁的 **打开补丁目录** 会按需在安全路径下创建并打开目录，不生成报告。WSUS 仅支持 RFC 1918 私网 IPv4，无需另发清单。两种来源均不调用 Windows 更新代理（WUA），不改更新源或策略，不自动重启。`Downloads.State` 独立于安全结论和退出码。详见[操作指南](release/nemes-local/START-HERE.txt)。
 
-Verified files go into `Packages` beside the EXE or script. **Open packages** beside **Download patches** creates the folder on demand after checking the path and opens it without exporting a report. Only RFC 1918 private IPv4 addresses are supported. No separate manifest is required. The tool never invokes Windows Update Agent (WUA), changes the update source or policy, or reboots the host. `Downloads.State` is separate from the verdict and exit code. See the [operator guide](release/nemes-local/START-HERE.txt).
+Verified files go into `Packages` beside the EXE or script. **Open packages** beside **Download patches** creates the folder on demand after checking the path and opens it without exporting a report. WSUS requires RFC 1918 private IPv4 addresses and needs no separate manifest. The tool never invokes Windows Update Agent (WUA), changes the update source or policy, or reboots the host. `Downloads.State` is separate from the verdict and exit code. See the [operator guide](release/nemes-local/START-HERE.txt).
 
 ##### 补丁安装 / Install packages
 
@@ -504,9 +581,9 @@ Verified files go into `Packages` beside the EXE or script. **Open packages** be
 
 **The GUI, Rust CLI and PowerShell script never launch an installer or reboot the host.** Choose **Manual install** in the GPUI or Win32 main window for bilingual steps and command templates, even before a download or after a failure. Obtain a suitable full package from your security team or get the matching full MSU from [Microsoft Update Catalog](https://www.catalog.update.microsoft.com/) on an approved internet-connected device. Avoid partial downloads and files that failed verification.
 
-**复制预检和安装命令。** 对 `VERIFIED` 或 `CACHED` 的文件，点击 **复制命令**，或在 `result.json` 的 `Downloads.Items[]` 中查看 `PrecheckCommand` 和 `InstallCommand`。复制的命令每行均以 `#` 注释，核对后一次只去掉一条命令前的 `#` 执行。**复制 MSU 地址** 仅复制去重后的微软更新目录链接，每行一个，不发起公网访问。剪贴板可能包含本机路径。
+**复制命令** 为每个 `VERIFIED` 或 `CACHED` 文件只写一次完整路径。每行以 `#` 开头。新开管理员 PowerShell，按包逐行核对并去掉 `#`。先给该包的变量赋值，再在同一会话中预检，确认适用后再决定是否安装。`result.json` 里 `Downloads.Items[]` 的 `PrecheckCommand` 和 `InstallCommand` 仍各自包含完整路径。**复制 MSU 地址** 仅复制去重后的微软更新目录链接，每行一个，不发起公网访问。剪贴板可能包含本机路径。
 
-**Verified files.** For `VERIFIED` or `CACHED` files, select **Copy commands** or check `PrecheckCommand` and `InstallCommand` under `Downloads.Items[]` in `result.json`. Each copied line starts with `#`. Review and uncomment one command at a time. **Copy MSU link** copies unique Microsoft Update Catalog links, one per line, without accessing the internet. The clipboard may contain local paths.
+**Copy commands** includes the full path once per `VERIFIED` or `CACHED` file. Each line starts with `#`. In a new elevated PowerShell session, review and uncomment one line at a time. Assign the path variable for that package first, run its precheck in the same session and confirm applicability before installing. In `result.json`, `PrecheckCommand` and `InstallCommand` under `Downloads.Items[]` still include the full path in each command. **Copy MSU link** copies unique Microsoft Update Catalog links, one per line, without accessing the internet. The clipboard may contain local paths.
 
 **在目标机上操作。** 有缺项但未下载或下载失败时，两版报告的“补丁包结果”也提供步骤。先核对 Windows 版本、架构、.NET 分支和适用 KB，验证 SHA-256 和微软签名，按要求安装缺失的前置包。在管理员 PowerShell 中将模板里的 `<CAB>` 或 `<MSU>` 换成已核验文件的完整路径（含扩展名），保留引号。每次仅去掉一条命令前的 `#`。仅当 CAB 预检成功、`Applicable` 为 `Yes`、尚未安装且无挂起状态时，才对同一文件执行 `/Add-Package`。也可双击已核验的完整 MSU。对同一更新只选一种方式。
 
@@ -546,25 +623,25 @@ Review `Stage`, `Code` and any `NativeCode` under `Downloads.Items[].TransferDia
 
 | 阶段 / Stage | 检查项 | What to check |
 | --- | --- | --- |
-| `Request` / `Response` / `Receive` | 核对文件端口、TLS、HTTP 状态、代理与 IIS 传输日志。字节不足时检查连接中断或超时。 | Check the file port, TLS, HTTP status, proxy and IIS transfer logs. For a short read, check disconnects and timeouts. |
+| `Request` / `Response` / `Receive` | 核对文件端口、TLS、HTTP 状态、代理及 OSS 或 IIS 日志。字节不足时检查连接中断或超时。 | Check the file port, TLS, HTTP status, proxy and OSS or IIS logs. For a short read, check disconnects and timeouts. |
 | `Directory` / `Create` / `Write` / `Publish` | 核对 `Packages` 的安全路径、创建和重命名权限、磁盘空间及文件占用。 | Check the `Packages` path, create and rename permissions, free space and file locks. |
 | `Cache` / `Verify` | 核对已有缓存文件的大小、SHA-256、微软签名及本机信任链。请勿安装未通过校验的文件。 | Check cached file size, SHA-256, Microsoft signature and the local trust chain. Do not install files that fail verification. |
 
-**仅在本次下载内续传。** Rust 和 PowerShell 先用 GET 请求完整文件。遇到网络超时、连接重置，或已写入部分数据后有效响应正文提前结束时，程序可在同一 URL 恢复。有已保存数据时，从下一字节开始用 HTTP `Range` 逐段下载，每段最多 8 MiB。`206` 的起止位置和文件总长必须匹配。若服务器忽略 `Range` 返回 `200`，只允许用完整文件从头覆盖一次，不拼接新旧内容。
+**WSUS 与 OSS 大文件下载。** 两版下载 128 MiB 及以上的文件时，从第一个字节起就用 HTTP `Range` 分段，每段最多 8 MiB，单个文件总时限 2 小时。小于 128 MiB 的文件先请求完整文件，总时限 20 分钟。网络超时、连接重置或写入部分数据后正文提前结束时，程序可向同一 URL 请求剩余内容。`206` 的范围和总长必须匹配。若服务器忽略 `Range` 并返回完整 `200` 响应，客户端从头接收，已有部分不会重复拼接。
 
-**Resume within one download.** Rust and PowerShell start with a full GET. A network timeout, connection reset or premature end of a valid response body after a partial write can trigger recovery at the same URL. With saved data, the client requests the remaining bytes via HTTP `Range` in segments of at most 8 MiB. A `206` response must match the requested bounds and expected total length. If the server ignores `Range` and returns `200`, the client allows one restart from byte zero with the entire file. It never appends that response to earlier data.
+**Large WSUS and OSS downloads.** Both editions request files of 128 MiB or more in HTTP `Range` segments of up to 8 MiB, starting at byte zero, with a two-hour limit per file. Smaller files start with a full GET and have a 20-minute limit. Timeouts, connection resets or an early end after a partial write can trigger recovery at the same URL. Each `206` must match the requested range and total size. If the server ignores `Range` and sends a full `200`, the client receives it from byte zero without appending it to earlier data.
 
-每个文件的所有请求共用 20 分钟。GET 等待响应和读取超时均为 90 秒，SOAP 响应超时仍为 60 秒。连续无进展只重试一次，中断恢复最多 4 次，正常后续分段不计入该上限。恢复不换源、不额外登记。全包仍须通过长度、摘要及微软签名校验。最终失败不保留半包，下次下载从头开始。
+每个 128 MiB 区间最多恢复 4 次，连续无进展只重试一次。正常分段不占恢复次数。GET 等待响应及读取各限 90 秒，WSUS SOAP 响应超时为 60 秒。续传不换源、不额外登记。最终失败会清理临时文件，再次点击下载会从头开始。
 
-All requests for a file share a 20-minute limit. GET response waits and reads have a 90-second timeout. SOAP responses retain a 60-second timeout. Only one retry is allowed without progress. Up to four recoveries are allowed, excluding normal subsequent segments. Recovery keeps the same source and requires no additional registration. The complete file must pass size, digest and Microsoft signature checks. Final failure discards partial data. The next download starts from scratch.
+Each 128 MiB block allows four recoveries with only one consecutive retry without progress. Normal segments do not count against this limit. File GETs allow 90 seconds for response waits and reads. WSUS SOAP responses have a 60-second timeout. Resuming keeps the same source and does not repeat registration. Final failure clears incomplete files. A new download starts from scratch.
 
 两版支持标准 HTTP 分块传输（`chunked`）。若代理同时发送 `Content-Length` 和 `Transfer-Encoding: chunked`，程序会拒绝该响应。解码后的文件大小必须与预期完全一致，哈希和微软签名校验保持不变。无需调整系统更新设置。
 
 Both editions support standard HTTP chunked transfers. Responses carrying both `Content-Length` and `Transfer-Encoding: chunked` are rejected. The decoded size must match exactly. Hash and Microsoft signature checks still apply. No Windows Update changes are required.
 
-若完整 CAB 请求返回 HTTP 404/410 后改取 MSU，`Downloads.Items[]` 中的 `CabMissing` 会记录原 CAB 缺失。查看 `CabTransferDiagnostic` 和可用的 `CabServerMessage` 了解首次报错，再按 `PackageType` 和 `State` 判断最终下载结果。
+若 WSUS 的首次 CAB 请求返回 HTTP 404/410 后改取 MSU，`Downloads.Items[]` 中的 `CabMissing` 会记录原 CAB 缺失。查看 `CabTransferDiagnostic` 和可用的 `CabServerMessage` 了解首次报错，再按 `PackageType` 和 `State` 判断最终下载结果。
 
-If the client tries an MSU after HTTP 404/410 on a full CAB request, `CabMissing` in `Downloads.Items[]` records the missing CAB. Check `CabTransferDiagnostic` and any `CabServerMessage` for the initial failure, then `PackageType` and `State` for the final result.
+If the client tries an MSU after HTTP 404/410 on the initial WSUS CAB request, `CabMissing` in `Downloads.Items[]` records the missing CAB. Check `CabTransferDiagnostic` and any `CabServerMessage` for the initial failure, then `PackageType` and `State` for the final result.
 
 **服务端原文 / Server response** 仅在收到服务器返回的错误且有可显示内容时提供，保留原语言。可能包含 HTTP 状态行、SOAP Fault 的 `faultstring` 和 `detail.Message`、符合条件的简短纯文本或 IIS HTML 页面标题。摘要有长度限制，检测到凭据、Cookie 等敏感内容时会省略相关文字，不回显整段响应。
 
@@ -587,7 +664,7 @@ In `result.json`, check `Downloads.Diagnostic.ServerMessage` for a failed query 
 | `TLS` / WinHTTP 12175 | 安全连接失败，具体原因还需核实。核对 HTTPS 绑定、证书 SAN、有效期、内网 CA 信任链和两端时钟。 | The secure connection failed. Check HTTPS bindings, certificate SAN and validity dates, the internal CA trust chain and both clocks. |
 | HTTP 401 / 403 / 404 / 503 | 401、403 核对客户端接口的身份验证和访问权限。404 核对 WSUS 站点绑定和虚拟目录。503 核对 `WsusPool` 状态。 | For 401 or 403 check client service authentication and permissions. For 404 check the WSUS site bindings and virtual directories. For 503 check `WsusPool`. |
 | `SOAP_RegistrationRequired` | 请核对[按需登记选项](#wsus-按需登记--wsus-registration-on-request)。若登记后仍要求登记，请管理员核对客户端记录、权限及负载均衡节点。 | Review [registration settings](#wsus-按需登记--wsus-registration-on-request). If WSUS still requires registration, ask the administrator to check the client record, permissions and load balancer. |
-| `REGISTRATION_INFO` | 必要字段未核实，未发送登记请求。`Downloads.Diagnostic.RegistrationField` 只显示失败字段名。请核对读取权限，图形版可在 **WSUS 地址** 中补录。 | A required field could not be verified. No registration request was sent. `Downloads.Diagnostic.RegistrationField` identifies the field without exposing its value. Check read access. In the GUI, use **View / Fill in** under **WSUS**. |
+| `REGISTRATION_INFO` | 必要字段未核实，未发送登记请求。`Downloads.Diagnostic.RegistrationField` 只显示失败字段名。请核对读取权限，图形版可在 **下载配置 → WSUS** 中补录。 | A required field could not be verified. No registration request was sent. `Downloads.Diagnostic.RegistrationField` identifies the field without exposing its value. Check read access. In the GUI, use **View / Fill in** under **WSUS**. |
 | SOAP | 按阶段核对配置与授权、`SyncUpdates` 同步、`GetExtendedUpdateInfo` / `GetExtendedUpdateInfo2` 元数据、`GetFileLocations` 文件位置。HTTP 500 如附 SOAP 错误码，请同时核对该码。 | Check configuration and authorization, `SyncUpdates` for synchronization, `GetExtendedUpdateInfo` / `GetExtendedUpdateInfo2` for metadata or `GetFileLocations` for file locations. For HTTP 500 also review any SOAP fault code. |
 | `QUERY_ONLY` | PowerShell 仅查询模式。单项返回了匹配地址，尚未下载或验证文件。 | PowerShell query-only mode. A matching URL was returned for this item. The file has yet to be downloaded and verified. |
 | `NO_LOCATION` | WSUS 没有返回匹配的 MSU 或已核验 CAB 地址。请核对产品、分类、客户端组、审批和同步。 | WSUS returned no matching MSU or pinned CAB URL. Check product, classification, client group, approvals and synchronization. |
@@ -605,21 +682,21 @@ In `result.json`, check `Downloads.Diagnostic.ServerMessage` for a failed query 
 
 For [KB5137299](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/26h2/december-8-2026-5137299) on Windows 11 26H2 (build 26300), one x64 Catalog MSU covers applicable .NET Framework 3.5 and 4.8.1 components. WSUS can distribute the CAB inside it. Have the administrator check `Windows 11, version 26H2`, `Security Updates`, approval and cached content. See the [identity and digest comparison](design/nemes-local/REVIEW.md#wsus-kb5137299) for the two distinct files.
 
-**手动获取 KB5137299。** 如 WSUS 只有 CAB 且仍需 MSU，请在获准访问外网的设备上核对 [Microsoft Update Catalog 的 Windows 11 26H2 x64 条目](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e)，在 [KB5137299 下载列表](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299) 选择对应的 x64 MSU。按企业流程核对 SHA-256 和微软签名后，再转入内网。客户端只联系配置的内网 WSUS，不会自动访问这些链接。
+**手动获取 KB5137299。** 如 WSUS 只有 CAB 且仍需 MSU，请在获准访问外网的设备上核对 [Microsoft Update Catalog 的 Windows 11 26H2 x64 条目](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e)，在 [KB5137299 下载列表](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299) 选择对应的 x64 MSU。按企业流程核对 SHA-256 和微软签名后，再转入内网。程序不会自动访问这些链接。
 
-**Getting KB5137299 manually.** If WSUS offers only a CAB and you need an MSU, use a device approved for external access to verify the [Windows 11 26H2 x64 entry in Microsoft Update Catalog](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e) and select the matching x64 MSU from the [KB5137299 download list](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299). Check SHA-256 and the Microsoft signature before importing the file through your enterprise process. The client contacts only the configured intranet WSUS and never follows these links automatically.
+**Getting KB5137299 manually.** If WSUS offers only a CAB and you need an MSU, use a device approved for external access to verify the [Windows 11 26H2 x64 entry in Microsoft Update Catalog](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=556e7fdd-6b2b-432a-a4ae-380165dabd0e) and select the matching x64 MSU from the [KB5137299 download list](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5137299). Check SHA-256 and the Microsoft signature before importing the file through your enterprise process. The app never opens these links automatically.
 
-所有模式均禁止自动降级、跨主机和重定向，保持更新策略不变，并核对补丁大小、SHA-256 和微软签名。
+每个文件只向对应的主机请求，禁止自动降级和重定向。程序保持更新策略不变，并核对补丁大小、SHA-256 和微软签名。
 
-In every mode, the client blocks automatic downgrades, cross-host requests and redirects, leaves update policy unchanged and verifies file size, SHA-256 and the Microsoft signature.
+The client requests each file only from its designated host and blocks automatic downgrades and redirects. It leaves update policy unchanged and verifies file size, SHA-256 and the Microsoft signature.
 
 [微软 WSUS TLS 配置指南 / Microsoft WSUS TLS guidance](https://learn.microsoft.com/en-us/windows-server/administration/windows-server-update-services/deploy/2-configure-wsus#23-secure-wsus-with-the-tls-protocol)
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.6.5 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.7.0 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.6.5 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.7.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -729,9 +806,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 #### 如何判读 / Read the results
 
-2.6.5 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.7.0 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.6.5 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.7.0 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
@@ -1361,6 +1438,6 @@ set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static
 cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --manifest-path release/nemes-local/Cargo.toml
 ```
 
-[Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 在 Windows Server 2022 测试独立版 `IIS-check.exe`，通过后生成 `nemes-local-v2.6.5-windows-x86_64.zip` 和 `SHA256SUMS`。发布标签使用 `nemes-local-vX.Y.Z`，独立于完整版的 `vX.Y.Z`。
+[Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 在 Windows Server 2022 测试独立版 `IIS-check.exe`，通过后生成 `nemes-local-v2.7.0-windows-x86_64.zip` 和 `SHA256SUMS`。发布标签使用 `nemes-local-vX.Y.Z`，独立于完整版的 `vX.Y.Z`。
 
-The Windows package workflow tests the standalone `IIS-check.exe` on Windows Server 2022 before producing `nemes-local-v2.6.5-windows-x86_64.zip` and `SHA256SUMS`. Standalone tags use `nemes-local-vX.Y.Z`.
+The Windows package workflow tests the standalone `IIS-check.exe` on Windows Server 2022 before producing `nemes-local-v2.7.0-windows-x86_64.zip` and `SHA256SUMS`. Standalone tags use `nemes-local-vX.Y.Z`.

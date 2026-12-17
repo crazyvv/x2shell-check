@@ -1,6 +1,8 @@
 //! Shared offline instructions and clipboard actions. The GUI never executes commands.
+use crate::nemes_local::manual_package_path;
 use anyhow::{Result, bail};
 use serde_json::Value;
+use std::path::Path;
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND, LPARAM, WPARAM},
     System::{
@@ -51,6 +53,7 @@ impl Actions {
         let mut packages = Vec::new();
         let mut commands = Vec::new();
         let mut links = Vec::new();
+        let directory = downloads["Directory"].as_str().map(Path::new);
         for row in downloads["Items"].as_array().into_iter().flatten() {
             if let Some(url) = row["MsuCatalogUrl"].as_str().filter(|s| catalog_url(s))
                 && !links.contains(&url)
@@ -71,24 +74,32 @@ impl Actions {
                 _ => continue,
             };
             let package = format!("{kb} {kind}");
-            if !packages.contains(&package) {
-                packages.push(package.clone());
+            if packages.contains(&package) {
+                continue;
             }
-            // Keep every copied line inert, including commands after a
-            // prerequisite. Never turn WSUS metadata into executable text.
-            for (key, label) in [
-                ("PrecheckCommand", "预检 / Precheck"),
-                ("InstallCommand", "安装 / Install"),
-            ] {
-                let Some(line) = row[key].as_str().filter(|s| {
-                    !s.trim().is_empty()
-                        && !s
-                            .chars()
-                            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-                }) else {
-                    continue;
-                };
-                commands.push(format!("# {package}    {label}\r\n# {line}"));
+            packages.push(package);
+            let Some(path) = directory.and_then(|dir| manual_package_path(row, dir)) else {
+                continue;
+            };
+            // One local path per KB and format. Never reuse an earlier
+            // prerequisite's variable or copy a command from server metadata.
+            let var = format!("${kb}_{kind}");
+            commands.push(format!("# {var}='{path}'"));
+            if kind == "CAB" {
+                let dism = r#"# & "$env:SystemRoot\System32\dism.exe" /Online"#;
+                commands.push(format!(
+                    r#"{dism} /English /Get-PackageInfo "/PackagePath:{var}""#
+                ));
+                commands.push(format!(
+                    r#"{dism} /Add-Package "/PackagePath:{var}" /Quiet /NoRestart"#
+                ));
+            } else {
+                commands.push(format!(
+                    "# Get-FileHash -LiteralPath {var} -Algorithm SHA256"
+                ));
+                commands.push(format!(
+                    r#"# & "$env:SystemRoot\System32\wusa.exe" {var} /quiet /norestart"#
+                ));
             }
         }
         Self {
@@ -106,7 +117,7 @@ impl Actions {
         if self.commands.is_empty() {
             "仅复制 Microsoft 更新目录地址，不会联网。 / Copies Microsoft Update Catalog links without opening them."
         } else {
-            "复制的 PowerShell 命令均以 # 开头。请先预检，逐条核实后移除 #。\nPowerShell commands are copied as comments. Run prechecks first. Review and uncomment one command at a time."
+            "每个补丁 3 行。逐行移除 #，先设置路径、预检，确认后再安装。\nUncomment one line at a time. Set the path, check, then install if applicable."
         }
     }
 
@@ -178,8 +189,11 @@ Verify Windows version, build, architecture, .NET branch, prerequisites, Microso
 
 3   在目标机以管理员身份打开 PowerShell / Open elevated PowerShell on the target
 
-已校验的补丁可在主窗口点击“复制命令”。下方仅为模板。请将 <CAB> 或 <MSU> 替换为文件的完整路径（含扩展名），保留引号。文件移动后也要更新路径。仅执行对应格式的命令，逐条核对并移除行首 #。
-Use Copy commands in the main window for verified packages. The examples below are templates. Replace <CAB> or <MSU> with the full file path including its extension. Keep the quotes. Update the path if the file has moved. Choose the matching format and uncomment one line at a time after review.
+“复制命令”为每个已核验的补丁提供 3 行。在新开的管理员 PowerShell 窗口中逐行移除 # 并执行。第一行设置该 KB 的路径，第二行预检，确认可安装后再执行第三行。请在同一窗口内处理完一个补丁，再处理下一个。
+Copy commands gives you three lines per verified package. In a fresh elevated PowerShell window, uncomment and run one line at a time. Set the path for this KB, run the precheck, then install only if applicable. Finish each package in the same window before starting the next.
+
+下方是独立模板。请将 <CAB> 或 <MSU> 替换为完整文件路径，保留引号。文件移动后请更新路径。
+The examples below are standalone templates. Replace <CAB> or <MSU> with the full path in quotes. Update the path if the file has moved.
 
 CAB    先运行预检。仅当 Applicable 为 Yes、尚未安装且没有待重启时才执行安装。
 Run the precheck first. Install only when Applicable is Yes, the update is missing and no restart is pending.
@@ -323,10 +337,20 @@ mod tests {
     #[test]
     fn copy_uses_only_validated_rows_and_inert_command_lines() {
         let link = format!("{CATALOG}abcdef01-1111-2222-3333-444444444444");
-        let data = json!({"Items":[
-            {"State":"CACHED", "KB":"KB1234567", "PackageType":"MSU", "InstallCommand":"first"},
+        let dir = if cfg!(windows) {
+            r"C:\Owner's files\$x\Packages"
+        } else {
+            "/Owner's files/$x/Packages"
+        };
+        let cab = "A".repeat(64);
+        let msu = "B".repeat(64);
+        let data = json!({"Directory":dir,"Items":[
+            {"State":"CACHED", "KB":"KB1234567", "PackageType":"MSU", "InstallCommand":"ignore",
+             "SHA256":msu,"File":format!("{msu}.msu")},
             {"State":"VERIFIED", "KB":"KB1234568", "PackageType":"CAB",
-             "PrecheckCommand":"inspect", "InstallCommand":"second","MsuCatalogUrl":link},
+             "SHA256":cab,"File":format!("{cab}.cab"),"MsuCatalogUrl":link},
+            {"State":"VERIFIED", "KB":"KB1234568", "PackageType":"CAB",
+             "SHA256":cab,"File":format!("{cab}.cab")},
             {"State":"NO_LOCATION","MsuCatalogUrl":link,"InstallCommand":"ignore"},
             {"State":"FAILED","MsuCatalogUrl":format!("{link}&other=1")},
             {"State":"CACHED","MsuCatalogUrl":"https://example.com/","InstallCommand":"bad\r\nline"},
@@ -337,14 +361,47 @@ mod tests {
         assert_eq!(actions.links, link);
         assert_eq!(actions.verified, "KB1234567 MSU   ·   KB1234568 CAB");
         assert!(actions.commands.lines().all(|line| line.starts_with("# ")));
-        let copied = actions
-            .commands
-            .lines()
-            .skip(1)
-            .step_by(2)
-            .collect::<Vec<_>>();
-        assert_eq!(copied, ["# first", "# inspect", "# second"]);
+        assert_eq!(actions.commands.matches(&cab).count(), 1);
+        assert_eq!(actions.commands.matches(&msu).count(), 1);
+        let lines = actions.commands.split("\r\n").collect::<Vec<_>>();
+        assert_eq!(lines.len(), 6);
+        assert!(lines[0].starts_with("# $KB1234567_MSU='"));
+        assert!(lines[0].contains("Owner''s files"));
+        assert!(lines[0].ends_with(".msu'"));
+        assert!(lines[1].contains("Get-FileHash -LiteralPath $KB1234567_MSU"));
+        assert!(lines[2].contains(r#"System32\wusa.exe" $KB1234567_MSU /quiet /norestart"#));
+        assert!(lines[3].starts_with("# $KB1234568_CAB='"));
+        assert!(lines[3].ends_with(".cab'"));
+        assert!(lines[4].contains(r#"/Get-PackageInfo "/PackagePath:$KB1234568_CAB""#));
+        assert!(
+            lines[5].contains(r#"/Add-Package "/PackagePath:$KB1234568_CAB" /Quiet /NoRestart"#)
+        );
+        assert!(!actions.commands.contains("ignore"));
         assert!(!Actions::new(&json!({"State":"NOT_NEEDED"})).available());
+    }
+
+    #[test]
+    fn copied_paths_and_variable_names_must_be_safe() {
+        let dir = if cfg!(windows) {
+            r"C:\Packages"
+        } else {
+            "/Packages"
+        };
+        let hash = "A".repeat(64);
+        let file = format!("{hash}.cab");
+        for (directory, kb, name) in [
+            (dir, "KB12;4567", file.as_str()),
+            (dir, "KB1234567", "unverified.cab"),
+            ("relative", "KB1234567", &file),
+            (&format!("{dir}\nignored"), "KB1234567", &file),
+            (&format!("{dir}\u{2019}"), "KB1234567", &file),
+        ] {
+            let data = json!({"Directory":directory,"Items":[
+                {"State":"VERIFIED","KB":kb,"PackageType":"CAB","SHA256":hash,"File":name,
+                 "InstallCommand":"ignore"}
+            ]});
+            assert!(Actions::new(&data).commands.is_empty());
+        }
     }
 
     #[test]

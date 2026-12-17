@@ -4,7 +4,44 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.7.0 下载配置与大文件 / Download settings and large packages
+
+检查独立版 `nemes-local-v2.7.0-windows-x86_64.zip` 内的 `IIS-check.exe`、`START-HERE.txt`、`NOTICES.txt` 和 [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv)。示例使用占位地址。复核时使用已授权的测试源及与内置摘要匹配的完整文件。避免将真实签名链接写入测试记录。
+
+Check `IIS-check.exe`, `START-HERE.txt`, `NOTICES.txt` and [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) in `nemes-local-v2.7.0-windows-x86_64.zip`. The example contains placeholder URLs. Use an authorized test source and full files that match the embedded digests. Keep live signed URLs out of test records.
+
+### OSS 复核 / OSS checks
+
+| 复核项 / Check | 预期行为 | Expected behavior |
+| --- | --- | --- |
+| 下载配置 / Download settings | 在 GPUI 和 Win32 的 **下载配置** 切换 WSUS 与 OSS。选取本机固定盘上的 CSV，或粘贴路径后点 **载入**。核对主机与映射，再点 **应用**。此过程不查询 WSUS 或下载文件。 | In GPUI and Win32, switch between WSUS and OSS under **Download settings**. Choose a local CSV or paste a path and select **Load**. Check hosts and mappings before selecting **Apply**. This does not query WSUS or download files. |
+| 格式 / Format | 测试 [`KB,URL` 与四列表](../../README.md#oss)。精确的 `Build,Product` 匹配优先。同一范围内重复 KB、缺一项系统字段、不合规路径、网络共享和重解析点应被拒绝。 | Check the [two- and four-column files](../../README.md#oss). Exact build and product rows take priority. Reject duplicate KBs in one scope, incomplete scope pairs, invalid paths, shares and reparse points. |
+| 变更 / Changes | 应用后修改 CSV。下次使用前，图形版核对摘要，内容已变更需重新加载并复核。 | Edit the CSV after applying. The GUI checks its digest before reuse. Changed files must be reloaded and reviewed. |
+| 来源 / Sources | 为不同 KB 配置不同主机或端口。逐项验证 HTTPS 证书、禁止重定向、无 WSUS 登记或回退。确认预览与报告不含签名参数。 | Use different hosts or ports for different KBs. Check HTTPS certificate validation per source, rejection of redirects and absence of WSUS registration or fallback. Check that signed query parameters stay out of previews and reports. |
+| 本机计划 / Host plan | 对照 `Decision.Plan`，自动模式跳过已覆盖项，按需处理前置包。前置项未满足且无法备妥时，依赖项为 `BLOCKED`。手动模式只取所选包。 | Compare with `Decision.Plan`. Automatic mode skips covered updates and handles required prerequisites. An unmet, unavailable prerequisite leaves its dependent item `BLOCKED`. Manual selection retrieves only checked packages. |
+| 文件 / Files | 在配置里分别指定完整 CAB 或 MSU。同名但内容不符的文件不应通过内置大小、摘要和微软签名校验。仅通过校验的文件可以保存在程序旁的 `Packages`。 | Map full CABs and MSUs. Check that changed content fails verification even with the same name. Only files that pass embedded size, digest and Microsoft signature checks qualify for `Packages` beside the app. |
+| 命令 / Commands | 对比 `VERIFIED`、`CACHED` 和失败项。图形版每包只复制一次路径，赋值、预检和安装三行均带 `#` 注释。报告命令仍各带完整路径。只检查文本，不执行安装。 | Compare `VERIFIED`, `CACHED` and failed items. The GUI copies each eligible path once. Assignment, precheck and installation lines start with `#`. Individual report commands retain full paths. Inspect text only. Do not run installation commands. |
+
+PowerShell 使用 `-OssCsv`，完整版 Rust 命令行使用 `--oss-csv`。两者都读取指定 CSV，分别与图形版同一主机的“下载缺项”结果对照。不要同时指定 WSUS 参数。扫描本身仍可离线运行，下载不改变 Windows 更新源或扫描判定。
+
+PowerShell uses `-OssCsv` and the full Rust CLI uses `--oss-csv`. Compare each run with the GUI's **Download missing** result for the same host and CSV. Keep WSUS options separate. Scans still work offline. Downloads preserve Windows Update settings and the security verdict.
+
+### 大文件边界 / Large file boundaries
+
+| 文件大小 / File size | 首次请求 / First request | 总时限 / Total limit | 中断恢复 / Recoveries |
+| --- | --- | --- | --- |
+| < 128 MiB | 整包 GET / Full GET | 20 分钟 / 20 min | 最多 4 次 / Up to 4 |
+| ≥ 128 MiB | `Range: bytes=0-8388607` | 2 小时 / 2 hours | 每个 128 MiB 区间最多 4 次 / Up to 4 per 128 MiB block |
+
+对两种来源均核对首次及后续 `206` 的范围、总长和实际字节数。单段最多 8 MiB。模拟服务器忽略首个范围请求时，完整 `200` 可以直接接收。已有部分文件时，完整 `200` 只能从头覆盖一次。连续无进展只重试一次。正常分段也增加 `RangeRequests`，不占用恢复次数。WSUS 首次请求 CAB 收到 404/410 时，才可尝试同一更新的可用 MSU。中途失败或 OSS 文件缺失时不会切换格式。
+
+For both sources, check the first and subsequent `206` responses for exact ranges, total size and actual bytes. Segments are at most 8 MiB. A valid full `200` can satisfy the initial request if the server ignores the range. With bytes already saved, a full `200` may replace them once from byte zero. Allow one consecutive retry without progress. Normal segments increment `RangeRequests` without consuming retries. An initial WSUS CAB request returning 404/410 can trigger a matching MSU attempt. An interrupted transfer or missing OSS file cannot trigger a change of format.
+
 ## 2.6.5 下载中断恢复 / Recovering interrupted downloads
+
+以下记录 2.6.5 的恢复规则。2.7.0 起，128 MiB 及以上文件的首次请求和恢复次数按上表核对。
+
+The following describes 2.6.5. From 2.7.0 onward use the table above for first requests and recovery limits on files of at least 128 MiB.
 
 独立版 `nemes-local-v2.6.5-windows-x86_64.zip` 内为 `IIS-check.exe`、`START-HERE.txt` 和 `NOTICES.txt`。完整版仍使用 `x2shell-check.exe`。Rust 与 PowerShell 均只提供手动安装指引，不启动安装程序、不重启主机。
 
@@ -120,9 +157,9 @@ The designated WSUS may retain registration data. HTTP can expose the hostname, 
 
 ### 旧版查询边界 / Historical query scope
 
-下面记录 2.6.0 至 2.6.2 的查询顺序、CAB 备包选项及旧版安装限制。2.6.5 用户请查看[现行操作指南](../../release/nemes-local/START-HERE.txt)。
+下面记录 2.6.0 至 2.6.2 的查询顺序、CAB 备包选项及旧版安装限制。2.7.0 用户请查看[现行操作指南](../../release/nemes-local/START-HERE.txt)。
 
-The following records the query order, CAB staging option and installation restrictions in 2.6.0 through 2.6.2. For 2.6.5, follow the [current operator guide](../../release/nemes-local/START-HERE.txt).
+The following records the query order, CAB staging option and installation restrictions in 2.6.0 through 2.6.2. For 2.7.0, follow the [current operator guide](../../release/nemes-local/START-HERE.txt).
 
 | 操作 / Action | 复核要点 | Expected behavior |
 | --- | --- | --- |

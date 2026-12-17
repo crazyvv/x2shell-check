@@ -16,8 +16,8 @@ mod wsus;
 
 #[cfg(feature = "desktop")]
 pub(super) use downloads::{
-    Selection, WsusOptions, catalog_groups, run as download_packages, test_wsus_connection,
-    wsus_origin,
+    Selection, WsusOptions, catalog_groups, manual_package_path, oss_config_summary, oss_labels,
+    run as download_packages, test_wsus_connection, wsus_origin,
 };
 
 #[cfg(feature = "desktop")]
@@ -25,7 +25,8 @@ pub(super) use registration::{RegistrationDraft, RegistrationField};
 
 #[cfg(feature = "desktop")]
 pub(super) use report::{
-    download_lines, package_lines, server_response, summarize_downloads, transfer_lines,
+    download_lines, oss_item_message, package_lines, server_response, summarize_downloads,
+    transfer_lines,
 };
 
 #[cfg(feature = "desktop")]
@@ -76,6 +77,10 @@ pub(super) struct Options {
     #[cfg(not(feature = "desktop"))]
     #[arg(long, default_value = "")]
     pub(super) wsus_url: String,
+    /// 本地 KB 与完整 URL 的 CSV 清单 / Local CSV mapping KBs to full OSS URLs
+    #[cfg(not(feature = "desktop"))]
+    #[arg(long, conflicts_with_all = ["wsus_url", "skip_wsus_certificate_check", "allow_wsus_http_content", "allow_wsus_registration"])]
+    pub(super) oss_csv: Option<String>,
     /// 仅对本次 WSUS 请求跳过 HTTPS 证书检查 / Skip HTTPS certificate checks for this WSUS session only
     #[cfg(not(feature = "desktop"))]
     #[arg(long, requires = "wsus_url")]
@@ -121,6 +126,8 @@ impl Default for Options {
             days: 30,
             #[cfg(not(feature = "desktop"))]
             wsus_url: String::new(),
+            #[cfg(not(feature = "desktop"))]
+            oss_csv: None,
             #[cfg(not(feature = "desktop"))]
             skip_wsus_certificate_check: false,
             #[cfg(not(feature = "desktop"))]
@@ -376,7 +383,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.6.5","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.7.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -695,8 +702,13 @@ pub(super) fn assess(
     #[cfg(not(feature = "desktop"))]
     let packages = downloads::run(
         &data,
-        &scan.options.wsus_url,
+        scan.options
+            .oss_csv
+            .as_deref()
+            .unwrap_or(&scan.options.wsus_url),
         downloads::WsusOptions {
+            oss: scan.options.oss_csv.is_some(),
+            oss_hash: [0; 32],
             skip_certificate_check: scan.options.skip_wsus_certificate_check,
             allow_http_content: scan.options.allow_wsus_http_content,
             allow_registration: scan.options.allow_wsus_registration,

@@ -90,11 +90,19 @@ fn choose_download(
         .or_else(|| {
             picker::local_target().and_then(|host| catalog.iter().position(|g| g.matches(&host)))
         });
+    let mapped = settings
+        .oss
+        .then(|| nemes_local::oss_labels(wsus_url, settings.oss_hash, &catalog))
+        .transpose()?;
     let groups: Vec<_> = catalog
         .iter()
-        .map(|g| picker::Group {
+        .enumerate()
+        .map(|(i, g)| picker::Group {
             label: g.label.clone(),
-            items: g.labels(),
+            items: mapped.as_ref().map_or_else(
+                || g.labels().into_iter().map(|s| (s, true)).collect(),
+                |rows| rows[i].clone(),
+            ),
         })
         .collect();
     let missing = input
@@ -112,7 +120,7 @@ fn choose_download(
             |group| group.query(&origin, options),
         )
     };
-    let Some(choice) = picker::prompt(&groups, preferred, missing, lookup)? else {
+    let Some(choice) = picker::prompt(&groups, preferred, missing, options.oss, lookup)? else {
         return Ok(None);
     };
     let request = match choice {
@@ -152,14 +160,18 @@ fn start_download(
             "没有可下载的缺项 / No missing packages available"
         );
     }
-    let origin = nemes_local::wsus_origin(wsus_url)?;
+    let origin = if settings.oss {
+        wsus_url.to_owned()
+    } else {
+        nemes_local::wsus_origin(wsus_url)?
+    };
     ensure!(
         !origin.is_empty(),
-        "请先填写 WSUS 地址 / Enter a WSUS address first"
+        "请先选择下载来源 / Select a download source first"
     );
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
-        .name("wsus-download".into())
+        .name("package-download".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(|| {
                 let progress = |message| {

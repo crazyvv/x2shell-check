@@ -300,6 +300,34 @@ pub(crate) fn transfer_lines(detail: &Value) -> Option<[String; 3]> {
     ])
 }
 
+pub(crate) fn oss_item_message(
+    download: &Value,
+    code: &str,
+) -> Option<(&'static str, &'static str)> {
+    if download["Source"] != "OSS" {
+        return None;
+    }
+    Some(match code {
+        "NO_LOCATION" => (
+            "没有匹配该系统和 KB 的 CSV 条目。请补充完整 URL。",
+            "No CSV entry matches the KB and system. Add a full URL.",
+        ),
+        "MISSING" => (
+            "OSS 文件不存在，请核对清单中的 URL。",
+            "The OSS file was not found. Check the URL in the CSV.",
+        ),
+        "ACCESS_DENIED" => (
+            "OSS 拒绝访问，请核对读取权限和链接有效期。",
+            "OSS denied access. Check permissions and URL expiry.",
+        ),
+        "UNSUPPORTED" => (
+            "所选系统和文件格式没有对应的内置摘要。",
+            "No pinned digest matches the selected system and package format.",
+        ),
+        _ => return None,
+    })
+}
+
 fn package_values(data: &Value, english: bool) -> [String; 4] {
     let download = &data["Downloads"];
     let mut prerequisites = Vec::new();
@@ -308,7 +336,22 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         let zh = text(&super::labels()[group][key]);
         if english { super::en(&zh) } else { zh }
     };
-    if download["Server"]
+    if download["Source"] == "OSS" {
+        results.push(format!("OSS · CSV    {}", text(&download["Server"])));
+        if rows(&download["Items"])
+            .iter()
+            .any(|row| row["ContentProtocol"] == "http")
+        {
+            results.push(
+                if english {
+                    "HTTP is unencrypted. Verify the CSV source."
+                } else {
+                    "HTTP 为明文，请确认 CSV 来源可信。 "
+                }
+                .to_owned(),
+            );
+        }
+    } else if download["Server"]
         .as_str()
         .is_some_and(|url| url.starts_with("http://"))
     {
@@ -378,7 +421,14 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
             }
             results.push(if english { en } else { zh });
         } else {
-            let label = localized("DownloadItem", &text(&item["State"]));
+            let code = text(&item["State"]);
+            let label = if let Some((zh, en)) = oss_item_message(download, &code) {
+                if english { en } else { zh }.to_owned()
+            } else if item["Diagnostic"]["Stage"] == "OSS" {
+                text(&item["Diagnostic"][if english { "MessageEn" } else { "Message" }])
+            } else {
+                localized("DownloadItem", &code)
+            };
             let file = text(&item["File"]);
             results.push(format!("{name} {label} {file}").trim_end().to_owned());
             if let Some(response) = server_response(item, false) {
@@ -481,10 +531,12 @@ pub(crate) fn download_lines(data: &Value) -> String {
         .unwrap_or_else(|| {
             let code = en["DownloadState"].as_str().unwrap_or("OFFLINE");
             let status = text(&super::labels()["Download"][code]);
-            format!(
-                "内网补丁包 / Intranet packages    {status} / {}",
-                super::en(&status)
-            )
+            let title = if data["Downloads"]["Source"] == "OSS" {
+                "OSS 补丁包 / OSS packages"
+            } else {
+                "内网补丁包 / Intranet packages"
+            };
+            format!("{title}    {status} / {}", super::en(&status))
         });
     let mut lines = vec![headline];
     if let Some(deps) = en["PrerequisiteKBs"].as_str().filter(|s| !s.is_empty()) {
@@ -2450,5 +2502,18 @@ mod tests {
         // Opening files exclusively prevents overwriting any previous collection.
         assert!(write(&data, folder.path()).is_err());
         Ok(())
+    }
+    #[test]
+    fn oss_status_never_reports_wsus_registration_or_file_location_advice() {
+        let mut data = json!({"Downloads":{"Source":"OSS","Server":"chosen.csv","State":"INCOMPLETE","Items":[
+            {"State":"NO_LOCATION","KB":"KB5137299"},
+            {"State":"ACCESS_DENIED","KB":"KB5143584","ContentProtocol":"http"}
+        ]}});
+        summarize_downloads(&mut data);
+        let text = download_lines(&data);
+        assert!(text.contains("OSS · CSV") && text.contains("chosen.csv"));
+        assert!(text.contains("URL") && text.contains("HTTP is unencrypted"));
+        assert!(text.contains("KB5137299") && text.contains("KB5143584"));
+        assert!(!text.contains("WSUS"));
     }
 }

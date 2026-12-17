@@ -156,6 +156,46 @@ Test-Response HASH_ERROR $ok '123' @resume -NoRetry -Decoded 'ab'
 Test-Response FAILED "$full`r`n$contentRange" '12345' @resume -NoRetry -Decoded 'ab'
 Test-Response FAILED "$full`r`nContent-Encoding: gzip" '12345' @resume -NoRetry -Decoded 'ab'
 
+# A proactive range starting at byte zero has no prefix. An initial 200 may stream the whole file.
+$initial=@{RangeStart=0;RangeEnd=1;Size=5}
+$first="$partial`r`nContent-Range: bytes 0-1/5"
+Test-Response OK $first 'ab' @initial
+Test-Response OK ($partialChunks.Replace('2-3/5','0-1/5')) "2`r`nab`r`n0`r`n`r`n" @initial -Decoded 'ab'
+Test-Response HASH_ERROR $first '' @initial -Truncated
+Test-Response FAILED $interval 'ab' @initial -QueryCode HTTP_FRAMING -Decoded ''
+Test-Response FAILED $first 'ab' @initial -Soap -Decoded ''
+Test-Response FAILED $first 'ab' -Size 128MB -RangeEnd 8MB -Decoded ''
+Test-Response OK $full '12345' @initial
+Test-Response HASH_ERROR $full '123' @initial -Truncated
+foreach ($code in 404,410) {
+    Test-Response MISSING "HTTP/1.1 $code" @initial -NoRetry -QueryCode "HTTP_$code"
+}
+Assert-Download ((Get-NemesPackageTimeoutMs (128MB-1)) -eq 1200000L -and
+    (Get-NemesPackageTimeoutMs 128MB) -eq 7200000L -and (Get-NemesPackageTimeoutMs 8GB) -eq 7200000L) 'per-file deadline'
+
+# A storage server may repeat a token in the status text or body. Keep only HTTP version and code.
+& {
+    $response="HTTP/1.1 403 leakedtoken`r`nContent-Type: text/plain`r`nContent-Length: 11`r`n`r`nleakedtoken"
+    $reply=[IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes($response))
+    $out=[IO.MemoryStream]::new()
+    try {
+        $denied=$false
+        try { Read-NemesResponse $reply $out 128MB ([Diagnostics.Stopwatch]::StartNew()) -RangeEnd (8MB-1) -Oss }
+        catch {
+            $denied=$_.Exception.Message -ceq 'ACCESS_DENIED' -and
+                $_.Exception.Data['NemesServerMessage'] -ceq 'HTTP/1.1 403' -and $_.Exception.Data['NemesQueryCode'] -ceq 'HTTP_403'
+        }
+        Assert-Download ($denied -and !$out.Length) 'OSS discards server echoes of signed parameters'
+        function Test-NemesTransferUrl { throw 'unexpected network validation' }
+        foreach ($settings in @(@{Size=128MB;SkipCertificateCheck=$true},@{Size=128MB;SoapAction='GetConfig'},@{Size=0L})) {
+            $rejected=$false
+            try { Invoke-NemesRequest 'https://files.example.test' '/test.msu' '10.1.2.3' $out -Oss @settings }
+            catch { $rejected=$_.Exception.Message -ceq 'FAILED' }
+            Assert-Download $rejected 'OSS denies WSUS exceptions, SOAP and unknown package sizes'
+        }
+    } finally { $reply.Dispose(); $out.Dispose() }
+}
+
 # Diagnostic values are numeric or static. Do not quote exception strings or payloads.
 function Test-TransferDetail([Exception]$ErrorObject,$Stage,$State,$ExpectedCode,$OriginStage=$Stage) {
     $record=Get-NemesTransferDiagnostic $OriginStage $ErrorObject $State 300 10
@@ -344,6 +384,49 @@ function Test-RangeOffsets {
     } finally { $target.Dispose() }
 }
 
+# Proactive large-file GETs share the same clock and pinned IP. Use file lengths instead of writing 128 MiB.
+function Test-LargeDownloads {
+    $objectPath='/KB5137299.cab?Signature=sample%2BH2%3D&Expires=12345'
+    function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,$SoapAction,$Xml,[switch]$SkipCertificateCheck,
+        $PackageClock,[long]$RangeStart,[long]$RangeEnd,[switch]$Oss) {
+        $trace.Count++
+        if ($trace.Count -eq 1) { $trace.Clock=$PackageClock }
+        Assert-Download ($Oss -and !$SkipCertificateCheck -and !$SoapAction -and !$Xml -and
+            $PinnedIp -ceq '10.1.2.3' -and $Origin -ceq 'http://patch.example.test' -and $Path -ceq $objectPath -and
+            [object]::ReferenceEquals($trace.Clock,$PackageClock)) 'OSS GET stays on the pinned peer'
+        Assert-Download ($RangeStart -eq $trace.Next -and $Destination.Position -eq $trace.Next -and
+            $RangeEnd -eq ([Math]::Min($Size,$trace.Next+8MB)-1L)) 'large file starts at zero and remains contiguous'
+        if ($trace.Count -eq 1 -and $trace.Mode -eq 'ignored-cut') {
+            # The first request asked for 8 MiB but the peer sent a full 200, then cut it after 9 MiB.
+            $header=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $Size`r`n`r`n")
+            $reply=[IO.MemoryStream]::new()
+            $trace.Next=9MB
+            try {
+                $reply.Write($header,0,$header.Length)
+                $reply.SetLength($header.Length+$trace.Next)
+                $reply.Position=0
+                Read-NemesResponse $reply $Destination $Size $PackageClock -RangeStart $RangeStart -RangeEnd $RangeEnd
+            } finally { $reply.Dispose() }
+            throw 'truncated 200 accepted'
+        }
+        $cut=($trace.Mode -eq 'block' -and ($trace.Count -le 4 -or $RangeStart -eq 128MB))
+        $trace.Next=if ($cut) { $RangeStart+2MB } else { $RangeEnd+1L }
+        $Destination.SetLength($trace.Next)
+        $Destination.Position=$trace.Next
+        if ($cut) { Stop-NemesTruncatedBody }
+    }
+    foreach ($scenario in @(@('threshold',128MB,16),@('ignored-cut',(128MB+1),16),@('block',(136MB+1),21))) {
+        $trace=@{Mode=$scenario[0];Next=0L;Count=0}
+        $counts=@{}
+        $target=[IO.File]::Create((Join-Path $testRoot 'large.tmp'))
+        try {
+            Receive-NemesPackage ('http://patch.example.test'+$objectPath) $target $scenario[1] '10.1.2.3' -Oss -TransferCounts $counts
+            Assert-Download ($counts.GetAttempts -eq $scenario[2] -and $counts.RangeRequests -eq $scenario[2] -and
+                $trace.Count -eq $scenario[2] -and $target.Length -eq $scenario[1]) "large GET $($trace.Mode) count $($trace.Count)"
+        } finally { $target.Dispose() }
+    }
+}
+
 # Feed wire responses through the real parser, temporary file, hash and publication logic.
 # 使用真实 HTTP 解析、临时文件、摘要和发布流程。只有网络和签名由本地测试替代。
 function Test-RangeTransfers {
@@ -354,6 +437,16 @@ function Test-RangeTransfers {
     $url="https://10.1.2.3:8531/Content/$($sha1.Substring(38))/$sha1.msu"
     $folder=Join-Path $testRoot 'Ranges'
     function Test-NemesMicrosoftSignature($Path) { $probe.Name -ne 'untrusted' }
+    & {
+        function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,[switch]$SkipCertificateCheck,
+            $PackageClock,[long]$RangeStart,[long]$RangeEnd) {
+            $reply=[IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes("HTTP/1.1 404 Not Found`r`n`r`n"))
+            try { Read-NemesResponse $reply $Destination $Size $PackageClock -RangeStart $RangeStart -RangeEnd $RangeEnd }
+            finally { $reply.Dispose() }
+        }
+        $missing=Invoke-NemesTransfer $folder $url $digest 128MB '' $sha1
+        Assert-Download ($missing.State -ceq 'MISSING' -and $missing.TransferDiagnostic.RangeRequests -eq 1) 'initial 404 on a large package'
+    }
     function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,[switch]$SkipCertificateCheck,
         $PackageClock,[long]$RangeStart,[long]$RangeEnd) {
         $probe.Count++
@@ -535,6 +628,6 @@ function Test-DownloadTransfers {
 $testRoot=[IO.Path]::Combine([IO.Path]::GetTempPath(),('nemes-test-'+[guid]::NewGuid().ToString('N')))
 $testPackages=[IO.Path]::Combine($testRoot,'Packages')
 [void][IO.Directory]::CreateDirectory($testRoot)
-try { Test-RangeOffsets; Test-RangeTransfers; Test-DownloadTransfers }
+try { Test-RangeOffsets; Test-LargeDownloads; Test-RangeTransfers; Test-DownloadTransfers }
 finally { [IO.Directory]::Delete($testRoot,$true) }
 Write-Host 'PASS  Offline WSUS transport and cache / WSUS 传输与缓存离线测试通过'

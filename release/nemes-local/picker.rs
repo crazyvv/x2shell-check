@@ -26,7 +26,7 @@ use windows_sys::Win32::{
 #[derive(Clone)]
 pub(crate) struct Group {
     pub label: String,
-    pub items: Vec<String>,
+    pub items: Vec<(String, bool)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ const POLL: usize = 1;
 const SMALLER_DIALOG: isize = 206;
 const MIN_FONT: u16 = 6;
 const QUERY_TEXT: &str = "实时查询 WSUS / Query WSUS";
+const OSS_PREVIEW: &str = "已按所选系统匹配 CSV。点击“核对清单”查看来源，不会联网。\r\nCSV matched to the selected system. Review sources offline.";
 const NOT_QUERIED: &str = "尚未查询。点击“实时查询 WSUS”查看所选系统各 KB 的可用性。\r\nNot queried. Select Query WSUS to check every KB for this target.";
 const QUERY_FAILED: &str = "查询线程不可用，请重试。 / Query unavailable. Please retry.";
 const FIRST: i32 = 210;
@@ -148,6 +149,7 @@ impl Queries {
 }
 
 struct Picker {
+    oss: bool,
     groups: Vec<Group>,
     displayed: Cell<usize>,
     choice: Cell<Option<Choice>>,
@@ -166,7 +168,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 // Standard DLGTEMPLATE in dialog units. Put the system selector first in tab
 // order, even when there is also a local plan above it.
-fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
+fn template(plan: Option<&str>, font_size: u16, oss: bool) -> Vec<u32> {
     const EDIT: u16 = 0x81;
     const BUTTON: u16 = 0x80;
     const LABEL: u16 = 0x82;
@@ -223,7 +225,11 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
         BASELINE,
         [10, top + 39, 384, 12],
         0,
-        "内置离线基线 / Built-in offline baseline   ·   首选格式及大小 / Preferred format and size",
+        if oss {
+            "OSS · CSV 匹配结果 / Matched files and sources"
+        } else {
+            "内置离线基线 / Built-in offline baseline   ·   首选格式及大小 / Preferred format and size"
+        },
     );
     for row in 0..ROWS {
         item(
@@ -239,28 +245,40 @@ fn template(plan: Option<&str>, font_size: u16) -> Vec<u32> {
         FORMAT_NOTE,
         [10, top + 126, 384, 39],
         0,
-        "优先下载完整 CAB，仅有 MSU 时下载 MSU。安装步骤请点“手动安装”。\r\nThe app prefers a full CAB. If unavailable, it downloads a matching MSU.\r\nDownloads never install updates. See Manual install for steps.",
+        if oss {
+            "OSS 按完整 URL 下载。请核对来源。未配置的 KB 不会回退到 WSUS。\r\nCheck the sources. Unmapped files are skipped. No WSUS fallback.\r\n安装说明 / See Manual install for instructions."
+        } else {
+            "优先下载完整 CAB，仅有 MSU 时下载 MSU。安装步骤请点“手动安装”。\r\nThe app prefers a full CAB. If unavailable, it downloads a matching MSU.\r\nDownloads never install updates. See Manual install for steps."
+        },
     );
     item(
         BUTTON,
         QUERY,
         [10, top + 168, 137, 20],
         WS_TABSTOP,
-        QUERY_TEXT,
+        if oss {
+            "核对清单 / Review CSV"
+        } else {
+            QUERY_TEXT
+        },
     );
     item(
         LABEL,
         -1,
         [153, top + 167, 241, 23],
         0,
-        "仅查询可用性，不下载。下载前重新查询。\r\nCheck only. Downloads recheck WSUS.",
+        if oss {
+            "仅核对 CSV，不联网。\r\nReview CSV mappings offline."
+        } else {
+            "仅查询可用性，不下载。下载前重新查询。\r\nCheck only. Downloads recheck WSUS."
+        },
     );
     item(
         EDIT,
         RESULT,
         [10, top + 192, 384, 60],
         WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
-        NOT_QUERIED,
+        if oss { OSS_PREVIEW } else { NOT_QUERIED },
     );
     item(
         LABEL,
@@ -330,6 +348,7 @@ impl Picker {
             index
         };
         Self {
+            oss: false,
             groups,
             displayed: Cell::new(initial),
             choice: Cell::new(None),
@@ -344,8 +363,10 @@ impl Picker {
         if index != self.displayed.get() {
             return None;
         }
-        let count = self.groups.get(index)?.items.len();
-        let rows: Vec<_> = (0..count).filter(|&row| checked(row)).collect();
+        let items = &self.groups.get(index)?.items;
+        let rows: Vec<_> = (0..items.len())
+            .filter(|&row| items[row].1 && checked(row))
+            .collect();
         (!rows.is_empty()).then_some(Choice::Manual(index, rows))
     }
 
@@ -377,7 +398,11 @@ impl Picker {
             EnableWindow(GetDlgItem(hwnd, QUERY), 0);
             show_result(
                 hwnd,
-                "正在查询所选系统的 KB… / Checking this target on WSUS…",
+                if self.oss {
+                    "正在核对 CSV / Checking CSV…"
+                } else {
+                    "正在查询所选系统的 KB… / Checking this target on WSUS…"
+                },
             );
         }
     }
@@ -394,7 +419,7 @@ impl Picker {
                 if group.items.is_empty() {
                     "请先选择目标系统。 / Select a target system first."
                 } else {
-                    NOT_QUERIED
+                    if self.oss { OSS_PREVIEW } else { NOT_QUERIED }
                 },
             );
         }
@@ -414,7 +439,8 @@ impl Picker {
                 if CheckDlgButton(hwnd, id, BST_UNCHECKED) == 0 {
                     return false;
                 }
-                if let Some(label) = group.items.get(row) {
+                if let Some((label, enabled)) = group.items.get(row) {
+                    EnableWindow(GetDlgItem(hwnd, id), *enabled as i32);
                     if SetDlgItemTextW(hwnd, id, wide(label).as_ptr()) == 0 {
                         return false;
                     }
@@ -525,6 +551,7 @@ pub(crate) fn prompt(
     groups: &[Group],
     preferred: Option<usize>,
     plan: Option<&str>,
+    oss: bool,
     lookup: impl Fn(usize) -> String + Send + Sync + 'static,
 ) -> Result<Option<Choice>> {
     ensure!(
@@ -534,11 +561,13 @@ pub(crate) fn prompt(
     if ACTIVE.with_borrow(Option::is_some) {
         return Ok(None);
     }
-    let picker = Rc::new(Picker::new(groups.to_vec(), preferred, Arc::new(lookup)));
+    let mut picker = Picker::new(groups.to_vec(), preferred, Arc::new(lookup));
+    picker.oss = oss;
+    let picker = Rc::new(picker);
     ACTIVE.set(Some(picker.clone()));
     let mut font_size = 9;
     let action = loop {
-        let bytes = template(plan.filter(|s| !s.trim().is_empty()), font_size);
+        let bytes = template(plan.filter(|s| !s.trim().is_empty()), font_size, oss);
         // SAFETY: the aligned template and thread-local catalog outlive this
         // modal call. No Rust pointer crosses the window message boundary.
         let action = unsafe {
@@ -597,11 +626,11 @@ mod tests {
         let groups = vec![
             Group {
                 label: "Windows 11".into(),
-                items: vec!["Client".into()],
+                items: vec![("Client".into(), true)],
             },
             Group {
                 label: "Windows Server 2025".into(),
-                items: vec!["Server".into()],
+                items: vec![("Server".into(), true)],
             },
         ];
         let picker = Picker::new(groups.clone(), Some(1), Arc::new(|_| unreachable!()));
@@ -630,9 +659,14 @@ mod tests {
     #[test]
     fn selection_is_explicit_and_scoped_to_the_displayed_group() {
         let picker = Picker {
+            oss: false,
             groups: vec![Group {
                 label: "server".into(),
-                items: vec![String::new(); 3],
+                items: vec![
+                    ("first".into(), true),
+                    ("unmapped".into(), false),
+                    ("last".into(), true),
+                ],
             }],
             displayed: Cell::new(0),
             choice: Cell::new(None),
@@ -643,7 +677,7 @@ mod tests {
         assert_eq!(picker.selection(0, |row| row > 2), None);
         assert_eq!(picker.selection(1, |_| true), None);
         assert_eq!(
-            picker.selection(0, |row| row != 1),
+            picker.selection(0, |_| true),
             Some(Choice::Manual(0, vec![0, 2]))
         );
         picker.displayed.set(usize::MAX);
@@ -707,7 +741,7 @@ mod tests {
         let count = calls.clone();
         let groups = ["KB1", "KB2"].map(|kb| Group {
             label: kb.into(),
-            items: vec![kb.into()],
+            items: vec![(kb.into(), true)],
         });
         let picker = Rc::new(Picker::new(
             groups.to_vec(),
@@ -718,7 +752,7 @@ mod tests {
             }),
         ));
         ACTIVE.set(Some(picker.clone()));
-        let bytes = template(None, 9);
+        let bytes = template(None, 9, false);
         // All controls and the substitute lookup use local test data. Drive
         // the real Win32 procedure without opening a network connection.
         unsafe {
@@ -784,8 +818,8 @@ mod tests {
 
     #[test]
     fn manual_controls_are_present_with_or_without_a_local_plan() {
-        let without = template(None, 9);
-        let with = template(Some("KB5143584"), MIN_FONT);
+        let without = template(None, 9, false);
+        let with = template(Some("KB5143584"), MIN_FONT, true);
         assert_eq!(without[2] & 0xffff, ROWS as u32 + 10);
         assert_eq!(with[2] & 0xffff, (without[2] & 0xffff) + 3);
     }

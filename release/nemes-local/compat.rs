@@ -4,7 +4,9 @@ use crate::{
     DownloadUpdate, Update,
     nemes_local::{Assessment, Options, download_lines, package_lines},
     open_report, stage_name, start_check,
-    ui::{DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, WSUS_BUTTON, cve_views, wsus_status},
+    ui::{
+        DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, WSUS_BUTTON, cve_views, source_status,
+    },
 };
 use anyhow::{Result, anyhow};
 use std::{
@@ -192,8 +194,8 @@ impl State {
             Some(Worker::Downloading(_)) => {
                 "正在下载并校验补丁 / Downloading and verifying updates…"
             }
-            None => crate::ui::wsus_warning(url,self.settings).unwrap_or(if url.is_empty() {
-                "点击“下载补丁”填写地址并选包 / Select Download patches to set WSUS and choose packages."
+            None => crate::ui::wsus_warning(url, self.settings).unwrap_or(if url.is_empty() {
+                "请在“下载配置”中选择 WSUS 或 OSS / Open Download settings to select WSUS or OSS."
             } else {
                 "下载后请查阅“手动安装”。 / See Manual install for steps after download."
             }),
@@ -454,8 +456,8 @@ pub(super) fn launch() -> Result<i32> {
         let folder = control(12, "目录 / Folder", 630, 99)?;
         let exit = control(14, "退出 / Exit", 734, 74)?;
         let mut wsus_url = String::new();
-        let wsus = control(16, WSUS_BUTTON, 16, 137)?;
-        let source_label = control(17, wsus_status(&wsus_url), 158, 205)?;
+        let wsus = control(16, WSUS_BUTTON, 16, 215)?;
+        let source_label = control(17, &source_status(&wsus_url, false), 236, 127)?;
         let download = control(19, DOWNLOAD_BUTTON, 368, 204)?;
         let packages = control(20, crate::ui::PACKAGES_BUTTON, 577, 231)?;
         let source_note = control(18, "", 16, 792)?;
@@ -476,8 +478,8 @@ pub(super) fn launch() -> Result<i32> {
             }
             set_text(source_note, hint);
         };
-        let refresh_url = |url: &str| {
-            set_text(source_label, wsus_status(url));
+        let refresh_url = |url: &str, oss: bool| {
+            set_text(source_label, &source_status(url, oss));
             SendMessageW(source_label, EM_SETSEL, 0, 0);
             SendMessageW(source_label, EM_SCROLLCARET, 0, 0);
         };
@@ -510,7 +512,7 @@ pub(super) fn launch() -> Result<i32> {
                  CVE-2026-105519   ·   Windows IIS\r\n\
                  分别核对补丁和整机重启记录，排查近 {days} 天的入侵线索。\r\n\
                  Verify each update and reboot. Review the past {days} days for signs of intrusion.\r\n\r\n\
-                 扫描不会连接 WSUS。也可直接点击“下载补丁”，选择要保存的补丁包。\r\n\
+                 扫描全程离线。也可直接点击“下载补丁”，选择要保存的补丁包。\r\n\
                  Scans are offline. Select Download patches any time to choose packages to save.\r\n\r\n\
                  本机报告 / Local reports\r\n\
                  扫描结果仅保留在内存。点击“生成并查看报告”或按 F8 后才会保存 HTML、JSON 和 CSV。\r\n\
@@ -632,7 +634,7 @@ pub(super) fn launch() -> Result<i32> {
                     match crate::choose_wsus(&wsus_url, &mut state.settings) {
                         Ok(Some(url)) => {
                             wsus_url = url;
-                            refresh_url(&wsus_url);
+                            refresh_url(&wsus_url, state.settings.oss);
                             refresh_download(&state, &wsus_url);
                             SetFocus(download);
                         }
@@ -668,7 +670,7 @@ pub(super) fn launch() -> Result<i32> {
                         let input = state.assessment().map(Assessment::download_input);
                         crate::choose_download(input, &mut wsus_url, &mut state.settings)
                     };
-                    refresh_url(&wsus_url);
+                    refresh_url(&wsus_url, state.settings.oss);
                     match started {
                         Ok(Some(updates)) => {
                             state.actions = Actions::default();
@@ -796,10 +798,16 @@ mod tests {
     #[test]
     fn manual_commands_are_reset_after_a_failed_retry() {
         let mut state = State::default();
-        state.finish_download(Ok(json!({"State":"READY","Mode":"MANUAL","Items":[
-            {"State":"CACHED","KB":"KB1234567","PackageType":"CAB","InstallCommand":"example"}
+        let dir = if cfg!(windows) {
+            r"C:\Packages"
+        } else {
+            "/Packages"
+        };
+        let hash = "A".repeat(64);
+        state.finish_download(Ok(json!({"State":"READY","Mode":"MANUAL","Directory":dir,"Items":[
+            {"State":"CACHED","KB":"KB1234567","PackageType":"CAB","SHA256":hash,"File":format!("{hash}.cab")}
         ]})));
-        assert!(state.actions.commands.contains("# example"));
+        assert!(state.actions.commands.contains("# $KB1234567_CAB="));
         state.finish_download(Err(anyhow!("unavailable")));
         assert!(!state.actions.available());
     }

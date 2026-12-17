@@ -144,14 +144,14 @@ public static class NemesWindow {
     [DllImport("user32.dll", EntryPoint="GetWindowLongW", ExactSpelling=true)]
     private static extern int GetWindowLong(IntPtr hwnd, int index);
     private const string ManualDialog = "手动安装 / Manual install";
-    private const string WsusDialog = "WSUS 地址 / WSUS address";
+    private const string SettingsDialog = "下载配置 / Download settings";
     private const string DetailsDialog = "本机登记信息 / Local registration details";
     private const string DownloadDialog = "下载补丁 / Download patches";
     private const string WsusOrigin = "https://wsus.example.test:8443";
     private static bool Click(IntPtr hwnd, uint expectedPid, int id) {
         // Never open Explorer, change the clipboard, contact WSUS or confirm a transfer.
         if ((id == 20 || id == 22 || id == 23) || id == 107 || id == 202 || id == 203 ||
-            (id == 1 && ReadText(hwnd, 128) != WsusDialog && ReadText(hwnd, 128) != ManualDialog)) return false;
+            (id == 1 && ReadText(hwnd, 128) != SettingsDialog && ReadText(hwnd, 128) != ManualDialog)) return false;
         IntPtr button = Button(hwnd, expectedPid, id, true);
         return button != IntPtr.Zero && PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
     }
@@ -304,12 +304,55 @@ public static class NemesWindow {
         }
         return false;
     }
+    private static bool OssPage(IntPtr dialog, uint pid, string path, bool valid) {
+        for (int i=0; i<40; i++) {
+            System.Threading.Thread.Sleep(50);
+            string summary = ReadText(GetDlgItem(dialog, 125), 1024);
+            if (ProtocolSelected(dialog, pid, 120, true) && ProtocolSelected(dialog, pid, 119, false) &&
+                Button(dialog, pid, 124, true) != IntPtr.Zero && Button(dialog, pid, 121, true) != IntPtr.Zero &&
+                ReadText(GetDlgItem(dialog, 123), 1024) == path && Button(dialog, pid, 1, valid) != IntPtr.Zero &&
+                ReadText(GetDlgItem(dialog, 122), 512).Contains("KB,URL") &&
+                (!valid || (summary.Contains("KB5137299") && summary.Contains("oss.example.test") && !summary.Contains("/patches/"))) &&
+                !IsWindowVisible(GetDlgItem(dialog, 104)) && !IsWindowVisible(GetDlgItem(dialog, 105)) &&
+                !IsWindowVisible(GetDlgItem(dialog, 107)) && !IsWindowVisible(GetDlgItem(dialog, 109)) &&
+                !IsWindowVisible(GetDlgItem(dialog, 114)) && !IsWindowVisible(GetDlgItem(dialog, 117))) return true;
+        }
+        return false;
+    }
+    // Validate a temporary file outside the EXE folder. Never contact a server.
+    public static bool CheckOssSettings(IntPtr hwnd, uint pid, string csv) {
+        if (System.IO.File.Exists(csv)) return false;
+        IntPtr dialog = OpenDialog(hwnd, pid, 16, SettingsDialog);
+        if (dialog == IntPtr.Zero || !CheckEndpoint(dialog, pid, false, "", "8530", false) ||
+            !EditAddress(dialog, pid, 104, "wsus.example.test") || !Click(dialog, pid, 120) ||
+            !OssPage(dialog, pid, "", false) || !EditAddress(dialog, pid, 123, csv) ||
+            !OssPage(dialog, pid, csv, false)) return false;
+        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab\r\n");
+        using (var file = System.IO.File.Open(csv, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)) {
+            file.Write(bytes, 0, bytes.Length);
+        }
+        try {
+            if (!Click(dialog, pid, 121) || !OssPage(dialog, pid, csv, true) ||
+                !EditAddress(dialog, pid, 123, csv + ".bad") || !OssPage(dialog, pid, csv + ".bad", false) ||
+                !EditAddress(dialog, pid, 123, csv) || !Click(dialog, pid, 121) ||
+                !OssPage(dialog, pid, csv, true) || !Click(dialog, pid, 119)) return false;
+            for (int i=0; i<40 && !IsWindowVisible(GetDlgItem(dialog, 114)); i++) System.Threading.Thread.Sleep(50);
+            if (!CheckEndpoint(dialog, pid, false, "wsus.example.test", "8530", true) ||
+                !Click(dialog, pid, 120) || !OssPage(dialog, pid, csv, true) ||
+                !CloseDialog(hwnd, pid, dialog, 1, "OSS   oss-ui.csv")) return false;
+            dialog = OpenDialog(hwnd, pid, 16, SettingsDialog);
+            return dialog != IntPtr.Zero && OssPage(dialog, pid, csv, true) &&
+                CloseDialog(hwnd, pid, dialog, 102, "离线 / Offline");
+        } finally {
+            System.IO.File.Delete(csv);
+        }
+    }
     public static bool CheckSavedRegistration(IntPtr hwnd, uint pid) {
         const string domain = "wsus.example.test";
         // Each edit starts from the same saved endpoint. Cancel must preserve
         // its original address and registration choice.
         foreach (int control in new int[] { 104, 105, 112 }) {
-            IntPtr dialog = OpenDialog(hwnd, pid, 16, WsusDialog);
+            IntPtr dialog = OpenDialog(hwnd, pid, 16, SettingsDialog);
             if (dialog == IntPtr.Zero || !CheckEndpoint(dialog, pid, true, domain, "8443", true, true) ||
                 !ToggleTlsOptions(dialog, pid, true)) return false;
             if (control == 112) {
@@ -323,12 +366,12 @@ public static class NemesWindow {
             if (!CloseDialog(hwnd, pid, dialog, 2, WsusOrigin)) return false;
         }
         // Apply an opt-out for this endpoint. The next dialog must restore it.
-        IntPtr saved = OpenDialog(hwnd, pid, 16, WsusDialog);
+        IntPtr saved = OpenDialog(hwnd, pid, 16, SettingsDialog);
         return saved != IntPtr.Zero && CheckEndpoint(saved, pid, true, domain, "8443", true, true) &&
             ToggleRegistration(saved, pid, false) && CloseDialog(hwnd, pid, saved, 1, WsusOrigin);
     }
     public static bool SetWsus(IntPtr hwnd, uint expectedPid, bool clear) {
-        IntPtr dialog = OpenDialog(hwnd, expectedPid, 16, WsusDialog);
+        IntPtr dialog = OpenDialog(hwnd, expectedPid, 16, SettingsDialog);
         if (dialog == IntPtr.Zero) return false;
         const string local = "10.20.30.40", domain = "wsus.example.test";
         if (clear) {
@@ -372,7 +415,7 @@ public static class NemesWindow {
             CloseDialog(hwnd, expectedPid, dialog, 1, WsusOrigin);
     }
     public static bool CancelAddressPrompt(IntPtr hwnd, uint expectedPid) {
-        IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, WsusDialog);
+        IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, SettingsDialog);
         return dialog != IntPtr.Zero && CheckEndpoint(dialog, expectedPid, false, "", "8530", false) &&
             EditAddress(dialog, expectedPid, 104, "wsus.example.test") &&
             CheckEndpoint(dialog, expectedPid, false, "wsus.example.test", "8530", true) &&
@@ -726,6 +769,8 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Assert-Test ([NemesWindow]::ReadManualGuide($window,$App.Id)) 'read-only CAB and MSU manual instructions open before any WSUS setup'
                         Write-Host 'PASS  Offline CAB and MSU guide / 下载前可查看手动安装步骤'
                         Assert-Test ([NemesWindow]::CancelAddressPrompt($window,$App.Id)) 'Download opens address entry and Cancel leaves the address empty'
+                        Assert-Test ([NemesWindow]::CheckOssSettings($window,$App.Id,(Join-Path $scratch 'oss-ui.csv'))) 'OSS and WSUS tabs keep independent fields, validate the local CSV, apply and clear'
+                        Write-Host 'PASS  OSS settings, CSV preview, reload and source isolation / OSS 本机清单重读及下载配置切换通过，未联网'
                         Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'verify address defaults, automatic local WSUS preflight and nine read-only registration fields'
                         Write-Host 'PASS  WSUS local precheck and nine registration fields / 本机登记预检、九项来源和只读状态验证通过，未联网'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'configured WSUS enables selection before scanning'

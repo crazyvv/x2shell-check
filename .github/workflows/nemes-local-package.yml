@@ -75,7 +75,7 @@ jobs:
           $exe = "target\$env:TARGET\release\IIS-check.exe"
           $version = $env:NEMESIIS_PACKAGE_VERSION
           $name = "nemes-local-v$version-windows-x86_64.zip"
-          $files = @($exe, 'release/nemes-local/START-HERE.txt', 'release/nemes-local/NOTICES.txt')
+          $files = @($exe, 'release/nemes-local/START-HERE.txt', 'release/nemes-local/NOTICES.txt', 'release/nemes-local/oss-packages.example.csv')
           New-Item -ItemType Directory -Path dist | Out-Null
           Compress-Archive -LiteralPath $files -DestinationPath "dist\$name"
           $digest = (Get-FileHash -Algorithm SHA256 "dist\$name").Hash.ToLowerInvariant()

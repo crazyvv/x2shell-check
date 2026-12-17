@@ -83,9 +83,9 @@ impl Issue {
         self
     }
 
-    pub(super) fn recoverable_get(self, saved: u64) -> bool {
+    pub(super) fn recoverable_get(self, has_prefix_or_range: bool) -> bool {
         if self.code == "EarlyEof" {
-            return saved > 0;
+            return has_prefix_or_range;
         }
         matches!(
             self.code,
@@ -96,44 +96,44 @@ impl Issue {
     fn guidance(self) -> (&'static str, &'static str) {
         match (self.stage, self.code, self.native) {
             ("Request" | "Receive", _, 12002) => (
-                "等待 WSUS 文件超时，请检查内容服务和网络。",
-                "The file request timed out. Check the WSUS content service and network.",
+                "等待文件超时，请检查下载服务和网络。",
+                "The file request timed out. Check the download server and network.",
             ),
             ("Request", _, 12029..=12031) => (
-                "无法连接到 WSUS 内容服务或连接已中断，请核对端口和防火墙。",
-                "The WSUS content connection failed or was interrupted. Check its port and firewall.",
+                "无法连接到下载服务或连接已中断，请核对端口和防火墙。",
+                "The file connection failed or was interrupted. Check the port and firewall.",
             ),
             ("Request", _, 12175) => (
                 "内容服务 TLS 协商或证书校验失败，请核对协议、端口和证书。",
                 "Content TLS negotiation or certificate verification failed. Check protocol, port and certificate.",
             ),
             ("Request", "AddressPolicy" | "URL_POLICY", _) => (
-                "文件地址不符合内网来源限制。",
-                "The package URL does not meet intranet source restrictions.",
+                "文件地址不符合所选下载来源的限制。",
+                "The package URL does not meet the selected source's restrictions.",
             ),
             ("Request", "PACKAGE_METADATA", _) => (
                 "包大小或摘要无效，已停止下载。",
                 "The expected size or digest is invalid. Download stopped.",
             ),
             ("Request", _, _) => (
-                "未能完成文件请求，请核对 WSUS 内容服务和网络。",
-                "The file request failed. Check the WSUS content service and network.",
+                "未能完成文件请求，请核对下载服务和网络。",
+                "The file request failed. Check the download server and network.",
             ),
             ("Response", "ContentRange", _) | ("Response", "HTTP_ERROR", 416) => (
-                "文件范围不匹配或服务器拒绝续传。请检查 WSUS 文件大小及网关对 Range 的支持。",
-                "Unexpected byte range or resume refused. Check WSUS file size and gateway support for Range requests.",
+                "文件范围不匹配或服务器拒绝分段请求。请检查源文件大小及网关对 Range 的支持。",
+                "Unexpected or rejected byte range. Check the source file size and gateway support for Range requests.",
             ),
             ("Response", "HTTP_ERROR", 401 | 403) => (
-                "文件访问被拒，请核对 WSUS Content 权限及 SSL 设置。",
-                "Access denied. Check WSUS Content permissions and SSL settings.",
+                "文件访问被拒，请核对下载权限及 HTTPS 设置。",
+                "Access denied. Check download permissions and HTTPS settings.",
             ),
             ("Response", "HTTP_ERROR", 404 | 410) => (
-                "内容服务找不到指定文件，请检查 WSUS 文件缓存。",
-                "The content service could not find the file. Check the WSUS cache.",
+                "下载服务找不到指定文件，请检查文件路径和缓存。",
+                "The server could not find the file. Check the file path and cache.",
             ),
             ("Response", "HTTP_ERROR", _) => (
-                "内容服务返回异常 HTTP 状态，请核对 WSUS 和 IIS 日志。",
-                "Unexpected HTTP status. Check WSUS and IIS logs.",
+                "下载服务返回异常 HTTP 状态，请核对服务端日志。",
+                "Unexpected HTTP status. Check the server logs.",
             ),
             ("Response", _, _) => (
                 "文件响应头缺失或不受支持。请检查代理、分块传输和内容编码。",
@@ -144,16 +144,16 @@ impl Issue {
                 "File length differs from the expected size. Check the cache and interrupted transfers.",
             ),
             ("Receive", "WinHttpReadData", 12030 | 12031) | ("Receive", "EarlyEof", _) => (
-                "文件传输连接中断。请核对 WSUS 的 IIS 日志、网关超时和 Range 请求记录。未保存残缺文件。",
-                "The file connection was interrupted. Check WSUS IIS logs, gateway timeouts and Range requests. No incomplete package was published.",
+                "文件传输连接中断。请核对服务端日志、网关超时和 Range 请求记录。未保存残缺文件。",
+                "The file connection was interrupted. Check server logs, gateway timeouts and Range requests. No incomplete package was published.",
             ),
             ("Receive", _, _) => (
-                "文件接收中断，请核对网络及 WSUS 内容服务。",
-                "File reception was interrupted. Check the network and WSUS content service.",
+                "文件接收中断，请核对网络及下载服务。",
+                "File reception was interrupted. Check the network and download server.",
             ),
             ("Verify", _, _) if self.state == HASH_ERROR => (
-                "文件摘要不符，请核对本机缓存和 WSUS 内容。请勿安装。",
-                "Digest mismatch. Check the local cache and WSUS content. Do not install.",
+                "文件摘要不符，请核对本机缓存和源文件。请勿安装。",
+                "Digest mismatch. Check the local cache and source file. Do not install.",
             ),
             ("Verify", "ROOT_POLICY_API" | "MICROSOFT_ROOT", _) => (
                 "微软根证书策略核验失败，请核对离线根证书和本机信任策略。",
@@ -168,8 +168,8 @@ impl Issue {
                 "Microsoft signature verification failed. Check the offline trust chain and file integrity. Do not install.",
             ),
             ("Verify", "PACKAGE_FORMAT", _) => (
-                "文件格式与所选补丁不匹配，请核对 WSUS 内容。",
-                "The file format does not match the selected package. Check WSUS content.",
+                "文件格式与所选补丁不匹配，请核对源文件。",
+                "The file format does not match the selected package. Check the source file.",
             ),
             (_, "PATH_REJECTED" | "UNSAFE_FILE", _) => (
                 "请核对程序及 Packages 目录是否位于本机固定磁盘，路径不得包含重解析点或多重硬链接。",
