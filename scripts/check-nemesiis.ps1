@@ -9,8 +9,8 @@
   建议在待检查的 Windows 主机上，以管理员身份打开 64 位 Windows PowerShell 5.1 或 PowerShell 7。
 
   Offline by default / 默认离线自查
-  Set -WsusUrl to query WSUS directly for missing MSUs. This sends the host name and client ID to WSUS.
-  指定 -WsusUrl 后，直接向该 WSUS 查询缺失的 MSU。查询会向 WSUS 发送主机名及客户端标识。
+  Set -WsusUrl to query WSUS directly for missing updates. This sends the host name and client ID to WSUS.
+  指定 -WsusUrl 后，直接向该 WSUS 查询缺失的更新。查询会向 WSUS 发送主机名及客户端标识。
   Prefer verified HTTPS. Each MSU must pass size, SHA-256 and Microsoft signature checks before use.
   建议使用已验证的 HTTPS 内网源。每个 MSU 都须通过大小、SHA-256 和微软签名校验。不会更改更新源。
   It does not install updates, recycle application pools, restart services or reboot the server.
@@ -110,16 +110,22 @@
   Retain 10 to 5,000 detail records, with a default limit of 300. Totals include records omitted from the report.
   证据明细保留上限可设为 10 至 5,000 条，默认 300 条。汇总仍包含省略的记录。
 .PARAMETER WsusUrl
-  Intranet origin, e.g. https://wsus.corp.example:8531. Verified MSUs go in Packages next to this script.
-  内网地址，例如 https://wsus.corp.example:8531。验证通过的 MSU 存入脚本同级的 Packages 子目录。
+  Intranet origin, e.g. https://wsus.corp.example:8531. Verified files go in Packages next to this script. A WSUS CAB is for staging only.
+  内网地址，例如 https://wsus.corp.example:8531。验证通过的文件存入脚本同级的 Packages 子目录。WSUS CAB 仅供备包。
   Explicit http:// uses 8530 unless a port is given. It exposes host identity, session data and packages in transit.
   显式填写 http:// 时默认使用 8530 端口。主机标识、会话及补丁均以明文传输，可能被截取或篡改。
+.PARAMETER AllowWsusCab
+  Prefer a standalone MSU. Allow staging an exact, pinned Microsoft WSUS CAB only when no MSU is offered.
+  优先下载独立 MSU。仅在没有 MSU 时，允许另存摘要已固定的微软 WSUS CAB，仅供备包，不执行安装。
+.PARAMETER WsusQueryOnly
+  With -WsusUrl, query metadata and package locations for the missing updates without downloading files.
+  与 -WsusUrl 配合，仅实时查询缺失更新的元数据及文件位置，不下载补丁。
 .PARAMETER SkipWsusCertificateCheck
   HTTPS only. Skip server identity verification for this WSUS during this run. An impostor may intercept the session.
   仅限 HTTPS。本次运行期间跳过指定 WSUS 的证书验证，无法核实服务器身份，可能遭遇冒充或拦截。
 .PARAMETER AllowWsusHttpContent
-  HTTPS only. Also accept complete MSUs advertised on this same host over HTTP port 8530. Cleartext can be altered.
-  仅限 HTTPS 源。额外允许同主机 HTTP 8530 端口提供的完整 MSU。明文内容可能被篡改，查询仍使用 HTTPS。
+  HTTPS only. Also accept packages advertised on this same host over HTTP port 8530. Cleartext can be altered.
+  仅限 HTTPS 源。额外允许同主机 HTTP 8530 端口提供的更新文件。明文内容可能被篡改，查询仍使用 HTTPS。
 .PARAMETER TimeLimitSeconds
   Time limit / 采集时限
   Set a soft time limit of 30 to 3,600 seconds. The default is 300 seconds. Pending system queries may finish later.
@@ -180,6 +186,8 @@ param(
     [ValidateRange(10,5000)][int]$MaxFindings = 300,
     [ValidateRange(30,3600)][int]$TimeLimitSeconds = 300,
     [string]$WsusUrl,
+    [switch]$WsusQueryOnly,
+    [switch]$AllowWsusCab,
     [switch]$SkipWsusCertificateCheck,
     [switch]$AllowWsusHttpContent,
     [switch]$Help
@@ -193,6 +201,7 @@ if ($Help) {
 # Keep the original codes for automation. 中文释义仅用于展示，自动化仍可读取原始代码。
 $NemesLabelsZh = [ordered]@{
     Download = [ordered]@{
+        QUERY_ONLY='已实时查询 WSUS，未下载文件'
         OFFLINE='离线自查，未配置下载'
         CONFIG_ERROR='请检查 WSUS 地址、传输选项或本地补丁目录'
         NOT_NEEDED='无需下载补丁包'
@@ -202,22 +211,24 @@ $NemesLabelsZh = [ordered]@{
         WSUS_ERROR='WSUS 查询失败，请核对内网地址、证书和服务权限'
     }
     DownloadItem = [ordered]@{
+        CAB_ONLY='WSUS 仅返回可核验的 CAB，默认仅下载 MSU。如需备包，请显式允许 CAB'
+        QUERY_ONLY='已返回匹配地址，尚未下载或校验文件'
         ACCESS_DENIED='WSUS 文件访问被拒绝。请核对 Content 目录权限及 SSL 要求。'
-        NO_LOCATION='WSUS 未返回文件位置，内容库也未找到完整 MSU。请核对产品同步、审批和文件缓存。'
+        NO_LOCATION='WSUS 未返回匹配的 MSU 或已核验 CAB 地址。请核对客户端组、审批和文件同步。'
         VERIFIED='已下载，摘要和微软签名均通过'
         CACHED='缓存包已重新核验'
         INSTALLED='当前安装记录已覆盖，无需下载'
         PENDING='组件维护待完成，请复核重启状态'
         REVIEW='安装或适用证据待核实，已跳过'
-        MISSING='内网缺包，WSUS 未提供所需的完整 MSU'
+        MISSING='WSUS 返回的文件地址不可用，请核对该文件的缓存和访问路径'
         BLOCKED='前置包未就绪，已跳过'
         HASH_ERROR='大小或 SHA-256 校验失败，未采用'
         SIGNATURE_ERROR='未能验证微软签名，未采用'
         FAILED='下载或本地文件操作失败'
         WSUS_ERROR='查询失败，未下载'
         HTTP_CONTENT_DISABLED='WSUS 提供同主机 HTTP 8530 文件，默认已阻止。接受明文风险后可显式允许'
-        SOURCE_REJECTED='下载地址被拒绝，请核对完整 MSU 的协议、主机和端口'
-        UNSUPPORTED='内置目录暂无可核验的适用完整 MSU'
+        SOURCE_REJECTED='下载地址被拒绝，请核对文件类型、协议、主机和端口'
+        UNSUPPORTED='内置基线中没有可核验的适用包'
     }
     DefenderService = [ordered]@{
         ABSENT='未安装 WinDefend 服务'; STOPPED='服务未运行或已禁用'; RUNNING='服务运行中'; UNKNOWN='服务状态未知'
@@ -396,7 +407,7 @@ $NemesEnglish = @{
     '工作进程 PID' = 'Worker PID'
     '工作进程 GUID' = 'Worker GUID'
     '子进程 PID' = 'Child PID'
-    'WSUS 未返回文件位置，内容库也未找到完整 MSU。请核对产品同步、审批和文件缓存。' = 'WSUS returned no location and the content store had no full MSU. Check product sync, approval and file caching.'
+    'WSUS 未返回匹配的 MSU 或已核验 CAB 地址。请核对客户端组、审批和文件同步。' = 'WSUS returned no matching MSU or pinned CAB URL. Check client group, approvals and content sync.'
     'WSUS 文件访问被拒绝。请核对 Content 目录权限及 SSL 要求。' = 'WSUS file access denied. Check Content permissions and SSL requirements.'
     '多项主机证据相关。立即保全日志、进程与文件，核实入侵路径及密钥影响。' = 'Multiple host signals correlate. Preserve logs, processes and files now. Verify the entry point and potential key exposure.'
     '异常请求涉及配置资源。核实响应内容、授权及密钥影响，不能据此确认密钥泄露。' = 'An unusual request involved configuration data. Check the response and authorization. Key exposure is unconfirmed.'
@@ -432,6 +443,9 @@ $NemesEnglish = @{
     '缩短单次回溯时段，按时间窗口复查原始日志。' = 'Review shorter windows of the original records to recover the missing timeline.'
     '离线自查，未配置下载' = 'Offline check. No download configuration.'
     '请检查 WSUS 地址、传输选项或本地补丁目录' = 'Check the WSUS address, transport options or local package folder.'
+    '已实时查询 WSUS，未下载文件' = 'WSUS queried. No files downloaded.'
+    '已返回匹配地址，尚未下载或校验文件' = 'Matching URL returned. File not downloaded or verified.'
+    'WSUS 仅返回可核验的 CAB，默认仅下载 MSU。如需备包，请显式允许 CAB' = 'WSUS only returned a pinned CAB. Downloads default to MSU. Opt in to stage a CAB.'
     '无需下载补丁包' = 'No downloads needed.'
     '所需包均已核验，未执行安装' = 'Required packages verified. No installation performed.'
     '部分补丁包未就绪，请按明细复核' = 'Some packages are unavailable. Review the details.'
@@ -442,15 +456,15 @@ $NemesEnglish = @{
     '当前安装记录已覆盖，无需下载' = 'Already covered by installed updates.'
     '组件维护待完成，请复核重启状态' = 'Servicing pending. Check reboot status.'
     '安装或适用证据待核实，已跳过' = 'Installation or applicability uncertain. Skipped.'
-    '内网缺包，WSUS 未提供所需的完整 MSU' = 'The required full MSU is unavailable on WSUS.'
+    'WSUS 返回的文件地址不可用，请核对该文件的缓存和访问路径' = 'The file URL advertised by WSUS was unavailable. Check the content cache and path.'
     '前置包未就绪，已跳过' = 'Prerequisite unavailable. Skipped.'
     '大小或 SHA-256 校验失败，未采用' = 'Size or SHA-256 mismatch. Rejected.'
     '未能验证微软签名，未采用' = 'Microsoft signature could not be verified. Rejected.'
     '下载或本地文件操作失败' = 'Download or local file operation failed.'
     '查询失败，未下载' = 'Query failed. No download.'
     'WSUS 提供同主机 HTTP 8530 文件，默认已阻止。接受明文风险后可显式允许' = 'Same-host HTTP files on port 8530 are blocked by default. Allow only if you accept the cleartext risk.'
-    '下载地址被拒绝，请核对完整 MSU 的协议、主机和端口' = 'Download URL rejected. Check the full MSU location, protocol, host and port.'
-    '内置目录暂无可核验的适用完整 MSU' = 'No verifiable full MSU for this platform in the built-in catalog.'
+    '下载地址被拒绝，请核对文件类型、协议、主机和端口' = 'Download URL rejected. Check file type, protocol, host and port.'
+    '内置基线中没有可核验的适用包' = 'No verifiable package for this platform in the built-in baseline.'
     '未加载 System.Web 模块' = 'No System.Web module loaded'
     '已加载的 System.Web 模块与 .NET 安装记录不一致' = 'A loaded System.Web module conflicts with .NET Framework installation records.'
     '.NET Framework 4.x 注册信息与组件证据不一致' = '.NET Framework 4.x registration conflicts with component evidence.'
@@ -871,7 +885,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.5.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.6.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -1541,56 +1555,56 @@ function Read-Registry([string]$Key) {
 # BEGIN MANAGED DOWNLOADS
 $NemesCatalog = @'
 [
-  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Client","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"93670420-dcad-46a0-a52d-d311f29a2062","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":[]},
-  {"KB":"KB5134786","Build":14393,"Product":"Client","UpdateID":"1f766f25-02c7-4169-afa6-6a02aecebba5","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"]},
-  {"KB":"KB5137295","Build":14393,"Product":"Client","UpdateID":"b2721612-b78b-47b2-8db5-a7dd4c76d161","Name":"windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu","Digest":"6xzP7cebirbaThCE8xOe5uccIgU=","SHA256":"C96691F96104E025DCAFF0DAFF9C1068DE467095481CA86968C2A3A772B98AFA","Size":64113632,"Prerequisites":[]},
-  {"KB":"KB5143581","Build":14393,"Product":"Client","UpdateID":"92d57017-82d3-4fce-89f9-b23d7370992c","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786"},
-  {"KB":"KB5005112","Build":17763,"MinimumUBR":null,"Product":"Client","Name":"windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu","UpdateID":"2aa60267-ea74-4beb-9da4-bcb3da165726","Size":14473143,"Digest":"gdCdxpeFIOGm1Es7FVZ2Z/g+uiw=","SHA256":"34E34AC2D0AA4477C04A49E0B159E130879B217BB0C91F4167D9A37B23210D59","Prerequisites":[],"MinimumSSU":2111},
-  {"KB":"KB5062557","Build":17763,"MinimumUBR":7558,"Product":"Client","Name":"windows10.0-kb5062557-x64_cf62475a0842bb1dc1f73180bc478ad7d8d9c7ab.msu","UpdateID":"3c9efba8-77e4-4219-86e9-3d63af5ed80c","Size":739196007,"Digest":"z2JHWghCux3B9zGAvEeK19jZx6s=","SHA256":"4D9DB36760F2EA5876F5212F1A977B64917061B06B257F876C8F036F629691F2","Prerequisites":["KB5005112"]},
-  {"KB":"KB5137289","Build":17763,"Product":"Client","UpdateID":"ebfdf6f9-a3f9-42c7-b7c4-8e729582ee2b","Name":"windows10.0-kb5137289-x64-ndp48_5d3b4f017d57280abb45c0854871a2cf447a75b4.msu","Digest":"XTtPAX1XKAq7RcCFSHGiz0R6dbQ=","SHA256":"0032FE7371AD93FAF269D6194E1CA1525E88FB1819017056FFD072711B2CDEEC","Size":96670925,"Prerequisites":[]},
-  {"KB":"KB5137290","Build":17763,"Product":"Client","UpdateID":"7b6d454e-c4c4-4e31-8c9e-91e811f93467","Name":"windows10.0-kb5137290-x64_b2bf6dc14335be77b22e703848812954a6cdca6c.msu","Digest":"sr9twUM1vneyLnA4SIEpVKbNymw=","SHA256":"D1FCA8104DA41EA8D601E81B9A16B29432001D288FD93EB030DA33E4265E8E25","Size":91738084,"Prerequisites":[]},
-  {"KB":"KB5143582","Build":17763,"Product":"Client","UpdateID":"8665c9a2-c77f-4766-a156-7a1dbe6cbd9a","Name":"windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu","Digest":"o/3RuJo6xQgK1s8RaGlrk9s0xfw=","SHA256":"2CBFD484D41D788E5AFCE487BEFA86C0529297228238719550A766D06312719F","Size":910801781,"Prerequisites":["KB5062557"]},
-  {"KB":"KB5062554","Build":19044,"MinimumUBR":6093,"Product":"Client","Name":"windows10.0-kb5062554-x64_b32d25f4c33036643e843e2079b9ce57fef91124.msu","UpdateID":"840ca2c5-047c-4641-8da9-1be69d17dc00","Size":758501019,"Digest":"sy0l9MMwNmQ+hD4gebnOV/75ESQ=","SHA256":"0D3CC4EFA520856387EB414DD42FD759C50E5E9F0B53BEC76FE09D8A86E9A8BC","Prerequisites":[]},
-  {"KB":"KB5137285","Build":19044,"Product":"Client","UpdateID":"68f2a800-c001-4b59-8504-991dcfa3761b","Name":"windows10.0-kb5137285-x64-ndp481_ec424eeaad54167700c09cf52e3b9eda1311eb41.msu","Digest":"7EJO6q1UFncAwJz1Ljue2hMR60E=","SHA256":"47BFE92B42EAC8E60B3AD4E0685DA8C1E0F4ECF96D11A07B9DF22394FEA49921","Size":97766539,"Prerequisites":[]},
-  {"KB":"KB5137288","Build":19044,"Product":"Client","UpdateID":"5b96e76b-2f11-4b95-9b62-2d87437697c8","Name":"windows10.0-kb5137288-x64-ndp48_f5f423db3fcce3985ba509bb82f489bbfbcee03b.msu","Digest":"9fQj2z/M45hbpQm7gvSJu/vO4Ds=","SHA256":"3EA969711F37AA5CCE16977BD81D0D8737C4FB5127A1B525DA3EBAD8AA4686A0","Size":82544316,"Prerequisites":[]},
-  {"KB":"KB5143583","Build":19044,"Product":"Client","UpdateID":"e7a1d0b2-6b31-42a2-b510-ed82ef5c141b","Name":"windows10.0-kb5143583-x64_aa262933f1ea5287f2819bf875dfdf54c2647301.msu","Digest":"qiYpM/HqUofygZv4dd/fVMJkcwE=","SHA256":"58EBCC98DBC5AE13CD4798E31260A46376DDC338234F283D6202C956E09CE570","Size":1033700528,"Prerequisites":["KB5062554"]},
-  {"KB":"KB5062554","Build":19045,"MinimumUBR":6093,"Product":"Client","Name":"windows10.0-kb5062554-x64_b32d25f4c33036643e843e2079b9ce57fef91124.msu","UpdateID":"4c764172-70bc-4cde-95c3-adb718554138","Size":758501019,"Digest":"sy0l9MMwNmQ+hD4gebnOV/75ESQ=","SHA256":"0D3CC4EFA520856387EB414DD42FD759C50E5E9F0B53BEC76FE09D8A86E9A8BC","Prerequisites":[]},
-  {"KB":"KB5137285","Build":19045,"Product":"Client","UpdateID":"b3e8b335-510a-4cc2-82f7-6c47cc81a63b","Name":"windows10.0-kb5137285-x64-ndp481_ec424eeaad54167700c09cf52e3b9eda1311eb41.msu","Digest":"7EJO6q1UFncAwJz1Ljue2hMR60E=","SHA256":"47BFE92B42EAC8E60B3AD4E0685DA8C1E0F4ECF96D11A07B9DF22394FEA49921","Size":97766539,"Prerequisites":[]},
-  {"KB":"KB5137288","Build":19045,"Product":"Client","UpdateID":"2d7f7af2-430e-488a-b0fd-6803c108107f","Name":"windows10.0-kb5137288-x64-ndp48_f5f423db3fcce3985ba509bb82f489bbfbcee03b.msu","Digest":"9fQj2z/M45hbpQm7gvSJu/vO4Ds=","SHA256":"3EA969711F37AA5CCE16977BD81D0D8737C4FB5127A1B525DA3EBAD8AA4686A0","Size":82544316,"Prerequisites":[]},
-  {"KB":"KB5143583","Build":19045,"Product":"Client","UpdateID":"de28e479-3857-4d92-9d23-b18b19bc5636","Name":"windows10.0-kb5143583-x64_aa262933f1ea5287f2819bf875dfdf54c2647301.msu","Digest":"qiYpM/HqUofygZv4dd/fVMJkcwE=","SHA256":"58EBCC98DBC5AE13CD4798E31260A46376DDC338234F283D6202C956E09CE570","Size":1033700528,"Prerequisites":["KB5062554"]},
-  {"KB":"KB5043080","Build":26100,"Product":"Client","UpdateID":"8cea1349-3ff8-4482-af64-9db80cb71ffb","Name":"windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu","Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4","Size":533761740,"Prerequisites":[],"MinimumUBR":1742},
-  {"KB":"KB5060842","Build":26100,"MinimumUBR":4349,"Product":"Client","Name":"windows11.0-kb5060842-x64_07871bda98c444c14691e0a90560306703b739cf.msu","UpdateID":"2609130a-fa7e-48b3-b60f-7d66b92ddefe","Size":2629410170,"Digest":"B4cb2pjERMFGkeCpBWAwZwO3Oc8=","SHA256":"D4A0CE28C647DF336CDD47CD4F4A3FB1869A5F0EB0F7A1C165C82A91E5BA3056","Prerequisites":["KB5043080"]},
-  {"KB":"KB5137282","Build":26100,"Product":"Client","UpdateID":"4b78c0df-0515-4d04-b15b-4409d01d30fc","Name":"windows11.0-kb5137282-x64-ndp481_bbcebf76a7279994641423104869a95bfff81be6.msu","Digest":"u86/dqcnmZRkFCMQSGmpW//4G+Y=","SHA256":"43579D889718FD07A850C9FC896AA0EC146D9100A2716D51A2AE35E823ED74C0","Size":97073543,"Prerequisites":[]},
-  {"KB":"KB5143579","Build":26100,"Product":"Client","UpdateID":"21f05e97-4133-4f14-bfd3-38ba3aeb9759","Name":"windows11.0-kb5143579-x64_16114f4c9d6d0654c57d06cad1034f866d0f7c0a.msu","Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524","Size":4806205167,"Prerequisites":["KB5043080","KB5060842"]},
+  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Client","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"93670420-dcad-46a0-a52d-d311f29a2062","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":[],"WsusPayload":{"ParentID":"93670420-dcad-46a0-a52d-d311f29a2062","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"2ee3c523-6fc5-469e-a030-05f8ceca8f78","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
+  {"KB":"KB5134786","Build":14393,"Product":"Client","UpdateID":"1f766f25-02c7-4169-afa6-6a02aecebba5","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"],"WsusPayload":{"ParentID":"1f766f25-02c7-4169-afa6-6a02aecebba5","ParentRevision":200,"ParentKB":"KB5134786","UpdateID":"242aecac-aa48-4101-a583-7ff6439f9354","RevisionNumber":200,"Name":"windows10.0-kb5134786-x64.cab","Size":1733079917,"Digest":"4PUlnTB3qoGBtURxN7ry9YQItD0=","SHA256":"4AB845EA4A30E5562934FDBE07910C5D76C0607458E63C1675256C7216B0580E"}},
+  {"KB":"KB5137295","Build":14393,"Product":"Client","UpdateID":"b2721612-b78b-47b2-8db5-a7dd4c76d161","Name":"windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu","Digest":"6xzP7cebirbaThCE8xOe5uccIgU=","SHA256":"C96691F96104E025DCAFF0DAFF9C1068DE467095481CA86968C2A3A772B98AFA","Size":64113632,"Prerequisites":[],"WsusPayload":{"ParentID":"b2721612-b78b-47b2-8db5-a7dd4c76d161","ParentRevision":201,"ParentKB":"KB5137295","UpdateID":"9ce94962-0528-40c7-be8b-e51d017cb675","RevisionNumber":201,"Name":"Windows10.0-KB5137295-x64-NDP48.cab","Size":63973741,"Digest":"H9Vm3Kbsw3zdfwFO10TlYjmujTk=","SHA256":"732991A0291710482A41EED1E73CCBB512105D25C50F306B9194E54444FEE9EB"}},
+  {"KB":"KB5143581","Build":14393,"Product":"Client","UpdateID":"92d57017-82d3-4fce-89f9-b23d7370992c","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786","WsusPayload":{"ParentID":"92d57017-82d3-4fce-89f9-b23d7370992c","ParentRevision":200,"ParentKB":"KB5143581","UpdateID":"6ae8e21e-4243-4988-a0c3-6c1c3577eb4b","RevisionNumber":200,"Name":"windows10.0-kb5143581-x64.cab","Size":1732850038,"Digest":"sUVLFhL9Lb+jmEh6O5fsvspHFZI=","SHA256":"AB4F6CB71D930ED7550946487AD6654E6E334C2F56A586743CDC786F6FDE592D"}},
+  {"KB":"KB5005112","Build":17763,"MinimumUBR":null,"Product":"Client","Name":"windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu","UpdateID":"2aa60267-ea74-4beb-9da4-bcb3da165726","Size":14473143,"Digest":"gdCdxpeFIOGm1Es7FVZ2Z/g+uiw=","SHA256":"34E34AC2D0AA4477C04A49E0B159E130879B217BB0C91F4167D9A37B23210D59","Prerequisites":[],"MinimumSSU":2111,"WsusPayload":{"ParentID":"2aa60267-ea74-4beb-9da4-bcb3da165726","ParentRevision":200,"ParentKB":"KB5005112","UpdateID":"05a24f43-290f-4c38-a689-52671fb069b5","RevisionNumber":200,"Name":"Windows10.0-KB5005112-x64.cab","Size":14341636,"Digest":"mZGWBtRjKx9Lm9S/9Io2Nzl3YEc=","SHA256":"2A2F49D4C94A5C7D9D030F7B82AD7A6466E6CA2D4E2516F27764971966953D51"}},
+  {"KB":"KB5062557","Build":17763,"MinimumUBR":7558,"Product":"Client","Name":"windows10.0-kb5062557-x64_cf62475a0842bb1dc1f73180bc478ad7d8d9c7ab.msu","UpdateID":"3c9efba8-77e4-4219-86e9-3d63af5ed80c","Size":739196007,"Digest":"z2JHWghCux3B9zGAvEeK19jZx6s=","SHA256":"4D9DB36760F2EA5876F5212F1A977B64917061B06B257F876C8F036F629691F2","Prerequisites":["KB5005112"],"WsusPayload":{"ParentID":"3c9efba8-77e4-4219-86e9-3d63af5ed80c","ParentRevision":200,"ParentKB":"KB5062557","UpdateID":"e90da521-c07d-4239-b0bc-579a885c34a4","RevisionNumber":200,"Name":"Windows10.0-KB5062557-x64.cab","Size":722413294,"Digest":"OHiNIv2aO4/YOKcCoy7e6V40g1Q=","SHA256":"89E5DDFF88486BD4F49016ADE88E58037479D3862913535218987050594CBD05"}},
+  {"KB":"KB5137289","Build":17763,"Product":"Client","UpdateID":"ebfdf6f9-a3f9-42c7-b7c4-8e729582ee2b","Name":"windows10.0-kb5137289-x64-ndp48_5d3b4f017d57280abb45c0854871a2cf447a75b4.msu","Digest":"XTtPAX1XKAq7RcCFSHGiz0R6dbQ=","SHA256":"0032FE7371AD93FAF269D6194E1CA1525E88FB1819017056FFD072711B2CDEEC","Size":96670925,"Prerequisites":[],"WsusPayload":{"ParentID":"8cebc2a2-8cf5-4de3-bc2f-40bedfc7dc5b","ParentRevision":200,"ParentKB":"KB5139772","UpdateID":"b6d12ea7-79ca-4982-80f5-b0d240fb4fd3","RevisionNumber":200,"Name":"Windows10.0-KB5137289-x64-NDP48.cab","Size":96529996,"Digest":"/rYkSZg2vBr4/bLkmjmeb4N0HW0=","SHA256":"AA29CB9F7467A11E21C3AD9C1CD964DE8BE4C0C48E05E81B320CAA161176B519"}},
+  {"KB":"KB5137290","Build":17763,"Product":"Client","UpdateID":"7b6d454e-c4c4-4e31-8c9e-91e811f93467","Name":"windows10.0-kb5137290-x64_b2bf6dc14335be77b22e703848812954a6cdca6c.msu","Digest":"sr9twUM1vneyLnA4SIEpVKbNymw=","SHA256":"D1FCA8104DA41EA8D601E81B9A16B29432001D288FD93EB030DA33E4265E8E25","Size":91738084,"Prerequisites":[],"WsusPayload":{"ParentID":"8cebc2a2-8cf5-4de3-bc2f-40bedfc7dc5b","ParentRevision":200,"ParentKB":"KB5139772","UpdateID":"a99a82fd-cbfd-4bd1-962a-bbeaf9772a9b","RevisionNumber":200,"Name":"Windows10.0-KB5137290-x64.cab","Size":91576130,"Digest":"7mqj+UEw1gc8aEAJNA1Vt+cVNyg=","SHA256":"096050242533497A0BC2A356A2E36D00713D344030AD238289B974BFD3EEFAD4"}},
+  {"KB":"KB5143582","Build":17763,"Product":"Client","UpdateID":"8665c9a2-c77f-4766-a156-7a1dbe6cbd9a","Name":"windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu","Digest":"o/3RuJo6xQgK1s8RaGlrk9s0xfw=","SHA256":"2CBFD484D41D788E5AFCE487BEFA86C0529297228238719550A766D06312719F","Size":910801781,"Prerequisites":["KB5062557"],"WsusPayload":{"ParentID":"8665c9a2-c77f-4766-a156-7a1dbe6cbd9a","ParentRevision":200,"ParentKB":"KB5143582","UpdateID":"10170c42-0087-4e6e-b9e4-7653a6956d36","RevisionNumber":200,"Name":"Windows10.0-KB5143582-x64.cab","Size":893277079,"Digest":"HQRloOXJ8ndff5X2GOAG3BjOsqI=","SHA256":"B8FEA5F5E22C1FC8AB9359FA8618E62425F4D7477ADBD7F6B0A46173BB357D84"}},
+  {"KB":"KB5062554","Build":19044,"MinimumUBR":6093,"Product":"Client","Name":"windows10.0-kb5062554-x64_b32d25f4c33036643e843e2079b9ce57fef91124.msu","UpdateID":"840ca2c5-047c-4641-8da9-1be69d17dc00","Size":758501019,"Digest":"sy0l9MMwNmQ+hD4gebnOV/75ESQ=","SHA256":"0D3CC4EFA520856387EB414DD42FD759C50E5E9F0B53BEC76FE09D8A86E9A8BC","Prerequisites":[],"WsusPayload":{"ParentID":"840ca2c5-047c-4641-8da9-1be69d17dc00","ParentRevision":200,"ParentKB":"KB5062554","UpdateID":"da4278ae-f1b1-46a3-a8e6-5effe65b7ec1","RevisionNumber":200,"Name":"Windows10.0-KB5062554-x64.cab","Size":741564878,"Digest":"0bjIYyJ5abb+lGN/cbcbQg60yRk=","SHA256":"A0302B0E4AFF9541A353F4CEA7209A4E12992F2DF123849083AF15690A887127"}},
+  {"KB":"KB5137285","Build":19044,"Product":"Client","UpdateID":"68f2a800-c001-4b59-8504-991dcfa3761b","Name":"windows10.0-kb5137285-x64-ndp481_ec424eeaad54167700c09cf52e3b9eda1311eb41.msu","Digest":"7EJO6q1UFncAwJz1Ljue2hMR60E=","SHA256":"47BFE92B42EAC8E60B3AD4E0685DA8C1E0F4ECF96D11A07B9DF22394FEA49921","Size":97766539,"Prerequisites":[],"WsusPayload":{"ParentID":"036fad74-55e6-4c17-abd6-10dad2fb16c0","ParentRevision":200,"ParentKB":"KB5139806","UpdateID":"ce11b656-a6b7-4720-a770-4298a770040f","RevisionNumber":200,"Name":"Windows10.0-KB5137285-x64-NDP481.cab","Size":97651301,"Digest":"c56DlWH134ZRf55yi7VrL3SVcpk=","SHA256":"9D47EEED5BD1416F1F053369E79EBD42226CAF3B9C1F210E1F6EAE217A734E9C"}},
+  {"KB":"KB5137288","Build":19044,"Product":"Client","UpdateID":"5b96e76b-2f11-4b95-9b62-2d87437697c8","Name":"windows10.0-kb5137288-x64-ndp48_f5f423db3fcce3985ba509bb82f489bbfbcee03b.msu","Digest":"9fQj2z/M45hbpQm7gvSJu/vO4Ds=","SHA256":"3EA969711F37AA5CCE16977BD81D0D8737C4FB5127A1B525DA3EBAD8AA4686A0","Size":82544316,"Prerequisites":[],"WsusPayload":{"ParentID":"036fad74-55e6-4c17-abd6-10dad2fb16c0","ParentRevision":200,"ParentKB":"KB5139806","UpdateID":"6a984269-ca70-4e8f-a47e-dbafbd4b5478","RevisionNumber":200,"Name":"Windows10.0-KB5137288-x64-NDP48.cab","Size":82388170,"Digest":"4+bHU3LlEo6wFALfwDQw40GM2EQ=","SHA256":"47C8C24DA1E100262DEBFE5606E235AE06171988CE5FF2A2EBB1AD1F485C04FB"}},
+  {"KB":"KB5143583","Build":19044,"Product":"Client","UpdateID":"e7a1d0b2-6b31-42a2-b510-ed82ef5c141b","Name":"windows10.0-kb5143583-x64_aa262933f1ea5287f2819bf875dfdf54c2647301.msu","Digest":"qiYpM/HqUofygZv4dd/fVMJkcwE=","SHA256":"58EBCC98DBC5AE13CD4798E31260A46376DDC338234F283D6202C956E09CE570","Size":1033700528,"Prerequisites":["KB5062554"],"WsusPayload":{"ParentID":"e7a1d0b2-6b31-42a2-b510-ed82ef5c141b","ParentRevision":200,"ParentKB":"KB5143583","UpdateID":"88bea86b-40cb-4468-ac59-f435fb31199e","RevisionNumber":200,"Name":"Windows10.0-KB5143583-x64.cab","Size":1016126916,"Digest":"6jrsWNDEGRSjgwt6QGJeU9Z/ogQ=","SHA256":"6411B57A2D39D5A65BBC2598692BCD799B076D90C88BBC536F69E60146DE98F2"}},
+  {"KB":"KB5062554","Build":19045,"MinimumUBR":6093,"Product":"Client","Name":"windows10.0-kb5062554-x64_b32d25f4c33036643e843e2079b9ce57fef91124.msu","UpdateID":"4c764172-70bc-4cde-95c3-adb718554138","Size":758501019,"Digest":"sy0l9MMwNmQ+hD4gebnOV/75ESQ=","SHA256":"0D3CC4EFA520856387EB414DD42FD759C50E5E9F0B53BEC76FE09D8A86E9A8BC","Prerequisites":[],"WsusPayload":{"ParentID":"4c764172-70bc-4cde-95c3-adb718554138","ParentRevision":200,"ParentKB":"KB5062554","UpdateID":"4dd480d7-9ed3-419d-8e74-7a2640feba47","RevisionNumber":200,"Name":"Windows10.0-KB5062554-x64.cab","Size":741564878,"Digest":"0bjIYyJ5abb+lGN/cbcbQg60yRk=","SHA256":"A0302B0E4AFF9541A353F4CEA7209A4E12992F2DF123849083AF15690A887127"}},
+  {"KB":"KB5137285","Build":19045,"Product":"Client","UpdateID":"b3e8b335-510a-4cc2-82f7-6c47cc81a63b","Name":"windows10.0-kb5137285-x64-ndp481_ec424eeaad54167700c09cf52e3b9eda1311eb41.msu","Digest":"7EJO6q1UFncAwJz1Ljue2hMR60E=","SHA256":"47BFE92B42EAC8E60B3AD4E0685DA8C1E0F4ECF96D11A07B9DF22394FEA49921","Size":97766539,"Prerequisites":[],"WsusPayload":{"ParentID":"7894bf75-11b7-4346-870f-78b845459232","ParentRevision":200,"ParentKB":"KB5139773","UpdateID":"d5dd168c-6801-41f1-b983-a22ecac279ec","RevisionNumber":200,"Name":"Windows10.0-KB5137285-x64-NDP481.cab","Size":97651301,"Digest":"c56DlWH134ZRf55yi7VrL3SVcpk=","SHA256":"9D47EEED5BD1416F1F053369E79EBD42226CAF3B9C1F210E1F6EAE217A734E9C"}},
+  {"KB":"KB5137288","Build":19045,"Product":"Client","UpdateID":"2d7f7af2-430e-488a-b0fd-6803c108107f","Name":"windows10.0-kb5137288-x64-ndp48_f5f423db3fcce3985ba509bb82f489bbfbcee03b.msu","Digest":"9fQj2z/M45hbpQm7gvSJu/vO4Ds=","SHA256":"3EA969711F37AA5CCE16977BD81D0D8737C4FB5127A1B525DA3EBAD8AA4686A0","Size":82544316,"Prerequisites":[],"WsusPayload":{"ParentID":"7894bf75-11b7-4346-870f-78b845459232","ParentRevision":200,"ParentKB":"KB5139773","UpdateID":"f76c8378-4099-4cb2-824b-1919d3eb47e9","RevisionNumber":200,"Name":"Windows10.0-KB5137288-x64-NDP48.cab","Size":82388170,"Digest":"4+bHU3LlEo6wFALfwDQw40GM2EQ=","SHA256":"47C8C24DA1E100262DEBFE5606E235AE06171988CE5FF2A2EBB1AD1F485C04FB"}},
+  {"KB":"KB5143583","Build":19045,"Product":"Client","UpdateID":"de28e479-3857-4d92-9d23-b18b19bc5636","Name":"windows10.0-kb5143583-x64_aa262933f1ea5287f2819bf875dfdf54c2647301.msu","Digest":"qiYpM/HqUofygZv4dd/fVMJkcwE=","SHA256":"58EBCC98DBC5AE13CD4798E31260A46376DDC338234F283D6202C956E09CE570","Size":1033700528,"Prerequisites":["KB5062554"],"WsusPayload":{"ParentID":"de28e479-3857-4d92-9d23-b18b19bc5636","ParentRevision":200,"ParentKB":"KB5143583","UpdateID":"e02520c9-e29f-44aa-b918-39cb3db40bf2","RevisionNumber":200,"Name":"Windows10.0-KB5143583-x64.cab","Size":1016126916,"Digest":"6jrsWNDEGRSjgwt6QGJeU9Z/ogQ=","SHA256":"6411B57A2D39D5A65BBC2598692BCD799B076D90C88BBC536F69E60146DE98F2"}},
+  {"KB":"KB5043080","Build":26100,"Product":"Client","UpdateID":"8cea1349-3ff8-4482-af64-9db80cb71ffb","Name":"windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu","Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4","Size":533761740,"Prerequisites":[],"MinimumUBR":1742,"WsusPayload":{"ParentID":"806457f6-4a6a-4ed3-af2a-35595960acfa","ParentRevision":100,"ParentKB":"KB5043080","UpdateID":"1aeb2be2-332e-4950-834f-256e9c75dee9","RevisionNumber":100,"Name":"Windows11.0-KB5043080-x64.msu","Size":533761740,"Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4"}},
+  {"KB":"KB5060842","Build":26100,"MinimumUBR":4349,"Product":"Client","Name":"windows11.0-kb5060842-x64_07871bda98c444c14691e0a90560306703b739cf.msu","UpdateID":"2609130a-fa7e-48b3-b60f-7d66b92ddefe","Size":2629410170,"Digest":"B4cb2pjERMFGkeCpBWAwZwO3Oc8=","SHA256":"D4A0CE28C647DF336CDD47CD4F4A3FB1869A5F0EB0F7A1C165C82A91E5BA3056","Prerequisites":["KB5043080"],"WsusPayload":{"ParentID":"1423492c-fbbb-4652-a5ac-01cfe0e757b6","ParentRevision":100,"ParentKB":"KB5060842","UpdateID":"8f9b7ab8-5a4d-426d-8371-122b27447a0e","RevisionNumber":100,"Name":"Windows11.0-KB5060842-x64.msu","Size":2629410170,"Digest":"B4cb2pjERMFGkeCpBWAwZwO3Oc8=","SHA256":"D4A0CE28C647DF336CDD47CD4F4A3FB1869A5F0EB0F7A1C165C82A91E5BA3056"}},
+  {"KB":"KB5137282","Build":26100,"Product":"Client","UpdateID":"4b78c0df-0515-4d04-b15b-4409d01d30fc","Name":"windows11.0-kb5137282-x64-ndp481_bbcebf76a7279994641423104869a95bfff81be6.msu","Digest":"u86/dqcnmZRkFCMQSGmpW//4G+Y=","SHA256":"43579D889718FD07A850C9FC896AA0EC146D9100A2716D51A2AE35E823ED74C0","Size":97073543,"Prerequisites":[],"WsusPayload":{"ParentID":"e62c53df-97fd-4619-ab2b-6ad484f52fc5","ParentRevision":100,"ParentKB":"KB5137282","UpdateID":"99d034fa-8500-482a-b1e9-f481d240e467","RevisionNumber":100,"Name":"Windows11.0-KB5137282-x64-NDP481.cab","Size":96987551,"Digest":"/8BcOKmxgxNHxy/lBHVoph6ulLw=","SHA256":"3EDC6EB93032D33C7ECEBCEBC70784295A53B3AB5414CBAA5A774BB08EEEDD96"}},
+  {"KB":"KB5143579","Build":26100,"Product":"Client","UpdateID":"21f05e97-4133-4f14-bfd3-38ba3aeb9759","Name":"windows11.0-kb5143579-x64_16114f4c9d6d0654c57d06cad1034f866d0f7c0a.msu","Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524","Size":4806205167,"Prerequisites":["KB5043080","KB5060842"],"WsusPayload":{"ParentID":"f6111a2d-4144-4091-926d-96968c66e773","ParentRevision":100,"ParentKB":"KB5143579","UpdateID":"259905ae-809e-4981-b20a-aaec0ddd1139","RevisionNumber":100,"Name":"Windows11.0-KB5143579-x64.msu","Size":4806205167,"Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524"}},
   {"KB":"KB5143899","Build":26100,"Product":"Client","UpdateID":"4b9b2937-49de-4b47-9842-356d9aa1ee50","Name":"windows11.0-kb5143899-x64_d866c29a70d6675bcaee067dc5e21d20e05c889e.msu","Digest":"2GbCmnDWZ1vK7gZ9xeIdIOBciJ4=","SHA256":"9E2EA74F98FF9C26788D9CF313F7F1666EBAA59B3410B0BAF5F7BFA2031B12FF","Size":4769295620,"Prerequisites":["KB5043080","KB5060842"],"Supersedes":"KB5143579"},
-  {"KB":"KB5043080","Build":26200,"Product":"Client","UpdateID":"8cea1349-3ff8-4482-af64-9db80cb71ffb","Name":"windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu","Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4","Size":533761740,"Prerequisites":[],"MinimumUBR":0},
-  {"KB":"KB5137282","Build":26200,"Product":"Client","UpdateID":"15d98d23-a0e9-40fb-b661-aab10c5e2255","Name":"windows11.0-kb5137282-x64-ndp481_bbcebf76a7279994641423104869a95bfff81be6.msu","Digest":"u86/dqcnmZRkFCMQSGmpW//4G+Y=","SHA256":"43579D889718FD07A850C9FC896AA0EC146D9100A2716D51A2AE35E823ED74C0","Size":97073543,"Prerequisites":[]},
-  {"KB":"KB5143579","Build":26200,"Product":"Client","UpdateID":"ed669283-8dbb-414f-87e9-e3e400eb9d48","Name":"windows11.0-kb5143579-x64_16114f4c9d6d0654c57d06cad1034f866d0f7c0a.msu","Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524","Size":4806205167,"Prerequisites":["KB5043080"]},
+  {"KB":"KB5043080","Build":26200,"Product":"Client","UpdateID":"8cea1349-3ff8-4482-af64-9db80cb71ffb","Name":"windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu","Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4","Size":533761740,"Prerequisites":[],"MinimumUBR":0,"WsusPayload":{"ParentID":"b9b6ca9b-897e-466a-be8c-36d216d49fe3","ParentRevision":100,"ParentKB":"KB5143579","UpdateID":"f5860f4f-0bac-4f65-bee8-ba5d9c926924","RevisionNumber":100,"Name":"Windows11.0-KB5043080-x64.msu","Size":533761740,"Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4"}},
+  {"KB":"KB5137282","Build":26200,"Product":"Client","UpdateID":"15d98d23-a0e9-40fb-b661-aab10c5e2255","Name":"windows11.0-kb5137282-x64-ndp481_bbcebf76a7279994641423104869a95bfff81be6.msu","Digest":"u86/dqcnmZRkFCMQSGmpW//4G+Y=","SHA256":"43579D889718FD07A850C9FC896AA0EC146D9100A2716D51A2AE35E823ED74C0","Size":97073543,"Prerequisites":[],"WsusPayload":{"ParentID":"2e8c3556-98b7-4d62-9353-313aeeb108d7","ParentRevision":100,"ParentKB":"KB5137282","UpdateID":"7630c603-6514-4e09-a4a0-8c5c9c4a75f0","RevisionNumber":100,"Name":"Windows11.0-KB5137282-x64-NDP481.cab","Size":96987551,"Digest":"/8BcOKmxgxNHxy/lBHVoph6ulLw=","SHA256":"3EDC6EB93032D33C7ECEBCEBC70784295A53B3AB5414CBAA5A774BB08EEEDD96"}},
+  {"KB":"KB5143579","Build":26200,"Product":"Client","UpdateID":"ed669283-8dbb-414f-87e9-e3e400eb9d48","Name":"windows11.0-kb5143579-x64_16114f4c9d6d0654c57d06cad1034f866d0f7c0a.msu","Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524","Size":4806205167,"Prerequisites":["KB5043080"],"WsusPayload":{"ParentID":"b9b6ca9b-897e-466a-be8c-36d216d49fe3","ParentRevision":100,"ParentKB":"KB5143579","UpdateID":"f5860f4f-0bac-4f65-bee8-ba5d9c926924","RevisionNumber":100,"Name":"Windows11.0-KB5143579-x64.msu","Size":4806205167,"Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524"}},
   {"KB":"KB5143899","Build":26200,"Product":"Client","UpdateID":"a43a726b-dfc5-4389-b4cb-2c655dda20af","Name":"windows11.0-kb5143899-x64_d866c29a70d6675bcaee067dc5e21d20e05c889e.msu","Digest":"2GbCmnDWZ1vK7gZ9xeIdIOBciJ4=","SHA256":"9E2EA74F98FF9C26788D9CF313F7F1666EBAA59B3410B0BAF5F7BFA2031B12FF","Size":4769295620,"Prerequisites":["KB5043080"],"Supersedes":"KB5143579"},
-  {"KB":"KB5043080","Build":26300,"Product":"Client","UpdateID":"8cea1349-3ff8-4482-af64-9db80cb71ffb","Name":"windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu","Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4","Size":533761740,"Prerequisites":[],"MinimumUBR":0},
+  {"KB":"KB5043080","Build":26300,"Product":"Client","UpdateID":"8cea1349-3ff8-4482-af64-9db80cb71ffb","Name":"windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu","Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4","Size":533761740,"Prerequisites":[],"MinimumUBR":0,"WsusPayload":{"ParentID":"c556a497-c7ad-4c7b-acb6-2fad8ec9b62a","ParentRevision":100,"ParentKB":"KB5143579","UpdateID":"825e4cf6-75c6-467d-94e7-795552ad6250","RevisionNumber":100,"Name":"Windows11.0-KB5043080-x64.msu","Size":533761740,"Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4"}},
   {"KB":"KB5124010","Build":26300,"MinimumUBR":9550,"Product":"Client","Name":"windows11.0-kb5124010-x64_95a6272121df38221bfafc90b50baa8ec3e5294e.msu","UpdateID":"9937e74a-ee38-475d-ba5d-b5d72d242a88","Size":4689703377,"Digest":"laYnISHfOCIb+vyQtQuqjsPlKU4=","SHA256":"2BB0E126CCEDE1FB770BE74B2D8783AC2F941B4EFC7A388FA4A21F7EF699426A","Prerequisites":["KB5043080"]},
-  {"KB":"KB5137299","Build":26300,"Product":"Client","UpdateID":"556e7fdd-6b2b-432a-a4ae-380165dabd0e","Name":"windows11.0-kb5137299-x64-ndp481_39076c826f79cf5f914c7765254f17ee244de294.msu","Digest":"OQdsgm95z1+RTHdlJU8X7iRN4pQ=","SHA256":"CE24BA9600F2CBE80ECFB77F62B7ACE19F65B5FA4AFC8C0B93C26909716FB111","Size":106604901,"Prerequisites":[]},
-  {"KB":"KB5143579","Build":26300,"Product":"Client","UpdateID":"9259271a-14af-4150-9684-a51836592851","Name":"windows11.0-kb5143579-x64_16114f4c9d6d0654c57d06cad1034f866d0f7c0a.msu","Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524","Size":4806205167,"Prerequisites":["KB5043080","KB5124010"]},
+  {"KB":"KB5137299","Build":26300,"Product":"Client","UpdateID":"556e7fdd-6b2b-432a-a4ae-380165dabd0e","Name":"windows11.0-kb5137299-x64-ndp481_39076c826f79cf5f914c7765254f17ee244de294.msu","Digest":"OQdsgm95z1+RTHdlJU8X7iRN4pQ=","SHA256":"CE24BA9600F2CBE80ECFB77F62B7ACE19F65B5FA4AFC8C0B93C26909716FB111","Size":106604901,"Prerequisites":[],"WsusPayload":{"ParentID":"e431c2bb-a3e0-4436-a1aa-595a778e1251","ParentRevision":100,"ParentKB":"KB5137299","UpdateID":"a8ad28d2-eff2-4c3a-96ec-4a83636ca8c3","RevisionNumber":100,"Name":"Windows11.0-KB5137299-x64-NDP481.cab","Size":106487352,"Digest":"NxOxrdjkIvVIqK1H51hitJdgwGo=","SHA256":"8D24EB435883469C0BF203FD992C9F7AAA786E4DB3883414D94B21434129FF08"}},
+  {"KB":"KB5143579","Build":26300,"Product":"Client","UpdateID":"9259271a-14af-4150-9684-a51836592851","Name":"windows11.0-kb5143579-x64_16114f4c9d6d0654c57d06cad1034f866d0f7c0a.msu","Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524","Size":4806205167,"Prerequisites":["KB5043080","KB5124010"],"WsusPayload":{"ParentID":"c556a497-c7ad-4c7b-acb6-2fad8ec9b62a","ParentRevision":100,"ParentKB":"KB5143579","UpdateID":"825e4cf6-75c6-467d-94e7-795552ad6250","RevisionNumber":100,"Name":"Windows11.0-KB5143579-x64.msu","Size":4806205167,"Digest":"FhFPTJ1tBlTFfQbK0QNPhm0PfAo=","SHA256":"12637B67905A4D601A280F931A21D959228A4666AD6753BEEECAB12F93FFC524"}},
   {"KB":"KB5143899","Build":26300,"Product":"Client","UpdateID":"81212b30-5f54-4b3f-8131-49f1625db979","Name":"windows11.0-kb5143899-x64_d866c29a70d6675bcaee067dc5e21d20e05c889e.msu","Digest":"2GbCmnDWZ1vK7gZ9xeIdIOBciJ4=","SHA256":"9E2EA74F98FF9C26788D9CF313F7F1666EBAA59B3410B0BAF5F7BFA2031B12FF","Size":4769295620,"Prerequisites":["KB5043080","KB5124010"],"Supersedes":"KB5143579"},
-  {"KB":"KB5137297","Build":28000,"Product":"Client","UpdateID":"3dedfac4-b06c-4a9d-8286-07763a8a4c3b","Name":"windows11.0-kb5137297-x64-ndp481_c80237d04a5b3b1dd9ca6b962f0ce8dbe9594d82.msu","Digest":"yAI30EpbOx3ZymuWLwzo2+lZTYI=","SHA256":"6DA0332FF3E5DA6431B6574F3187EB7DCB54690F8FF23BEE44C0C54F64C1C172","Size":47180039,"Prerequisites":[]},
-  {"KB":"KB5143578","Build":28000,"Product":"Client","UpdateID":"cb3addb1-87de-49f4-99d1-249fd3c0838f","Name":"windows11.0-kb5143578-x64_c368d50fa3c48896fb2f81c44af8537b8d271f5c.msu","Digest":"w2jVD6PEiJb7L4HESvhTe40nH1w=","SHA256":"268FBE44C096AA6EE8267F4E20AECC15F7669BD480EDD994A182E6059A471CB0","Size":4853475939,"Prerequisites":[]},
+  {"KB":"KB5137297","Build":28000,"Product":"Client","UpdateID":"3dedfac4-b06c-4a9d-8286-07763a8a4c3b","Name":"windows11.0-kb5137297-x64-ndp481_c80237d04a5b3b1dd9ca6b962f0ce8dbe9594d82.msu","Digest":"yAI30EpbOx3ZymuWLwzo2+lZTYI=","SHA256":"6DA0332FF3E5DA6431B6574F3187EB7DCB54690F8FF23BEE44C0C54F64C1C172","Size":47180039,"Prerequisites":[],"WsusPayload":{"ParentID":"ee640b48-af47-4971-a12a-f3fd88dd321a","ParentRevision":100,"ParentKB":"KB5137297","UpdateID":"5b50a285-5362-44a6-a43b-04babe7d0859","RevisionNumber":100,"Name":"Windows11.0-KB5137297-x64-NDP481.cab","Size":47013232,"Digest":"6Kt4bUC92ZOqVbon4IcmVIHqFqg=","SHA256":"6CD19DE90848B028F787023B20EE7AC8776383CCBBCB844FC047F430E1AC6A60"}},
+  {"KB":"KB5143578","Build":28000,"Product":"Client","UpdateID":"cb3addb1-87de-49f4-99d1-249fd3c0838f","Name":"windows11.0-kb5143578-x64_c368d50fa3c48896fb2f81c44af8537b8d271f5c.msu","Digest":"w2jVD6PEiJb7L4HESvhTe40nH1w=","SHA256":"268FBE44C096AA6EE8267F4E20AECC15F7669BD480EDD994A182E6059A471CB0","Size":4853475939,"Prerequisites":[],"WsusPayload":{"ParentID":"b6e366a5-4416-4785-84e9-6ec0589d1de8","ParentRevision":100,"ParentKB":"KB5143578","UpdateID":"dde96710-e779-49e8-948b-4ab2b50f4176","RevisionNumber":100,"Name":"Windows11.0-KB5143578-x64.msu","Size":4853475939,"Digest":"w2jVD6PEiJb7L4HESvhTe40nH1w=","SHA256":"268FBE44C096AA6EE8267F4E20AECC15F7669BD480EDD994A182E6059A471CB0"}},
   {"KB":"KB5143901","Build":28000,"Product":"Client","UpdateID":"8832a53e-2f6a-4f7b-9694-c8d33ad14e5f","Name":"windows11.0-kb5143901-x64_946187b81f51a4fc779565840e388f6801b8184c.msu","Digest":"lGGHuB9RpPx3lWWEDjiPaAG4GEw=","SHA256":"A23CFEDF6B4341195A93D57375003DE79259A7EFB8559975C341518A166AC34E","Size":4853662429,"Prerequisites":[],"Supersedes":"KB5143578"},
-  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Server","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":[]},
-  {"KB":"KB5134786","Build":14393,"Product":"Server","UpdateID":"19968cda-e765-40c3-97a3-65ae50a8f064","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"]},
-  {"KB":"KB5137295","Build":14393,"Product":"Server","UpdateID":"23240461-c89f-4587-b8dd-dd23ea5eefb1","Name":"windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu","Digest":"6xzP7cebirbaThCE8xOe5uccIgU=","SHA256":"C96691F96104E025DCAFF0DAFF9C1068DE467095481CA86968C2A3A772B98AFA","Size":64113632,"Prerequisites":[]},
-  {"KB":"KB5143581","Build":14393,"Product":"Server","UpdateID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786"},
-  {"KB":"KB5005112","Build":17763,"MinimumUBR":null,"Product":"Server","Name":"windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu","UpdateID":"c93b3ce0-c637-47c6-9ba7-ca7725eb5a98","Size":14473143,"Digest":"gdCdxpeFIOGm1Es7FVZ2Z/g+uiw=","SHA256":"34E34AC2D0AA4477C04A49E0B159E130879B217BB0C91F4167D9A37B23210D59","Prerequisites":[],"MinimumSSU":2111},
-  {"KB":"KB5062557","Build":17763,"MinimumUBR":7558,"Product":"Server","Name":"windows10.0-kb5062557-x64_cf62475a0842bb1dc1f73180bc478ad7d8d9c7ab.msu","UpdateID":"34d72c76-85c4-484c-830d-f91ab49daccd","Size":739196007,"Digest":"z2JHWghCux3B9zGAvEeK19jZx6s=","SHA256":"4D9DB36760F2EA5876F5212F1A977B64917061B06B257F876C8F036F629691F2","Prerequisites":["KB5005112"]},
-  {"KB":"KB5137289","Build":17763,"Product":"Server","UpdateID":"1a4b7697-bbf5-493e-941e-d6b778e0c7bf","Name":"windows10.0-kb5137289-x64-ndp48_5d3b4f017d57280abb45c0854871a2cf447a75b4.msu","Digest":"XTtPAX1XKAq7RcCFSHGiz0R6dbQ=","SHA256":"0032FE7371AD93FAF269D6194E1CA1525E88FB1819017056FFD072711B2CDEEC","Size":96670925,"Prerequisites":[]},
-  {"KB":"KB5137290","Build":17763,"Product":"Server","UpdateID":"5391bf79-d52b-4d5b-8fe7-237c7a31d59d","Name":"windows10.0-kb5137290-x64_b2bf6dc14335be77b22e703848812954a6cdca6c.msu","Digest":"sr9twUM1vneyLnA4SIEpVKbNymw=","SHA256":"D1FCA8104DA41EA8D601E81B9A16B29432001D288FD93EB030DA33E4265E8E25","Size":91738084,"Prerequisites":[]},
-  {"KB":"KB5143582","Build":17763,"Product":"Server","UpdateID":"2d034742-616e-4b29-a796-d9df05571ffc","Name":"windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu","Digest":"o/3RuJo6xQgK1s8RaGlrk9s0xfw=","SHA256":"2CBFD484D41D788E5AFCE487BEFA86C0529297228238719550A766D06312719F","Size":910801781,"Prerequisites":["KB5062557"]},
-  {"KB":"KB5062572","Build":20348,"MinimumUBR":3932,"Product":"Server","Name":"windows10.0-kb5062572-x64_7ec1c18060e3b03fd005a21ac3f4f7c726962c1d.msu","UpdateID":"dc75aca2-0d25-4cdb-a102-e9ae9d4953da","Size":418934396,"Digest":"fsHBgGDjsD/QBaIaw/T3xyaWLB0=","SHA256":"2AEDC5621BC3A23A36122118896915D25066E4303F1A4E266CF09E795C021C27","Prerequisites":[]},
-  {"KB":"KB5137284","Build":20348,"Product":"Server","UpdateID":"f17d32aa-0ff9-4868-8696-0f198c28f5eb","Name":"windows10.0-kb5137284-x64-ndp481_5c0042077c156198fe75e13ab56d5e8fdb854723.msu","Digest":"XABCB3wVYZj+deE6tW1ej9uFRyM=","SHA256":"9DA2C7314EFE5BBFF7FF54BE6C65E0F14BC06EB976C5414944D989106238DF58","Size":96858065,"Prerequisites":[]},
-  {"KB":"KB5137287","Build":20348,"Product":"Server","UpdateID":"8d997c41-e732-4fd2-b566-57f18fd3bb81","Name":"windows10.0-kb5137287-x64-ndp48_f158b8233dc919e1e05eee762672afcd5d8b2904.msu","Digest":"8Vi4Iz3JGeHgXu52JnKvzV2LKQQ=","SHA256":"07BA220A6FABF1A0959D260E9D2DEBC5B46676D34078374A45672087BB4173A5","Size":80673886,"Prerequisites":[]},
-  {"KB":"KB5143584","Build":20348,"Product":"Server","UpdateID":"ea3a07d7-bf65-446d-a279-853c8a95f403","Name":"windows10.0-kb5143584-x64_435762a5ca9b4dacca31e05e72690ae41b3b19c0.msu","Digest":"Q1dipcqbTazKMeBecmkK5Bs7GcA=","SHA256":"A2E15C3DFBAC545E1EBD02AF79D1BC905CC6232635E22B038A7172E08AFAC9F5","Size":618445849,"Prerequisites":["KB5062572"]},
-  {"KB":"KB5043080","Build":26100,"Product":"Server","UpdateID":"fe12f49d-f2f0-4de3-a2ed-2946a5bbd7ef","Name":"windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu","Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4","Size":533761740,"Prerequisites":[],"MinimumUBR":1742},
-  {"KB":"KB5137282","Build":26100,"Product":"Server","UpdateID":"dfefe672-6a73-4e11-8009-f99974edf6eb","Name":"windows11.0-kb5137282-x64-ndp481_bbcebf76a7279994641423104869a95bfff81be6.msu","Digest":"u86/dqcnmZRkFCMQSGmpW//4G+Y=","SHA256":"43579D889718FD07A850C9FC896AA0EC146D9100A2716D51A2AE35E823ED74C0","Size":97073543,"Prerequisites":[]},
-  {"KB":"KB5143580","Build":26100,"Product":"Server","UpdateID":"816c90aa-8479-4090-a723-118af930a5aa","Name":"windows11.0-kb5143580-x64_bb20f6fca5282bdfa7e60318a930a73da82e53e8.msu","Digest":"uyD2/KUoK9+n5gMYqTCnPaguU+g=","SHA256":"63786A3F68C95AD04437BBA7010D3F950573CE47FC68F49F15346736A2B4EE52","Size":2079552296,"Prerequisites":["KB5043080"]}
+  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Server","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":[],"WsusPayload":{"ParentID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"5f33096b-a745-4713-97cc-838ab202c95d","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
+  {"KB":"KB5134786","Build":14393,"Product":"Server","UpdateID":"19968cda-e765-40c3-97a3-65ae50a8f064","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"],"WsusPayload":{"ParentID":"19968cda-e765-40c3-97a3-65ae50a8f064","ParentRevision":200,"ParentKB":"KB5134786","UpdateID":"5360490e-ab3b-4e52-9c9c-d0f4a0980c1d","RevisionNumber":200,"Name":"windows10.0-kb5134786-x64.cab","Size":1733079917,"Digest":"4PUlnTB3qoGBtURxN7ry9YQItD0=","SHA256":"4AB845EA4A30E5562934FDBE07910C5D76C0607458E63C1675256C7216B0580E"}},
+  {"KB":"KB5137295","Build":14393,"Product":"Server","UpdateID":"23240461-c89f-4587-b8dd-dd23ea5eefb1","Name":"windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu","Digest":"6xzP7cebirbaThCE8xOe5uccIgU=","SHA256":"C96691F96104E025DCAFF0DAFF9C1068DE467095481CA86968C2A3A772B98AFA","Size":64113632,"Prerequisites":[],"WsusPayload":{"ParentID":"23240461-c89f-4587-b8dd-dd23ea5eefb1","ParentRevision":200,"ParentKB":"KB5137295","UpdateID":"688242fa-1a21-4bc7-946c-3b030aed600c","RevisionNumber":200,"Name":"Windows10.0-KB5137295-x64-NDP48.cab","Size":63973741,"Digest":"H9Vm3Kbsw3zdfwFO10TlYjmujTk=","SHA256":"732991A0291710482A41EED1E73CCBB512105D25C50F306B9194E54444FEE9EB"}},
+  {"KB":"KB5143581","Build":14393,"Product":"Server","UpdateID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786","WsusPayload":{"ParentID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","ParentRevision":200,"ParentKB":"KB5143581","UpdateID":"52cee759-6f37-4154-baab-2e46305a6f28","RevisionNumber":200,"Name":"windows10.0-kb5143581-x64.cab","Size":1732850038,"Digest":"sUVLFhL9Lb+jmEh6O5fsvspHFZI=","SHA256":"AB4F6CB71D930ED7550946487AD6654E6E334C2F56A586743CDC786F6FDE592D"}},
+  {"KB":"KB5005112","Build":17763,"MinimumUBR":null,"Product":"Server","Name":"windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu","UpdateID":"c93b3ce0-c637-47c6-9ba7-ca7725eb5a98","Size":14473143,"Digest":"gdCdxpeFIOGm1Es7FVZ2Z/g+uiw=","SHA256":"34E34AC2D0AA4477C04A49E0B159E130879B217BB0C91F4167D9A37B23210D59","Prerequisites":[],"MinimumSSU":2111,"WsusPayload":{"ParentID":"c93b3ce0-c637-47c6-9ba7-ca7725eb5a98","ParentRevision":200,"ParentKB":"KB5005112","UpdateID":"69649c52-95e8-4148-9e8c-6335206e7c6a","RevisionNumber":200,"Name":"Windows10.0-KB5005112-x64.cab","Size":14341636,"Digest":"mZGWBtRjKx9Lm9S/9Io2Nzl3YEc=","SHA256":"2A2F49D4C94A5C7D9D030F7B82AD7A6466E6CA2D4E2516F27764971966953D51"}},
+  {"KB":"KB5062557","Build":17763,"MinimumUBR":7558,"Product":"Server","Name":"windows10.0-kb5062557-x64_cf62475a0842bb1dc1f73180bc478ad7d8d9c7ab.msu","UpdateID":"34d72c76-85c4-484c-830d-f91ab49daccd","Size":739196007,"Digest":"z2JHWghCux3B9zGAvEeK19jZx6s=","SHA256":"4D9DB36760F2EA5876F5212F1A977B64917061B06B257F876C8F036F629691F2","Prerequisites":["KB5005112"],"WsusPayload":{"ParentID":"34d72c76-85c4-484c-830d-f91ab49daccd","ParentRevision":200,"ParentKB":"KB5062557","UpdateID":"8814a26a-c764-4654-a83f-63eb10c4f551","RevisionNumber":200,"Name":"Windows10.0-KB5062557-x64.cab","Size":722413294,"Digest":"OHiNIv2aO4/YOKcCoy7e6V40g1Q=","SHA256":"89E5DDFF88486BD4F49016ADE88E58037479D3862913535218987050594CBD05"}},
+  {"KB":"KB5137289","Build":17763,"Product":"Server","UpdateID":"1a4b7697-bbf5-493e-941e-d6b778e0c7bf","Name":"windows10.0-kb5137289-x64-ndp48_5d3b4f017d57280abb45c0854871a2cf447a75b4.msu","Digest":"XTtPAX1XKAq7RcCFSHGiz0R6dbQ=","SHA256":"0032FE7371AD93FAF269D6194E1CA1525E88FB1819017056FFD072711B2CDEEC","Size":96670925,"Prerequisites":[],"WsusPayload":{"ParentID":"b583461d-6581-404c-a58d-bc240f5727c8","ParentRevision":200,"ParentKB":"KB5139772","UpdateID":"2037a478-bde4-4d0f-ada6-cd9df5cf0e01","RevisionNumber":200,"Name":"Windows10.0-KB5137289-x64-NDP48.cab","Size":96529996,"Digest":"/rYkSZg2vBr4/bLkmjmeb4N0HW0=","SHA256":"AA29CB9F7467A11E21C3AD9C1CD964DE8BE4C0C48E05E81B320CAA161176B519"}},
+  {"KB":"KB5137290","Build":17763,"Product":"Server","UpdateID":"5391bf79-d52b-4d5b-8fe7-237c7a31d59d","Name":"windows10.0-kb5137290-x64_b2bf6dc14335be77b22e703848812954a6cdca6c.msu","Digest":"sr9twUM1vneyLnA4SIEpVKbNymw=","SHA256":"D1FCA8104DA41EA8D601E81B9A16B29432001D288FD93EB030DA33E4265E8E25","Size":91738084,"Prerequisites":[],"WsusPayload":{"ParentID":"b583461d-6581-404c-a58d-bc240f5727c8","ParentRevision":200,"ParentKB":"KB5139772","UpdateID":"7e79b3b6-b5c7-4adf-bc23-796944078907","RevisionNumber":200,"Name":"Windows10.0-KB5137290-x64.cab","Size":91576130,"Digest":"7mqj+UEw1gc8aEAJNA1Vt+cVNyg=","SHA256":"096050242533497A0BC2A356A2E36D00713D344030AD238289B974BFD3EEFAD4"}},
+  {"KB":"KB5143582","Build":17763,"Product":"Server","UpdateID":"2d034742-616e-4b29-a796-d9df05571ffc","Name":"windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu","Digest":"o/3RuJo6xQgK1s8RaGlrk9s0xfw=","SHA256":"2CBFD484D41D788E5AFCE487BEFA86C0529297228238719550A766D06312719F","Size":910801781,"Prerequisites":["KB5062557"],"WsusPayload":{"ParentID":"2d034742-616e-4b29-a796-d9df05571ffc","ParentRevision":200,"ParentKB":"KB5143582","UpdateID":"d06de78a-ab5a-4db4-a66e-cfd32a39cc52","RevisionNumber":200,"Name":"Windows10.0-KB5143582-x64.cab","Size":893277079,"Digest":"HQRloOXJ8ndff5X2GOAG3BjOsqI=","SHA256":"B8FEA5F5E22C1FC8AB9359FA8618E62425F4D7477ADBD7F6B0A46173BB357D84"}},
+  {"KB":"KB5062572","Build":20348,"MinimumUBR":3932,"Product":"Server","Name":"windows10.0-kb5062572-x64_7ec1c18060e3b03fd005a21ac3f4f7c726962c1d.msu","UpdateID":"dc75aca2-0d25-4cdb-a102-e9ae9d4953da","Size":418934396,"Digest":"fsHBgGDjsD/QBaIaw/T3xyaWLB0=","SHA256":"2AEDC5621BC3A23A36122118896915D25066E4303F1A4E266CF09E795C021C27","Prerequisites":[],"WsusPayload":{"ParentID":"dc75aca2-0d25-4cdb-a102-e9ae9d4953da","ParentRevision":200,"ParentKB":"KB5062572","UpdateID":"3c3c8a18-9079-41c2-b00b-fe488b045513","RevisionNumber":200,"Name":"Windows10.0-KB5062572-x64.cab","Size":402075816,"Digest":"2IaaWah2dzhqjb/CxAMSBn2XK3A=","SHA256":"2C68F90657B5E150AAB9586A4CDAF65A1230D43D6BA3D7AF8852A36A7D5F2C21"}},
+  {"KB":"KB5137284","Build":20348,"Product":"Server","UpdateID":"f17d32aa-0ff9-4868-8696-0f198c28f5eb","Name":"windows10.0-kb5137284-x64-ndp481_5c0042077c156198fe75e13ab56d5e8fdb854723.msu","Digest":"XABCB3wVYZj+deE6tW1ej9uFRyM=","SHA256":"9DA2C7314EFE5BBFF7FF54BE6C65E0F14BC06EB976C5414944D989106238DF58","Size":96858065,"Prerequisites":[],"WsusPayload":{"ParentID":"518e8c19-88b2-4f35-b0b0-84fe4cb0cd16","ParentRevision":200,"ParentKB":"KB5139776","UpdateID":"e82354a6-bf70-4202-b4c2-5616b262bc0a","RevisionNumber":200,"Name":"Windows10.0-KB5137284-x64-NDP481.cab","Size":96745259,"Digest":"6nCuwhiGW/ge86akYOxnF15Dwqk=","SHA256":"7A91220EC04B853072E8210358680C168013264458715F471090BA305C35C9EF"}},
+  {"KB":"KB5137287","Build":20348,"Product":"Server","UpdateID":"8d997c41-e732-4fd2-b566-57f18fd3bb81","Name":"windows10.0-kb5137287-x64-ndp48_f158b8233dc919e1e05eee762672afcd5d8b2904.msu","Digest":"8Vi4Iz3JGeHgXu52JnKvzV2LKQQ=","SHA256":"07BA220A6FABF1A0959D260E9D2DEBC5B46676D34078374A45672087BB4173A5","Size":80673886,"Prerequisites":[],"WsusPayload":{"ParentID":"518e8c19-88b2-4f35-b0b0-84fe4cb0cd16","ParentRevision":200,"ParentKB":"KB5139776","UpdateID":"1c5b131b-40db-4b89-9679-4dcb9b6021a9","RevisionNumber":200,"Name":"Windows10.0-KB5137287-x64-NDP48.cab","Size":80517725,"Digest":"yQMuica0IU37Uuh10h6YP7C3178=","SHA256":"0111D60D294DA4590560D766D45025A722609A7FBBE304E0E8E8990647C84443"}},
+  {"KB":"KB5143584","Build":20348,"Product":"Server","UpdateID":"ea3a07d7-bf65-446d-a279-853c8a95f403","Name":"windows10.0-kb5143584-x64_435762a5ca9b4dacca31e05e72690ae41b3b19c0.msu","Digest":"Q1dipcqbTazKMeBecmkK5Bs7GcA=","SHA256":"A2E15C3DFBAC545E1EBD02AF79D1BC905CC6232635E22B038A7172E08AFAC9F5","Size":618445849,"Prerequisites":["KB5062572"],"WsusPayload":{"ParentID":"ea3a07d7-bf65-446d-a279-853c8a95f403","ParentRevision":200,"ParentKB":"KB5143584","UpdateID":"9467ca43-d07c-47d2-9879-1fd70ee46a4d","RevisionNumber":200,"Name":"Windows10.0-KB5143584-x64.cab","Size":600988566,"Digest":"T8MpmQv1sJpFlBNHAuNzqSWFMo0=","SHA256":"F6E9873C02AD8B88D0DE06E0707526814A354C04456DD6F8FB78A1C154A37E84"}},
+  {"KB":"KB5043080","Build":26100,"Product":"Server","UpdateID":"fe12f49d-f2f0-4de3-a2ed-2946a5bbd7ef","Name":"windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu","Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4","Size":533761740,"Prerequisites":[],"MinimumUBR":1742,"WsusPayload":{"ParentID":"37e7f002-4e03-40d7-86f7-96c819c37499","ParentRevision":100,"ParentKB":"KB5043080","UpdateID":"6a04bded-a627-4f96-9b76-188d68868faa","RevisionNumber":100,"Name":"Windows11.0-KB5043080-x64.msu","Size":533761740,"Digest":"lTRJZyBz+PuZuttMxtXXhJucg+g=","SHA256":"819632610A101AF11C72907FB13FF05B5FB4222C0E263EE9A03BCC1D1D5F26A4"}},
+  {"KB":"KB5137282","Build":26100,"Product":"Server","UpdateID":"dfefe672-6a73-4e11-8009-f99974edf6eb","Name":"windows11.0-kb5137282-x64-ndp481_bbcebf76a7279994641423104869a95bfff81be6.msu","Digest":"u86/dqcnmZRkFCMQSGmpW//4G+Y=","SHA256":"43579D889718FD07A850C9FC896AA0EC146D9100A2716D51A2AE35E823ED74C0","Size":97073543,"Prerequisites":[],"WsusPayload":{"ParentID":"5b2a09ce-2d11-42d2-a167-bbee562086e8","ParentRevision":100,"ParentKB":"KB5137282","UpdateID":"8e165382-77dc-47e9-b3ad-561355cd8a60","RevisionNumber":100,"Name":"Windows11.0-KB5137282-x64-NDP481.cab","Size":96987551,"Digest":"/8BcOKmxgxNHxy/lBHVoph6ulLw=","SHA256":"3EDC6EB93032D33C7ECEBCEBC70784295A53B3AB5414CBAA5A774BB08EEEDD96"}},
+  {"KB":"KB5143580","Build":26100,"Product":"Server","UpdateID":"816c90aa-8479-4090-a723-118af930a5aa","Name":"windows11.0-kb5143580-x64_bb20f6fca5282bdfa7e60318a930a73da82e53e8.msu","Digest":"uyD2/KUoK9+n5gMYqTCnPaguU+g=","SHA256":"63786A3F68C95AD04437BBA7010D3F950573CE47FC68F49F15346736A2B4EE52","Size":2079552296,"Prerequisites":["KB5043080"],"WsusPayload":{"ParentID":"b3c68405-17bb-40e1-ab0b-ab185ecfab96","ParentRevision":100,"ParentKB":"KB5143580","UpdateID":"d5496437-4f70-4477-915f-6d92b75d0e05","RevisionNumber":100,"Name":"Windows11.0-KB5143580-x64.msu","Size":2079552296,"Digest":"uyD2/KUoK9+n5gMYqTCnPaguU+g=","SHA256":"63786A3F68C95AD04437BBA7010D3F950573CE47FC68F49F15346736A2B4EE52"}}
 ]
 '@ | ConvertFrom-Json
 
@@ -1752,7 +1766,7 @@ namespace NemesIIS {
     } catch { return $false }
 }
 
-function Test-NemesTransferUrl([string]$Url,[string]$PinnedIp,[switch]$Origin) {
+function Test-NemesTransferUrl([string]$Url,[string]$PinnedIp,[switch]$Origin,[switch]$Cab) {
     $addresses=$null
     if ($PinnedIp) {
         if ($Url -cnotmatch '\Ahttps?://([^:/]+)') { return $false }
@@ -1760,7 +1774,7 @@ function Test-NemesTransferUrl([string]$Url,[string]$PinnedIp,[switch]$Origin) {
         $addresses=@{ $name=$PinnedIp }
     }
     if ($Origin) { return Test-NemesOrigin $Url $addresses }
-    return Test-NemesPackageUrl $Url $null $addresses
+    return Test-NemesPackageUrl $Url $null $addresses -Cab:$Cab
 }
 
 # Text from a WSUS response is untrusted, especially over HTTP. Reject a suspect
@@ -1958,7 +1972,7 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
 }
 
 function Read-NemesSoapChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics.Stopwatch]$clock,
-    [byte[]]$Buffer, [int]$Offset, [int]$Used, [long]$ResponseMs) {
+    [byte[]]$Buffer, [int]$Offset, [int]$Used, [long]$ResponseMs,[switch]$Metadata) {
     # Decode payload as bytes. Reject extensions and trailers, cap both the number
     # of chunks and the decoded XML, and share the request's absolute deadline.
     $state='size'
@@ -1991,7 +2005,10 @@ function Read-NemesSoapChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnos
         if ($state -eq 'size') {
             if ($line -cnotmatch '\A([a-fA-F0-9]{1,8})\r\z') { throw 'FAILED' }
             $remaining=[Convert]::ToUInt32($Matches[1],16)
-            if ($remaining -gt 4MB-$total) { throw 'FAILED' }
+            if ($remaining -gt 4MB-$total) {
+                if ($Metadata) { Stop-NemesQuery 'METADATA_LIMIT' }
+                throw 'FAILED'
+            }
             if ($remaining) {
                 $chunks++
                 if ($chunks -gt 8192) { throw 'FAILED' }
@@ -2010,7 +2027,7 @@ function Read-NemesSoapChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnos
     }
 }
 
-function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Size, [Diagnostics.Stopwatch]$clock, [switch]$Soap) {
+function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Size, [Diagnostics.Stopwatch]$clock, [switch]$Soap,[switch]$Metadata) {
     # Give a cold WSUS application pool more time to return SOAP. Keep the MSU limits.
     # WSUS 应用池冷启动时允许 SOAP 等待 60 秒。补丁文件仍按原传输时限处理。
     $responseMs=if ($Soap) { 60000L } else { 30000L }
@@ -2074,10 +2091,10 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
         throw $failure
     }
     if ($lines[0] -cnotmatch '\AHTTP/1\.[01] 200(?: [ -~]*)?\z') { throw 'FAILED' }
-    Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines $responseMs
+    Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines $responseMs -Metadata:$Metadata
 }
 
-function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,$lines,[long]$ResponseMs,[long]$BodyLimit=4MB) {
+function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,$lines,[long]$ResponseMs,[long]$BodyLimit=4MB,[switch]$Metadata) {
     $length=$null
     $chunked=$false
     for ($i=1; $i -lt $lines.Length; $i++) {
@@ -2096,10 +2113,11 @@ function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,
     $offset=$end+4
     if ($chunked) {
         if ($null -ne $length) { throw 'FAILED' }
-        Read-NemesSoapChunks $tls $Destination $clock $header $offset $used $ResponseMs
+        Read-NemesSoapChunks $tls $Destination $clock $header $offset $used $ResponseMs -Metadata:$Metadata
         return
     }
-    # Require one bounded Content-Length for MSUs.
+    if ($Metadata -and $length -gt 4MB) { Stop-NemesQuery 'METADATA_LIMIT' }
+    # Require one bounded Content-Length for packages.
     if ($null -eq $length -or $length -lt 1 -or $length -gt 8GB -or ($Soap -and $length -gt $BodyLimit)) { throw 'FAILED' }
     $total=[long]($used-$offset)
     if (($Size -and $length -ne $Size) -or $total -gt $length) {
@@ -2154,17 +2172,18 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
     $post=![string]::IsNullOrEmpty($SoapAction)
     if ($post) {
         if (!$Xml -or $Xml.Length -gt 4MB -or $Path -cnotmatch '\A[A-Za-z/.]+\z' -or
-            $SoapAction -cnotmatch '\A[A-Za-z/.:]+\z') { throw 'FAILED' }
+            $SoapAction -cnotmatch '\A[A-Za-z0-9/.:]+\z') { throw 'FAILED' }
         $prefix='http://www.microsoft.com/SoftwareDistribution/Server/'
         if ($Path -ceq '/SimpleAuthWebService/SimpleAuth.asmx') {
             if ($SoapAction -cne $prefix+'SimpleAuthWebService/GetAuthorizationCookie') { throw 'FAILED' }
         } elseif ($Path -cin '/ClientWebService/client.asmx','/ClientWebService/Client.asmx') {
             if ($SoapAction -cnotin ($prefix+'ClientWebService/GetConfig'),($prefix+'ClientWebService/GetCookie'),
-                ($prefix+'ClientWebService/GetFileLocations')) { throw 'FAILED' }
+                ($prefix+'ClientWebService/SyncUpdates'),($prefix+'ClientWebService/GetExtendedUpdateInfo'),
+                ($prefix+'ClientWebService/GetExtendedUpdateInfo2'),($prefix+'ClientWebService/GetFileLocations')) { throw 'FAILED' }
         } else { throw 'FAILED' }
         $method='POST'
     } else {
-        if ($null -ne $Xml -or $Size -lt 0 -or $Size -gt 8GB -or !(Test-NemesTransferUrl ($Origin+$Path) $PinnedIp)) {
+        if ($null -ne $Xml -or $Size -lt 0 -or $Size -gt 8GB -or !(Test-NemesTransferUrl ($Origin+$Path) $PinnedIp -Cab:($Path -match '\.cab\z'))) {
             throw 'FAILED'
         }
         $method='GET'
@@ -2208,7 +2227,7 @@ function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, 
             if ($left -le 0 -or !$send.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
         }
         $phase='Response'
-        Read-NemesResponse $tls $Destination $Size $clock -Soap:$post
+        Read-NemesResponse $tls $Destination $Size $clock -Soap:$post -Metadata:($SoapAction -match '/(?:SyncUpdates|GetExtendedUpdateInfo2?)\z')
     } catch {
         if ($post) { $_.Exception.Data['NemesPhase']=$phase }
         throw
@@ -2259,23 +2278,35 @@ function Assert-NemesPackageDirectory([string]$Directory) {
     }
 }
 
-function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1, [switch]$SkipCertificateCheck) {
+function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1, [switch]$SkipCertificateCheck,[switch]$Cab) {
     $temporary=$null
     try {
         if (($Sha1 -and $Sha1 -cnotmatch '\A[0-9A-Fa-f]{40}\z') -or
             $Sha256 -cnotmatch '\A[0-9A-Fa-f]{64}\z' -or
-            $Size -lt 1 -or $Size -gt 8GB -or !(Test-NemesTransferUrl $Url $PinnedIp)) {
+            $Size -lt 1 -or $Size -gt 8GB -or !(Test-NemesTransferUrl $Url $PinnedIp -Cab:$Cab)) {
             throw 'FAILED'
         }
+        $extension='.msu'
+        if ($Cab) {
+            # Only an explicitly pinned Microsoft WSUS payload may be staged as CAB.
+            $allowed=$false
+            foreach ($entry in $NemesCatalog) {
+                $pin=$entry.WsusPayload
+                if ($pin -and $pin.Name -match '\.cab\z' -and $pin.Size -eq $Size -and $pin.SHA256 -eq $Sha256 -and
+                    [BitConverter]::ToString([Convert]::FromBase64String($pin.Digest)).Replace('-','') -eq $Sha1) { $allowed=$true; break }
+            }
+            if (!$allowed) { throw 'FAILED' }
+            $extension='.cab'
+        }
         Assert-NemesPackageDirectory $Directory
-        $name=$Sha256.ToUpperInvariant()+'.msu'
+        $name=$Sha256.ToUpperInvariant()+$extension
         $final=[IO.Path]::Combine($Directory,$name)
         $path=$final
         $state='CACHED'
         try { $attrs=[IO.File]::GetAttributes($final) }
         catch [IO.FileNotFoundException] {
             # CreateNew and Move (without overwrite) keep pre-existing cache entries untouched.
-            $path=[IO.Path]::Combine($Directory,[Guid]::NewGuid().ToString('N')+'.msu')
+            $path=[IO.Path]::Combine($Directory,[Guid]::NewGuid().ToString('N')+$extension)
             $stream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
             $temporary=$path
             try { Receive-NemesPackage $Url $stream $Size $PinnedIp -SkipCertificateCheck:$SkipCertificateCheck }
@@ -2315,9 +2346,9 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
             $stream.Position=0
             $magic=[byte[]]::new(8)
             $n=$stream.Read($magic,0,8)
-            $cab=$n -ge 4 -and [Text.Encoding]::ASCII.GetString($magic,0,4) -ceq 'MSCF'
+            $cabMagic=$n -ge 4 -and [Text.Encoding]::ASCII.GetString($magic,0,4) -ceq 'MSCF'
             $wim=$n -eq 8 -and [Text.Encoding]::ASCII.GetString($magic).Equals("MSWIM`0`0`0",[StringComparison]::Ordinal)
-            if (!$cab -and !$wim) { throw 'FAILED' }
+            if (!$cabMagic -and ($Cab -or !$wim)) { throw 'FAILED' }
         } finally { $stream.Dispose() }
         if ($temporary) {
             [IO.File]::Move($temporary,$final)
@@ -2339,12 +2370,15 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
 
 # [MS-WUSP] §§3.1.5.2–4 and 3.1.5.10. Resolve only known content hashes, without an update-agent session.
 # 仅按已知内容摘要查询文件位置，不调用更新代理，不注册、上报事件或申请加入计算机组。
-function Read-NemesSoapXml([byte[]]$Bytes) {
-    if (!$Bytes -or $Bytes.Length -gt 1MB) { throw 'WSUS XML size' }
+function Read-NemesSoapXml([byte[]]$Bytes,[switch]$Metadata) {
+    $limit=if ($Metadata) { 4MB } else { 1MB }
+    $nodeLimit=if ($Metadata) { 80000 } else { 20000 }
+    if ($Metadata -and $Bytes.Length -gt $limit) { Stop-NemesQuery 'METADATA_LIMIT' }
+    if (!$Bytes -or $Bytes.Length -gt $limit) { throw 'WSUS XML size' }
     $settings=[Xml.XmlReaderSettings]::new()
     $settings.XmlResolver=$null
     $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit
-    $settings.MaxCharactersInDocument=1MB
+    $settings.MaxCharactersInDocument=$limit
     # Bound the shape before allocating the DOM. / 在加载 XML 文档之前限制深度和节点数。
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $xmlText=$utf8.GetString($Bytes).TrimStart([char]0xFEFF)
@@ -2353,7 +2387,7 @@ function Read-NemesSoapXml([byte[]]$Bytes) {
         $nodes=0
         while ($reader.Read()) {
             $nodes+=1+$reader.AttributeCount
-            if ($reader.Depth -ge 32 -or $nodes -gt 20000) { throw 'WSUS XML limits' }
+            if ($reader.Depth -ge 32 -or $nodes -gt $nodeLimit) { throw 'WSUS XML limits' }
         }
     } finally { $reader.Dispose() }
     $reader=[Xml.XmlReader]::Create([IO.StringReader]::new($xmlText),$settings)
@@ -2392,8 +2426,8 @@ function Get-NemesSoapValue($Parent,[string]$Name) {
     return $value
 }
 
-function Get-NemesSoapBody([byte[]]$Bytes) {
-    $doc=Read-NemesSoapXml $Bytes
+function Get-NemesSoapBody([byte[]]$Bytes,[switch]$Metadata) {
+    $doc=Read-NemesSoapXml $Bytes -Metadata:$Metadata
     $envelope=Get-NemesSoapElement $doc Envelope 'http://schemas.xmlsoap.org/soap/envelope/'
     $body=Get-NemesSoapElement $envelope Body
     if ($body.SelectNodes('*').Count -ne 1) { throw 'WSUS SOAP body' }
@@ -2410,11 +2444,12 @@ function Get-NemesSoapFault($Body) {
     if ($detail -and $detail.PSBase.ChildNodes.Count -eq 1 -and $detail.PSBase.FirstChild.PSBase.NodeType -eq 'Text' -and
         $detail.PSBase.InnerText -cmatch '\A[A-Za-z]+\z' -and $detail.PSBase.InnerText -cin 'InvalidCookie','ConfigChanged','RegistrationRequired','ServerChanged',
         'InternalServerError','CookieExpired','InvalidParameters','InvalidAuthorizationCookie','RegistrationNotRequired',
-        'ServerBusy','FileLocationChanged') {
+        'ServerBusy','FileLocationChanged','ActionNotSupported') {
         return 'SOAP_'+$detail.PSBase.InnerText
     }
     $kind=$fault.SelectSingleNode('faultcode')
     if ($kind -and $kind.PSBase.InnerText -cmatch '\A(?:[a-zA-Z0-9]+:)?VersionMismatch\z') { return 'SOAP_VersionMismatch' }
+    if ($kind -and $kind.PSBase.InnerText -cmatch '\A(?:[a-zA-Z0-9]+:)?ActionNotSupported\z') { return 'SOAP_ActionNotSupported' }
     'SOAP_FAULT'
 }
 
@@ -2423,7 +2458,7 @@ function Invoke-NemesSoap([scriptblock]$Post,[string]$Method,[string]$Fields) {
     if ($Method -ceq 'GetAuthorizationCookie') {
         $service='SimpleAuthWebService'
         $path='/SimpleAuthWebService/SimpleAuth.asmx'
-    } elseif ($Method -cin 'GetConfig','GetCookie','GetFileLocations') {
+    } elseif ($Method -cin 'GetConfig','GetCookie','SyncUpdates','GetExtendedUpdateInfo','GetExtendedUpdateInfo2','GetFileLocations') {
         $service='ClientWebService'
         $path='/ClientWebService/Client.asmx'
     } else { throw 'WSUS method' }
@@ -2434,7 +2469,7 @@ function Invoke-NemesSoap([scriptblock]$Post,[string]$Method,[string]$Fields) {
         if ($_.Exception.Message -ceq 'FAILED' -and !$_.Exception.Data['NemesQueryCode']) { Stop-NemesQuery 'HTTP_RESPONSE' }
         throw
     }
-    $body=Get-NemesSoapBody $response
+    $body=Get-NemesSoapBody $response -Metadata:($Method -in 'SyncUpdates','GetExtendedUpdateInfo','GetExtendedUpdateInfo2')
     $fault=Get-NemesSoapFault $body
     if ($fault) { Stop-NemesQuery $fault (Get-NemesFaultMessage $body) }
     $reply=Get-NemesSoapElement $body ($Method+'Response') $ns
@@ -2451,6 +2486,426 @@ function Get-NemesWsusClientId {
     return [Guid]::NewGuid().ToString('D')
 }
 
+# MS-WUSP 3.1.5.7 and 3.1.5.9. The client sends only revision IDs returned by
+# this WSUS. No applicability code, external URI or script in the XML is run.
+# 只回送本次 WSUS 会话返回的修订编号，不执行元数据中的代码或访问其中的外部地址。
+function Get-NemesRuleValue($Rule,$Machine) {
+    # Three values: true, false and unknown. In particular Not(unknown) stays unknown.
+    if (!$Rule -or $Rule.PSBase.NamespaceURI -or $Rule.SelectSingleNode('text()[normalize-space()]')) { return }
+    $kind=$Rule.PSBase.LocalName
+    $nodes=$Rule.SelectNodes('*')
+    $attrs=$Rule.PSBase.Attributes
+    if ($kind -cin 'And','Or','Not') {
+        if ($attrs.Count -or !$nodes.Count) { return }
+        if ($kind -ceq 'Not') {
+            if ($nodes.Count -ne 1) { return }
+            $value=Get-NemesRuleValue $nodes.Item(0) $Machine
+            if ($null -ne $value) { return !$value }
+            return
+        }
+        $unknown=$false
+        foreach ($node in $nodes) {
+            $value=Get-NemesRuleValue $node $Machine
+            if ($null -eq $value) { $unknown=$true }
+            elseif ($kind -ceq 'And' -and !$value) { return $false }
+            elseif ($kind -ceq 'Or' -and $value) { return $true }
+        }
+        if (!$unknown) { return ($kind -ceq 'And') }
+        return
+    }
+    if ($nodes.Count) { return }
+    if ($kind -cin 'True','False' -and !$attrs.Count) { return ($kind -ceq 'True') }
+    if ($kind -ceq 'b.Processor' -and $attrs.Count -eq 1 -and $Rule.GetAttribute('Architecture') -in '9','AMD64') {
+        # The caller already requires a native x64 host.
+        return $true
+    }
+    if ($kind -cne 'b.WindowsVersion' -or !$Machine.Build) { return }
+    $actual=@{MajorVersion=10; MinorVersion=0; BuildNumber=$Machine.Build}
+    $result=0
+    $hasVersion=$false
+    foreach ($attr in $attrs) {
+        if ($attr.Name -cnotin 'MajorVersion','MinorVersion','BuildNumber','ProductType','Comparison') { return }
+        if ($attr.Name -cne 'Comparison' -and $attr.Value -cnotmatch '\A[0-9]{1,9}\z') { return }
+    }
+    if ($Rule.HasAttribute('ProductType') -and [int]$Rule.GetAttribute('ProductType') -ne $Machine.ProductType) { return $false }
+    foreach ($key in 'MajorVersion','MinorVersion','BuildNumber') {
+        if (!$Rule.HasAttribute($key)) { continue }
+        $hasVersion=$true
+        if (!$result) { $result=[int]$actual[$key]-[int]$Rule.GetAttribute($key) }
+    }
+    if (!$hasVersion) {
+        if ($Rule.HasAttribute('ProductType') -and !$Rule.HasAttribute('Comparison')) { return $true }
+        return
+    }
+    switch -CaseSensitive ($Rule.GetAttribute('Comparison')) {
+        '' { return ($result -eq 0) }
+        'EqualTo' { return ($result -eq 0) }
+        'LessThan' { return ($result -lt 0) }
+        'LessThanOrEqualTo' { return ($result -le 0) }
+        'GreaterThan' { return ($result -gt 0) }
+        'GreaterThanOrEqualTo' { return ($result -ge 0) }
+    }
+}
+
+function Get-NemesWsusArray($Result,$Container,$Element) {
+    $list=Get-NemesSoapElement $Result $Container -Optional
+    if (!$list) { return }
+    foreach ($node in $list.SelectNodes('*')) {
+        if ($node.PSBase.LocalName -cne $Element -or $node.PSBase.NamespaceURI -cne $list.PSBase.NamespaceURI) { throw 'WSUS array' }
+        $node
+    }
+}
+
+function Get-NemesRevisionId($Update) {
+    $number=Get-NemesSoapValue $Update ID
+    if ($number -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$number -gt [int]::MaxValue) { throw 'WSUS revision' }
+    $number
+}
+
+function Read-NemesMetadata($Update) {
+    # Fragment Xml contains a sequence of XML siblings. Parse under a synthetic root.
+    $fragment=Get-NemesSoapValue $Update Xml
+    $doc=Read-NemesSoapXml ([Text.Encoding]::UTF8.GetBytes('<Root>'+$fragment+'</Root>')) -Metadata
+    $doc.DocumentElement
+}
+
+function Get-NemesMetadataIdentity($Root) {
+    $node=Get-NemesSoapElement $Root UpdateIdentity
+    $id=$node.GetAttribute('UpdateID')
+    $rev=$node.GetAttribute('RevisionNumber')
+    $guid=[guid]::Empty
+    if (![guid]::TryParseExact($id,'D',[ref]$guid) -or $guid -eq [guid]::Empty -or
+        $rev -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$rev -gt [int]::MaxValue) { throw 'WSUS UpdateIdentity' }
+    @{UpdateID=$guid.ToString('D'); RevisionNumber=[int]$rev}
+}
+
+function Get-NemesSyncUpdates($Post,$Trace,[ref]$Cookie) {
+    $Trace.Stage='SyncUpdates'
+    $cache=[ordered]@{}
+    $count=0
+    for ($page=0;$page -lt 32;$page++) {
+        $known=[Text.StringBuilder]::new()
+        $other=[Text.StringBuilder]::new()
+        foreach ($id in $cache.Keys) {
+            if ($cache[$id].Installed) { [void]$known.Append("<int>$id</int>") }
+            else { [void]$other.Append("<int>$id</int>") }
+        }
+        $fields=$Cookie.Value+'<parameters><ExpressQuery>false</ExpressQuery>'+
+            "<InstalledNonLeafUpdateIDs>$known</InstalledNonLeafUpdateIDs><OtherCachedUpdateIDs>$other</OtherCachedUpdateIDs>"+
+            '<SkipSoftwareSync>false</SkipSoftwareSync></parameters>'
+        $reply=Invoke-NemesSoap $Post SyncUpdates $fields
+        $newCookie=Get-NemesSoapElement $reply NewCookie -Optional
+        if ($newCookie) { $Cookie.Value=Get-NemesCookieXml $newCookie }
+        $truncated=[Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $reply Truncated))
+        foreach ($item in (Get-NemesWsusArray $reply OutOfScopeRevisionIDs int)) {
+            $cache.Remove($item.PSBase.InnerText)
+        }
+        foreach ($item in (Get-NemesWsusArray $reply ChangedUpdates UpdateInfo)) {
+            $id=Get-NemesRevisionId $item
+            if ($cache.Contains($id) -and [Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $item IsLeaf))) { $cache[$id].Installed=$false }
+        }
+        $more=$false
+        foreach ($item in (Get-NemesWsusArray $reply NewUpdates UpdateInfo)) {
+            $id=Get-NemesRevisionId $item
+            $count++
+            if ($count -gt 6400) { Stop-NemesQuery 'METADATA_LIMIT' }
+            if ($cache.Contains($id)) { throw 'WSUS duplicate revision' }
+            $root=Read-NemesMetadata $item
+            $entry=Get-NemesMetadataIdentity $root
+            $entry.Installed=$false
+            if (![Xml.XmlConvert]::ToBoolean((Get-NemesSoapValue $item IsLeaf))) {
+                $rules=$root.SelectNodes('ApplicabilityRules/IsInstalled/*')
+                if ($rules.Count -eq 1) { $entry.Installed=(Get-NemesRuleValue $rules.Item(0) $Trace.Machine) -eq $true }
+                $more=$true
+            }
+            $entry.Supersedes=@(foreach ($n in $root.SelectNodes('Relationships/SupersededUpdates/UpdateIdentity')) { $n.GetAttribute('UpdateID') })
+            $entry.Children=@(foreach ($n in $root.SelectNodes('Relationships/BundledUpdates/AtLeastOne/UpdateIdentity|Relationships/BundledUpdates/UpdateIdentity')) {
+                $n.GetAttribute('UpdateID')+'/'+$n.GetAttribute('RevisionNumber')
+            })
+            $cache.Add($id,$entry)
+        }
+        if (!$truncated -and !$more) { return $cache }
+    }
+    Stop-NemesQuery 'METADATA_LIMIT'
+}
+
+function Get-NemesCookieXml($Cookie) {
+    $expires=Get-NemesSoapValue $Cookie Expiration
+    $encrypted=Get-NemesSoapValue $Cookie EncryptedData
+    "<cookie><Expiration>$expires</Expiration><EncryptedData>$encrypted</EncryptedData></cookie>"
+}
+
+function Get-NemesLocationsMap($Result,$Requested) {
+    $found=[hashtable]::new([StringComparer]::Ordinal)
+    foreach ($item in (Get-NemesWsusArray $Result FileLocations FileLocation)) {
+        $hash=Get-NemesSoapValue $item FileDigest
+        $url=Get-NemesSoapValue $item Url
+        if (($Requested -and !$Requested.Contains($hash)) -or $found.ContainsKey($hash) -or
+            [Text.Encoding]::UTF8.GetByteCount($url) -gt 2048) { throw 'WSUS file binding' }
+        $found.Add($hash,$url)
+    }
+    $found
+}
+
+function Read-NemesUpdateFiles($Record,$Root,$Locations) {
+    $Record.KBs=@(foreach ($n in $Root.SelectNodes('ExtendedProperties/KBArticleID|Properties/KBArticleID')) {
+        if ($n.PSBase.InnerText -cmatch '\A(?:KB)?([0-9]{7})\z') { 'KB'+$Matches[1] }
+    })
+    $Record.Files=@(foreach ($file in $Root.SelectNodes('Files/File')) {
+        $digest=$file.GetAttribute('Digest')
+        $bytes=$file.GetAttribute('Size')
+        $sha256=''
+        $extra=$file.SelectNodes('AdditionalDigest[@Algorithm="SHA256"]')
+        if ($extra.Count -eq 1) {
+            $hash=[Convert]::FromBase64String($extra.Item(0).PSBase.InnerText)
+            if ($hash.Length -ne 32) { throw 'WSUS SHA-256' }
+            $sha256=[BitConverter]::ToString($hash).Replace('-','')
+        }
+        if ($bytes -cnotmatch '\A[0-9]{1,16}\z') { throw 'WSUS file size' }
+        @{Name=$file.GetAttribute('FileName'); Digest=$digest; Size=[long]$bytes; SHA256=$sha256
+          SelfContained=($file.GetAttribute('PatchingType') -cin '','SelfContained' -and $file.GetAttribute('DigestAlgorithm') -cin '','SHA1')
+          Url=$Locations[$digest]}
+    })
+}
+
+function Get-NemesExtendedUpdates($Post,$Trace,[string]$Cookie,$Cache,$Config) {
+    $targets=@{}
+    foreach ($pkg in $Trace.Packages) {
+        $targets[$pkg.UpdateID]=$true
+        if ($pkg.CatalogID) { $targets[$pkg.CatalogID]=$true }
+        if ($pkg.ParentID) { $targets[$pkg.ParentID]=$true }
+    }
+    $selected=[ordered]@{}
+    $children=@{}
+    foreach ($id in $Cache.Keys) {
+        $entry=$Cache[$id]
+        if ($targets[$entry.UpdateID] -or ($entry.Supersedes | Where-Object { $targets[$_] })) {
+            $selected[$id]=$entry
+            if ($targets[$entry.UpdateID]) { foreach ($link in $entry.Children) { $children[$link]=$true } }
+        }
+    }
+    foreach ($id in $Cache.Keys) {
+        $entry=$Cache[$id]
+        if ($children[$entry.UpdateID+'/'+$entry.RevisionNumber]) { $selected[$id]=$entry }
+    }
+    if ($selected.Count -gt 128) { Stop-NemesQuery 'METADATA_LIMIT' }
+    $batch=Get-NemesBatchSize $Config
+    $types='<infoTypes><XmlUpdateFragmentType>Core</XmlUpdateFragmentType><XmlUpdateFragmentType>Extended</XmlUpdateFragmentType></infoTypes>'
+    $ids=@($selected.Keys)
+    for ($i=0;$i -lt $ids.Count;$i+=$batch) {
+        $Trace.Stage='GetExtendedUpdateInfo'
+        $pending=@{}
+        $request=foreach ($id in $ids[$i..([Math]::Min($i+$batch,$ids.Count)-1)]) {
+            $pending[$id]=$true
+            "<int>$id</int>"
+        }
+        $reply=Invoke-NemesSoap $Post GetExtendedUpdateInfo ($Cookie+'<revisionIDs>'+($request -join '')+'</revisionIDs>'+$types)
+        $urls=Get-NemesLocationsMap $reply
+        foreach ($item in (Get-NemesWsusArray $reply OutOfScopeRevisionIDs int)) { $pending.Remove($item.PSBase.InnerText) }
+        foreach ($item in (Get-NemesWsusArray $reply Updates Update)) {
+            $id=Get-NemesRevisionId $item
+            if (!$pending[$id]) { throw 'WSUS unexpected revision' }
+            $pending.Remove($id)
+            $root=Read-NemesMetadata $item
+            $entry=$selected[$id]
+            if ($root.SelectSingleNode('UpdateIdentity')) {
+                $identity=Get-NemesMetadataIdentity $root
+                if ($entry.UpdateID -ne $identity.UpdateID -or $entry.RevisionNumber -ne $identity.RevisionNumber) { throw 'WSUS revision mismatch' }
+            }
+            Read-NemesUpdateFiles $entry $root $urls
+        }
+    }
+    $selected
+}
+
+function Get-NemesBatchSize($Config) {
+    $batch=4
+    foreach ($prop in (Get-NemesWsusArray $Config Properties ConfigurationProperty)) {
+        if ((Get-NemesSoapValue $prop Name) -ceq 'MaxExtendedUpdatesPerRequest') {
+            $max=Get-NemesSoapValue $prop Value
+            if ($max -cnotmatch '\A[1-9][0-9]{0,8}\z') { throw 'WSUS request limit' }
+            $batch=[Math]::Min($batch,[int]$max)
+        }
+    }
+    $batch
+}
+
+function Add-NemesExtendedById($Post,$Trace,[string]$Cookie,$Selected,$Config,$Locations) {
+    $batch=Get-NemesBatchSize $Config
+    # Metadata for a catalog-pinned child can be queried without assuming any
+    # server-local revision ID or registration state.
+    $children=@{}
+    foreach ($pkg in $Trace.Packages) {
+        if ($pkg.RevisionNumber -and !($selected.Values | Where-Object { $_.UpdateID -eq $pkg.UpdateID -and $_.Files.Count })) {
+            # One revision can contain both a checkpoint and a cumulative MSU.
+            if (!$children[$pkg.UpdateID]) { $children[$pkg.UpdateID]=@{RevisionNumber=$pkg.RevisionNumber;Digests=@()} }
+            if ($children[$pkg.UpdateID].RevisionNumber -ne $pkg.RevisionNumber) { throw 'WSUS conflicting package revisions' }
+            $children[$pkg.UpdateID].Digests+=$pkg.Digest
+        }
+    }
+    $types='<infoTypes><XmlUpdateFragmentType>Extended</XmlUpdateFragmentType><XmlUpdateFragmentType>FileUrl</XmlUpdateFragmentType></infoTypes>'
+    $keys=@($children.Keys)
+    for ($i=0;$i -lt $keys.Count;$i+=$batch) {
+        $Trace.Stage='GetExtendedUpdateInfo2'
+        $pending=@{}
+        $pins=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $request=foreach ($id in $keys[$i..([Math]::Min($i+$batch,$keys.Count)-1)]) {
+            foreach ($digest in $children[$id].Digests) { [void]$pins.Add($digest) }
+            $pending[$id]=$children[$id].RevisionNumber
+            "<UpdateIdentity><UpdateID>$id</UpdateID><RevisionNumber>$($pending[$id])</RevisionNumber></UpdateIdentity>"
+        }
+        $reply=Invoke-NemesSoap $Post GetExtendedUpdateInfo2 ($Cookie+'<updateIDs>'+($request -join '')+'</updateIDs>'+$types)
+        $urls=Get-NemesLocationsMap $reply
+        # Extended + FileUrl can omit the Core fragment containing UpdateIdentity.
+        # Retain only locations for exact pins in this batch. A URL alone is not
+        # evidence of a revision and cannot authorize new file hashes.
+        # 缺少更新标识时，只保留与本批内置摘要匹配的地址，不推断修订号。
+        foreach ($digest in $pins) {
+            if (!$urls.ContainsKey($digest)) { continue }
+            if ($Locations.ContainsKey($digest) -and $Locations[$digest] -cne $urls[$digest]) { throw 'WSUS conflicting locations' }
+            $Locations[$digest]=$urls[$digest]
+            $Trace.Metadata[$digest].Source='GET_EXTENDED_UPDATE_INFO2'
+            $Trace.Metadata[$digest].SourceDigest=$digest
+        }
+        foreach ($item in (Get-NemesWsusArray $reply Updates Update)) {
+            $xml=Get-NemesSoapElement $item Xml -Optional
+            if (!$xml -or !$xml.PSBase.HasChildNodes) { continue }
+            $root=Read-NemesMetadata $item
+            # Never infer identity from the order of updates.
+            if (!$root.SelectSingleNode('UpdateIdentity')) { continue }
+            $entry=Get-NemesMetadataIdentity $root
+            $id=$entry.UpdateID
+            if ($pending[$id] -ne $entry.RevisionNumber) { throw 'WSUS unrequested metadata' }
+            $pending.Remove($id)
+            $entry.ByIdentity=$true
+            Read-NemesUpdateFiles $entry $root $urls
+            $selected[$id]=$entry
+        }
+    }
+}
+
+function Get-NemesRevisedMsu($Package,$File) {
+    if (!$File.SelfContained -or $File.Digest -ceq $Package.Digest -or $File.Size -lt 1 -or $File.Size -gt 8GB -or
+        $File.SHA256 -cnotmatch '\A[A-F0-9]{64}\z' -or $File.Digest -cnotmatch '\A[A-Za-z0-9+/]{27}=\z') { return }
+    $sha1=[Convert]::FromBase64String($File.Digest)
+    if ([Convert]::ToBase64String($sha1) -cne $File.Digest) { return }
+    $hex=[BitConverter]::ToString($sha1).Replace('-','')
+    $pattern='\A(windows(?:10|11)\.0-'+$Package.KB+'-x64(?:-ndp[0-9]{2,3})?)(?:_[0-9a-f]{40})?\.msu\z'
+    if ($Package.Name -notmatch $pattern) { return }
+    $base=[regex]::Escape($Matches[1])
+    if ($File.Name -notmatch ('\A'+$base+'(?:_'+$hex+')?\.msu\z')) { return }
+    @{Name=$File.Name; Digest=$File.Digest; SHA256=$File.SHA256; Size=$File.Size; KB=$Package.KB; UpdateID=$Package.UpdateID}
+}
+
+function Set-NemesMetadata($Trace,$Records,$Locations) {
+    foreach ($pkg in $Trace.Packages) {
+        $meta=$Trace.Metadata[$pkg.Digest]
+        $hints=[Collections.Generic.HashSet[string]]::new()
+        $names=@($pkg.UpdateID)
+        if ($pkg.ParentID) { $names+=$pkg.ParentID }
+        if ($pkg.CatalogID) { $names+=$pkg.CatalogID }
+        foreach ($record in $Records.Values) {
+            if ($record.Supersedes | Where-Object { $names -contains $_ }) {
+                foreach ($kb in $record.KBs) { if ($kb -ne $pkg.KB) { [void]$hints.Add($kb) } }
+            }
+        }
+        $meta.SupersedingKBs=@($hints | Sort-Object)
+        $relevant=@($Records.Values | Where-Object { $names -contains $_.UpdateID } | Sort-Object @{Expression={ [bool]$_.Files.Count };Descending=$true},@{Expression={ $_.RevisionNumber };Descending=$true})
+        if (!$relevant.Count) { continue }
+        $target=$relevant[0]
+        $files=@()
+        foreach ($entry in $relevant) {
+            $files+=@($entry.Files | Where-Object { $_ })
+            foreach ($child in $Records.Values) {
+                if ($child.UpdateID -notin $names -and $entry.Children -contains ($child.UpdateID+'/'+$child.RevisionNumber)) {
+                    $files+=@($child.Files | Where-Object { $_ })
+                }
+            }
+            if ($entry.Files.Digest -ccontains $pkg.Digest) { $target=$entry }
+        }
+        $meta.UpdateID=$target.UpdateID
+        $meta.RevisionNumber=$target.RevisionNumber
+        $meta.Count=$target.Files.Count
+        $meta.State='NO_FILES'
+        if (!$files.Count) { continue }
+        $meta.State='NON_MSU'
+        $matchesPinned=@($files | Where-Object { $_.Digest -ceq $pkg.Digest })
+        $file=$null
+        if ($matchesPinned.Count) {
+            $extension=[IO.Path]::GetExtension($pkg.Name)
+            foreach ($candidate in $matchesPinned) {
+                if (!$candidate.SelfContained -or !$candidate.Name.EndsWith($extension,[StringComparison]::OrdinalIgnoreCase) -or
+                    $candidate.Size -ne $pkg.Size -or ($candidate.SHA256 -and $candidate.SHA256 -cne $pkg.SHA256) -or
+                    ($file.Url -and $candidate.Url -and $file.Url -cne $candidate.Url)) { throw 'WSUS pinned file conflict' }
+                if (!$file -or $candidate.Url) { $file=$candidate }
+            }
+            $meta.State='MATCHED'
+        } elseif ($files.Name -match '\.msu\z') {
+            $meta.State='UNVERIFIED'
+            # Only an authenticated manifest may introduce a new digest.
+            # 仅验证过的 HTTPS 元数据可提供同一 UpdateID、同 KB 的单个完整 MSU。
+            $catalogId=if ($pkg.CatalogID) { $pkg.CatalogID } else { $pkg.UpdateID }
+            if ($Trace.Trusted -and $target.UpdateID -eq $catalogId -and $target.Files.Count -eq 1 -and
+                $pkg.Name -match '\.msu\z' -and $target.KBs.Count -eq 1 -and $target.KBs[0] -eq $pkg.KB) {
+                $variant=Get-NemesRevisedMsu $pkg $target.Files[0]
+                if ($variant) {
+                    $meta.Live=$variant
+                    $meta.State='REVISED'
+                    $file=$files[0]
+                }
+            }
+        }
+        if ($file.Url) {
+            if ($Locations.ContainsKey($file.Digest) -and $Locations[$file.Digest] -cne $file.Url) { throw 'WSUS conflicting locations' }
+            $Locations[$file.Digest]=$file.Url
+            $meta.Source=if ($target.ByIdentity) { 'GET_EXTENDED_UPDATE_INFO2' } else { 'GET_EXTENDED_UPDATE_INFO' }
+            $meta.SourceDigest=$file.Digest
+        }
+    }
+}
+
+function Get-NemesMetadataText($Row,$State) {
+    $lines=switch ($State) {
+        'MATCHED' { 'WSUS 文件与内置摘要一致'; 'The WSUS file matches the pinned digest.' }
+        'REVISED' { '已验证 HTTPS 来源，同一更新标识下有新版完整 MSU'; 'Authenticated HTTPS metadata lists a revised full MSU for the same update.' }
+        'NON_MSU' { '仅见其他组件或分包，不能作为完整 MSU'; 'Only other components or parts were listed, with no standalone MSU.' }
+        'UNVERIFIED' { '无法核实其他 MSU 的来源或适用性'; 'The source or applicability of another MSU could not be verified.' }
+        'NO_FILES' { '发现更新记录，但没有可识别的文件清单'; 'Update metadata was found without a usable file list.' }
+        'LIMITED' { '同步超过本地限制，仅查询已固定的摘要'; 'Metadata sync exceeded local limits. Only pinned digests were queried.' }
+        'UNSUPPORTED' { '远端不支持元数据操作，仅查询已固定的摘要'; 'The server does not support the metadata operation. Only pinned digests were queried.' }
+        default { '本次同步未见目标更新，请核对产品同步范围和审批'; 'The update was not visible in this sync. Check the products synchronized and approvals.' }
+    }
+    if ($Row.RevisionNumber) {
+        $lines[0]+=" · $($Row.UpdateID) 修订 $($Row.RevisionNumber)"
+        $lines[1]+=" · $($Row.UpdateID) revision $($Row.RevisionNumber)"
+    }
+    if ($Row.SupersedingKBs.Count) {
+        $kbs=$Row.SupersedingKBs -join ', '
+        $lines[0]+=" · 可能的替代更新，仅供核对 $kbs"
+        $lines[1]+=" · Possible superseding updates for review only $kbs"
+    }
+    $available=if ($Row.MsuOffered -and $Row.CabOffered) { 'MSU + CAB' } elseif ($Row.MsuOffered) { 'MSU' } elseif ($Row.CabOffered) { 'CAB' }
+    if ($available) {
+        $lines[0]+=" · WSUS 返回地址 $available"
+        $lines[1]+=" · WSUS locations offered for $available"
+    }
+    if ($Row.PackageSize) {
+        $size=[Math]::Ceiling($Row.PackageSize/1MB)
+        $lines[0]+=" · $($Row.PackageType) $size MiB"
+        $lines[1]+=" · $($Row.PackageType) $size MiB"
+    }
+    if ($Row.PackageType -eq 'CAB') {
+        $lines[0]+=' · WSUS CAB，仅供备包，不能当作独立 MSU'
+        $lines[1]+=' · WSUS CAB for staging only, not a standalone MSU'
+    }
+    if ($Row.MsuCatalogUrl) {
+        $lines[0]+=" · 微软 MSU 目录（供管理员查阅，未联网访问） $($Row.MsuCatalogUrl)"
+        $lines[1]+=" · MSU Catalog reference for administrators (not accessed) $($Row.MsuCatalogUrl)"
+    }
+    $Row.Metadata=$lines[0]
+    $Row.MetadataEn=$lines[1]
+}
+
 function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[scriptblock]$Post,[hashtable]$Trace=@{}) {
     # One renewed exchange for stale server state. Never retry access, TLS or input failures.
     # 仅在服务状态或会话失效时重新握手一次，不重试认证、证书或输入错误。
@@ -2458,7 +2913,7 @@ function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[script
         $Trace.Stage='Request'
         try { return Get-NemesWsusSession $ComputerName $Digests $Post $Trace }
         catch {
-            if ($attempt -or $Trace.Stage -notin 'GetCookie','GetFileLocations' -or
+            if ($attempt -or $Trace.Stage -notin 'GetCookie','SyncUpdates','GetExtendedUpdateInfo','GetExtendedUpdateInfo2','GetFileLocations' -or
                 $_.Exception.Data['NemesQueryCode'] -cnotin 'SOAP_ConfigChanged','SOAP_InvalidCookie','SOAP_CookieExpired','SOAP_ServerChanged') {
                 throw
             }
@@ -2503,22 +2958,45 @@ function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptbl
         "<lastChange>$change</lastChange><currentTime>$now</currentTime>$version"
     $Trace.Stage='GetCookie'
     $cookie=Invoke-NemesSoap $Post GetCookie $fields
-    $expires=Get-NemesSoapValue $cookie Expiration
-    $encrypted=Get-NemesSoapValue $cookie EncryptedData
-    $fields="<cookie><Expiration>$expires</Expiration><EncryptedData>$encrypted</EncryptedData></cookie><fileDigests>"+($entries -join '')+'</fileDigests>'
-    $Trace.Stage='GetFileLocations'
-    $result=Invoke-NemesSoap $Post GetFileLocations $fields
-    $files=Get-NemesSoapElement $result FileLocations -Optional
-    if ($null -ne $files) {
-        foreach ($item in $files.SelectNodes('*')) {
-            if (!$item.PSBase.LocalName.Equals('FileLocation') -or !$item.PSBase.NamespaceURI.Equals($files.PSBase.NamespaceURI)) { throw 'WSUS FileLocation' }
-            $hash=Get-NemesSoapValue $item FileDigest
-            $url=Get-NemesSoapValue $item Url
-            if (!$requested.Contains($hash) -or $locations.ContainsKey($hash) -or [Text.Encoding]::UTF8.GetByteCount($url) -gt 2048) { throw 'WSUS file binding' }
-            # The caller validates the origin and content path before transfer. / 调用方在传输前核验来源及内容路径。
-            $locations.Add($hash,$url)
+    $ticketXml=Get-NemesCookieXml $cookie
+    if ($Trace.Packages.Count) {
+        $Trace.Metadata=[hashtable]::new([StringComparer]::Ordinal)
+        foreach ($pkg in $Trace.Packages) {
+            $Trace.Metadata[$pkg.Digest]=@{State='NOT_OFFERED';SupersedingKBs=@()}
         }
+        $records=[ordered]@{}
+        foreach ($phase in 'Sync','Identity') {
+            try {
+                if ($phase -eq 'Sync') {
+                    $cache=Get-NemesSyncUpdates $Post $Trace ([ref]$ticketXml)
+                    $records=Get-NemesExtendedUpdates $Post $Trace $ticketXml $cache $config
+                } else { Add-NemesExtendedById $Post $Trace $ticketXml $records $config $locations }
+            } catch {
+                # Only explicit method unavailability or size limits allow a
+                # digest lookup. Never downgrade authorization or trust errors.
+                $code=$_.Exception.Data['NemesQueryCode']
+                if ($code -cnotin 'HTTP_404','HTTP_405','HTTP_501','SOAP_ActionNotSupported','METADATA_LIMIT') { throw }
+                foreach ($meta in $Trace.Metadata.Values) {
+                    if ($code -eq 'METADATA_LIMIT') { $meta.State='LIMITED' }
+                    elseif ($meta.State -ne 'LIMITED') { $meta.State='UNSUPPORTED' }
+                }
+            }
+        }
+        Set-NemesMetadata $Trace $records $locations
+        $requested.Clear()
+        $entries=foreach ($pkg in $Trace.Packages) {
+            $meta=$Trace.Metadata[$pkg.Digest]
+            foreach ($digest in $meta.Live.Digest,$pkg.Digest) {
+                if ($digest -and !$locations.ContainsKey($digest) -and $requested.Add($digest)) { "<base64Binary>$digest</base64Binary>" }
+            }
+        }
+        if (!$requested.Count) { return $locations }
     }
+    $Trace.Stage='GetFileLocations'
+    $fields=$ticketXml+'<fileDigests>'+($entries -join '')+'</fileDigests>'
+    $result=Invoke-NemesSoap $Post GetFileLocations $fields
+    $lookup=Get-NemesLocationsMap $result $requested
+    foreach ($digest in $lookup.Keys) { $locations.Add($digest,$lookup[$digest]) }
     return $locations
 }
 
@@ -2548,11 +3026,13 @@ function Test-NemesOrigin([string]$Origin,$HostAddresses) {
     return ($address -is [string] -and (Test-NemesPrivateIp $address))
 }
 
-function Test-NemesPackageUrl([string]$Url,[string[]]$AllowedOrigins,$HostAddresses) {
+function Test-NemesPackageUrl([string]$Url,[string[]]$AllowedOrigins,$HostAddresses,[switch]$Cab) {
     if ($Url.Length -gt 2048 -or $Url -cnotmatch '\A(https?://[^/]+)((?:/[a-zA-Z0-9_.-]+)+)\z') { return $false }
     $origin=$Matches[1]; $path=$Matches[2]
     if (!(Test-NemesOrigin $origin $HostAddresses) -or ($null -ne $AllowedOrigins -and $origin -cnotin $AllowedOrigins)) { return $false }
-    return ($path -cnotmatch '/\.{1,2}(?:/|\z)' -and $path -cmatch '/[^/]+\.[mM][sS][uU]\z')
+    if ($path -cmatch '/\.{1,2}(?:/|\z)') { return $false }
+    if ($Cab) { return $path -match '/[^/]+\.cab\z' }
+    return $path -match '/[^/]+\.msu\z'
 }
 
 function Split-NemesKBs([string]$Csv) {
@@ -2595,7 +3075,7 @@ function Resolve-NemesPrivateAddress([string]$Name) {
     $pin
 }
 
-function Get-NemesContentUrl([string]$Origin,[string]$Url,[string]$PinnedIp,[switch]$AllowHttpContent,[ref]$Reason) {
+function Get-NemesContentUrl([string]$Origin,[string]$Url,[string]$PinnedIp,[switch]$AllowHttpContent,[ref]$Reason,[switch]$Cab) {
     if ($Url.Length -gt 2048 -or $Url -cnotmatch '\A(https?://[a-zA-Z0-9.-]+(?::[1-9][0-9]{0,4})?)(/.*)\z') { return }
     $authority=$Matches[1].ToLowerInvariant()
     $path=$Matches[2]
@@ -2604,7 +3084,7 @@ function Get-NemesContentUrl([string]$Origin,[string]$Url,[string]$PinnedIp,[swi
     if ($authority.StartsWith('https://')) { $authority=$authority -creplace ':443\z','' }
     elseif ($authority -cmatch '\Ahttp://[^:]+\z') { $authority+=':80' }
     $content=$authority+$path
-    if (!(Test-NemesTransferUrl $content $PinnedIp)) { return }
+    if (!(Test-NemesTransferUrl $content $PinnedIp -Cab:$Cab)) { return }
     if ($authority -cne $Origin) {
         if (!$Origin.StartsWith('https://') -or $authority -cne ('http://'+([uri]$Origin).Host+':8530')) { return }
         if (!$AllowHttpContent) {
@@ -2659,12 +3139,26 @@ function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth) {
             $Context.Active.Remove($Target)
         }
         if ($state -eq 'PLANNED') {
+            # Also ask for the exact WSUS payload of each applicable KB. The
+            # Microsoft Update Catalog and WSUS can publish different identities.
+            $options=@(foreach ($candidate in $options) {
+                $pin=$candidate.WsusPayload
+                if (!$pin -or $pin.Digest -cne $candidate.Digest) { $candidate }
+                if ($pin) {
+                    $copy=$pin.PSObject.Copy()
+                    Add-Member -InputObject $copy -NotePropertyName KB -NotePropertyValue $candidate.KB
+                    Add-Member -InputObject $copy -NotePropertyName CatalogID -NotePropertyValue $candidate.UpdateID
+                    $copy
+                }
+            })
             foreach ($candidate in $options) { $null=$Context.Needs.Add($candidate.Digest) }
         }
     }
     $row=[pscustomobject][ordered]@{
         KB=$actual; ForKB=$Target; Prerequisite=($Depth -gt 0); State=$state; File=''; SHA256=''
-        LocationSource=''; ContentSHA1=''; ContentProtocol=''
+        LocationSource=''; ContentSHA1=''; ContentProtocol=''; PackageType=''; PackageSize=$null
+        MsuOffered=$false; CabOffered=$false; MsuCatalogUrl=''
+        UpdateID=''; RevisionNumber=$null; MetadataState=''; SupersedingKBs=@(); Metadata=''; MetadataEn=''
     }
     $Context.Steps[$Target]=@{Item=$row; Options=$options; Dependencies=$base.Prerequisites}
 }
@@ -2704,80 +3198,94 @@ function Get-NemesTransportWarnings($Downloads,[switch]$English) {
         else { '警告！本次运行跳过 WSUS 证书验证，无法核实服务器身份，可能遭遇冒充。' }
     }
     if ($Downloads.AllowHttpContent) {
-        if ($English) { 'Warning! MSUs on HTTP port 8530 of the same host are allowed. Cleartext can be altered. Queries still use HTTPS.' }
-        else { '警告！允许同主机 HTTP 8530 端口的 MSU，明文可能被篡改。查询仍使用 HTTPS。' }
+        if ($English) { 'Warning! Package files on HTTP port 8530 of the same host are allowed. Cleartext can be altered. Queries still use HTTPS.' }
+        else { '警告！允许同主机 HTTP 8530 端口的补丁文件，明文可能被篡改。查询仍使用 HTTPS。' }
     }
 }
 
-# MS-WUSP 3.1.5.10 note 57. A successful query can omit a digest.
-# 仅在查询成功但无可用位置记录时，以内置完整 MSU 的 SHA-1 核对同一台 WSUS 的内容库。
+# Transfer only a digest-bound URL advertised by this WSUS. A missing URL does
+# not imply either a missing KB or a specific layout of the WSUS content tree.
+# 只访问本次 WSUS 返回的文件地址，不推测内容库路径。
 function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$PinnedIp,[string]$Directory,
-    [switch]$SkipCertificateCheck,[switch]$AllowHttpContent) {
+    [switch]$SkipCertificateCheck,[switch]$AllowHttpContent,$Metadata,[switch]$QueryOnly,[switch]$AllowCab) {
     $row=$Step.Item
-    $candidates=$Step.Options
-    $advertised=$false
-    foreach ($pkg in $Step.Options) {
-        if ($Locations.Contains($pkg.Digest)) {
-            # A returned address remains authoritative even when rejected by policy.
-            # 有地址则仅核对此地址。若地址不符合策略，不切换到其他来源。
-            $candidates=@($pkg)
-            $advertised=$true
-            break
-        }
-    }
-    foreach ($pkg in $candidates) {
-        $sha1=[BitConverter]::ToString([Convert]::FromBase64String($pkg.Digest)).Replace('-','')
-        if ($sha1.Length -ne 40 -or $pkg.SHA256 -cnotmatch '\A[0-9a-fA-F]{64}\z') { $row.State='UNSUPPORTED'; return }
-        $row.KB=$pkg.KB
-        $row.ContentSHA1=$sha1
-        if ($advertised) {
-            $row.LocationSource='GET_FILE_LOCATIONS'
-            $targets=@($Locations[$pkg.Digest])
+    $pkg=$null
+    $meta=$null
+    $fallback=$Step.Options[0]
+    $cabOption=$null
+    foreach ($candidate in $Step.Options) {
+        $info=if ($Metadata) { $Metadata[$candidate.Digest] }
+        if ($info.RevisionNumber) { $fallback=$candidate }
+        $available=if ($info.Live -and $Locations.Contains($info.Live.Digest)) { $info.Live }
+            elseif ($Locations.Contains($candidate.Digest)) { $candidate }
+        if (!$available) { continue }
+        if ($available.Name -match '\.cab\z') {
+            $row.CabOffered=$true
+            if (!$cabOption) { $cabOption=$available }
         } else {
-            $row.LocationSource='WSUS_CONTENT'
-            $path='/Content/'+$sha1.Substring(38)+'/'+$sha1+'.msu'
-            $targets=@($Origin+$path)
-            if ($AllowHttpContent -and $Origin.StartsWith('https://')) {
-                $targets+=('http://'+([uri]$Origin).Host+':8530'+$path)
-            }
-            Write-Host "WSUS 未返回文件地址，按摘要核对内容库 / Checking WSUS content by digest  $($pkg.KB)"
-        }
-        foreach ($target in $targets) {
-            $reason='SOURCE_REJECTED'
-            $url=Get-NemesContentUrl -Origin $Origin -Url $target -PinnedIp $PinnedIp -AllowHttpContent:$AllowHttpContent -Reason ([ref]$reason)
-            if (!$url) { $row.State=$reason; return }
-            $row.ContentProtocol=([uri]$url).Scheme
-            $download=Invoke-NemesTransfer $Directory $url $pkg.SHA256 $pkg.Size $PinnedIp $sha1 -SkipCertificateCheck:($SkipCertificateCheck -and $url.StartsWith('https://'))
-            # Keep only the last transfer's error, never a previous 404 after success.
-            $row.PSObject.Properties.Remove('ServerMessage')
-            if ($download.ServerMessage) { Add-Member -InputObject $row -NotePropertyName ServerMessage -NotePropertyValue $download.ServerMessage }
-            # Only a 404/410 for a standard content path permits a further attempt.
-            # 仅当标准存储路径返回 404/410 时，才核对下一条获准的地址或适用包。
-            if (!$advertised -and $download.State -ceq 'MISSING') { continue }
-            if ($download.State -cin 'VERIFIED','CACHED' -and $download.File -ceq ($pkg.SHA256.ToUpperInvariant()+'.msu') -and
-                $download.SHA256 -ieq $pkg.SHA256) {
-                $row.State=$download.State
-                $row.File=$download.File
-                $row.SHA256=$download.SHA256
-            } elseif ($download.State -cin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') {
-                $row.State=$download.State
-            } else { $row.State='FAILED' }
-            return
+            $row.MsuOffered=$true
+            if (!$pkg) { $pkg=$available; $meta=$info }
         }
     }
-    $row.State='NO_LOCATION'
+    if (!$pkg -and $cabOption) {
+        $pkg=$cabOption
+        if ($Metadata) { $meta=$Metadata[$pkg.Digest] }
+        # Plain text reference only, built from the embedded Update Catalog ID.
+        $row.MsuCatalogUrl='https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid='+$pkg.CatalogID
+    }
+    if (!$pkg) {
+        $pkg=$fallback
+        if ($Metadata) { $meta=$Metadata[$pkg.Digest] }
+    }
+    $row.KB=$pkg.KB
+    $isCab=$pkg.Name -match '\.cab\z'
+    if ($Locations.Contains($pkg.Digest)) {
+        $row.PackageType=if ($isCab) { 'CAB' } else { 'MSU' }
+        $row.PackageSize=$pkg.Size
+    }
+    $row.UpdateID=$pkg.UpdateID
+    if ($meta) {
+        $row.MetadataState=$meta.State
+        if ($meta.UpdateID) { $row.UpdateID=$meta.UpdateID; $row.RevisionNumber=$meta.RevisionNumber }
+        $hints=foreach ($item in $Step.Options) { $Metadata[$item.Digest].SupersedingKBs }
+        $row.SupersedingKBs=@($hints | Sort-Object -Unique)
+        Get-NemesMetadataText $row $meta.State
+    }
+    if (!$Locations.Contains($pkg.Digest)) { $row.State='NO_LOCATION'; return }
+    $row.LocationSource=if ($meta.SourceDigest -ceq $pkg.Digest) { $meta.Source } else { 'GET_FILE_LOCATIONS' }
+    $sha1=[BitConverter]::ToString([Convert]::FromBase64String($pkg.Digest)).Replace('-','')
+    if ($sha1.Length -ne 40 -or $pkg.SHA256 -cnotmatch '\A[0-9a-fA-F]{64}\z') { $row.State='UNSUPPORTED'; return }
+    $row.ContentSHA1=$sha1
+    $reason='SOURCE_REJECTED'
+    $url=Get-NemesContentUrl -Origin $Origin -Url $Locations[$pkg.Digest] -PinnedIp $PinnedIp -AllowHttpContent:$AllowHttpContent -Reason ([ref]$reason) -Cab:$isCab
+    if (!$url) { $row.State=$reason; return }
+    $row.ContentProtocol=([uri]$url).Scheme
+    if ($QueryOnly) { $row.State='QUERY_ONLY'; return }
+    if ($isCab -and !$AllowCab) { $row.State='CAB_ONLY'; return }
+    $download=Invoke-NemesTransfer $Directory $url $pkg.SHA256 $pkg.Size $PinnedIp $sha1 -SkipCertificateCheck:($SkipCertificateCheck -and $url.StartsWith('https://')) -Cab:$isCab
+    if ($download.ServerMessage) { Add-Member -InputObject $row -NotePropertyName ServerMessage -NotePropertyValue $download.ServerMessage }
+    $name=$pkg.SHA256.ToUpperInvariant()+'.'+$row.PackageType.ToLowerInvariant()
+    if ($download.State -cin 'VERIFIED','CACHED' -and $download.File -ceq $name -and $download.SHA256 -ieq $pkg.SHA256) {
+        $row.State=$download.State
+        $row.File=$download.File
+        $row.SHA256=$download.SHA256
+    } elseif ($download.State -cin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') {
+        $row.State=$download.State
+    } else { $row.State='FAILED' }
 }
 
-function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$SkipCertificateCheck,[switch]$AllowHttpContent) {
+function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$SkipCertificateCheck,[switch]$AllowHttpContent,[switch]$QueryOnly,[switch]$AllowCab) {
     $ErrorActionPreference='Stop'
     $result=[ordered]@{State='CONFIG_ERROR'; Server=''; Directory=''; Items=@()}
     try { $origin=Get-NemesOrigin $Address } catch { return $result }
     if (!$origin) {
-        if (!$SkipCertificateCheck -and !$AllowHttpContent) { $result.State='OFFLINE' }
+        if (!$SkipCertificateCheck -and !$AllowHttpContent -and !$QueryOnly -and !$AllowCab) { $result.State='OFFLINE' }
         return $result
     }
     if ($origin.StartsWith('http://') -and ($SkipCertificateCheck -or $AllowHttpContent)) { return $result }
     $result.Server=$origin
+    $result.QueryOnly=[bool]$QueryOnly
+    $result.AllowWsusCab=[bool]$AllowCab
     $result.SkipCertificateCheck=[bool]$SkipCertificateCheck
     $result.AllowHttpContent=[bool]$AllowHttpContent
     $result.State='REVIEW'
@@ -2811,9 +3319,10 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
 
     $locations=$null
     $pinnedIp=''
-    $result.State='READY'
+    $result.State=if ($QueryOnly) { 'QUERY_ONLY' } else { 'READY' }
     if ($ctx.Needs.Count) {
-        $trace=@{Stage='DNS'}
+        $trace=@{Stage='DNS'; Machine=$Data; Trusted=($origin.StartsWith('https://') -and !$SkipCertificateCheck)
+            Packages=@(foreach ($step in $ctx.Steps.Values) { if ($step.Item.State -eq 'PLANNED') { $step.Options } })}
         try {
             foreach ($warning in (Get-NemesTransportWarnings $result)) { Write-Warning $warning }
             foreach ($warning in (Get-NemesTransportWarnings $result -English)) { Write-Warning $warning }
@@ -2834,16 +3343,16 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
         $row=$step.Item
         if ($row.State -ne 'PLANNED') { continue }
         foreach ($kb in $step.Dependencies) {
-            if ($ctx.Steps[$kb].Item.State -notin 'INSTALLED','CACHED','VERIFIED') { $row.State='BLOCKED'; break }
+            if (!$QueryOnly -and $ctx.Steps[$kb].Item.State -notin 'INSTALLED','CACHED','VERIFIED','QUERY_ONLY') { $row.State='BLOCKED'; break }
         }
         if ($row.State -eq 'BLOCKED') { continue }
         if ($result.State -eq 'WSUS_ERROR') { $row.State='WSUS_ERROR'; continue }
         try {
-            Save-NemesPlannedPackage $step $locations $origin $pinnedIp $directory -SkipCertificateCheck:$SkipCertificateCheck -AllowHttpContent:$AllowHttpContent
+            Save-NemesPlannedPackage $step $locations $origin $pinnedIp $directory -Metadata $trace.Metadata -QueryOnly:$QueryOnly -AllowCab:$AllowCab -SkipCertificateCheck:$SkipCertificateCheck -AllowHttpContent:$AllowHttpContent
             if ($row.State -in 'VERIFIED','CACHED') { $result.Directory=$directory }
         } catch { $row.State='FAILED' }
     }
-    if ($result.State -ne 'WSUS_ERROR' -and @($result.Items | Where-Object { $_.State -notin 'VERIFIED','CACHED','INSTALLED' }).Count) {
+    if ($result.State -ne 'WSUS_ERROR' -and @($result.Items | Where-Object { $_.State -notin 'VERIFIED','CACHED','INSTALLED','QUERY_ONLY' }).Count) {
         $result.State='INCOMPLETE'
     }
     $result
@@ -5101,7 +5610,11 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
         $status=$NemesLabelsZh.DownloadItem[$item.State]
         if ($English) { $status=Get-CheckEnglish $status }
         "$name $status $($item.File)".TrimEnd()
-        if ($item.State -in 'MISSING','NO_LOCATION','ACCESS_DENIED','FAILED') {
+        if ($item.Metadata) {
+            if ($English) { "Metadata    $($item.MetadataEn)" }
+            else { "元数据    $($item.Metadata)" }
+        }
+        if ($item.State -in 'MISSING','ACCESS_DENIED','FAILED') {
             Format-NemesServerMessage $item.ServerMessage -English:$English
         }
     }
@@ -5802,7 +6315,7 @@ function Invoke-NemesIISCheck {
     $r.Decision=Get-Decision $r
     $r.Remove('_TraceIndex')
     Write-Host "[4/4] 补丁清单与可选下载 / Package plan and optional downloads"
-    $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
+    $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -QueryOnly:$WsusQueryOnly -AllowCab:$AllowWsusCab -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
     $zh=$r.Summary

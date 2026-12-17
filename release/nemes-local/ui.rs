@@ -118,6 +118,12 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
             _ => kb.or(requested).unwrap_or("—").to_owned(),
         };
         lines.push(format!("{name}   ·   {code}"));
+        for key in ["Metadata", "MetadataEn"] {
+            if let Some(detail) = row[key].as_str() {
+                *details = details.replacen(&format!("\n{detail}"), "", 1);
+                lines.push(detail.to_owned());
+            }
+        }
     } else {
         lines.push(state.to_owned());
     }

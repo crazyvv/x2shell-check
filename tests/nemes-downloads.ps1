@@ -214,6 +214,23 @@ function Test-DownloadTransfers {
         $traffic.Mode='normal'
         Test-Transfer FAILED '' $payload.Length $digest1
         Assert-Download ($before -eq $traffic.Count -and $traffic.Checks -eq 3) 'a WSUS identity alone cannot authorize another download'
+        & {
+            $cabUrl=$url.Replace('.msu','.cab')
+            $unexpected=Invoke-NemesTransfer $testPackages $cabUrl $digest256 $payload.Length '' $digest1 -Cab
+            Assert-Download ($unexpected.State -ceq 'FAILED' -and $traffic.Count -eq $before) 'non-pinned CAB is never fetched'
+            $sha=[Security.Cryptography.SHA1]::Create()
+            try { $pin=[Convert]::ToBase64String($sha.ComputeHash($payload)) } finally { $sha.Dispose() }
+            $NemesCatalog=@(@{WsusPayload=@{Name='fixture.cab';Digest=$pin;SHA256=$digest256;Size=$payload.Length}})
+            $unsigned=Invoke-NemesTransfer $testPackages $cabUrl $digest256 $payload.Length '' $digest1
+            Assert-Download ($unsigned.State -ceq 'FAILED' -and $traffic.Count -eq $before) 'no CAB under MSU policy'
+            $traffic.Mode='untrusted'
+            $untrusted=Invoke-NemesTransfer $testPackages $cabUrl $digest256 $payload.Length '' $digest1 -Cab
+            Assert-Download ($untrusted.State -ceq 'SIGNATURE_ERROR') 'CAB requires Microsoft signature'
+            $traffic.Mode='normal'
+            $good=Invoke-NemesTransfer $testPackages $cabUrl $digest256 $payload.Length '' $digest1 -Cab
+            Assert-Download ($good.State -ceq 'VERIFIED' -and $good.File -ceq ($digest256+'.cab')) 'pinned CAB keeps its extension'
+            [IO.File]::Delete([IO.Path]::Combine($testPackages,$good.File))
+        }
         foreach ($bad in 'not an update',"MSWIM`0`0","MSWIM`0`0x","MSWIM`0x`0","MSWIMx`0`0") {
             $payload=[Text.Encoding]::ASCII.GetBytes($bad)
             Test-Transfer FAILED (Get-TestDigest $payload) $payload.Length
