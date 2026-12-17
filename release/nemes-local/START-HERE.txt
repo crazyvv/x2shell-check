@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.0
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.6.1
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -89,11 +89,12 @@ download, even if this host already has the update.
    HTTP fills 8530. HTTPS fills 8531. Enter any custom port after choosing
    the protocol.
 
-   再次打开会保留已应用的协议、地址和端口。编辑连接信息会清除旧测试结果和两项
-   传输例外。填写、切换协议和应用均不联网，不会自动切换端口或协议。
+   再次打开会保留已应用的协议、地址和端口。编辑连接信息会清除旧测试结果、
+   两项传输例外及登记授权。填写、切换协议和应用均不联网，不会自动切换端口或协议。
    Reopening restores the applied protocol, host and port. Editing the endpoint
-   clears the prior test result and both transport exceptions. Editing and
-   applying stay offline. The app never switches ports or protocols automatically.
+   clears the prior test result, both transport exceptions and registration
+   permission. Editing and applying stay offline. The app never switches
+   ports or protocols automatically.
 
    本独立版只提供图形界面。另行分发的 PowerShell 和完整版 Rust 命令行需要完整 URL，
    使用 HTTPS 8531 时请显式指定 https://wsus.corp.example:8531。
@@ -131,12 +132,12 @@ download, even if this host already has the update.
 
    跳过证书校验 / Skip certificate checks
    请优先修复证书。勾选后会影响测试、实时查询和下载，无法可靠确认服务器身份。
-   冒充服务器的第三方可能在查询或下载时获取主机名和客户端 ID。系统仍可能
-   拒绝已吊销的证书。
+   冒充服务器的第三方可能在查询或下载时获取主机名、客户端 ID 和登记信息。
+   系统仍可能拒绝已吊销的证书。
    Fix the certificate first. This option prevents reliable server
    authentication during tests, live queries and downloads. An impersonator
-   could obtain the hostname and client ID during queries and downloads.
-   Windows may still reject revoked certificates.
+   could obtain the hostname, client ID and registration data during queries
+   and downloads. Windows may still reject revoked certificates.
 
    允许同机 HTTP 8530 下载 / Allow HTTP content on port 8530
    仅额外接受同主机 HTTP 8530 文件。元数据仍通过 HTTPS 查询。
@@ -153,12 +154,46 @@ download, even if this host already has the update.
 
    点击“测试连接”先测试所填私网 IPv4 或域名固定的一个私网 IPv4 及所选端口。
    TCP 连接超时 8 秒。连通后仅向同一地址调用 GetConfig，不发送本机名或客户端
-   ID，不下载文件。配置可读时仍需另行验证权限和包可用性。
+   ID，不登记本机、不下载文件。若配置明确要求登记，测试结果会提示。
+   配置可读时仍需另行验证权限和包可用性。
    Test connection first checks TCP on the entered private IPv4 address or one
    pinned private IPv4 for the hostname, using only the chosen port and an
    eight-second timeout. On success it calls only GetConfig at that endpoint.
-   It sends no client name or ID and downloads no files. A readable configuration
-   leaves authorization and package availability untested.
+   It sends no client name or ID, never registers the host and downloads no
+   files. The result shows whether the configuration explicitly requires registration.
+   Authorization and file access remain untested.
+
+   允许 WSUS 按需登记本机 / Allow WSUS registration if required
+   此项默认关闭。如果 SyncUpdates 显示 SOAP_RegistrationRequired，请核对服务器地址、
+   是否允许登记及记录留存要求。确认后在“WSUS 地址”中勾选该项，点击“应用”，
+   再点“实时查询 WSUS”或下载。只点“测试连接”不会登记。
+   This option is off by default. If SyncUpdates returns SOAP_RegistrationRequired,
+   confirm the endpoint, registration authorization and retention requirements.
+   Select the option under WSUS, click Apply and retry Query WSUS or the download.
+   Test connection never registers the host.
+
+   允许登记后，身份验证可能使用本机完整 DNS 名称。程序只会在用户允许且服务器要求
+   时调用 RegisterComputer。服务器要求通过 GetConfig.IsRegistrationRequired=true
+   或结构化 SOAP_RegistrationRequired 故障识别。
+   即使为其他系统备包，发送的仍是本机真实信息，包括 DNS 名称、操作系统及版本、
+   架构、硬件厂商和型号、BIOS 信息及 Windows 更新客户端版本等。WSUS 可能保留
+   这些信息。HTTP 明文可被截取或篡改，建议使用证书验证通过的 HTTPS。
+   With permission, authentication may use the local fully qualified DNS name.
+   The tool calls RegisterComputer only with permission and a server requirement
+   from GetConfig.IsRegistrationRequired=true or a structured
+   SOAP_RegistrationRequired fault. It sends the actual local DNS name, OS and
+   version, architecture, hardware manufacturer and model, BIOS details and
+   Windows Update client version to that WSUS, even when preparing packages
+   for another system. WSUS may retain the information. Prefer certificate-validated
+   HTTPS because HTTP traffic can be intercepted or altered.
+
+   PowerShell 仅在获准登记时才将 -AllowWsusRegistration 和 -WsusUrl 一起使用。
+   即使同时指定 -WsusQueryOnly，查询时也可能按需登记，但不会下载补丁。
+   In PowerShell, add -AllowWsusRegistration to -WsusUrl only when authorized.
+   With this permission, even -WsusQueryOnly can register the host if required.
+   Query-only mode never downloads packages.
+   完整版 Rust 命令行需同时使用 --allow-wsus-registration 和 --wsus-url。
+   For the full Rust CLI, pair --allow-wsus-registration with --wsus-url.
 
 3. 选择下载方式 / Choose packages
 
@@ -328,6 +363,29 @@ download, even if this host already has the update.
 
 5. 查询排障 / Troubleshoot failed queries
 
+   SyncUpdates 报 SOAP_RegistrationRequired 时，请参阅第 2 步的按需登记说明。
+   控制台出现 Windows 0.0 或“尚未上报状态”，可能是查询或下载期间的身份验证已
+   留下信息不全的计算机记录。登记仅提供主机信息，不上报更新安装状态或自查结果，
+   不更改系统更新源。登记成功后仍可能没有状态报告，WSUS 也不一定提供完整 MSU。
+   For SOAP_RegistrationRequired at SyncUpdates, see registration in step 2.
+   Windows 0.0 or “Not yet reported” in the console may reflect a partial record
+   created during authentication for a query or download. Registration supplies
+   host information. It never reports installation status or scan results and
+   leaves the Windows Update source unchanged. The console can still show no
+   status after registration. A full MSU may remain unavailable.
+
+   如果报告中有登记字段，请在 result.json 的 Downloads 下分别查看。
+   If present, check these fields under Downloads in result.json.
+   AllowWsusRegistration   用户允许登记 / User permitted registration
+   RegistrationAttempted   尝试过登记 / Registration was attempted
+   Registered              WSUS 已接受登记 / WSUS accepted registration
+
+   REGISTRATION_INFO 表示本机信息未核实，未发送登记请求。请核对操作系统版本和读取权限。
+   登记后仍出现 SOAP_RegistrationRequired 时，请管理员核对客户端记录、权限和负载均衡。
+   REGISTRATION_INFO means the client could not verify local details and sent no
+   registration request. Check the OS version and read permissions. If the server
+   still requires registration, check client records, permissions and load balancing.
+
    “服务端原文 / Server response”优先显示有长度上限的原语言摘要。可用内容包括 HTTP
    状态行、SOAP Fault 的 faultstring 和 detail.Message、符合条件的简短纯文本或
    IIS HTML 页面标题。实际内容取决于服务器返回、编码和过滤结果。
@@ -394,6 +452,7 @@ download, even if this host already has the update.
    GetConfig             配置 / Configuration
    GetAuthorizationCookie 授权 / Authorization
    GetCookie             会话 / Session
+   RegisterComputer       按需登记本机 / Register this host if required
    SyncUpdates            限量同步 / Bounded synchronization
    GetExtendedUpdateInfo  更新元数据 / Offered update metadata
    GetExtendedUpdateInfo2 已知更新标识和修订号 / Known identity and revision

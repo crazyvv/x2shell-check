@@ -180,9 +180,11 @@ public static class NemesWindow {
             state.ToUInt64() == (selected ? 1UL : 0UL);
     }
     // Inspect the connection controls without triggering any network operation.
-    private static bool ConnectionControls(IntPtr dialog, uint pid, bool valid, bool https) {
+    private static bool ConnectionControls(IntPtr dialog, uint pid, bool valid, bool https, bool registration = false) {
         const int GWL_STYLE = -16, ES_READONLY = 0x800;
         IntPtr output = GetDlgItem(dialog, 108);
+        IntPtr disclosure = GetDlgItem(dialog, 115), probe = GetDlgItem(dialog, 116);
+        string notice = ReadText(disclosure, 512);
         var kind = new StringBuilder(32);
         var text = new StringBuilder(256);
         UIntPtr length;
@@ -192,13 +194,29 @@ public static class NemesWindow {
             (GetWindowLong(output, GWL_STYLE) & ES_READONLY) != 0 &&
             SendMessageTimeout(output, WM_GETTEXT, new IntPtr(text.Capacity), text, SMTO_ABORTIFHUNG, 1000, out length) != IntPtr.Zero &&
             length == UIntPtr.Zero && text.Length == 0 &&
+            OptionState(dialog, pid, 114, valid, registration) &&
+            ReadText(GetDlgItem(dialog, 114), 128).Contains("Allow WSUS registration if required") &&
+            IsWindowVisible(disclosure) && notice.Contains("硬件信息") && notice.Contains("hardware") &&
+            notice.Contains("HTTP") && notice.Contains("Windows Update") &&
+            IsWindowVisible(probe) && ReadText(probe, 256).Contains("No registration") &&
             OptionState(dialog, pid, 109, valid && https, false) && OptionState(dialog, pid, 110, valid && https, false);
+    }
+    private static bool ToggleRegistration(IntPtr dialog, uint pid, bool selected) {
+        if (!OptionState(dialog, pid, 114, true, !selected) || !Click(dialog, pid, 114)) return false;
+        for (int i=0; i<40; i++) {
+            System.Threading.Thread.Sleep(50);
+            if (OptionState(dialog, pid, 114, true, selected)) return true;
+        }
+        return false;
     }
     private static bool ToggleOptions(IntPtr dialog, uint pid) {
         if (!ConnectionControls(dialog, pid, true, true) || !Click(dialog, pid, 109) || !Click(dialog, pid, 110)) return false;
         for (int i=0; i<40; i++) {
             System.Threading.Thread.Sleep(50);
-            if (OptionState(dialog, pid, 109, true, true) && OptionState(dialog, pid, 110, true, true)) return true;
+            if (OptionState(dialog, pid, 109, true, true) && OptionState(dialog, pid, 110, true, true)) {
+                return ToggleRegistration(dialog, pid, true) &&
+                    OptionState(dialog, pid, 109, true, true) && OptionState(dialog, pid, 110, true, true);
+            }
         }
         return false;
     }
@@ -221,11 +239,11 @@ public static class NemesWindow {
             SendText(edit, 0x000C, IntPtr.Zero, value, SMTO_ABORTIFHUNG, 1000, out result) != IntPtr.Zero &&
             ReadText(edit, 320) == value;
     }
-    private static bool CheckEndpoint(IntPtr dialog, uint pid, bool https, string host, string port, bool valid) {
+    private static bool CheckEndpoint(IntPtr dialog, uint pid, bool https, string host, string port, bool valid, bool registration = false) {
         return ProtocolSelected(dialog, pid, 112, !https) && ProtocolSelected(dialog, pid, 111, https) &&
             ReadText(GetDlgItem(dialog, 104), 320) == host &&
             ReadText(GetDlgItem(dialog, 105), 32) == port &&
-            Button(dialog, pid, 1, valid) != IntPtr.Zero && ConnectionControls(dialog, pid, valid, https);
+            Button(dialog, pid, 1, valid) != IntPtr.Zero && ConnectionControls(dialog, pid, valid, https, registration);
     }
     private static bool SelectProtocol(IntPtr dialog, uint pid, bool https, string host, string port) {
         if (!Click(dialog, pid, https ? 111 : 112)) return false;
@@ -240,8 +258,9 @@ public static class NemesWindow {
         if (dialog == IntPtr.Zero) return false;
         const string local = "10.20.30.40", domain = "wsus.example.test";
         if (clear) {
-            // Reopening must retain the saved custom port. Clear forgets it and both TLS exceptions.
-            return CheckEndpoint(dialog, expectedPid, true, domain, "8443", true) &&
+            // Reopening retains consent for the same endpoint. Clear revokes all permissions.
+            return CheckEndpoint(dialog, expectedPid, true, domain, "8443", true, true) &&
+                ToggleRegistration(dialog, expectedPid, false) &&
                 ToggleOptions(dialog, expectedPid) && CloseDialog(hwnd, expectedPid, dialog, 102, "离线 / Offline");
         }
         if (!CheckEndpoint(dialog, expectedPid, false, "", "8530", false) ||
@@ -250,13 +269,15 @@ public static class NemesWindow {
         if (!EditAddress(dialog, expectedPid, 104, "192.1.1.1") ||
             !CheckEndpoint(dialog, expectedPid, false, "192.1.1.1", "8530", false) ||
             !EditAddress(dialog, expectedPid, 104, local) ||
-            !CheckEndpoint(dialog, expectedPid, false, local, "8530", true)) return false;
+            !CheckEndpoint(dialog, expectedPid, false, local, "8530", true) ||
+            !ToggleRegistration(dialog, expectedPid, true)) return false;
         foreach (string invalid in new string[] { "", "0", "65536" }) {
             if (!EditAddress(dialog, expectedPid, 105, invalid) ||
                 !CheckEndpoint(dialog, expectedPid, false, local, invalid, false)) return false;
         }
         return EditAddress(dialog, expectedPid, 105, "8080") &&
             SelectProtocol(dialog, expectedPid, false, local, "8080") &&
+            ToggleRegistration(dialog, expectedPid, true) &&
             SelectProtocol(dialog, expectedPid, true, local, "8531") &&
             ToggleOptions(dialog, expectedPid) &&
             EditAddress(dialog, expectedPid, 105, "8530") &&
@@ -271,6 +292,7 @@ public static class NemesWindow {
             ToggleOptions(dialog, expectedPid) &&
             EditAddress(dialog, expectedPid, 104, domain) &&
             CheckEndpoint(dialog, expectedPid, true, domain, "8443", true) &&
+            ToggleRegistration(dialog, expectedPid, true) &&
             CloseDialog(hwnd, expectedPid, dialog, 1, WsusOrigin);
     }
     public static bool CancelAddressPrompt(IntPtr hwnd, uint expectedPid) {
@@ -278,6 +300,7 @@ public static class NemesWindow {
         return dialog != IntPtr.Zero && CheckEndpoint(dialog, expectedPid, false, "", "8530", false) &&
             EditAddress(dialog, expectedPid, 104, "wsus.example.test") &&
             CheckEndpoint(dialog, expectedPid, false, "wsus.example.test", "8530", true) &&
+            ToggleRegistration(dialog, expectedPid, true) &&
             CloseDialog(hwnd, expectedPid, dialog, 2, "离线 / Offline");
     }
     // WM_GETTEXT is marshalled by USER32. Never pass a process-local buffer to a custom control message.
@@ -498,6 +521,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'clearing the address keeps the download button enabled'
         Assert-Test ([NemesWindow]::CancelAddressPrompt($Window,$App.Id)) 'Download asks for a missing address and respects Cancel on results'
         Assert-Test ([NemesWindow]::SetWsus($Window,$App.Id,$false)) 'Win32 can reapply the address after scanning'
+        Write-Host 'PASS  Explicit registration permission is scoped to the WSUS endpoint and resets on changes or Clear / 登记授权只对当前地址有效，变更或清空即撤销，未联网'
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'the download button stays enabled after address changes'
         Assert-Test ([NemesWindow]::HasDualResult($Window,$App.Id)) 'canceling selection and editing the address preserve scan results'
         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'address edits after scanning preserve update policy'

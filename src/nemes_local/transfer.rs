@@ -808,7 +808,7 @@ fn check_status(status: &str) -> HttpResult<()> {
 }
 
 fn soap_headers(path: &str, action: &str) -> Outcome<Vec<u16>> {
-    // Keep the transport restricted to read-only MS-WUSP operations.
+    // Permit only the query methods and the session's opt-in RegisterComputer.
     let operation = action
         .strip_prefix("http://www.microsoft.com/SoftwareDistribution/Server/")
         .ok_or(FAILED)?;
@@ -818,6 +818,7 @@ fn soap_headers(path: &str, action: &str) -> Outcome<Vec<u16>> {
             "/ClientWebService/Client.asmx",
             "ClientWebService/GetConfig"
                 | "ClientWebService/GetCookie"
+                | "ClientWebService/RegisterComputer"
                 | "ClientWebService/GetFileLocations"
                 | "ClientWebService/SyncUpdates"
                 | "ClientWebService/GetExtendedUpdateInfo"
@@ -1236,13 +1237,14 @@ mod tests {
     }
 
     #[test]
-    fn allow_only_matching_read_only_wsus_actions() {
+    fn allow_only_matching_wsus_queries_and_registration() {
         let client = "/ClientWebService/Client.asmx";
         let auth = "/SimpleAuthWebService/SimpleAuth.asmx";
         let base = "http://www.microsoft.com/SoftwareDistribution/Server/";
         for (path, op) in [
             (client, "ClientWebService/GetConfig"),
             (client, "ClientWebService/GetCookie"),
+            (client, "ClientWebService/RegisterComputer"),
             (client, "ClientWebService/GetFileLocations"),
             (client, "ClientWebService/SyncUpdates"),
             (client, "ClientWebService/GetExtendedUpdateInfo"),
@@ -1272,7 +1274,14 @@ mod tests {
                 ));
             }
         }
-        assert!(soap_headers(client, &format!("{base}ClientWebService/Other")).is_err());
+        for blocked in [
+            "Other",
+            "ReportEventBatch",
+            "ReportInventory",
+            "RegisterComputer2",
+        ] {
+            assert!(soap_headers(client, &format!("{base}ClientWebService/{blocked}")).is_err());
+        }
     }
 
     #[test]

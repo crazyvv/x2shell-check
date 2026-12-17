@@ -1,5 +1,5 @@
-//! Read-only MS-WUSP metadata and file lookups. Session state lives in memory.
-//! No computer registration, event reporting or Windows Update Agent changes.
+//! MS-WUSP metadata and file lookups, with explicit opt-in for registration.
+//! In-memory sessions only. No event reports or Windows Update Agent changes.
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
@@ -133,9 +133,29 @@ pub(super) fn diagnostic(error: &anyhow::Error) -> Value {
             "本机名不符合 DNS 标签格式，无法生成 WSUS 客户端请求。",
             "The local computer name is not a valid DNS name for WSUS.",
         ),
+        "SOAP_RegistrationRequired"
+            if stage == "RegisterComputer" || registration_status(error).0 =>
+        {
+            (
+                "已尝试登记本机，但 WSUS 仍要求登记。已停止重试，请核对客户端记录、权限和负载均衡配置。",
+                "WSUS still requires registration. Retries stopped. Check the client record, permissions and load balancer.",
+            )
+        }
+        "SOAP_RegistrationRequired"
+            if matches!(stage, "GetConfig" | "GetAuthorizationCookie" | "GetCookie") =>
+        {
+            (
+                "WSUS 在签发有效会话前要求登记。请管理员核对授权服务和服务器日志。",
+                "WSUS requested registration before issuing a session cookie. Check the authorization service and server logs.",
+            )
+        }
         "SOAP_RegistrationRequired" => (
-            "服务端要求注册，请联系 WSUS 管理员。程序未注册此主机。",
-            "WSUS requires registration. Contact its administrator. This tool does not register clients.",
+            "WSUS 要求登记本机。确认地址可信后，重新打开“WSUS 地址”，勾选“允许 WSUS 按需登记本机”并重试。PowerShell 请添加 -AllowWsusRegistration。",
+            "WSUS requires client registration. Verify the server, reopen WSUS address, select Allow WSUS registration if required and retry. In PowerShell add -AllowWsusRegistration.",
+        ),
+        "REGISTRATION_INFO" => (
+            "无法核实本机信息，未发送登记请求。请核对本机 Windows 版本、BIOS 日期、更新代理版本和读取权限。",
+            "Could not verify local registration details. No registration request was sent. Check the Windows version, BIOS date, update agent version and read permissions.",
         ),
         "SOAP_InvalidCookie"
         | "SOAP_CookieExpired"
@@ -254,18 +274,25 @@ fn client_id() -> String {
     {
         return id.to_ascii_lowercase();
     }
-    let mut bytes: [u8; 16] = rand::random();
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let id = hex::encode(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &id[..8],
-        &id[8..12],
-        &id[12..16],
-        &id[16..20],
-        &id[20..]
-    )
+    // A missing SusClientId must not create a fresh WSUS record on every
+    // query in the same process. Never write this fallback to the registry.
+    static TRANSIENT_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TRANSIENT_ID
+        .get_or_init(|| {
+            let mut bytes: [u8; 16] = rand::random();
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            let id = hex::encode(bytes);
+            format!(
+                "{}-{}-{}-{}-{}",
+                &id[..8],
+                &id[8..12],
+                &id[12..16],
+                &id[16..20],
+                &id[20..]
+            )
+        })
+        .clone()
 }
 
 fn dns_name(name: &str) -> bool {
@@ -596,12 +623,14 @@ fn exchange<T>(
     parse: impl FnOnce(Node<'_, '_>) -> Result<T>,
 ) -> Result<T> {
     let (namespace, path) = match method {
-        "GetConfig" | "GetCookie" | "GetFileLocations" => (CLIENT, CLIENT_PATH),
+        "GetConfig" | "GetCookie" | "GetFileLocations" | "RegisterComputer" => {
+            (CLIENT, CLIENT_PATH)
+        }
         "GetAuthorizationCookie" => (SIMPLE, SIMPLE_PATH),
         _ if metadata_method(method) => (CLIENT, CLIENT_PATH),
         _ => bail!("Unsupported WSUS method"),
     };
-    // Only validated DNS labels, UUIDs, timestamps and Base64 are interpolated.
+    // Parameters are built locally from validated fields and escaped XML.
     let xml = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP}"><s:Body><{method} xmlns="{namespace}">{parameters}</{method}></s:Body></s:Envelope>"#
     );
@@ -623,8 +652,56 @@ fn exchange<T>(
         reply.has_tag_name((namespace, format!("{method}Response").as_str())),
         "WSUS SOAP fault or unexpected response"
     );
+    if method == "RegisterComputer" {
+        // MS-WUSP §2.2.2.2.3 defines an empty response, with no Result node.
+        ensure!(
+            reply.attributes().len() == 0
+                && reply
+                    .children()
+                    .all(|n| n.is_text() && n.text().unwrap_or_default().trim().is_empty())
+                && body.children().filter(Node::is_text).all(|n| n
+                    .text()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()),
+            "Invalid RegisterComputer response"
+        );
+        return parse(reply);
+    }
     let result = required(reply, &format!("{method}Result"))?;
     parse(result)
+}
+
+type ComputerInfo = fn(&str) -> Result<String, ()>;
+
+#[derive(Clone, Copy)]
+enum Registration {
+    Disabled,
+    Allowed(ComputerInfo),
+    Complete,
+}
+
+#[derive(Debug)]
+struct RegistrationAttempt {
+    completed: bool,
+}
+
+impl std::fmt::Display for RegistrationAttempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.completed {
+            "WSUS registration completed"
+        } else {
+            "WSUS registration attempted"
+        })
+    }
+}
+
+// Keep successful registration visible even if a subsequent read fails.
+// Only the two flags leave this session, never the registration payload.
+pub(super) fn registration_status(error: &anyhow::Error) -> (bool, bool) {
+    error
+        .downcast_ref::<RegistrationAttempt>()
+        .map_or((false, false), |a| (true, a.completed))
 }
 
 // One authorization per query. Keep the same client identity and updated
@@ -634,19 +711,89 @@ pub(super) struct Session<'a, F> {
     hostname: &'a str,
     client_id: &'a str,
     ticket: Option<(String, usize)>,
+    registration: Registration,
+    attempted: bool,
 }
 
 impl<F> Session<'_, F>
 where
     F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
 {
-    fn connect(&mut self) -> Result<(&mut F, &mut String, usize)> {
-        if self.ticket.is_none() {
-            self.ticket = Some(session(self.hostname, self.client_id, self.post)?);
-        }
-        let (cookie, max) = self.ticket.as_mut().unwrap();
-        Ok((self.post, cookie, *max))
+    pub(super) fn registered(&self) -> bool {
+        matches!(self.registration, Registration::Complete)
     }
+
+    fn connect(&mut self) -> Result<usize> {
+        if self.ticket.is_none() {
+            let (cookie, max, required) = session(self.hostname, self.client_id, self.post)?;
+            self.ticket = Some((cookie, max));
+            if required && matches!(self.registration, Registration::Allowed(_)) {
+                self.register()?;
+            }
+        }
+        Ok(self.ticket.as_ref().unwrap().1)
+    }
+
+    fn register(&mut self) -> Result<()> {
+        let Registration::Allowed(info) = self.registration else {
+            bail!("WSUS registration not enabled");
+        };
+        let details = info(self.hostname)
+            .map_err(|()| TransportError("REGISTRATION_INFO", 0))
+            .context(Phase("RegisterComputer"))?;
+        let cookie = &self.ticket.as_ref().context("Missing WSUS session")?.0;
+        self.attempted = true;
+        call(
+            self.post,
+            "RegisterComputer",
+            &format!("{cookie}{details}"),
+            |_| Ok(()),
+        )
+        .map_err(|err| {
+            // A server may echo host details. Keep only typed error codes,
+            // also preserving the existing stale-cookie recovery path.
+            let code = err
+                .downcast_ref::<TransportError>()
+                .copied()
+                .unwrap_or(TransportError("SOAP_INVALID", 0));
+            anyhow::Error::new(code).context(Phase("RegisterComputer"))
+        })?;
+        self.registration = Registration::Complete;
+        Ok(())
+    }
+
+    // MS-WUSP §§3.1.5.5 and 2.2.2.4: a late, structured RegistrationRequired
+    // allows replay of just this request once, with the same active cookie.
+    fn request<T>(
+        &mut self,
+        method: &'static str,
+        fields: &str,
+        mut parse: impl FnMut(Node<'_, '_>) -> Result<T>,
+    ) -> Result<T> {
+        self.connect()?;
+        let params = format!("{}{fields}", self.ticket.as_ref().unwrap().0);
+        let mut decode = |reply: Node<'_, '_>| {
+            let next = if matches!(method, "SyncUpdates" | "GetFileLocations") {
+                optional(reply, "NewCookie")?.map(cookie_xml).transpose()?
+            } else {
+                None
+            };
+            Ok((parse(reply)?, next))
+        };
+        let mut result = call(self.post, method, &params, &mut decode);
+        if matches!(self.registration, Registration::Allowed(_))
+            && result.as_ref().is_err_and(registration_required)
+        {
+            self.register()?;
+            result = call(self.post, method, &params, decode);
+        }
+        let (value, next) = result?;
+        if let Some(next) = next {
+            self.ticket.as_mut().unwrap().0 = next;
+        }
+        Ok(value)
+    }
+
     pub(super) fn locations(&mut self, digests: &[String]) -> Result<HashMap<String, String>> {
         if digests.is_empty() {
             return Ok(HashMap::new());
@@ -664,9 +811,8 @@ where
             }
         }
 
-        let (post, cookie, _) = self.connect()?;
-        let params = format!("{cookie}<fileDigests>{files}</fileDigests>");
-        call(post, "GetFileLocations", &params, |reply| {
+        let params = format!("<fileDigests>{files}</fileDigests>");
+        self.request("GetFileLocations", &params, |reply| {
             let map = file_locations(reply)?;
             ensure!(
                 map.keys().all(|digest| requested.contains(digest.as_str())),
@@ -677,10 +823,35 @@ where
     }
 }
 
+fn registration_required(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<TransportError>(),
+        Some(TransportError("SOAP_RegistrationRequired", 0 | 500))
+    )
+}
+
 // A session restart must discard all revision IDs, file locations and cookies
 // from the previous attempt. The retry reuses the same client identity.
 pub(super) fn with_session<T, F>(
     hostname: &str,
+    allow_registration: bool,
+    post: &mut F,
+    query: impl FnMut(&mut Session<'_, F>) -> Result<T>,
+) -> Result<T>
+where
+    F: FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+{
+    let registration = if allow_registration {
+        Registration::Allowed(super::registration::computer_info)
+    } else {
+        Registration::Disabled
+    };
+    run_session(hostname, registration, post, query)
+}
+
+fn run_session<T, F>(
+    hostname: &str,
+    registration: Registration,
     post: &mut F,
     mut query: impl FnMut(&mut Session<'_, F>) -> Result<T>,
 ) -> Result<T>
@@ -689,18 +860,22 @@ where
 {
     ensure!(dns_name(hostname), TransportError("CLIENT_NAME", 0));
     let id = client_id();
+    let mut client = Session {
+        post,
+        hostname,
+        client_id: &id,
+        ticket: None,
+        registration,
+        attempted: false,
+    };
     for attempt in 0..=1 {
-        let result = query(&mut Session {
-            post,
-            hostname,
-            client_id: &id,
-            ticket: None,
-        });
+        client.ticket = None;
+        let result = query(&mut client);
         if attempt == 0
             && result.as_ref().is_err_and(|err| {
                 matches!(
                     err.downcast_ref::<Phase>(),
-                    Some(Phase(op)) if matches!(*op, "GetCookie" | "GetFileLocations") || metadata_method(op)
+                    Some(Phase(op)) if matches!(*op, "GetCookie" | "GetFileLocations" | "RegisterComputer") || metadata_method(op)
                 ) && matches!(
                     err.downcast_ref::<TransportError>(),
                     Some(TransportError(
@@ -715,20 +890,26 @@ where
         {
             continue;
         }
-        return result;
+        return if client.attempted {
+            result.context(RegistrationAttempt {
+                completed: client.registered(),
+            })
+        } else {
+            result
+        };
     }
     unreachable!()
 }
 
 pub(super) fn get_config(
     post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-) -> Result<String> {
-    configuration(post).map(|(time, _)| time)
+) -> Result<bool> {
+    configuration(post).map(|(_, _, required)| required)
 }
 
 fn configuration(
     post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-) -> Result<(String, usize)> {
+) -> Result<(String, usize, bool)> {
     call(post, "GetConfig", VERSION, |config| {
         let auth = required(config, "AuthInfo")?;
         let plugin = required(auth, "AuthPlugInInfo")?;
@@ -757,7 +938,21 @@ fn configuration(
                 }
             }
         }
-        Ok((timestamp(config, "LastChange")?, max.unwrap_or(4).min(4)))
+        // Some older endpoints omit this flag. Never infer consent or a
+        // registration requirement from a missing field or server prose.
+        let registration_required = match optional(config, "IsRegistrationRequired")? {
+            None => false,
+            Some(_) => match text(config, "IsRegistrationRequired")? {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => bail!("Invalid WSUS registration flag"),
+            },
+        };
+        Ok((
+            timestamp(config, "LastChange")?,
+            max.unwrap_or(4).min(4),
+            registration_required,
+        ))
     })
 }
 
@@ -765,8 +960,8 @@ fn session(
     hostname: &str,
     id: &str,
     post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-) -> Result<(String, usize)> {
-    let (last_change, max) = configuration(post)?;
+) -> Result<(String, usize, bool)> {
+    let (last_change, max, required) = configuration(post)?;
     let auth = format!("<clientId>{id}</clientId><targetGroupName/><dnsName>{hostname}</dnsName>");
     let cookie = call(post, "GetAuthorizationCookie", &auth, |reply| {
         ensure!(
@@ -780,7 +975,7 @@ fn session(
     let params = format!(
         "<authCookies><AuthorizationCookie><PlugInId>SimpleTargeting</PlugInId><CookieData>{cookie}</CookieData></AuthorizationCookie></authCookies><lastChange>{last_change}</lastChange><currentTime>{now}</currentTime>{VERSION}"
     );
-    Ok((call(post, "GetCookie", &params, cookie_xml)?, max))
+    Ok((call(post, "GetCookie", &params, cookie_xml)?, max, required))
 }
 
 fn cookie_xml(reply: Node<'_, '_>) -> Result<String> {
@@ -824,7 +1019,7 @@ mod tests {
         digests: &[String],
         mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<HashMap<String, String>> {
-        with_session(host, &mut post, |c| c.locations(digests))
+        with_session(host, false, &mut post, |c| c.locations(digests))
     }
     fn discover(
         host: &str,
@@ -833,14 +1028,14 @@ mod tests {
         server: bool,
         mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<Vec<LiveUpdate>> {
-        with_session(host, &mut post, |c| c.discover(ids, build, server))
+        with_session(host, false, &mut post, |c| c.discover(ids, build, server))
     }
     fn extended_by_id(
         host: &str,
         ids: &[(String, u32)],
         mut post: impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<Vec<LiveUpdate>> {
-        with_session(host, &mut post, |c| {
+        with_session(host, false, &mut post, |c| {
             c.extended_by_id(ids, &HashMap::new())
                 .map(|(updates, _)| updates)
         })
@@ -1006,7 +1201,7 @@ mod tests {
     #[test]
     fn config_probe_sends_only_protocol_version_once() -> Result<()> {
         let mut count = 0;
-        let changed = get_config(&mut |path, action, request| {
+        let registration_required = get_config(&mut |path, action, request| {
             count += 1;
             assert_eq!(path, CLIENT_PATH);
             assert_eq!(action, format!("{CLIENT}/GetConfig"));
@@ -1020,7 +1215,7 @@ mod tests {
             );
             Ok(envelope(CLIENT, "GetConfig", CONFIG))
         })?;
-        assert_eq!(changed, "2025-01-31T04:16:35.24Z");
+        assert!(registration_required);
         assert_eq!(count, 1);
         Ok(())
     }
@@ -1319,6 +1514,344 @@ mod tests {
             };
             Ok(envelope(ns, method, fields))
         }
+    }
+
+    fn mock_info(hostname: &str) -> Result<String, ()> {
+        Ok(format!(
+            "<computerInfo><DnsName>{hostname}</DnsName><OSMajorVersion>10</OSMajorVersion><OSMinorVersion>0</OSMinorVersion><OSBuildNumber>26300</OSBuildNumber><OSServicePackMajorNumber>0</OSServicePackMajorNumber><OSServicePackMinorNumber>0</OSServicePackMinorNumber></computerInfo>"
+        ))
+    }
+
+    fn registered_response() -> Vec<u8> {
+        format!(r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><RegisterComputerResponse xmlns="{CLIENT}"/></s:Body></s:Envelope>"#).into_bytes()
+    }
+
+    fn registration_fault() -> anyhow::Error {
+        http_error(
+            500,
+            "HTTP/1.1",
+            "Internal Server Error",
+            "text/xml",
+            &fault("<ErrorCode>RegistrationRequired</ErrorCode>"),
+            true,
+        )
+    }
+
+    fn optional_server(
+        reply: impl FnMut(&str, Node<'_, '_>) -> Result<Vec<u8>>,
+    ) -> impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>> {
+        let mut post = server(4, reply);
+        move |path, action, body| {
+            if action.ends_with("/GetConfig") {
+                return Ok(envelope(
+                    CLIENT,
+                    "GetConfig",
+                    &CONFIG.replace(">true<", ">false<"),
+                ));
+            }
+            post(path, action, body)
+        }
+    }
+
+    // Exercise the real Windows inventory with a simulated server. The WSUS
+    // callback never opens a socket, logs host details or writes to the registry.
+    #[cfg(windows)]
+    #[test]
+    fn native_registration_uses_this_host_when_staging_for_another_target() -> Result<()> {
+        let hostname = super::super::registration::client_name(true);
+        let build = super::super::reg_string(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "CurrentBuildNumber",
+        )
+        .context("Missing local Windows build")?;
+        let mut methods = vec![];
+        with_session(
+            &hostname,
+            true,
+            &mut optional_server(|method, req| {
+                methods.push(method.to_owned());
+                match method {
+                    "SyncUpdates" if methods.len() == 1 => Err(registration_fault()),
+                    "RegisterComputer" => {
+                        let info = required(req, "computerInfo")?;
+                        assert!(text(info, "DnsName")? == hostname);
+                        assert!(text(info, "OSBuildNumber")? == build);
+                        assert!(text(info, "OSMajorVersion")? != "0");
+                        assert!(!text(info, "ProcessorArchitecture")?.is_empty());
+                        assert!(!text(info, "BiosReleaseDate")?.is_empty());
+                        assert!(text(info, "ClientVersionMajorNumber")? != "0");
+                        Ok(registered_response())
+                    }
+                    "SyncUpdates" => Ok(envelope(CLIENT, method, "<Truncated>false</Truncated>")),
+                    _ => panic!("unexpected WSUS method"),
+                }
+            }),
+            |session| {
+                session.discover(&[PARENT.into()], 26300, false)?;
+                assert!(session.registered());
+                Ok(())
+            },
+        )?;
+        assert_eq!(methods, ["SyncUpdates", "RegisterComputer", "SyncUpdates"]);
+        Ok(())
+    }
+
+    #[test]
+    fn registration_is_opt_in_and_proactive_once_for_the_same_client() -> Result<()> {
+        let mut methods = Vec::new();
+        run_session(
+            "node.test",
+            Registration::Allowed(mock_info),
+            &mut server(4, |method, req| {
+                methods.push(method.to_owned());
+                assert_eq!(text(required(req, "cookie")?, "EncryptedData")?, "eHl6");
+                match method {
+                    "RegisterComputer" => {
+                        let fields = req
+                            .children()
+                            .filter(Node::is_element)
+                            .map(|n| n.tag_name().name())
+                            .collect::<Vec<_>>();
+                        assert_eq!(fields, ["cookie", "computerInfo"]);
+                        let info = required(req, "computerInfo")?;
+                        assert_eq!(text(info, "DnsName")?, "node.test");
+                        assert_eq!(text(info, "OSBuildNumber")?, "26300");
+                        Ok(registered_response())
+                    }
+                    "SyncUpdates" => Ok(envelope(CLIENT, method, "<Truncated>false</Truncated>")),
+                    "GetFileLocations" => Ok(envelope(CLIENT, method, "<FileLocations/>")),
+                    _ => panic!("unexpected WSUS method"),
+                }
+            }),
+            |session| {
+                assert!(!session.registered());
+                session.discover(&[PARENT.into()], 26300, false)?;
+                assert!(session.registered());
+                session.locations(&[FIRST.into()])?;
+                Ok(())
+            },
+        )?;
+        assert_eq!(
+            methods,
+            ["RegisterComputer", "SyncUpdates", "GetFileLocations"]
+        );
+
+        // Even a server that asks for registration in GetConfig may allow
+        // these reads. The default path neither collects nor sends host info.
+        let err = discover(
+            "node.test",
+            &[PARENT.into()],
+            26300,
+            false,
+            server(4, |method, _| {
+                assert_eq!(method, "SyncUpdates");
+                Err(registration_fault())
+            }),
+        )
+        .unwrap_err();
+        let d = diagnostic(&err);
+        assert_eq!(d["Code"], "SOAP_RegistrationRequired");
+        assert_eq!(d["NativeCode"], 500);
+        assert!(
+            d["Message"]
+                .as_str()
+                .unwrap()
+                .contains("允许 WSUS 按需登记本机")
+        );
+        assert!(
+            d["MessageEn"]
+                .as_str()
+                .unwrap()
+                .contains("Allow WSUS registration if required")
+        );
+        assert_eq!(registration_status(&err), (false, false));
+        assert!(
+            d["MessageEn"]
+                .as_str()
+                .unwrap()
+                .contains("-AllowWsusRegistration")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn late_registration_replays_only_the_failed_page_with_current_cookie() -> Result<()> {
+        let mut calls = 0;
+        let mut failed = String::new();
+        run_session(
+            "node",
+            Registration::Allowed(mock_info),
+            &mut optional_server(|method, req| {
+                calls += 1;
+                let encrypted = text(required(req, "cookie")?, "EncryptedData")?;
+                assert_eq!(encrypted, if calls == 1 { "eHl6" } else { "YWJj" });
+                match calls {
+                    1 => {
+                        assert_eq!(method, "SyncUpdates");
+                        let row = entry(777, true, &identity(CHILD));
+                        Ok(envelope(
+                            CLIENT,
+                            method,
+                            &format!(
+                                "<NewUpdates>{row}</NewUpdates><Truncated>true</Truncated><NewCookie>{NEXT}</NewCookie>"
+                            ),
+                        ))
+                    }
+                    2 => {
+                        assert_eq!(method, "SyncUpdates");
+                        failed = req.document().input_text().to_owned();
+                        assert!(failed.contains("<int>777</int>"));
+                        Err(registration_fault())
+                    }
+                    3 => {
+                        assert_eq!(method, "RegisterComputer");
+                        Ok(registered_response())
+                    }
+                    4 => {
+                        assert_eq!(failed, req.document().input_text());
+                        Ok(envelope(CLIENT, method, "<Truncated>false</Truncated>"))
+                    }
+                    _ => panic!("registration loop"),
+                }
+            }),
+            |s| {
+                s.discover(&[PARENT.into()], 26300, false)?;
+                assert!(s.registered());
+                Ok(())
+            },
+        )?;
+        assert_eq!(calls, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn registration_requires_a_structured_fault_and_stops_on_repeat() {
+        for message in [
+            "<Other><ErrorCode>RegistrationRequired</ErrorCode></Other>",
+            "<ErrorCode>RegistrationRequired</ErrorCode><ErrorCode>RegistrationRequired</ErrorCode>",
+            "<ErrorCode>Other</ErrorCode><Message>need to call RegisterComputer</Message>",
+        ] {
+            let err = run_session(
+                "node",
+                Registration::Allowed(|_| panic!("unrequested collection")),
+                &mut optional_server(|method, _| {
+                    assert_eq!(method, "GetFileLocations");
+                    Ok(fault(message))
+                }),
+                |s| s.locations(&[FIRST.into()]),
+            )
+            .unwrap_err();
+            assert_eq!(diagnostic(&err)["Code"], "SOAP_FAULT");
+        }
+        let mut sequence = Vec::new();
+        let err = run_session(
+            "node",
+            Registration::Allowed(mock_info),
+            &mut optional_server(|method, _| {
+                sequence.push(method.to_owned());
+                match sequence.len() {
+                    1 | 3 => Err(registration_fault()),
+                    2 => Ok(registered_response()),
+                    _ => panic!("unbounded registration retry"),
+                }
+            }),
+            |s| s.extended_by_id(&[(PARENT.into(), 501)], &HashMap::new()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            sequence,
+            [
+                "GetExtendedUpdateInfo2",
+                "RegisterComputer",
+                "GetExtendedUpdateInfo2"
+            ]
+        );
+        let d = diagnostic(&err);
+        assert_eq!(d["Code"], "SOAP_RegistrationRequired");
+        assert_eq!(d["Stage"], "GetExtendedUpdateInfo2");
+        assert!(d["Message"].as_str().unwrap().contains("已停止重试"));
+        assert_eq!(registration_status(&err), (true, true));
+    }
+
+    #[test]
+    fn registration_failures_never_proceed_or_echo_computer_details() {
+        let err = run_session(
+            "node",
+            Registration::Allowed(|_| Err(())),
+            &mut server(4, |_, _| panic!("invalid host data sent")),
+            |s| s.locations(&[FIRST.into()]),
+        )
+        .unwrap_err();
+        assert_eq!(registration_status(&err), (false, false));
+        check_failure(err, "RegisterComputer", "REGISTRATION_INFO", 0);
+        for invalid in [
+            envelope(CLIENT,"RegisterComputer",""),
+            b"<RegisterComputerResponse/>".to_vec(),
+            format!(r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><RegisterComputerResponse xmlns="{SIMPLE}"/></s:Body></s:Envelope>"#).into_bytes(),
+            format!(r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><RegisterComputerResponse xmlns="{CLIENT}">ok</RegisterComputerResponse></s:Body></s:Envelope>"#).into_bytes(),
+            format!(r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><RegisterComputerResponse xmlns="{CLIENT}"/><s:Fault/></s:Body></s:Envelope>"#).into_bytes(),
+        ] {
+            let err=run_session("node",Registration::Allowed(mock_info),&mut server(4,|method,_|{
+                assert_eq!(method,"RegisterComputer");
+                Ok(invalid.clone())
+            }),|s|s.locations(&[FIRST.into()])).unwrap_err();
+            check_failure(err,"RegisterComputer","SOAP_INVALID",0);
+        }
+        let err = run_session(
+            "host.test",
+            Registration::Allowed(mock_info),
+            &mut server(4, |method, _| {
+                assert_eq!(method, "RegisterComputer");
+                Err(http_error(
+                    403,
+                    "HTTP/1.1",
+                    "Forbidden",
+                    "text/plain",
+                    b"host.test Windows Server 2022",
+                    true,
+                ))
+            }),
+            |s| s.locations(&[FIRST.into()]),
+        )
+        .unwrap_err();
+        assert!(server_message(&err).is_none());
+        assert!(!diagnostic(&err).to_string().contains("host.test"));
+        assert_eq!(registration_status(&err), (true, false));
+        check_failure(err, "RegisterComputer", "HTTP_403", 403);
+    }
+
+    #[test]
+    fn stale_cookie_renews_once_without_repeating_successful_registration() -> Result<()> {
+        assert_eq!(client_id(), client_id());
+        for stale in ["RegisterComputer", "GetFileLocations"] {
+            let mut raised = false;
+            let mut registrations = 0;
+            run_session(
+                "node",
+                Registration::Allowed(mock_info),
+                &mut server(4, |method, _| {
+                    if method == "RegisterComputer" {
+                        registrations += 1;
+                    }
+                    if method == stale && !raised {
+                        raised = true;
+                        return Ok(fault("<ErrorCode>CookieExpired</ErrorCode>"));
+                    }
+                    match method {
+                        "RegisterComputer" => Ok(registered_response()),
+                        "GetFileLocations" => Ok(envelope(CLIENT, method, "<FileLocations/>")),
+                        _ => panic!("unexpected method"),
+                    }
+                }),
+                |s| s.locations(&[FIRST.into()]),
+            )?;
+            assert!(raised);
+            assert_eq!(
+                registrations,
+                if stale == "RegisterComputer" { 2 } else { 1 }
+            );
+        }
+        Ok(())
     }
 
     fn identity(id: &str) -> String {

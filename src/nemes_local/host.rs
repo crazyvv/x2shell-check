@@ -27,7 +27,7 @@ use winreg::{
 };
 use wmi::WMIConnection;
 
-fn computer_name() -> Option<String> {
+pub(super) fn computer_name() -> Option<String> {
     let mut buf = [0u16; 256];
     let mut len = buf.len() as u32;
     // SAFETY: the input capacity is in UTF-16 units, the returned length excludes NUL.
@@ -152,7 +152,7 @@ fn baseline(build: u32, product: u32, line: &str, net35: bool) -> Option<Baselin
     Some(Baseline { kbs, clr2, clr4 })
 }
 
-fn parse_version(input: &str) -> Option<[u16; 4]> {
+pub(super) fn parse_version(input: &str) -> Option<[u16; 4]> {
     let mut parts = input.split('.');
     let mut version = [0; 4];
     for part in &mut version {

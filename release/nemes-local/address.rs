@@ -32,6 +32,9 @@ const CONTENT: i32 = 110;
 const USE_HTTPS: i32 = 111;
 const USE_HTTP: i32 = 112;
 const SMALLER_DIALOG: isize = 113;
+const REGISTER: i32 = 114;
+const REGISTRATION_NOTICE: i32 = 115;
+const PROBE_NOTICE: i32 = 116;
 const MIN_FONT: u16 = 6;
 const POLL: usize = 1;
 const TEST_LABEL: &str = "测试连接 / Test connection";
@@ -184,10 +187,17 @@ impl Probe {
     ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let address = origin.clone();
+        // Keep the UI binding for stale-result checks. The GetConfig worker
+        // must never inherit permission to register or stage packages.
+        let probe_settings = WsusOptions {
+            allow_registration: false,
+            allow_cab: false,
+            ..settings
+        };
         std::thread::Builder::new()
             .name("wsus-test".into())
             .spawn(move || {
-                let _ = sender.send(check(&address, settings));
+                let _ = sender.send(check(&address, probe_settings));
             })?;
         Ok(Self {
             receiver,
@@ -238,7 +248,7 @@ fn template(font_size: u16) -> Vec<u32> {
         0,
         0,
         390,
-        236,
+        299,
         0,
         0,
     ];
@@ -333,38 +343,55 @@ fn template(font_size: u16) -> Vec<u32> {
     );
     item(
         BUTTON,
+        REGISTER,
+        [12, 132, 366, 15],
+        WS_TABSTOP | WS_DISABLED | BS_AUTOCHECKBOX as u32,
+        "允许 WSUS 按需登记本机 / Allow WSUS registration if required",
+    );
+    item(
+        LABEL,
+        REGISTRATION_NOTICE,
+        [12, 149, 366, 39],
+        0,
+        "登记会向当前 WSUS 发送本机系统和硬件信息，服务器可能保留记录。\r\n\
+         HTTP 明文传输。登记不会更改系统更新源。\r\n\
+         Registration sends OS and hardware details to this WSUS, which may retain them.\r\n\
+         HTTP sends plaintext. The Windows Update source stays unchanged.",
+    );
+    item(
+        BUTTON,
         TEST,
-        [12, 134, 116, 19],
+        [12, 193, 116, 19],
         WS_TABSTOP | WS_DISABLED,
         TEST_LABEL,
     );
     item(
         LABEL,
-        -1,
-        [136, 134, 242, 20],
+        PROBE_NOTICE,
+        [136, 191, 242, 27],
         0,
-        "仅测试连接和 GetConfig，无主机名、客户端 ID 或下载。\r\n\
-         GetConfig only. No host name, client ID or downloads.",
+        "仅测 GetConfig，不登记、不发主机名或客户端 ID、不下载。\r\n\
+         GetConfig only. No registration, host name, client ID or downloads.",
     );
     item(
         EDIT,
         RESULT,
-        [12, 157, 366, 43],
+        [12, 220, 366, 43],
         WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
         "",
     );
-    item(BUTTON, CLEAR, [12, 206, 74, 18], WS_TABSTOP, "清空 / Clear");
+    item(BUTTON, CLEAR, [12, 269, 74, 18], WS_TABSTOP, "清空 / Clear");
     item(
         BUTTON,
         IDOK,
-        [224, 206, 74, 18],
+        [224, 269, 74, 18],
         WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
         "应用 / Apply",
     );
     item(
         BUTTON,
         IDCANCEL,
-        [304, 206, 74, 18],
+        [304, 269, 74, 18],
         WS_TABSTOP,
         "取消 / Cancel",
     );
@@ -391,7 +418,15 @@ fn encode(value: &str) -> [u16; BUFFER] {
 
 fn settings_for(origin: &str, settings: WsusOptions) -> WsusOptions {
     if origin.starts_with("https://") {
-        settings
+        WsusOptions {
+            allow_cab: false,
+            ..settings
+        }
+    } else if origin.starts_with("http://") {
+        WsusOptions {
+            allow_registration: settings.allow_registration,
+            ..WsusOptions::default()
+        }
     } else {
         WsusOptions::default()
     }
@@ -421,10 +456,13 @@ unsafe fn refresh(hwnd: HWND) -> Option<(String, WsusOptions)> {
         let https = candidate.is_ok() && protocol == Protocol::Https;
         EnableWindow(GetDlgItem(hwnd, SKIP), https as i32);
         EnableWindow(GetDlgItem(hwnd, CONTENT), https as i32);
+        EnableWindow(GetDlgItem(hwnd, REGISTER), candidate.is_ok() as i32);
         let options = WsusOptions {
             skip_certificate_check: https && IsDlgButtonChecked(hwnd, SKIP) == BST_CHECKED,
             allow_cab: false,
             allow_http_content: https && IsDlgButtonChecked(hwnd, CONTENT) == BST_CHECKED,
+            allow_registration: candidate.is_ok()
+                && IsDlgButtonChecked(hwnd, REGISTER) == BST_CHECKED,
         };
         let hint = match &candidate {
             Ok((endpoint, _)) => endpoint.hint(options),
@@ -551,11 +589,12 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     EndDialog(hwnd, -1);
                     return 1;
                 }
-                // Text edits clear both exceptions. Only restore saved options
+                // Text edits revoke endpoint permissions. Restore saved options
                 // after the host and port have finished sending EN_CHANGE.
                 for (id, checked) in [
                     (SKIP, options.skip_certificate_check),
                     (CONTENT, options.allow_http_content),
+                    (REGISTER, options.allow_registration),
                 ] {
                     if checked && CheckDlgButton(hwnd, id, BST_CHECKED) == 0 {
                         EndDialog(hwnd, -1);
@@ -581,7 +620,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             _ => return 0,
         };
         match action {
-            USE_HTTPS | USE_HTTP | HOST | PORT | SKIP | CONTENT => {
+            USE_HTTPS | USE_HTTP | HOST | PORT | SKIP | CONTENT | REGISTER => {
                 if matches!(action, USE_HTTPS | USE_HTTP) {
                     let Some(protocol) = PROTOCOL.get().switch(action) else {
                         return 1;
@@ -594,9 +633,10 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         return 1;
                     }
                 }
-                if !matches!(action, SKIP | CONTENT)
+                if !matches!(action, SKIP | CONTENT | REGISTER)
                     && (CheckDlgButton(hwnd, SKIP, BST_UNCHECKED) == 0
-                        || CheckDlgButton(hwnd, CONTENT, BST_UNCHECKED) == 0)
+                        || CheckDlgButton(hwnd, CONTENT, BST_UNCHECKED) == 0
+                        || CheckDlgButton(hwnd, REGISTER, BST_UNCHECKED) == 0)
                 {
                     EndDialog(hwnd, -1);
                     return 1;
@@ -629,7 +669,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     }
 }
 
-/// Clear resets the origin and both exceptions. Cancel leaves the caller's state intact.
+/// Clear resets the origin and all permissions. Cancel leaves the caller's state intact.
 pub(crate) fn prompt(current: &str, settings: &mut WsusOptions) -> Result<Option<String>> {
     let invalid = "WSUS 地址无效或超过 320 个字符 / Invalid WSUS address or over 320 characters";
     ensure!(
@@ -757,6 +797,7 @@ mod tests {
             skip_certificate_check: true,
             allow_cab: false,
             allow_http_content: true,
+            allow_registration: false,
         };
         for (input, hint) in [
             ("https://10.20.30.40:8530", HTTPS_ON_8530),
@@ -776,21 +817,52 @@ mod tests {
     }
 
     #[test]
-    fn connection_worker_keeps_the_requested_origin_and_mode() -> Result<()> {
+    fn registration_is_independent_of_tls_and_cab_permissions() {
+        let default = WsusOptions::default();
+        assert!(!default.allow_registration);
         let options = WsusOptions {
             skip_certificate_check: true,
-            allow_cab: false,
-            allow_http_content: false,
+            allow_http_content: true,
+            allow_registration: true,
+            allow_cab: true,
         };
-        let test = Probe::start(
-            "https://wsus.example.test:8531".into(),
-            options,
-            |origin, settings| format!("{origin} {}", settings.skip_certificate_check),
-        )?;
+        assert_eq!(settings_for("", options), default);
+        assert_eq!(
+            settings_for("http://wsus.example.test:8530", options),
+            WsusOptions {
+                allow_registration: true,
+                ..default
+            }
+        );
+        assert_eq!(
+            settings_for("https://wsus.example.test:8531", options),
+            WsusOptions {
+                allow_cab: false,
+                ..options
+            }
+        );
+    }
+
+    #[test]
+    fn connection_worker_keeps_transport_but_never_registration_or_cab_permission() -> Result<()> {
+        let options = WsusOptions {
+            skip_certificate_check: true,
+            allow_cab: true,
+            allow_http_content: false,
+            allow_registration: true,
+        };
+        let origin = "https://wsus.example.test:8531";
+        let test = Probe::start(origin.into(), options, |origin, settings| {
+            format!(
+                "{origin} {} {} {}",
+                settings.skip_certificate_check, settings.allow_registration, settings.allow_cab
+            )
+        })?;
+        assert!(test.still_current(Some(&(origin.into(), options))));
         assert_eq!(
             test.receiver
                 .recv_timeout(std::time::Duration::from_secs(5))?,
-            "https://wsus.example.test:8531 true"
+            "https://wsus.example.test:8531 true false false"
         );
         Ok(())
     }
@@ -814,6 +886,9 @@ mod tests {
             WsusOptions::default()
         ))));
         let mut changed = binding.clone();
+        changed.1.allow_registration = true;
+        assert!(!probe.still_current(Some(&changed)));
+        changed.1.allow_registration = false;
         changed.1.skip_certificate_check = true;
         assert!(!probe.still_current(Some(&changed)));
         probe.binding = None;

@@ -455,6 +455,20 @@ pub(super) fn wsus_warning(url: &str, settings: WsusOptions) -> Option<&'static 
     if url.is_empty() {
         return None;
     }
+    if settings.allow_registration {
+        return Some(if url.starts_with("http://") {
+            "明文 HTTP，允许登记 / Plain HTTP. Registration allowed."
+        } else {
+            match (settings.skip_certificate_check, settings.allow_http_content) {
+                (true, true) => {
+                    "跳过证书校验，HTTP 8530，允许登记 / Cert checks off. HTTP 8530 and registration allowed."
+                }
+                (true, false) => "跳过证书校验，允许登记 / Cert checks off. Registration allowed.",
+                (false, true) => "允许 HTTP 8530 和登记 / HTTP 8530 and registration allowed.",
+                (false, false) => "允许按需登记本机 / WSUS registration allowed if required",
+            }
+        });
+    }
     if url.starts_with("http://") {
         return Some("明文 HTTP 连接 / Unencrypted HTTP connection");
     }
@@ -1690,6 +1704,11 @@ mod tests {
         settings.skip_certificate_check = false;
         let mixed = wsus_warning(url, settings).unwrap();
         assert!(!mixed.contains("跳过证书校验") && mixed.contains("HTTP 8530"));
+        settings.allow_registration = true;
+        let mixed = wsus_warning(url, settings).unwrap();
+        assert!(mixed.contains("登记") && mixed.contains("HTTP 8530"));
+        let plain = wsus_warning("http://wsus.example.test:8530", settings).unwrap();
+        assert!(plain.contains("明文 HTTP") && plain.contains("Registration allowed"));
         assert!(wsus_warning("", settings).is_none());
     }
 
