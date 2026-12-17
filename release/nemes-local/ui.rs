@@ -1150,10 +1150,14 @@ impl Render for Dashboard {
                             )),
                     )
                     .child(self.overview(check));
-                if !matches!(
-                    data["Downloads"]["State"].as_str(),
-                    None | Some("OFFLINE" | "DISABLED")
-                ) {
+                // Progress is shown next to the WSUS controls. The previous plan or
+                // failure is not the status of the transfer currently in flight.
+                if !self.downloading
+                    && !matches!(
+                        data["Downloads"]["State"].as_str(),
+                        None | Some("OFFLINE" | "DISABLED")
+                    )
+                {
                     content =
                         content.child(panel().p_3().child(label(download_lines(data), 14., INK)));
                 }
