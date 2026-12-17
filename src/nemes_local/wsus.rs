@@ -14,8 +14,8 @@ pub(crate) struct TransportSecurity {
     pub skip_certificate_check: bool,
 }
 
-// Only fixed local identifiers and numeric codes may reach reports. Never
-// propagate a server fault string, response bytes or cookies to a UI or log.
+// Classification uses only static identifiers and numeric codes. Displayable
+// server text travels separately from the transport error and session data.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TransportError(pub &'static str, pub u32);
 impl std::fmt::Display for TransportError {
@@ -160,6 +160,9 @@ pub(super) fn diagnostic(error: &anyhow::Error) -> Value {
         ),
     };
     let mut d = json!({"Stage":stage,"Operation":op,"NativeCode":native,"Code":code,"Message":zh,"MessageEn":en});
+    if let Some(text) = server_message(error) {
+        d["ServerMessage"] = json!(text);
+    }
     d["Summary"] = json!(failure_line(&d));
     d
 }
@@ -351,8 +354,132 @@ fn parse_response(raw: &[u8]) -> Result<Document<'_>> {
     Ok(doc)
 }
 
-// MS-WUSP 2.2.2.4. The server's Message, ID, Method and faultstring
-// are never diagnostics. Accept only the enumerated direct ErrorCode.
+// Server-provided text is untrusted. Never use it to choose a KB, retry,
+// follow a URL or classify an error. Keep a single short line per field.
+fn safe_excerpt(input: &str) -> Option<&str> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)cookie|authorization|proxy-auth|bearer|pass(word|wd|phrase)|credential|secret|token|private|",
+            r"\b(basic|ntlm|negotiate|user(name|[ _-]?id)|pwd|key|sid|ticket|signature)\b|",
+            r"api[ _-]?key|client[ _-]?id|session|encrypteddata|stack ?trace|exception at|",
+            r"\b\w+(\.\w+)+\(|密码|凭据|令牌|密钥|会话|口令|堆栈|[a-z0-9_\-]{24,}",
+        )).unwrap()
+    });
+    let text = input.trim();
+    if text.is_empty()
+        || text.chars().count() > 240
+        || text.starts_with('-')
+        || !text
+            .chars()
+            .all(|c| c.is_alphanumeric() || " .,:;!()'_-，。：；！（）".contains(c))
+        || SENSITIVE.is_match(text)
+    {
+        return None;
+    }
+    Some(text)
+}
+
+fn fault_text(fault: Node<'_, '_>) -> Option<String> {
+    // SOAP 1.1 fault children are unqualified. Neither nested elements nor
+    // duplicate fields can substitute for a simple, direct text node.
+    fn field<'a, 'b>(parent: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
+        let mut matches = parent
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == name);
+        let node = matches.next()?;
+        (matches.next().is_none() && node.tag_name().namespace().is_none()).then_some(node)
+    }
+    let mut parts = Vec::new();
+    for (name, node) in [
+        ("faultstring", field(fault, "faultstring")),
+        (
+            "Message",
+            field(fault, "detail").and_then(|detail| field(detail, "Message")),
+        ),
+    ] {
+        if let Some(n) = node
+            && n.children().count() == 1
+            && n.first_child().is_some_and(|x| x.is_text())
+            && let Some(s) = n
+                .text()
+                .and_then(|text| text.lines().next())
+                .and_then(safe_excerpt)
+        {
+            parts.push(format!("{name}: {s}"));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" | "))
+}
+
+fn short_body(mime: &str, raw: &[u8]) -> Option<String> {
+    if raw.len() > 32 * 1024 {
+        return None;
+    }
+    let input = std::str::from_utf8(raw)
+        .ok()?
+        .trim_start_matches('\u{feff}');
+    let mime = mime.split(';').next()?.trim();
+    let text = if mime.eq_ignore_ascii_case("text/plain") {
+        input
+    } else if mime.eq_ignore_ascii_case("text/html") {
+        // Read only the title of a short IIS error page. Never interpret HTML.
+        static TITLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?i)\A\s*(?:<!doctype\s+html[^>]*>\s*)?<html\b[^>]*>\s*(?:<head\b[^>]*>\s*)?(?:<meta\b[^>]*>\s*)*<title>([^<>]+)</title>").unwrap()
+        });
+        TITLE.captures(input)?.get(1)?.as_str()
+    } else {
+        return None;
+    };
+    safe_excerpt(text).map(str::to_owned)
+}
+
+#[derive(Debug)]
+struct ServerMessage(String);
+impl std::fmt::Display for ServerMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WSUS returned an error")
+    }
+}
+
+pub(super) fn server_message(error: &anyhow::Error) -> Option<&str> {
+    error.downcast_ref::<ServerMessage>().map(|m| m.0.as_str())
+}
+
+// HTTP errors remain failures even if their bodies look like a success.
+// Only MS-WUSP's defined ErrorCode on a SOAP fault can affect session retry.
+pub(super) fn http_error(
+    code: u32,
+    version: &str,
+    reason: &str,
+    mime: &str,
+    raw: &[u8],
+    soap: bool,
+) -> anyhow::Error {
+    let version = match version {
+        "HTTP/1.0" | "HTTP/1.1" | "HTTP/2" | "HTTP/2.0" | "HTTP/3" => version,
+        _ => "HTTP",
+    };
+    let mut line = format!("{version} {code}");
+    if let Some(reason) = safe_excerpt(reason) {
+        line.push(' ');
+        line.push_str(reason);
+    }
+    let (fault, detail) = if soap && code == 500 {
+        soap_fault(raw).unwrap_or_default()
+    } else {
+        (None, None)
+    };
+    if let Some(detail) = detail.or_else(|| short_body(mime, raw)) {
+        line.push_str(" | ");
+        line.push_str(&detail);
+    }
+    let op = fault.unwrap_or("HTTP");
+    anyhow::Error::new(TransportError(op, code)).context(ServerMessage(line))
+}
+
+// MS-WUSP 2.2.2.4. Accept only the enumerated direct ErrorCode.
 fn fault_code(fault: Node<'_, '_>) -> Option<&'static str> {
     if !fault.has_tag_name((SOAP, "Fault")) {
         return None;
@@ -381,7 +508,7 @@ fn fault_code(fault: Node<'_, '_>) -> Option<&'static str> {
     .into_iter()
     .find(|code| code.strip_prefix("SOAP_") == Some(value))
 }
-pub(super) fn soap_fault(raw: &[u8]) -> Option<&'static str> {
+fn soap_fault(raw: &[u8]) -> Option<(Option<&'static str>, Option<String>)> {
     let doc = parse_response(raw).ok()?;
     let body = required(doc.root_element(), "Body").ok()?;
     let mut elements = body.children().filter(Node::is_element);
@@ -389,7 +516,9 @@ pub(super) fn soap_fault(raw: &[u8]) -> Option<&'static str> {
     if elements.next().is_some() {
         return None;
     }
-    fault_code(fault)
+    fault
+        .has_tag_name((SOAP, "Fault"))
+        .then(|| (fault_code(fault), fault_text(fault)))
 }
 
 fn call<T>(
@@ -424,7 +553,11 @@ fn exchange<T>(
     let reply = elements.next().context("Empty SOAP body")?;
     ensure!(elements.next().is_none(), "Unexpected SOAP body");
     if reply.has_tag_name((SOAP, "Fault")) {
-        return Err(TransportError(fault_code(reply).unwrap_or("SOAP_FAULT"), 0).into());
+        let err = anyhow::Error::new(TransportError(fault_code(reply).unwrap_or("SOAP_FAULT"), 0));
+        return Err(match fault_text(reply) {
+            Some(msg) => err.context(ServerMessage(msg)),
+            None => err,
+        });
     }
     ensure!(
         reply.has_tag_name((namespace, format!("{method}Response").as_str())),
@@ -783,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn faults_expose_only_a_single_direct_allowlisted_error_code() {
+    fn only_a_single_direct_allowlisted_error_code_drives_fault_handling() {
         for (detail, expected) in [
             (
                 "<ErrorCode>RegistrationRequired</ErrorCode>",
@@ -804,7 +937,7 @@ mod tests {
         ] {
             let body = fault(detail);
             // The same parser handles HTTP 500 and SOAP faults returned with HTTP 200.
-            assert_eq!(soap_fault(&body), expected);
+            assert_eq!(soap_fault(&body).unwrap(), (expected, None));
             let err = get_config(&mut |_, _, _| Ok(body.clone())).unwrap_err();
             check_failure(err, "GetConfig", expected.unwrap_or("SOAP_FAULT"), 0);
         }
@@ -830,7 +963,7 @@ mod tests {
         ] {
             for persistent in [false, true] {
                 let body = fault(&format!("<ErrorCode>{reason}</ErrorCode>"));
-                let label = soap_fault(&body).unwrap();
+                let label = soap_fault(&body).unwrap().0.unwrap();
                 let mut calls = 0;
                 // A retry must restart at GetConfig, even for a failure at GetFileLocations.
                 let mut expected = steps[..=failed].iter().chain(steps.iter());
@@ -894,5 +1027,108 @@ mod tests {
                 assert!(d["MessageEn"].as_str().unwrap().contains("HTTP 8530"));
             }
         }
+    }
+    #[test]
+    fn soap_messages_keep_original_language_and_never_select_a_retry() {
+        let response = |code: &str, detail: &str| {
+            format!(r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><s:Fault><faultstring>Server error: request denied.</faultstring><detail><ErrorCode>{code}</ErrorCode><Message>{detail}</Message></detail></s:Fault></s:Body></s:Envelope>"#).into_bytes()
+        };
+        let body = response("ServerBusy", "服务暂时不可用。");
+        let err = get_config(&mut |_, _, _| Ok(body.clone())).unwrap_err();
+        let d = diagnostic(&err);
+        assert_eq!(d["Code"], "SOAP_ServerBusy");
+        assert_eq!(
+            d["ServerMessage"],
+            "faultstring: Server error: request denied. | Message: 服务暂时不可用。"
+        );
+        let err = get_config(&mut |_, _, _| {
+            Err(http_error(
+                500,
+                "HTTP/1.1",
+                "Internal Server Error",
+                "text/xml",
+                &body,
+                true,
+            ))
+        })
+        .unwrap_err();
+        let d = diagnostic(&err);
+        assert_eq!(d["Code"], "SOAP_ServerBusy");
+        assert_eq!(
+            d["ServerMessage"],
+            "HTTP/1.1 500 Internal Server Error | faultstring: Server error: request denied. | Message: 服务暂时不可用。"
+        );
+        assert_eq!(d["NativeCode"], 500);
+        let body = response("Other", "InvalidCookie");
+        let err = get_config(&mut |_, _, _| Ok(body.clone())).unwrap_err();
+        assert_eq!(diagnostic(&err)["Code"], "SOAP_FAULT");
+        let err = http_error(
+            500,
+            "HTTP/1.1",
+            "Internal Server Error",
+            "text/xml",
+            &body,
+            false,
+        );
+        assert_eq!(diagnostic(&err)["Code"], "HTTP_500");
+        assert_eq!(
+            server_message(&err),
+            Some("HTTP/1.1 500 Internal Server Error")
+        );
+        let timeout = anyhow::Error::new(TransportError("WinHttpReceiveResponse", 12002));
+        assert!(diagnostic(&timeout)["ServerMessage"].is_null());
+    }
+
+    #[test]
+    fn only_safe_short_error_fields_survive() {
+        let html=br#"<!DOCTYPE html><html><head><title>IIS 10.0 Detailed Error - 403.14 - Forbidden</title></head><body>Cookie: PRIVATE_RESPONSE</body></html>"#;
+        let err = http_error(
+            403,
+            "HTTP/1.1",
+            "Forbidden",
+            "text/html; charset=utf-8",
+            html,
+            false,
+        );
+        assert_eq!(
+            server_message(&err),
+            Some("HTTP/1.1 403 Forbidden | IIS 10.0 Detailed Error - 403.14 - Forbidden")
+        );
+        let err = http_error(
+            503,
+            "HTTP/1.1",
+            "Service Unavailable",
+            "text/plain",
+            "正在维护。".as_bytes(),
+            true,
+        );
+        assert_eq!(
+            server_message(&err),
+            Some("HTTP/1.1 503 Service Unavailable | 正在维护。")
+        );
+        for bad in [
+            "Set-Cookie: SID value",
+            "Authorization: Basic test",
+            "password=abc",
+            "bearer value",
+            "token abc",
+            "https://example.test/?key=a",
+            r"C:\private\a",
+            "bad\r\nHeader",
+            "=formula",
+            "a\u{202e}b",
+            "<html><body><title>arbitrary</title></body></html>",
+            "ABCDEF0123456789ABCDEF0123456789",
+            &"s".repeat(241),
+        ] {
+            let err = http_error(404, "HTTP/1.1", bad, "text/plain", bad.as_bytes(), false);
+            assert_eq!(server_message(&err), Some("HTTP/1.1 404"));
+            assert!(short_body("text/html", bad.as_bytes()).is_none());
+        }
+        assert!(short_body("application/octet-stream", b"file content").is_none());
+        let raw = format!(
+            r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><s:Fault><faultstring>one</faultstring><faultstring>two</faultstring><detail><Message><Text>nested</Text></Message></detail></s:Fault></s:Body></s:Envelope>"#
+        );
+        assert_eq!(soap_fault(raw.as_bytes()), Some((None, None)));
     }
 }

@@ -20,7 +20,7 @@ pub(super) use downloads::{
 };
 
 #[cfg(feature = "desktop")]
-pub(super) use report::{download_lines, package_lines, summarize_downloads};
+pub(super) use report::{download_lines, package_lines, server_response, summarize_downloads};
 
 #[cfg(feature = "desktop")]
 pub(super) fn download_label(group: &str, code: &str) -> String {

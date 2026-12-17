@@ -479,6 +479,9 @@ fn store_urls(origin: &str, sha1: &str, allow_http: bool) -> Result<Vec<String>,
     Ok(urls)
 }
 
+// Transfer state, local name, verified SHA-256 and optional server error.
+pub(super) type FetchResult = (&'static str, String, String, Option<String>);
+
 fn retrieve(
     row: &mut Value,
     origin: &str,
@@ -486,7 +489,7 @@ fn retrieve(
     packages: &[&Package],
     locations: &Locations,
     announce: &mut impl FnMut(String),
-    fetch: &mut impl FnMut(&str, &Package) -> (&'static str, String, String),
+    fetch: &mut impl FnMut(&str, &Package) -> FetchResult,
 ) -> Result<(), &'static str> {
     // An advertised URL is authoritative, including rejection by source policy.
     // Do not retry across sources or packages on authorization or trust failure.
@@ -510,6 +513,8 @@ fn retrieve(
             store_urls(origin, &sha1, settings.allow_http_content)?
         };
         for target in targets {
+            // Clear the previous response before a permitted fallback.
+            row.as_object_mut().ok_or("FAILED")?.remove("ServerMessage");
             let url = content_url(origin, &target, settings.allow_http_content)?;
             row["ContentProtocol"] = json!(if url.starts_with("https://") {
                 "https"
@@ -527,7 +532,10 @@ fn retrieve(
                     p.kb, p.kb
                 )
             });
-            let (state, file, hash) = fetch(&url, p);
+            let (state, file, hash, message) = fetch(&url, p);
+            if let Some(message) = message {
+                row["ServerMessage"] = Value::String(message);
+            }
             match state {
                 "CACHED" | "VERIFIED" => {
                     row["State"] = json!(state);
@@ -552,7 +560,7 @@ fn stage(
     settings: WsusOptions,
     mut announce: impl FnMut(String),
     lookup: impl FnOnce(&[String]) -> Result<Locations>,
-    mut fetch: impl FnMut(&str, &Package) -> (&'static str, String, String),
+    mut fetch: impl FnMut(&str, &Package) -> FetchResult,
 ) -> Value {
     let automatic = matches!(order, Order::Missing(_));
     let (mut items, needs, choices) = match order {
@@ -850,9 +858,15 @@ pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String
     match response {
         Ok(_) => "GetConfig 成功。仅读取了服务配置，未测试授权或下载。\r\nGetConfig succeeded. Authorization and package downloads were not tested.".into(),
         Err(err) => {
-            let d=wsus::endpoint_diagnostic(&err,&origin);
-            let prefix=if connected {"TCP 可达 / TCP reachable    "}else{""};
-            format!("{prefix}{}\r\n{}\r\n{}", d["Summary"].as_str().unwrap_or_default(), d["Message"].as_str().unwrap_or_default(), d["MessageEn"].as_str().unwrap_or_default())
+            let d = wsus::endpoint_diagnostic(&err, &origin);
+            let prefix = if connected { "TCP 可达 / TCP reachable    " } else { "" };
+            let reply = super::server_response(&d, true).unwrap_or_default();
+            format!(
+                "{prefix}{}\r\n{reply}\r\n{}\r\n{}",
+                d["Summary"].as_str().unwrap_or_default(),
+                d["Message"].as_str().unwrap_or_default(),
+                d["MessageEn"].as_str().unwrap_or_default(),
+            )
         }
     }
 }
@@ -1026,7 +1040,7 @@ mod tests {
                 |_, package| {
                     fetched += 1;
                     assert_eq!(package.kb, "KB5134786");
-                    ("CACHED", "checked.msu".into(), package.sha256.clone())
+                    ("CACHED", "checked.msu".into(), package.sha256.clone(), None)
                 },
             );
             assert_eq!(fetched, usize::from(expected == "CACHED"));
@@ -1091,6 +1105,11 @@ mod tests {
                         if calls == 1 { first } else { "VERIFIED" },
                         format!("{}.msu", p.sha256),
                         p.sha256.clone(),
+                        match (calls, first) {
+                            (1, "MISSING") => Some("HTTP/1.1 404 Not Found".to_owned()),
+                            (1, "ACCESS_DENIED") => Some("HTTP/1.1 403 Forbidden".to_owned()),
+                            _ => None,
+                        },
                     )
                 },
             );
@@ -1098,6 +1117,14 @@ mod tests {
             assert_eq!(calls, count);
             assert_eq!(item["LocationSource"], "WSUS_CONTENT");
             assert_eq!(item["ContentSHA1"], SHA1);
+            assert_eq!(
+                item["ServerMessage"],
+                match expected {
+                    "NO_LOCATION" => json!("HTTP/1.1 404 Not Found"),
+                    "ACCESS_DENIED" => json!("HTTP/1.1 403 Forbidden"),
+                    _ => Value::Null,
+                }
+            );
             assert_eq!(
                 item["ContentProtocol"],
                 if origin == HTTP || count == 2 {
@@ -1143,7 +1170,7 @@ mod tests {
                 &mut |url, _| {
                     assert_eq!(url, raw);
                     calls += 1;
-                    ("MISSING", String::new(), String::new())
+                    ("MISSING", String::new(), String::new(), None)
                 },
             );
             assert_eq!(result, Err(expected));
@@ -1183,9 +1210,9 @@ mod tests {
             },
             |_, p| {
                 if p.kb == "KB5062572" {
-                    ("HASH_ERROR", String::new(), String::new())
+                    ("HASH_ERROR", String::new(), String::new(), None)
                 } else {
-                    ("VERIFIED", "full.msu".into(), p.sha256.clone())
+                    ("VERIFIED", "full.msu".into(), p.sha256.clone(), None)
                 }
             },
         );
@@ -1432,9 +1459,14 @@ mod tests {
                 |_, p| {
                     calls.push(p.kb.clone());
                     if ubr == 3000 {
-                        ("HASH_ERROR", String::new(), String::new())
+                        ("HASH_ERROR", String::new(), String::new(), None)
                     } else {
-                        ("VERIFIED", format!("{}.msu", p.sha256), p.sha256.clone())
+                        (
+                            "VERIFIED",
+                            format!("{}.msu", p.sha256),
+                            p.sha256.clone(),
+                            None,
+                        )
                     }
                 },
             );
@@ -1476,10 +1508,10 @@ mod tests {
                     calls += 1;
                     if response == "empty" {
                         assert_eq!(p.kb, if calls == 1 { "KB5143581" } else { "KB5134786" });
-                        return ("MISSING", String::new(), String::new());
+                        return ("MISSING", String::new(), String::new(), None);
                     }
                     assert_eq!(p.kb, "KB5143581");
-                    ("SIGNATURE_ERROR", String::new(), String::new())
+                    ("SIGNATURE_ERROR", String::new(), String::new(), None)
                 },
             );
             assert_eq!(

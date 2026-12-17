@@ -783,8 +783,11 @@ mod tests {
     #[test]
     fn errors_come_before_the_scan_and_are_replaced_on_retry() {
         let mut state = State::default();
-        let issue =
-            || Ok(json!({"State":"INCOMPLETE","Items":[{"KB":"KB5137299","State":"NO_LOCATION"}]}));
+        let issue = || {
+            Ok(
+                json!({"State":"INCOMPLETE","Items":[{"KB":"KB5137299","State":"NO_LOCATION","ServerMessage":"404 Not Found"}]}),
+            )
+        };
         for scan in [
             None,
             Some(Err(anyhow!("scan failed"))),
@@ -798,6 +801,14 @@ mod tests {
             let message = state.finish_download(issue());
             assert!(message.starts_with(crate::ui::DOWNLOAD_PROBLEM));
             assert!(message.lines().nth(1).unwrap().contains("KB5137299"));
+            assert!(
+                message
+                    .lines()
+                    .nth(2)
+                    .unwrap()
+                    .contains("Server response    404 Not Found")
+            );
+            assert_eq!(message.matches("404 Not Found").count(), 1);
             let first = state.finish_download(Err(anyhow!("WSUS address required")));
             assert!(first.contains("address required") && !first.contains("KB5137299"));
             let next = state.finish_download(Ok(json!({"State":"READY"})));

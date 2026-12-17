@@ -109,8 +109,8 @@ function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[swi
     if (!$pkg -or $Sha256 -cne $pkg.SHA256 -or $Size -ne $pkg.Size -or $Sha1 -cne (Get-HexDigest $pkg.Digest) -or
         $PinnedIp -cne $scenario.Pin -or !$Url.StartsWith($expectedOrigin+'/')) { throw 'unexpected transfer arguments' }
     if ($standard -and $scenario.StoreMissing) { return @{State='MISSING'} }
-    if ($standard -and $scenario.TryMixed -and $Url.StartsWith('https://')) { return @{State='MISSING'} }
-    if ($pkg.KB -eq $scenario.FailKB) { return @{State=$scenario.Failure} }
+    if ($standard -and $scenario.TryMixed -and $Url.StartsWith('https://')) { return @{State='MISSING';ServerMessage='HTTP/1.1 404 Not Found'} }
+    if ($pkg.KB -eq $scenario.FailKB) { return @{State=$scenario.Failure;ServerMessage=$scenario.ServerMessage} }
     $outcome=if ($scenario.Cached) { 'CACHED' } else { 'VERIFIED' }
     @{State=$outcome;File=$Sha256+'.msu';SHA256=$Sha256}
 }
@@ -263,6 +263,8 @@ foreach ($allow in $false,$true) {
         Test-WsusPlan READY VERIFIED 1 'KB5137299,KB5137299'
         Assert-WsusPlan ($scenario.Urls[1] -ceq 'http://wsus.corp.test:8530'+$expectedPath -and !$scenario.FileSkip) 'authorized mixed content only after a 404'
     } else { Test-WsusPlan INCOMPLETE NO_LOCATION 1 KB5137299 }
+    if ($allow) { Assert-WsusPlan (!$scenario.Report.Items[0].ServerMessage) 'successful retry has no stale 404' }
+    else { Assert-WsusPlan ($scenario.Report.Items[0].ServerMessage -ceq 'HTTP/1.1 404 Not Found') 'last 404 retained' }
     Assert-WsusPlan ($scenario.Urls[0] -ceq $scenario.Address+$expectedPath -and $scenario.Dns -eq 1) 'HTTPS first and single private address pin'
 }
 foreach ($failure in 'HASH_ERROR','SIGNATURE_ERROR','ACCESS_DENIED','FAILED') {
@@ -344,6 +346,22 @@ Add-DownloadSummary $sample $sample.SummaryEn -English
 $lines=(Get-DownloadLines $sample) -join ' '
 Assert-WsusPlan ($sample.Summary.补丁包结果 -match '跳过 WSUS 证书验证' -and $sample.SummaryEn.PackageResults -match 'HTTP port 8530' -and
     $lines -match 'GetConfig / TLS' -and $lines -match 'IP SAN' -and $lines -match '完整域名' -and $lines -notmatch 'secret') 'bilingual safe diagnostics and warnings'
+
+Assert-WsusPlan ($lines -match '未收到服务端错误原文' -and $lines -match 'No server error text received') 'local failures have no server text'
+Start-WsusPlan 26100 0 'KB5137282'
+$scenario.FailKB='KB5137282'
+$scenario.Failure='ACCESS_DENIED'
+$scenario.ServerMessage='HTTP/1.1 403 Forbidden'
+Test-WsusPlan INCOMPLETE ACCESS_DENIED 1 KB5137282
+Assert-WsusPlan ($scenario.Report.Items[0].ServerMessage -ceq $scenario.ServerMessage) 'file response in JSON'
+$sample.Downloads=$scenario.Report
+Add-DownloadSummary $sample $sample.Summary
+Add-DownloadSummary $sample $sample.SummaryEn -English
+$lines=(Get-DownloadLines $sample) -join ' '
+Assert-WsusPlan ($sample.Summary.补丁包结果 -match '服务端原文 +HTTP/1.1 403 Forbidden' -and
+    $sample.SummaryEn.PackageResults -match 'Server response +HTTP/1.1 403 Forbidden' -and
+    $lines -match '服务端原文 / Server response +HTTP/1.1 403 Forbidden' -and
+    [regex]::Matches($lines,'HTTP/1.1 403 Forbidden').Count -eq 1) 'one raw line in the console plus both summaries'
 
 Write-Host 'WSUS download plan fixtures passed / WSUS 下载计划离线测试通过'
 

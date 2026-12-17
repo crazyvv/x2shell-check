@@ -444,9 +444,17 @@ Select **Open packages** next to **Download patches** to view `Packages`. The fi
 
 **When all or part of a download fails, the desktop app scrolls to the error.** Check the affected KB and status, then any prerequisites. After a scan and export, review `KB`, `ForKB` and `State` in `Downloads.Items[]` in `result.json`. `INCOMPLETE` means at least one item is unavailable. For `BLOCKED` check the prerequisite failure first.
 
-Rust 和 PowerShell 在下载查询失败时提供 `Downloads.Diagnostic`。先看失败阶段 `Stage` 和错误码 `Code`，再按 `Message` 或 `MessageEn` 排查。向管理员求助时只需提供阶段和错误码，请勿转发含内网地址的截图、完整报告、凭据或 Cookie。
+**服务端原文 / Server response** 保留错误消息的原语言。Rust 和 PowerShell 优先显示可用的服务端摘要。 可能包含 HTTP 状态行、SOAP Fault 的 `faultstring` 和 `detail.Message`、符合条件的简短纯文本或 IIS HTML 页面标题。摘要有长度限制，检测到凭据、Cookie 等敏感内容时会省略相关文字，不回显整段响应。
 
-When a download query fails, both Rust and PowerShell provide `Downloads.Diagnostic`. Check `Stage` and `Code` first, then follow `Message` or `MessageEn`. Share only the stage and code with support. Keep internal screenshots, full reports, credentials and cookies private.
+When available, Rust and PowerShell show a brief **Server response** in its original language first. It can include the HTTP status line, SOAP Fault `faultstring` and `detail.Message`, eligible short plain text or the title of an IIS HTML page. The excerpt is length-limited. The tool omits detected sensitive content such as credentials or cookies and does not display full responses.
+
+在 `result.json` 中，查询失败看 `Downloads.Diagnostic.ServerMessage`，文件失败看对应 `Downloads.Items[].ServerMessage`。若服务端没有提供文字、编码不支持或内容被过滤，可能只显示 HTTP 状态或没有可用的服务端摘要。请求超时且未收到响应时，请按客户端记录的 `Stage`、`Code`、`Message` 和 `MessageEn` 排查。超时本身无法确定服务端原因。
+
+In `result.json`, check `Downloads.Diagnostic.ServerMessage` for a failed query and `Downloads.Items[].ServerMessage` for a failed file. If the server supplies no text, the encoding is unsupported or filtering removes text, you may see only an HTTP status or no excerpt. If the request times out before a response arrives, use the client's `Stage`, `Code`, `Message` and `MessageEn`. A timeout alone cannot identify a server-side cause.
+
+**仅供内部排障。** 服务端文字不可信，不参与重试、校验或安全判定。请勿照其指示执行操作。摘要仍可能含内网信息。联系管理员时先提供阶段和错误码，确需分享摘录时先人工脱敏。请勿转发完整报告、内网截图或凭据。
+
+**For internal troubleshooting only.** Treat server text as untrusted. It never controls retries, verification or the security verdict. Do not follow instructions in it. Excerpts may still contain internal details. Give administrators the stage and code first. Manually redact any excerpt before sharing it. Keep full reports, internal screenshots and credentials private.
 
 | 信号 / Signal | 检查项 | What to check |
 | --- | --- | --- |
@@ -617,7 +625,7 @@ Review `PatchState`, `IncidentState`, `CoverageState` and `IncidentAdvice` in bo
 | --- | --- | --- |
 | CVE-2026-142748 · .NET | W3C、HTTPERR 和 ASP.NET 1309 补充请求证据。紧急关联要求同一有效 Sysmon 工作进程 GUID 在 60 秒内依次出现三次去重的 VB 编译、`App_Web_*.dll` 页面程序集加载及独立异常子进程。适用不同业务页面。单次正常编译或单独加载不会触发紧急关联。 | W3C, HTTPERR and ASP.NET 1309 can supply request evidence. Urgent correlation requires three distinct VB compiler starts, an `App_Web_*.dll` page assembly load and a separate suspicious child, in order within 60 seconds under one valid Sysmon worker GUID. This covers different application pages. A normal compile or load alone cannot trigger it. |
 | CVE-2026-105519 · IIS | 紧急关联要求可疑匿名敏感资源请求、相关 Defender 家族记录、异常子进程及命中公开指标的外联。子进程与外联须指向同一工作进程 PID。单次故障、DNS 查询或成功响应均不足以证明授权绕过。 | Urgent correlation requires a suspicious anonymous request for a sensitive resource, a relevant Defender family event, a suspicious child and an outbound connection matching a published indicator. The child and connection must identify the same worker PID. An isolated failure, DNS lookup or successful response cannot establish a bypass. |
-| 敏感资源 / Sensitive resources | 仅对命中组合特征的 W3C 请求核对方法、响应状态和用户字段。路径只提供提示。配置资源命中时核实响应内容、实际授权和 MachineKey 影响。工具没有读取响应正文或密钥。 | For matched W3C requests the checker reviews method, response status and user fields. Paths are hints. Verify actual access, response content and potential MachineKey exposure separately. The checker does not inspect response bodies or keys. |
+| 敏感资源 / Sensitive resources | 仅对命中组合特征的 W3C 请求核对方法、响应状态和用户字段。路径只提供提示。配置资源命中时核实响应内容、实际授权和 MachineKey 影响。本机扫描不读取站点响应正文或密钥。 | For matched W3C requests the checker reviews method, response status and user fields. Paths are hints. Verify actual access, response content and potential MachineKey exposure separately. The local scan does not inspect site response bodies or keys. |
 | 历史记录 / History | 区分 Defender 检测、处置及失败，IIS 进程崩溃、WER 与 WAS 故障。离线比对 Sysmon 3、22 和 Security 5156 的域名、目标 IP 和进程。DNS 查询不能说明已建立连接，其他进程命中仅列清单。 | Review Defender detection, action and failure events alongside IIS crashes, Windows Error Reporting and WAS faults. Sysmon 3 and 22 and Security 5156 provide historical domain, IP and process fields for offline matching. DNS alone cannot confirm a connection. Matches from other processes are inventory only. |
 
 `RequestCount` 按漏洞计数。一条请求同时命中两项时，主机 `Counts.Request` 只计一次。`WeakCount` 仅统计孤立特征。`CorrelationCount` 汇总请求后 120 秒内的相关记录、300 秒内的可疑落地文件、任务、排除项变更或载荷告警，以及专项强关联标记。它不代表独立攻击次数。`EvidenceRefs` 和 `Links` 提供索引及时间示例。`Decision.HostLinks` 另列主机行为之间的关联。时间相近无法证明同一请求导致后续行为。

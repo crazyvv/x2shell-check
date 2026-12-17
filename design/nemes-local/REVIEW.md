@@ -23,9 +23,9 @@ Rust and PowerShell show patch status and signs of exploitation separately for `
 | 历史网络 / Network history | 离线核对 Sysmon 3 外联、22 域名查询与 Security 5156 出站许可中的目标字段。仅工作进程命中计入 IIS 相关网络线索。其他或未知进程命中列清单。 | Compare Sysmon 3 outbound, Sysmon 22 DNS and Security 5156 permitted outbound destination fields offline. Only worker matches contribute IIS-related network leads. Other or unknown processes remain inventory. |
 | 后续行为 / Later activity | 比对可疑落地文件、任务操作（4698、4702）、相关排除项变更（5007）和载荷告警。普通任务、计划变更或无时间的当前配置不能单独形成时序关联。 | Review suspicious files, task actions (4698, 4702), relevant exclusion changes (5007) and payload alerts. Ordinary maintenance and current settings without timestamps cannot establish a sequence. |
 
-**结论限制。** 强关联触发 `CORRELATED`。精确命中已知恶意哈希也需紧急复核。两者均需独立核实入侵路径。时间窗口无法证明请求、站点和写入进程属于同一事件。工作进程 PID 可能复用。路径名称不能代替真实 ACL，匿名字段也无法还原应用内会话。核实授权、响应内容和密钥影响需另取应用审计证据。程序不读取 MachineKey 或请求响应正文。
+**结论限制。** 强关联触发 `CORRELATED`。精确命中已知恶意哈希也需紧急复核。两者均需独立核实入侵路径。时间窗口无法证明请求、站点和写入进程属于同一事件。工作进程 PID 可能复用。路径名称不能代替真实 ACL，匿名字段也无法还原应用内会话。核实授权、响应内容和密钥影响需另取应用审计证据。本机扫描不读取 MachineKey 或站点响应正文。
 
-**Limits.** Strong evidence produces `CORRELATED`. An exact known-malicious hash match also warrants urgent review. Investigate the entry point independently in either case. Timing cannot bind a request, site and writer to a single incident. Worker PIDs can be reused. Path names do not describe actual ACLs and anonymous fields cannot reconstruct application sessions. Check application audits for authorization, returned data and key exposure. The tool does not inspect MachineKey values or response bodies.
+**Limits.** Strong evidence produces `CORRELATED`. An exact known-malicious hash match also warrants urgent review. Investigate the entry point independently in either case. Timing cannot bind a request, site and writer to a single incident. Worker PIDs can be reused. Path names do not describe actual ACLs and anonymous fields cannot reconstruct application sessions. Check application audits for authorization, returned data and key exposure. The local scan does not inspect MachineKey values or site response bodies.
 
 ### 如何核对计数 / How to reconcile counts
 
@@ -60,6 +60,15 @@ When Sysmon, Defender or W3C is unavailable, assess the remaining sources and re
 - **错误定位 / Error visibility** 复核查询失败、下载部分失败和前置项未就绪的情况，核对界面自动滚动到可见错误。查询失败提供 `Downloads.Diagnostic`，文件级问题逐项核对 `Downloads.Items[]` 的 KB 和状态。
 
   Check automatic scrolling to visible errors on query failure, partial downloads and unmet prerequisites. Use `Downloads.Diagnostic` for failed queries and the KB and status in `Downloads.Items[]` for file issues.
+- **服务端错误 / Server errors** 有可用文字时，优先显示保留原语言且有长度上限的摘录。查询失败检查 `Downloads.Diagnostic.ServerMessage`，文件失败检查对应的 `Downloads.Items[].ServerMessage`。分别核对 HTTP 状态行、SOAP Fault 的 `faultstring` 与 `detail.Message`、符合条件的简短纯文本和 IIS HTML 标题。
+
+  When available, display a length-limited excerpt in its original language first. Check `Downloads.Diagnostic.ServerMessage` for query failures and `Downloads.Items[].ServerMessage` for file failures. Test the HTTP status line, SOAP Fault `faultstring` and `detail.Message`, eligible short plain text and IIS HTML titles separately.
+- **无可用原文 / Unavailable excerpts** 服务端未提供文字、编码不支持或内容触发敏感信息过滤时，核对保留的状态和本地说明。超时且未收到响应时，应显示客户端诊断。禁止把本地说明当作服务端原文。
+
+  Check the retained status and local guidance when the server omits text, the encoding is unsupported or sensitive content is filtered. A timeout before a response should yield client diagnostics. Keep client guidance distinct from server text.
+- **仅限内部排障 / Internal use only** 验证整段响应、凭据和 Cookie 不会被回显。服务端文字不可信，检查其仅用于展示，不改变重试逻辑、包校验或安全判定。摘要仍可能含内部信息。请先提供阶段和错误码，分享必要摘录前须人工脱敏。
+
+  Verify that full responses, credentials and cookies are excluded. Treat server text as untrusted and check that it never controls retries, package verification or the security verdict. Excerpts may still contain internal details. Provide the stage and error code first. Redact any necessary excerpt manually before sharing.
 - **12175 / 12002** 在 HTTPS 8530 上遇到 12175，先核对 TLS 绑定。跳过证书验证无法启用 TLS。在 HTTPS 8531 上遇到 12002，区分连接、TLS 或发送超时及等待响应超时。SOAP 响应超时为 60 秒。请按阶段核对监听、防火墙、`WsusPool` 和 IIS 日志。
 
   For 12175 on HTTPS 8530, verify the TLS binding. Skipping certificate checks cannot enable TLS. For 12002 on HTTPS 8531, distinguish connection, TLS or send timeouts from response timeouts. The SOAP response timeout is 60 seconds. Check the listener, firewall, `WsusPool` and IIS logs at the corresponding stage.
@@ -82,14 +91,14 @@ When Sysmon, Defender or W3C is unavailable, assess the remaining sources and re
 | 跳过证书校验 / Skip certificate checks | 仅用户勾选后影响测试，应用后限当前地址和本次运行。编辑地址或重启程序后恢复校验。跳过校验不改变下载协议。 | The option affects the test only when explicitly selected. Apply scopes it to the current address and session. Editing or restarting restores validation. Skipping checks leaves the download protocol unchanged. |
 | PowerShell | 支持 `-WsusUrl http://wsus.corp.example:8530`。`-SkipWsusCertificateCheck` 和 `-AllowWsusHttpContent` 仅配合显式 HTTPS 地址使用。 | Test an explicit HTTP URL with `-WsusUrl`. Use `-SkipWsusCertificateCheck` or `-AllowWsusHttpContent` only with an explicit HTTPS URL. |
 | 完整版 / Full CLI | 支持 `--wsus-url http://wsus.corp.example:8530`。`--skip-wsus-certificate-check` 和 `--allow-wsus-http-content` 仅配合显式 HTTPS 地址使用。 | Test an explicit HTTP URL with `--wsus-url`. Use `--skip-wsus-certificate-check` or `--allow-wsus-http-content` only with an explicit HTTPS URL. |
-| 失败定位 / Failure stage | 分别模拟 DNS、WinHTTP、HTTP 状态和 SOAP 故障。仅下载查询失败时记录 `Downloads.Diagnostic`，核对 `Stage`、`Code`、`Message` 和 `MessageEn`，防止回显服务端正文或 Cookie。 | Simulate DNS, WinHTTP, HTTP status and SOAP failures separately. Only failed download queries should have `Downloads.Diagnostic`. Check the stage, code and bilingual messages. Never echo a server response or cookie. |
+| 失败定位 / Failure stage | 分别模拟 DNS、WinHTTP、HTTP 状态和 SOAP 故障。仅下载查询失败时记录 `Downloads.Diagnostic`，核对 `Stage`、`Code`、`Message` 和 `MessageEn`，不回显整段响应、凭据或 Cookie。2.5.0 的受限服务端摘录规则见上文。 | Simulate DNS, WinHTTP, HTTP status and SOAP failures separately. Only failed download queries should have `Downloads.Diagnostic`. Check the stage, code and bilingual messages. Exclude full responses, credentials and cookies. See the 2.5.0 excerpt rules above. |
 | 文件来源 / File source | 默认要求协议、主机和端口均相同。HTTPS 源返回同主机 HTTP 8530 文件时默认显示 `HTTP_CONTENT_DISABLED`。勾选“允许同机 HTTP 8530 下载”可放行，元数据仍走 HTTPS。编辑地址会清除选项。跨主机文件始终为 `SOURCE_REJECTED`。 | Match protocol, host and port by default. For HTTPS, expect `HTTP_CONTENT_DISABLED` for same-host HTTP 8530 files unless **Allow HTTP content on port 8530** is selected. Metadata stays on HTTPS. Editing the address clears the option. Cross-host files always return `SOURCE_REJECTED`. |
 | 下载校验 / Validation | 每种模式都禁止自动降级、跨主机和重定向，校验大小、SHA-256 和微软签名，不改更新策略。 | Block automatic downgrades, cross-host requests and redirects in every mode. Check size, SHA-256 and the Microsoft signature. Leave update policy unchanged. |
 | 打开补丁目录 / Open packages | 按钮位于下载按钮旁。首次点击时按需在安全路径下创建 EXE 旁的 `Packages`，不生成报告。 | Place the button next to **Download patches**. Check the path and create `Packages` beside the EXE on first use if needed. Do not export a report. |
 
-测试连接成功只表示可获取配置。仍需单独核对下载授权和完整包可用性。HTTP 流量可能被读取或篡改。跳过证书校验可能使冒充服务器的第三方获取下载请求中的主机名和客户端 ID。系统仍可能拒绝已吊销的证书。向管理员求助时仅提供阶段和错误码，避免分享内网截图、完整报告或凭据。
+测试连接成功只表示可获取配置。仍需单独核对下载授权和完整包可用性。HTTP 流量可能被读取或篡改。跳过证书校验可能使冒充服务器的第三方获取下载请求中的主机名和客户端 ID。系统仍可能拒绝已吊销的证书。向管理员求助时先提供阶段和错误码，避免分享内网截图、完整报告或凭据。
 
-A successful test confirms configuration access only. Verify download authorization and full package availability separately. HTTP traffic can be read or modified in transit. Skipping certificate checks may expose the hostname and client ID in download requests to a server impersonator. Windows may still reject revoked certificates. Share only the stage and error code with administrators. Keep internal screenshots, full reports and credentials private.
+A successful test confirms configuration access only. Verify download authorization and full package availability separately. HTTP traffic can be read or modified in transit. Skipping certificate checks may expose the hostname and client ID in download requests to a server impersonator. Windows may still reject revoked certificates. Share the stage and error code with administrators first. Keep internal screenshots, full reports and credentials private.
 
 [排障步骤 / Troubleshooting](../../README.md#wsus-查询排障--wsus-troubleshooting) · [微软 WSUS TLS 配置指南 / Microsoft WSUS TLS guidance](https://learn.microsoft.com/en-us/windows-server/administration/windows-server-update-services/deploy/2-configure-wsus#23-secure-wsus-with-the-tls-protocol)
 

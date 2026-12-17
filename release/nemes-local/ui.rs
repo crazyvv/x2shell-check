@@ -82,7 +82,7 @@ impl Phase {
 // The transfer can finish normally while one package fails. Lead with a
 // concrete cause, ahead of dependent packages, warnings and verified files.
 // A scan preview is never passed here, even if its plan is incomplete.
-fn download_problem(value: &Value) -> Option<String> {
+fn download_problem(value: &Value, details: &mut String) -> Option<String> {
     let state = value["State"].as_str().unwrap_or("UNKNOWN");
     let item = value["Items"]
         .as_array()
@@ -92,9 +92,15 @@ fn download_problem(value: &Value) -> Option<String> {
             let code = row["State"].as_str()?;
             let priority = match code {
                 "INSTALLED" | "CACHED" | "VERIFIED" => return None,
-                "BLOCKED" | "PLANNED" => 2,
-                "PENDING" | "REVIEW" => 1,
-                _ => 0,
+                "BLOCKED" | "PLANNED" => 3,
+                "PENDING" | "REVIEW" => 2,
+                _ if row["ServerMessage"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()) =>
+                {
+                    0
+                }
+                _ => 1,
             };
             Some((priority, row, code))
         })
@@ -117,6 +123,18 @@ fn download_problem(value: &Value) -> Option<String> {
     }
     if let Some(reason) = diagnostic["Summary"].as_str().filter(|s| !s.is_empty()) {
         lines.push(reason.to_owned());
+    }
+    let response = if !diagnostic.is_null() || state == "WSUS_ERROR" {
+        crate::nemes_local::server_response(diagnostic, true)
+    } else {
+        item.and_then(|(_, row, _)| crate::nemes_local::server_response(row, false))
+    };
+    if let Some(response) = response {
+        // The focused panel carries this excerpt. Leave subsequent KBs and
+        // the complete on-disk report untouched.
+        *details = details.replacen(&format!("\n{response}"), "", 1);
+        lines.push(response);
+        lines.push("客户端提示 / Client guidance".to_owned());
     }
     if let Some(message) = diagnostic["Message"].as_str().filter(|s| !s.is_empty()) {
         lines.push(message.to_owned());
@@ -147,13 +165,13 @@ impl DownloadResult {
                 details: String::new(),
             },
             Ok(value) => {
-                let problem = download_problem(&value);
-                let details = if let Some(check) = check {
+                let (outcome, mut details) = if let Some(check) = check {
                     check.apply_downloads(value);
-                    download_lines(&check.data)
+                    (&check.data["Downloads"], download_lines(&check.data))
                 } else {
-                    crate::standalone_status(&value)
+                    (&value, crate::standalone_status(&value))
                 };
+                let problem = download_problem(outcome, &mut details);
                 Self { problem, details }
             }
         }
@@ -1669,18 +1687,22 @@ mod tests {
         assert!(wsus_warning("", settings).is_none());
     }
 
+    fn problem_text(value: &Value) -> Option<String> {
+        DownloadResult::finish(Ok(value.clone()), None).problem
+    }
+
     #[test]
     fn primary_transfer_error_precedes_warnings_and_dependent_items() {
         let mut value = json!({"State":"INCOMPLETE","Server":"http://wsus.example.test:8530",
             "Items":[{"KB":"KB1","State":"VERIFIED"},{"KB":"KB2","State":"BLOCKED"},
             {"ForKB":"KB3","KB":"KB4","State":"NO_LOCATION"}]});
-        let problem = download_problem(&value).unwrap();
+        let problem = problem_text(&value).unwrap();
         assert!(problem.starts_with("KB3 → KB4   ·   NO_LOCATION"));
         assert!(problem.contains("WSUS") && problem.contains("MSU") && !problem.contains("KB1"));
         value["Items"][2]["State"] = json!("WSUS_ERROR");
         value["Diagnostic"] = json!({"Summary":"GetConfig · TLS_SECURITY_CHANNEL_ERROR · 12175",
             "Message":"核实端口", "MessageEn":"Check the binding"});
-        let issue = download_problem(&value).unwrap();
+        let issue = problem_text(&value).unwrap();
         assert!(
             issue.contains("KB4")
                 && issue.contains("12175")
@@ -1688,15 +1710,47 @@ mod tests {
                 && issue.contains("Check the binding")
         );
         assert!(
-            download_problem(&json!({"State":"CONFIG_ERROR"}))
+            problem_text(&json!({"State":"CONFIG_ERROR"}))
                 .unwrap()
                 .contains("WSUS")
         );
         for state in ["READY", "NOT_NEEDED"] {
             assert!(
-                download_problem(&json!({"State":state,"Items":[{"State":"INSTALLED"}]})).is_none()
+                problem_text(&json!({"State":state,"Items":[{"State":"INSTALLED"}]})).is_none()
             );
         }
+    }
+
+    #[test]
+    fn server_response_appears_once_in_the_focused_error_before_client_guidance() {
+        let value = json!({"State":"INCOMPLETE","Items":[
+            {"KB":"KB1","State":"SIGNATURE_ERROR"},
+            {"KB":"KB2","State":"FAILED","ServerMessage":"403 Forbidden"},
+            {"KB":"KB3","State":"FAILED","ServerMessage":"503 Unavailable"}]});
+        let view = DownloadResult::finish(Ok(value), None);
+        let problem = view.problem.unwrap();
+        assert!(problem.starts_with("KB2"));
+        assert!(problem.contains("服务端原文 / Server response    403 Forbidden"));
+        assert!(
+            !view.details.contains("403 Forbidden") && view.details.contains("503 Unavailable")
+        );
+        let local =
+            problem_text(&json!({"State":"INCOMPLETE","Items":[{"State":"SIGNATURE_ERROR"}]}))
+                .unwrap();
+        assert!(!local.contains("Server response") && !local.contains("No server error text"));
+        let mut query = json!({"State":"WSUS_ERROR","Diagnostic":{"Summary":"GetConfig · TIMEOUT",
+            "Message":"请核对端口","MessageEn":"Check the port"}});
+        let missing = problem_text(&query).unwrap();
+        assert!(
+            missing.contains("No server error text received")
+                && !missing.contains("Server response")
+        );
+        query["Diagnostic"]["ServerMessage"] = json!("Server busy");
+        let message = problem_text(&query).unwrap();
+        assert!(
+            message.find("Server response    Server busy").unwrap()
+                < message.find("Check the port").unwrap()
+        );
     }
 
     #[test]

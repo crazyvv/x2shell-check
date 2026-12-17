@@ -52,9 +52,9 @@ PowerShell and the full Rust CLI still require a [full URL](../../README.md#内�
 2. 点击 **测试连接**。先测试输入的私网 IP 或为该域名固定的一个私网 IP 和所选端口，TCP 超时 8 秒。连通后仅向同一地址调用 `GetConfig`。测试不发送本机名称和客户端 ID，不请求授权、不下载文件。配置可读时仍需单独核实下载权限及包可用性。
 
    Select **Test connection**. The app checks TCP on the entered private IP or one pinned private IP for the hostname, using the selected port and an eight-second timeout. It then calls only `GetConfig` on the same endpoint. It sends no client name or ID and does not request authorization or download files. A readable configuration leaves download permissions and package availability untested.
-3. 查询失败时，按[阶段和错误码](../../README.md#wsus-查询排障--wsus-troubleshooting)区分 WinHTTP、HTTP 和 SOAP 问题。若已扫描并导出下载结果，请查看 `result.json` 的 `Downloads.Diagnostic`。向管理员提供 `Stage` 和 `Code` 即可，不要转发内网截图、完整报告或凭据。
+3. 测试失败时，查看可用的服务端摘要，再按[阶段和错误码](../../README.md#wsus-查询排障--wsus-troubleshooting)区分 WinHTTP、HTTP 和 SOAP 问题。若连接超时、没有收到服务端响应，请以本地诊断为准。
 
-   On failure, use the [stage and code](../../README.md#wsus-查询排障--wsus-troubleshooting) to distinguish WinHTTP, HTTP and SOAP errors. If you exported a scan after a failed download query, check `Downloads.Diagnostic` in `result.json`. Share only `Stage` and `Code` with the administrator. Keep internal screenshots, complete reports and credentials private.
+   If the test fails, review any server excerpt and use the [stage and code](../../README.md#wsus-查询排障--wsus-troubleshooting) to distinguish WinHTTP, HTTP and SOAP errors. If the connection times out before a response arrives, use the local diagnostics.
 
 | 测试提示 / Result | 如何处理 | What to check |
 | --- | --- | --- |
@@ -106,6 +106,14 @@ Select **Open packages** beside **Download patches** to view `Packages` next to 
 下载失败或部分失败时，窗口会自动滚动到错误位置。先看具体 KB 和状态。`WSUS_ERROR` 查看查询阶段和错误码。`INCOMPLETE` 查看失败项及其前置包，`BLOCKED` 需先解决缺失的前置条件。出现 `HASH_ERROR` 或 `SIGNATURE_ERROR` 时，该包未通过完整性或签名校验，不应使用。
 
 If some or all downloads fail, the window scrolls to the error. Start with the affected KB and status. For `WSUS_ERROR` review the query stage and error code. For `INCOMPLETE` inspect each failed item and prerequisite. For `BLOCKED` resolve the unmet prerequisite first. Avoid packages marked `HASH_ERROR` or `SIGNATURE_ERROR` because integrity or signature checks failed.
+
+有可用消息时，优先查看 **服务端原文 / Server response**。程序保留原语言。 摘要可能来自 HTTP 状态行、SOAP Fault 的 `faultstring` 或 `detail.Message`、简短纯文本或 IIS HTML 标题。导出后，可在 `result.json` 查 `Downloads.Diagnostic.ServerMessage`（查询失败）或 `Downloads.Items[].ServerMessage`（文件失败）。服务端响应、编码、长度限制和敏感内容过滤会影响可显示的文字。无摘要时仍可核对客户端错误码或文件状态。
+
+When available, review **Server response** first. The excerpt keeps the original language. It can come from the HTTP status line, SOAP Fault `faultstring` or `detail.Message`, short plain text or an IIS HTML title. After export, check `Downloads.Diagnostic.ServerMessage` for a query failure or `Downloads.Items[].ServerMessage` for a file failure in `result.json`. The response, encoding, length limit and filtering determine how much text can be shown. Without an excerpt, check the client error code or file status.
+
+**仅供内部排障。** 程序不回显整段响应，会省略识别出的凭据、Cookie 等敏感内容。服务端文字不可信，不参与重试或判定。不要按其中的提示执行操作。先向管理员提供阶段和错误码，确需分享摘要时请人工脱敏。
+
+**For internal troubleshooting only.** The app omits full responses and detected sensitive content such as credentials and cookies. Server text is untrusted and cannot trigger retries or affect the verdict. Do not act on instructions in it. Send the administrator the stage and error code first. Redact excerpts manually before sharing.
 
 例如 `KB5137299` 在内置目录中只有一个 x64 完整包。请管理员核对产品 `Windows 11, version 26H2`、分类 `Security Updates` 和实际文件缓存。当 `GetFileLocations` 成功却缺少候选摘要位置时，程序按内置摘要查同源内容库。只有推导地址返回 404 或 410，才可能再查已经明确允许的同机 HTTP 8530。不会自动切换更新源。
 

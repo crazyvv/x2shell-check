@@ -1763,11 +1763,54 @@ function Test-NemesTransferUrl([string]$Url,[string]$PinnedIp,[switch]$Origin) {
     return Test-NemesPackageUrl $Url $null $addresses
 }
 
-# Throw a local marker only. Never include request data, HTTP headers or SOAP text in a report.
-# 只记录本地分类，避免在诊断中泄漏请求、响应、Cookie 或凭据。
-function Stop-NemesQuery([string]$Code) {
+# Text from a WSUS response is untrusted, especially over HTTP. Reject a suspect
+# field as a whole. Never put a response body, header list or exception into reports.
+# 仅显示通过筛选的短消息，含凭据、路径、链接或控制字符的片段直接舍弃。
+function Get-NemesSafeText([string]$Text) {
+    $Text=$Text.Trim()
+    if (!$Text -or $Text.Length -gt 240 -or $Text.StartsWith('-') -or
+        $Text -cnotmatch "\A[\p{L}\p{N} .,:;!()'_，。：；！（）-]+\z" -or
+        $Text -match 'cookie|authorization|proxy-auth|bearer|pass(word|wd|phrase)|credential|secret|token|private|密码|令牌|口令|凭据|密钥|会话|堆栈' -or
+        $Text -match '\b(?:basic|ntlm|negotiate|pwd|key|username|user[ _-]?id|sid|ticket|signature)\b|[a-z0-9_-]{24,}' -or
+        $Text -match 'api[ _-]?key|client[ _-]?id|session|encrypteddata|stack ?trace|exception at|\b\w+(?:\.\w+)+\(') { return }
+    $Text
+}
+
+function Get-NemesFaultMessage($Body) {
+    $fault=Get-NemesSoapElement $Body Fault -Optional
+    if (!$fault) { return }
+    $parts=foreach ($name in 'faultstring','Message') {
+        try {
+            $node=$fault
+            if ($name -eq 'Message') { $node=Get-NemesSoapElement $fault detail '' -Optional }
+            if (!$node) { continue }
+            $field=Get-NemesSoapElement $node $name '' -Optional
+            if (!$field -or $field.PSBase.ChildNodes.Count -ne 1 -or
+                $field.PSBase.FirstChild.PSBase.NodeType -notin 'Text','CDATA') { continue }
+            # ASP.NET can append an entire stack after the first line.
+            $text=Get-NemesSafeText (($field.PSBase.InnerText -split '\r?\n',2)[0])
+            if ($text) { "${name}: $text" }
+        } catch { continue }
+    }
+    $parts -join ' | '
+}
+
+function Get-NemesErrorText([byte[]]$Bytes,[string]$Mime) {
+    if (!$Bytes -or $Bytes.Length -gt 32KB) { return }
+    $text=[Text.UTF8Encoding]::new($false,$true).GetString($Bytes).TrimStart([char]0xFEFF)
+    if ($Mime -eq 'text/plain') { return Get-NemesSafeText $text }
+    # IIS custom errors include paths and request details below the title.
+    # IIS 详细错误页可能包含路径及请求信息，只读取标题。
+    if ($Mime -eq 'text/html' -and
+        $text -match '\A\s*(?:<!doctype\s+html[^>]*>\s*)?<html\b[^>]*>\s*(?:<head\b[^>]*>\s*)?(?:<meta\b[^>]*>\s*)*<title>([^<>]+)</title>') {
+        return Get-NemesSafeText $Matches[1]
+    }
+}
+
+function Stop-NemesQuery([string]$Code,[string]$ServerMessage) {
     $failure=[IO.InvalidDataException]::new('FAILED')
     $failure.Data['NemesQueryCode']=$Code
+    if ($ServerMessage) { $failure.Data['NemesServerMessage']=$ServerMessage }
     throw $failure
 }
 
@@ -1776,8 +1819,10 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
     # 逐层读取异常类型和数字代码，不解析本地化系统错误文本。
     $code='SOAP_INVALID'
     $phase=''
+    $serverMessage=''
     $native=$null
     for ($e=$Failure; $e; $e=$e.InnerException) {
+        if ($e.Data['NemesServerMessage']) { $serverMessage=$e.Data['NemesServerMessage'] }
         if ($e.Data['NemesPhase']) { $phase=$e.Data['NemesPhase'] }
         if ($e.Data['NemesQueryCode']) { $code=$e.Data['NemesQueryCode']; break }
         if ($e -is [Net.Sockets.SocketException]) {
@@ -1906,6 +1951,7 @@ function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$Lite
             'TCP reachable. TLS handshake timed out. Check HTTPS bindings and TLS configuration.')
     }
     $detail=[ordered]@{Stage=$Stage;Code=$code;Message=$message[0];MessageEn=$message[1]}
+    if ($serverMessage) { $detail.ServerMessage=$serverMessage }
     if ($phase) { $detail.TransportPhase=$phase }
     if ($null -ne $native) { $detail.NativeCode=$native }
     $detail
@@ -1982,26 +2028,56 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
         $end=$raw.IndexOf("`r`n`r`n",[StringComparison]::Ordinal)
     } while ($end -lt 0)
     $lines=$raw.Substring(0,$end) -split '\r\n'
-    if (!$Soap -and $lines[0] -cmatch '\AHTTP/1\.[01] (?:404|410)(?: [ -~]*)?\z') { throw 'MISSING' }
-    if (!$Soap -and $lines[0] -cmatch '\AHTTP/1\.[01] (?:401|403)(?: [ -~]*)?\z') { throw 'ACCESS_DENIED' }
-    if ($Soap -and $lines[0] -cmatch '\AHTTP/1\.[01] ([1-5][0-9]{2})(?: [ -~]*)?\z' -and $Matches[1] -ne '200') {
-        $code='HTTP_'+$Matches[1]
-        if ($code -eq 'HTTP_500') {
-            # SOAP 1.1 application faults use HTTP 500. Never accept a success body on this path.
-            # 只从 HTTP 500 中读取允许的 SOAP 故障代码，禁止将响应当作成功结果。
+    if ($lines[0] -cmatch '\A(HTTP/1\.[01] ([1-5][0-9]{2}))(?: ([ -~]*))?\z' -and $Matches[2] -ne '200') {
+        $status=$Matches[2]
+        $summary=$Matches[1]
+        $reason=Get-NemesSafeText $Matches[3]
+        if ($reason) { $summary+=" $reason" }
+        $code='HTTP_'+$status
+        $soapFault=$Soap -and $status -eq '500'
+        $types=@($lines -match '^Content-Type:')
+        $mime=if ($types.Count -eq 1) { ($types[0].Substring(13) -split ';',2)[0].Trim() }
+        $shortBody=$status -match '^[45]' -and $mime -in 'text/plain','text/html' -and
+            @($lines -match '^Content-Length:').Count -eq 1 -and !($lines -match '^Transfer-Encoding:')
+        if ($soapFault -or $shortBody) {
+            # Do not send error bodies to an MSU file or treat a 500 as a successful reply.
+            # 错误正文不写入补丁文件，读取附加说明失败时保留原状态码。
+            $errorBody=[IO.MemoryStream]::new()
             try {
-                Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines $responseMs
-                $fault=Get-NemesSoapFault (Get-NemesSoapBody $Destination.ToArray())
-                if ($fault) { $code=$fault }
-            } catch { }
+                $limit=if ($soapFault) { 4MB } else { 32KB }
+                $deadline=if ($soapFault) { $responseMs } else { [Math]::Min($responseMs,$clock.ElapsedMilliseconds+1500L) }
+                Read-NemesBody $tls $errorBody 0 $clock $true $header $used $end $lines $deadline $limit
+                $payload=$errorBody.ToArray()
+                $extra=$null
+                if ($soapFault) {
+                    try {
+                        $body=Get-NemesSoapBody $payload
+                        $fault=Get-NemesSoapFault $body
+                        if ($fault) {
+                            $code=$fault
+                            $extra=Get-NemesFaultMessage $body
+                        }
+                    } catch {}
+                }
+                if (!$extra -and $shortBody) { $extra=Get-NemesErrorText $payload $mime }
+                if ($extra) { $summary+=" | $extra" }
+            } catch {} finally { $errorBody.Dispose() }
         }
-        Stop-NemesQuery $code
+        if ($Soap) { Stop-NemesQuery $code $summary }
+        $state=switch ($status) {
+            { $_ -in '401','403' } { 'ACCESS_DENIED' }
+            { $_ -in '404','410' } { 'MISSING' }
+            default { 'FAILED' }
+        }
+        $failure=[IO.InvalidDataException]::new($state)
+        $failure.Data['NemesServerMessage']=$summary
+        throw $failure
     }
     if ($lines[0] -cnotmatch '\AHTTP/1\.[01] 200(?: [ -~]*)?\z') { throw 'FAILED' }
     Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines $responseMs
 }
 
-function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,$lines,[long]$ResponseMs) {
+function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,$lines,[long]$ResponseMs,[long]$BodyLimit=4MB) {
     $length=$null
     $chunked=$false
     for ($i=1; $i -lt $lines.Length; $i++) {
@@ -2024,7 +2100,7 @@ function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,
         return
     }
     # Require one bounded Content-Length for MSUs.
-    if ($null -eq $length -or $length -lt 1 -or $length -gt 8GB -or ($Soap -and $length -gt 4MB)) { throw 'FAILED' }
+    if ($null -eq $length -or $length -lt 1 -or $length -gt 8GB -or ($Soap -and $length -gt $BodyLimit)) { throw 'FAILED' }
     $total=[long]($used-$offset)
     if (($Size -and $length -ne $Size) -or $total -gt $length) {
         if ($Soap) { throw 'FAILED' }
@@ -2251,7 +2327,9 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
     } catch {
         $reason=$_.Exception.Message
         if ($reason -cnotin 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') { $reason='FAILED' }
-        return @{State=$reason;File='';SHA256=''}
+        $result=@{State=$reason;File='';SHA256=''}
+        if ($_.Exception.Data['NemesServerMessage']) { $result.ServerMessage=$_.Exception.Data['NemesServerMessage'] }
+        return $result
     } finally {
         if ($temporary) {
             try { [IO.File]::Delete($temporary) } catch {}
@@ -2325,8 +2403,8 @@ function Get-NemesSoapBody([byte[]]$Bytes) {
 function Get-NemesSoapFault($Body) {
     $fault=Get-NemesSoapElement $Body Fault -Optional
     if (!$fault) { return }
-    # MS-WUSP 2.2.2.4. Do not forward the server's message, ID, faultstring or stack trace.
-    # 仅保留标准枚举，忽略服务器返回的消息、标识、地址和调用栈。
+    # MS-WUSP 2.2.2.4. Only the fault enum can affect control flow.
+    # 仅允许已知错误代码影响重试逻辑，错误原文单独处理。
     $detail=Get-NemesSoapElement $fault detail '' -Optional
     if ($detail) { $detail=Get-NemesSoapElement $detail ErrorCode '' -Optional }
     if ($detail -and $detail.PSBase.ChildNodes.Count -eq 1 -and $detail.PSBase.FirstChild.PSBase.NodeType -eq 'Text' -and
@@ -2358,7 +2436,7 @@ function Invoke-NemesSoap([scriptblock]$Post,[string]$Method,[string]$Fields) {
     }
     $body=Get-NemesSoapBody $response
     $fault=Get-NemesSoapFault $body
-    if ($fault) { Stop-NemesQuery $fault }
+    if ($fault) { Stop-NemesQuery $fault (Get-NemesFaultMessage $body) }
     $reply=Get-NemesSoapElement $body ($Method+'Response') $ns
     return Get-NemesSoapElement $reply ($Method+'Result')
 }
@@ -2670,6 +2748,9 @@ function Save-NemesPlannedPackage($Step,$Locations,[string]$Origin,[string]$Pinn
             if (!$url) { $row.State=$reason; return }
             $row.ContentProtocol=([uri]$url).Scheme
             $download=Invoke-NemesTransfer $Directory $url $pkg.SHA256 $pkg.Size $PinnedIp $sha1 -SkipCertificateCheck:($SkipCertificateCheck -and $url.StartsWith('https://'))
+            # Keep only the last transfer's error, never a previous 404 after success.
+            $row.PSObject.Properties.Remove('ServerMessage')
+            if ($download.ServerMessage) { Add-Member -InputObject $row -NotePropertyName ServerMessage -NotePropertyValue $download.ServerMessage }
             # Only a 404/410 for a standard content path permits a further attempt.
             # 仅当标准存储路径返回 404/410 时，才核对下一条获准的地址或适用包。
             if (!$advertised -and $download.State -ceq 'MISSING') { continue }
@@ -5003,6 +5084,15 @@ $IncidentNames=& {
     $names
 }
 
+function Format-NemesServerMessage([string]$ServerMessage,[switch]$English) {
+    if ($ServerMessage) {
+        if ($English) { return "Server response    $ServerMessage" }
+        return "服务端原文    $ServerMessage"
+    }
+    if ($English) { return 'No server error text received' }
+    '未收到服务端错误原文'
+}
+
 function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
     $deps=[Collections.Generic.List[string]]::new()
     $results=foreach ($item in $Data.Downloads.Items) {
@@ -5011,12 +5101,16 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
         $status=$NemesLabelsZh.DownloadItem[$item.State]
         if ($English) { $status=Get-CheckEnglish $status }
         "$name $status $($item.File)".TrimEnd()
+        if ($item.State -in 'MISSING','NO_LOCATION','ACCESS_DENIED','FAILED') {
+            Format-NemesServerMessage $item.ServerMessage -English:$English
+        }
     }
     $detail=$Data.Downloads.Diagnostic
     if ($detail) {
         $message=if ($English) { $detail.MessageEn } else { $detail.Message }
         $number=if ($detail.NativeCode) { " ($($detail.NativeCode))" }
-        $results=@("$($detail.Stage) / $($detail.Code)$number    $message") + @($results)
+        $response=Format-NemesServerMessage $detail.ServerMessage -English:$English
+        $results=@("$($detail.Stage) / $($detail.Code)$number    $message",$response) + @($results)
     }
     $results=@(Get-NemesTransportWarnings $Data.Downloads -English:$English) + @($results)
     $state=if ($Data.Downloads.State) { $Data.Downloads.State } else { 'OFFLINE' }
@@ -5037,8 +5131,12 @@ function Get-DownloadLines($Data) {
         $chinese=$Data.Summary.补丁包结果 -split '\n'
         $english=$en.PackageResults -split '\n'
         for ($i=0; $i -lt $chinese.Count; $i++) {
-            $chinese[$i]
-            $english[$i]
+            if ($chinese[$i].StartsWith('服务端原文    ')) {
+                '服务端原文 / '+$english[$i]
+            } else {
+                $chinese[$i]
+                $english[$i]
+            }
         }
     }
     if ($en.PackageDirectory) { "补丁包目录 / Package folder    $($en.PackageDirectory)" }

@@ -237,13 +237,39 @@ download, even if this host already has the update.
 
 5. 查询排障 / Troubleshoot failed queries
 
-   仅下载查询失败时记录 Downloads.Diagnostic。先查看阶段 Stage 和错误码 Code，
-   再按 Message 或 MessageEn 排查。向管理员提供阶段和错误码即可。报告可能包含
-   内网地址。请勿转发内网截图、完整报告、凭据或 Cookie。
-   Only failed download queries include Downloads.Diagnostic. Start with Stage
-   and Code, then follow Message or MessageEn. Share only the stage and code
-   with support. Reports may contain intranet addresses. Keep screenshots,
-   full reports, credentials and cookies private.
+   “服务端原文 / Server response”优先显示有长度上限的原语言摘要。可用内容包括 HTTP
+   状态行、SOAP Fault 的 faultstring 和 detail.Message、符合条件的简短纯文本或
+   IIS HTML 页面标题。实际内容取决于服务器返回、编码和过滤结果。
+   The app shows an available Server response excerpt first, in the original
+   language and within a length limit. It may contain the HTTP status line,
+   SOAP Fault faultstring and detail.Message, eligible short plain text or
+   the title of an IIS HTML page. The server response, encoding and filtering
+   determine which details are available.
+
+   导出后在 result.json 查看服务端摘要。查询失败时查看
+   Downloads.Diagnostic.ServerMessage，文件失败时查看对应 KB 的
+   Downloads.Items[].ServerMessage。
+   After export, find the excerpt in result.json. Check
+   Downloads.Diagnostic.ServerMessage for a failed query or
+   Downloads.Items[].ServerMessage for the affected KB if a file request failed.
+
+   无可用原文时，查看本地查询诊断中的 Stage、Code、Message 和 MessageEn，
+   或查看文件状态 State。超时且未收到响应时，显示的是客户端诊断，需结合服务端
+   日志确认原因。
+   If no excerpt is available, check the client's Stage, Code, Message and
+   MessageEn for a failed query or State for a failed file. A timeout before
+   a response yields client diagnostics. Check server logs to identify the cause.
+
+   仅供内部排障。程序不回显整段响应，会省略识别出的凭据、Cookie 等敏感内容。
+   服务端文字不可信，不参与重试、文件校验或安全判定。请勿照其指示执行操作。
+   摘要仍可能含内网信息。先向管理员提供阶段和错误码，确需分享摘录时先人工脱敏。
+   请勿转发内网截图、完整报告或凭据。
+   For internal troubleshooting only. The app omits full responses and detected
+   sensitive details such as credentials and cookies. Server text is untrusted
+   and never controls retries, file verification or security decisions. Do not
+   follow instructions in it. Excerpts may still contain internal details.
+   Share the stage and code first, and manually redact any necessary excerpt.
+   Keep internal screenshots, complete reports and credentials private.
 
    WinHTTP 12007 核对内网解析。TCP_REFUSED、TCP_TIMEOUT 或 12029 核对端口、
    监听、路由和防火墙。TCP 可达仅表明端口接受连接。
@@ -481,13 +507,13 @@ module loading alone cannot trigger it. Shorter sequences can warrant review.
 CVE-2026-105519 核对匿名敏感资源请求、相关 Defender 家族、异常子进程及命中公开
 指标的外联。紧急关联须四项齐备，子进程与外联须指向同一工作进程 PID。请结合 IIS
 崩溃、WER 和 WAS 故障记录复核时间。成功状态码不能证明绕过授权。配置资源命中时，
-请另行核实响应内容、访问权限和 MachineKey 影响。程序不读取密钥或响应正文。
+请另行核实响应内容、访问权限和 MachineKey 影响。本机扫描不读取密钥或站点响应正文。
 CVE-2026-105519 checks suspicious anonymous access to sensitive resources, relevant
 Defender families, a suspicious child and a connection to a listed destination.
 Urgent correlation requires all four, with the child and connection attributed to
 the same worker PID. Compare IIS crashes, WER and WAS faults. A success status
 cannot establish an access bypass. For configuration resources verify the actual
-response, permissions and MachineKey impact. The tool reads no keys or response bodies.
+response, permissions and MachineKey impact. The local scan reads no keys or site response bodies.
 
 RequestCount 每项单独统计，同一条请求同时命中两项时主机只计一次。WeakCount 只统计
 弱特征。DefenderCount 按相关事件计，检测和处置可各有记录。CrashCount 是 IIS 故障

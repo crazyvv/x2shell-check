@@ -139,4 +139,62 @@ foreach ($step in 'GetConfig','GetAuthorizationCookie','GetCookie','GetFileLocat
             ($detail | ConvertTo-Json) -notmatch 'secret') "bounded retries and safe fault at $step / $code"
     }
 }
+# Capture only safe text from the wire. Exercise HTTP 200 SOAP Fault, HTTP
+# errors and file GET failures without making any requests.
+# 在内存中模拟成功状态内的 SOAP 故障和下载错误，核对原文筛选。
+function Get-WsusFixtureError([string]$Status,[string]$Content,[string]$ContentType='text/xml',[switch]$File) {
+    $length=[Text.Encoding]::UTF8.GetByteCount($Content)
+    $wireBytes=[Text.Encoding]::UTF8.GetBytes("HTTP/1.1 $Status`r`nSet-Cookie: never-export`r`nContent-Type: $ContentType`r`nContent-Length: $length`r`n`r`n$Content")
+    $inputStream=[IO.MemoryStream]::new($wireBytes)
+    $outputStream=[IO.MemoryStream]::new()
+    try {
+        if ($File) {
+            Read-NemesResponse $inputStream $outputStream 1234 ([Diagnostics.Stopwatch]::StartNew())
+        } else {
+            $null=Invoke-NemesSoap {
+                Read-NemesResponse $inputStream $outputStream 0 ([Diagnostics.Stopwatch]::StartNew()) -Soap
+                return ,$outputStream.ToArray()
+            } GetConfig ''
+        }
+    } catch {
+        if ($File) {
+            Assert-Wsus ($outputStream.Length -eq 0) 'no error page in the MSU stream'
+            return @{Code=$_.Exception.Message; ServerMessage=$_.Exception.Data['NemesServerMessage']}
+        }
+        return Get-NemesQueryDiagnostic GetConfig $_.Exception $false
+    } finally {
+        $inputStream.Dispose()
+        $outputStream.Dispose()
+    }
+    throw 'Expected a failure response'
+}
+$wsusErrorXml='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultstring>Server error: request denied&#xA;at Example.Fail()</faultstring><detail><ErrorCode>ServerBusy</ErrorCode><Message>请稍后重试。</Message><ID>never-export</ID></detail></s:Fault></s:Body></s:Envelope>'
+foreach ($http in '500 Internal Server Error','200 OK') {
+    $response=Get-WsusFixtureError $http $wsusErrorXml
+    $expectedText='faultstring: Server error: request denied | Message: 请稍后重试。'
+    if ($http.StartsWith('500')) { $expectedText="HTTP/1.1 $http | $expectedText" }
+    Assert-Wsus ($response.Code -ceq 'SOAP_ServerBusy' -and $response.ServerMessage -ceq $expectedText) "SOAP error on HTTP $http"
+}
+$badXml=$wsusErrorXml.Replace('Server error: request denied','password: do-not-export').Replace('请稍后重试。','<Nested>must be ignored</Nested>')
+$response=Get-WsusFixtureError '500 Internal Server Error' $badXml
+Assert-Wsus ($response.ServerMessage -ceq 'HTTP/1.1 500 Internal Server Error') 'untrusted SOAP fields'
+$response=Get-WsusFixtureError '200 OK' $badXml
+Assert-Wsus (!$response.ServerMessage -and $response.Code -ceq 'SOAP_ServerBusy') 'no raw SOAP fallback'
+$response=Get-WsusFixtureError '503 Service Unavailable' 'WSUS is busy.' 'text/plain; charset=utf-8'
+Assert-Wsus ($response.Code -ceq 'HTTP_503' -and $response.ServerMessage -ceq 'HTTP/1.1 503 Service Unavailable | WSUS is busy.') 'bounded plain text'
+$deniedPage='<!DOCTYPE html><html><head><meta charset="utf-8"><title>IIS 10.0 Detailed Error - 403.14 - Forbidden</title></head><body>C:\private</body></html>'
+$response=Get-WsusFixtureError '403 Forbidden' $deniedPage 'text/html' -File
+Assert-Wsus ($response.Code -ceq 'ACCESS_DENIED' -and $response.ServerMessage -ceq 'HTTP/1.1 403 Forbidden | IIS 10.0 Detailed Error - 403.14 - Forbidden') 'only the IIS title'
+foreach ($unsafe in 'Authorization: Basic abc','password abc','token abc','CookieData abc','Bearer abc',
+    'PRIVATE_RESPONSE','https://server/Content?sig=abc','C:\private','at Example.Internal.DoWork()',('x'*245),"Denied`r`nPrivate",
+    "Denied$([char]0x202E)hidden","Denied$([char]0x1B)hidden",'X-Private: value','<script>test</script>') {
+    $response=Get-WsusFixtureError '404 secret' $unsafe 'text/plain' -File
+    Assert-Wsus ($response.Code -ceq 'MISSING' -and $response.ServerMessage -ceq 'HTTP/1.1 404') 'reject unsafe reason and body'
+}
+$response=Get-WsusFixtureError '500 Internal Server Error' ($deniedPage.Replace('Forbidden','&#x202E;hidden')) 'text/html' -File
+Assert-Wsus ($response.ServerMessage -ceq 'HTTP/1.1 500 Internal Server Error') 'reject encoded title control characters'
+foreach ($badPage in '<html><body><title>not an error heading</title></body></html>',($deniedPage+('x'*32KB))) {
+    $response=Get-WsusFixtureError '403 Forbidden' $badPage 'text/html' -File
+    Assert-Wsus ($response.ServerMessage -ceq 'HTTP/1.1 403 Forbidden') 'reject misplaced or oversized pages'
+}
 Write-Host 'WSUS SOAP fixtures passed / WSUS 协议离线测试通过'

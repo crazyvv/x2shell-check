@@ -188,6 +188,30 @@ const DOWNLOAD_FIELDS: &[(&str, &str)] = &[
     ("补丁包目录", "PackageDirectory"),
 ];
 
+// The transport supplies a bounded, redacted excerpt. Keep it one literal
+// line so server text cannot add UI entries, terminal controls or CSV rows.
+// Never use a client diagnostic (Message/MessageEn) in place of server text.
+pub(crate) fn server_response(value: &Value, missing: bool) -> Option<String> {
+    if let Some(raw) = value["ServerMessage"].as_str() {
+        let safe = raw.replace(
+            |c: char| {
+                c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            },
+            " ",
+        );
+        let message = safe.trim();
+        if !message.is_empty() {
+            return Some(format!("服务端原文 / Server response    {message}"));
+        }
+    }
+    (missing
+        || matches!(
+            value["State"].as_str(),
+            Some("FAILED" | "ACCESS_DENIED" | "MISSING" | "NO_LOCATION")
+        ))
+    .then(|| "未收到服务端错误原文 / No server error text received".to_owned())
+}
+
 fn package_values(data: &Value, english: bool) -> [String; 4] {
     let download = &data["Downloads"];
     let mut prerequisites = Vec::new();
@@ -218,6 +242,9 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         let message = text(&detail[if english { "MessageEn" } else { "Message" }]);
         results.push(format!("{stage} / {code}{number}    {message}"));
     }
+    if let Some(response) = server_response(detail, download["State"] == "WSUS_ERROR") {
+        results.push(response);
+    }
     if download["Mode"] == "MANUAL" {
         let title = if english {
             "Manual selection only"
@@ -240,6 +267,9 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         let label = localized("DownloadItem", &text(&item["State"]));
         let file = text(&item["File"]);
         results.push(format!("{name} {label} {file}").trim_end().to_owned());
+        if let Some(response) = server_response(item, false) {
+            results.push(response);
+        }
     }
     [
         download["State"].as_str().unwrap_or("OFFLINE").to_owned(),
@@ -283,7 +313,11 @@ pub(crate) fn download_lines(data: &Value) -> String {
         .lines()
         .zip(text(&en["PackageResults"]).lines())
     {
-        lines.push(format!("{a}\n{b}"));
+        // A bilingual server excerpt belongs to both CSV summaries, once in the UI.
+        lines.push(a.to_owned());
+        if a != b {
+            lines.push(b.to_owned());
+        }
     }
     if let Some(path) = en["PackageDirectory"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("补丁包目录 / Package folder    {path}"));
@@ -1544,6 +1578,50 @@ mod tests {
             assert_eq!(output.matches(zh).count(), 1);
             assert_eq!(output.matches(en).count(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn literal_server_responses_are_separate_from_local_diagnostics_and_safe_to_export()
+    -> Result<()> {
+        let mut data = json!({"Downloads":{
+            "State":"WSUS_ERROR",
+            "Diagnostic":{"Stage":"GetCookie","Code":"HTTP_403","Operation":"HTTP","NativeCode":403,
+                "Message":"请核对权限","MessageEn":"Check permissions",
+                "ServerMessage":"<denied> \"denied\" & read\r\n=1+2\u{1b}[2J"},
+            "Items":[{"KB":"KB5000101","State":"WSUS_ERROR"},{"KB":"KB5000102","State":"WSUS_ERROR"}]
+        }});
+        add_summary(&mut data);
+        let lines = download_lines(&data);
+        assert_eq!(lines.matches("服务端原文 / Server response").count(), 1);
+        assert!(lines.contains("Server response    <denied> \"denied\" & read"));
+        assert!(!lines.contains('\u{1b}') && !lines.contains("\n=1+2"));
+        assert!(!lines.contains("Server response    Check permissions"));
+        assert!(console(&data).contains("Server response    <denied>"));
+        let page = html(&data);
+        assert!(page.contains("&lt;denied&gt;") && !page.contains("<denied>"));
+        let mut raw = Vec::new();
+        write_csv(&data, &mut raw)?;
+        let rows = csv::Reader::from_reader(raw.as_slice())
+            .deserialize()
+            .collect::<std::result::Result<Vec<std::collections::HashMap<String, String>>, _>>()?;
+        assert_eq!(rows.len(), 1);
+        for field in ["补丁包结果", "EN_PackageResults"] {
+            assert!(rows[0][field].contains("Server response    <denied>"));
+            assert!(!rows[0][field].contains(['\n', '\r', '\u{1b}']));
+        }
+        data["Downloads"] = json!({"State":"INCOMPLETE","Items":[
+            {"KB":"KB1","State":"FAILED","ServerMessage":"HTTP 503 Service Unavailable"},
+            {"KB":"KB2","State":"SIGNATURE_ERROR"},
+            {"KB":"KB3","State":"VERIFIED"},
+            {"KB":"KB4","State":"FAILED","ServerMessage":"  "}
+        ]});
+        summarize_downloads(&mut data);
+        let lines = download_lines(&data);
+        assert_eq!(lines.matches("HTTP 503 Service Unavailable").count(), 1);
+        assert!(lines.find("KB1").unwrap() < lines.find("HTTP 503").unwrap());
+        assert!(lines.find("HTTP 503").unwrap() < lines.find("KB2").unwrap());
+        assert_eq!(lines.matches("No server error text received").count(), 1);
         Ok(())
     }
 
