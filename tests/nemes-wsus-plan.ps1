@@ -79,7 +79,8 @@ function Resolve-NemesPrivateAddress($Name) {
     if ($Name -cne 'wsus.corp.test' -or $scenario.DnsError) { throw 'test host denied' }
     '10.20.30.40'
 }
-function Invoke-NemesPost($Origin,$PinnedIp,$Path,$Action,$Bytes) {
+function Invoke-NemesPost($Origin,$PinnedIp,$Path,$Action,$Bytes,[switch]$SkipCertificateCheck) {
+    $scenario.PostSkip=$SkipCertificateCheck.IsPresent
     $scenario.Origin=$Origin
     $scenario.Pin=$PinnedIp
 }
@@ -94,17 +95,19 @@ function Get-NemesWsusLocations($ComputerName,$Digests,$Post) {
     }
     return $lookup
 }
-function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1) {
+function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$SkipCertificateCheck) {
+    $scenario.FileSkip=$SkipCertificateCheck.IsPresent
+    $expectedOrigin=if ($scenario.ExpectedOrigin) { $scenario.ExpectedOrigin } else { $scenario.Origin }
     $pkg=$rustCatalog | Where-Object { $Url.EndsWith('/'+$_.Name) } | Select-Object -First 1
     $scenario.Transfers+=@($pkg.KB)
     if (!$pkg -or $Sha256 -cne $pkg.SHA256 -or $Size -ne $pkg.Size -or $Sha1 -cne (Get-HexDigest $pkg.Digest) -or
-        $PinnedIp -cne $scenario.Pin -or !$Url.StartsWith($scenario.Origin+'/')) { throw 'unexpected transfer arguments' }
+        $PinnedIp -cne $scenario.Pin -or !$Url.StartsWith($expectedOrigin+'/')) { throw 'unexpected transfer arguments' }
     if ($pkg.KB -eq $scenario.FailKB) { return @{State=$scenario.Failure} }
     $outcome=if ($scenario.Cached) { 'CACHED' } else { 'VERIFIED' }
     @{State=$outcome;File=$Sha256+'.msu';SHA256=$Sha256}
 }
 function Test-WsusPlan([string]$Expected,[string]$States,[int]$Requests=0,[string]$Fetched='') {
-    $report=Get-NemesDownloads $scenario.Data $scenario.Address $PSScriptRoot 6>$null
+    $report=Get-NemesDownloads $scenario.Data $scenario.Address $PSScriptRoot -SkipCertificateCheck:([bool]$scenario.Skip) -AllowHttpContent:([bool]$scenario.Allow) 3>$null 6>$null
     $scenario.Report=$report
     $name="$($scenario.Data.Build) $($scenario.Data.Decision.Plan.MissingKBs)"
     Assert-WsusPlan ($report.State -ceq $Expected -and ($report.Items.State -join ',') -ceq $States) "$name expected $Expected [$States], got $($report.State) [$($report.Items.State -join ',')]"
@@ -121,7 +124,7 @@ function Test-WsusPlan([string]$Expected,[string]$States,[int]$Requests=0,[strin
 Start-WsusPlan 17763 0 'KB5143582'
 $scenario.Address='  '
 Test-WsusPlan OFFLINE ''
-foreach ($bad in 'http://wsus.corp.test','https://user@wsus.corp.test','https://wsus.corp.test/path','https://wsus.corp.test//',
+foreach ($bad in 'ftp://wsus.corp.test','http://127.0.0.1','http://10.0.0.01','http://wsus.corp.test:0','http://8.8.8.8','https://user@wsus.corp.test','https://wsus.corp.test/path','https://wsus.corp.test//',
     'https://wsus.corp.test?token=secret','https://wsus.corp.test:0','https://wsus.corp.test:01','https://wsus.corp.test:65536',
     'https://8.8.8.8','https://127.0.0.1','https://10.0.0.01','https://169.254.169.254','https://wsus','https://wsus.0xff') {
     $scenario.Address=$bad
@@ -215,9 +218,12 @@ Test-WsusPlan INCOMPLETE 'HASH_ERROR,BLOCKED,BLOCKED' 1 'KB5043080'
 Start-WsusPlan 26100 0 'KB5143579' 1
 $scenario.SoapError=$true
 Test-WsusPlan WSUS_ERROR 'WSUS_ERROR,BLOCKED,BLOCKED' 1
+Assert-WsusPlan ($scenario.Report.Diagnostic.Stage -ceq 'GetConfig' -and $scenario.Report.Diagnostic.Code -ceq 'SOAP_INVALID' -and
+    ($scenario.Report | ConvertTo-Json) -notmatch 'test SOAP error') 'safe SOAP diagnosis'
 Start-WsusPlan 26100 0 'KB5137282'
 $scenario.DnsError=$true
 Test-WsusPlan WSUS_ERROR 'WSUS_ERROR'
+Assert-WsusPlan ($scenario.Report.Diagnostic.Stage -ceq 'DNS' -and $scenario.Report.Diagnostic.Code -ceq 'DNS_RESOLVE') 'DNS stage'
 foreach ($source in 'https://other.corp.test:8531','https://wsus.corp.test','http://wsus.corp.test:8531',
     'https://wsus.corp.test:8531:443','https://wsus.corp.test:8531/..','https://wsus.corp.test:8531/%2e%2e') {
     Start-WsusPlan 26100 0 'KB5137282'
@@ -225,4 +231,68 @@ foreach ($source in 'https://other.corp.test:8531','https://wsus.corp.test','htt
     $scenario.Source=$source
     Test-WsusPlan INCOMPLETE 'SOURCE_REJECTED' 1
 }
+# HTTP input defaults to 8530. HTTP URLs in SOAP retain their actual port, normally 80.
+# HTTP 输入默认 8530，响应中省略端口的绝对地址仍表示 80。
+foreach ($port in 8530,80,8123) {
+    Start-WsusPlan 26100 0 'KB5137282'
+    $scenario.Address=if ($port -eq 8530) { 'HTTP://WSUS.CORP.TEST' } else { "http://wsus.corp.test:$port" }
+    $scenario.Source=if ($port -eq 80) { 'http://wsus.corp.test' } else { "http://wsus.corp.test:$port" }
+    Test-WsusPlan READY VERIFIED 1 KB5137282
+    Assert-WsusPlan ($scenario.Origin -ceq "http://wsus.corp.test:$port" -and !$scenario.PostSkip -and !$scenario.FileSkip -and
+        (Get-NemesTransportWarnings $scenario.Report -English) -match 'Plain HTTP') 'same origin HTTP only'
+}
+foreach ($source in 'http://wsus.corp.test','http://other.corp.test:8530','http://wsus.corp.test:8531','https://wsus.corp.test:8530') {
+    Start-WsusPlan 26100 0 'KB5137282'
+    $scenario.Address='http://wsus.corp.test:8530'
+    $scenario.Source=$source
+    Test-WsusPlan INCOMPLETE SOURCE_REJECTED 1
+}
+foreach ($flag in 'Allow','Skip') {
+    Start-WsusPlan 26100 0 'KB5137282'
+    $scenario[$flag]=$true
+    foreach ($url in '','http://wsus.corp.test') {
+        $scenario.Address=$url
+        Test-WsusPlan CONFIG_ERROR ''
+    }
+}
+foreach ($allow in $false,$true) {
+    Start-WsusPlan 26100 0 'KB5137282'
+    $scenario.Skip=$true
+    $scenario.Allow=$allow
+    $scenario.Source='http://wsus.corp.test:8530'
+    $scenario.ExpectedOrigin=$scenario.Source
+    if ($allow) {
+        Test-WsusPlan READY VERIFIED 1 KB5137282
+        Assert-WsusPlan (!$scenario.FileSkip -and $scenario.Report.AllowHttpContent) 'HTTP file has no TLS exception'
+    } else { Test-WsusPlan INCOMPLETE HTTP_CONTENT_DISABLED 1 }
+    Assert-WsusPlan ($scenario.PostSkip -and $scenario.Report.SkipCertificateCheck) 'TLS choice retained for SOAP'
+}
+foreach ($source in 'http://wsus.corp.test','http://other.corp.test:8530','http://wsus.corp.test:8531','http://wsus.corp.test:8530/../other','http://10.20.30.40:8530') {
+    Start-WsusPlan 26100 0 'KB5137282'
+    $scenario.Source=$source
+    Test-WsusPlan INCOMPLETE SOURCE_REJECTED 1
+    Start-WsusPlan 26100 0 'KB5137282'
+    $scenario.Allow=$true
+    $scenario.Source=$source
+    Test-WsusPlan INCOMPLETE SOURCE_REJECTED 1
+}
+Start-WsusPlan 26100 0 'KB5137282'
+$scenario.Address='https://10.20.30.40:8531'
+$scenario.Source=$scenario.Address
+$scenario.Skip=$true
+Test-WsusPlan READY VERIFIED 1 KB5137282
+Assert-WsusPlan ($scenario.PostSkip -and $scenario.FileSkip) 'same-host HTTPS MSU inherits the one-run option'
+Start-WsusPlan 26100 0 'KB5137282'
+Test-WsusPlan READY VERIFIED 1 KB5137282
+Assert-WsusPlan (!$scenario.PostSkip -and !$scenario.FileSkip) 'next run returns to strict HTTPS'
+$diagnosis=Get-NemesQueryDiagnostic GetConfig ([Security.Authentication.AuthenticationException]::new('secret')) $true
+Assert-WsusPlan ($diagnosis.Code -ceq 'TLS' -and $diagnosis.MessageEn -match 'IP SAN') 'literal IP TLS guidance'
+$sample=@{Downloads=@{State='WSUS_ERROR';SkipCertificateCheck=$true;AllowHttpContent=$true;Diagnostic=$diagnosis}
+    Summary=[ordered]@{};SummaryEn=[ordered]@{}}
+Add-DownloadSummary $sample $sample.Summary
+Add-DownloadSummary $sample $sample.SummaryEn -English
+$lines=(Get-DownloadLines $sample) -join ' '
+Assert-WsusPlan ($sample.Summary.补丁包结果 -match '跳过 WSUS 证书验证' -and $sample.SummaryEn.PackageResults -match 'HTTP port 8530' -and
+    $lines -match 'GetConfig / TLS' -and $lines -match 'IP SAN' -and $lines -match '完整域名' -and $lines -notmatch 'secret') 'bilingual safe diagnostics and warnings'
+
 Write-Host 'WSUS download plan fixtures passed / WSUS 下载计划离线测试通过'

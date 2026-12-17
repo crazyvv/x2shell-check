@@ -1,10 +1,10 @@
 # NemesIIS Local · Windows 桌面版 / Desktop edition
 
-[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.2) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
+[下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.4.3) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.4.2 的首屏同时显示综合结论、CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.4.3 的首屏同时显示综合结论、CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.4.2 shows the overall verdict and both CVEs together. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.4.3 shows the overall verdict and both CVEs together. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“WSUS 地址”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -26,21 +26,56 @@ In GPUI and Win32, **Download patches** is available whenever the window is idle
 
 ### 设置地址 / Set the address
 
-点击 **WSUS 地址**。如果尚未设置地址，点击 **下载补丁** 也会打开地址窗口。上方一行可输入私网 IPv4、完整域名或完整 HTTPS 地址，下方三栏实时更新。省略协议时补全 `https`，省略端口时补全 `8531`。
+点击 **WSUS 地址**。如果尚未设置地址，点击 **下载补丁** 也会打开地址窗口。上方一行可输入私网 IPv4、完整域名或带协议的地址，下方三栏实时更新。默认使用 HTTPS 8531，显式输入 `http://` 时默认使用 8530，手填端口优先。
 
-Select **WSUS**. **Download patches** opens the same dialog if no server is set. Enter a private IPv4 address, fully qualified domain name or full HTTPS origin in the top field. The three fields below update as you type. The defaults are `https` and port `8531`.
+Select **WSUS**. **Download patches** opens the same dialog if no server is set. Enter a private IPv4 address, fully qualified domain name or origin with its protocol in the top field. The three fields below update as you type. The default is HTTPS on port 8531. Explicit `http://` defaults to port 8530. Any port you enter takes precedence.
 
 | 输入 / Input | 协议 / Protocol | 地址 / Host | 端口 / Port |
 | --- | --- | --- | --- |
 | `192.168.1.1` | `https` | `192.168.1.1` | `8531` |
 | `wsus.corp.example` | `https` | `wsus.corp.example` | `8531` |
+| `http://wsus.corp.example` | `http` | `wsus.corp.example` | `8530` |
 | `https://wsus.corp.example:8443` | `https` | `wsus.corp.example` | `8443` |
 
 **应用** 仅保存到本次运行，**取消** 保留原地址，**清空** 删除地址。`192.1.1.1` 可预览，但不在 RFC 1918 私网范围内，无法应用。
 
 **Apply** keeps the address for this session. **Cancel** preserves the previous address and **Clear** removes it. The dialog can preview `192.1.1.1`, but this IP is outside the RFC 1918 private ranges and cannot be applied.
 
+### 测试连接 / Test connection
+
+1. 优先填写 WSUS 证书使用者备用名称（SAN）覆盖的内网完整域名。使用 IP 时，证书需要匹配的 IP SAN。若名称正确仍有 TLS 错误，请核对内网 CA 信任链、证书有效期和客户端与服务器的时间。
+
+   Prefer the internal fully qualified domain name covered by the WSUS certificate's Subject Alternative Name (SAN). An IP requires a matching IP SAN. If the name matches but TLS fails, check the internal CA trust chain, certificate validity and both clocks.
+2. 在 GPUI 或 Win32 的地址窗口点击 **测试连接**。程序仅按所选协议请求 `GetConfig`，不下载补丁，也不发送本机名称或客户端 ID。测试成功表示可以读取配置。下载时还需通过授权并找到可用文件。
+
+   In the GPUI or Win32 address dialog, select **Test connection**. It requests only `GetConfig` over the selected protocol, without sending the client hostname or client ID or downloading packages. Success confirms that the configuration is readable. Downloads also require authorization and available files.
+3. 查询失败时，按[阶段和错误码](../../README.md#wsus-查询排障--wsus-troubleshooting)区分 WinHTTP、HTTP 和 SOAP 问题。若已扫描并导出下载结果，请查看 `result.json` 的 `Downloads.Diagnostic`。向管理员提供 `Stage` 和 `Code` 即可，不要转发内网截图、完整报告或凭据。
+
+   On failure, use the [stage and code](../../README.md#wsus-查询排障--wsus-troubleshooting) to distinguish WinHTTP, HTTP and SOAP errors. If you exported a scan after a failed download query, check `Downloads.Diagnostic` in `result.json`. Share only `Stage` and `Code` with the administrator. Keep internal screenshots, complete reports and credentials private.
+
+### 选择连接方式 / Connection options
+
+建议使用 HTTPS。默认只接受同主机、同端口的 HTTPS 文件。下列两项默认关闭，应用后仅对本次运行的当前地址有效。编辑地址会清除两项。
+
+Prefer HTTPS. By default, the app accepts only HTTPS files from the same host and port. Both options below are off by default. Once applied, they last for this address and session. Editing the address clears both.
+
+**跳过证书校验** 会影响测试和下载。请优先修复证书。跳过校验时无法可靠确认服务器身份，冒充 WSUS 的第三方可能在下载时获取主机名和客户端 ID。系统仍可能拒绝已吊销的证书。
+
+**Skip certificate checks** affects testing and downloading. Fix the certificate first. Without reliable server authentication, a party impersonating WSUS could capture the hostname and client ID during download. Windows may still reject revoked certificates.
+
+**允许同机 HTTP 8530 下载** 适用于 HTTPS 查询成功、WSUS 返回同主机 HTTP 8530 文件地址而出现 `HTTP_CONTENT_DISABLED` 的情况。开启后只额外允许该来源，元数据仍走 HTTPS。若显示 `SOURCE_REJECTED`，请核对完整 MSU 的协议、主机、端口和路径。
+
+**Allow HTTP content on port 8530** covers the common case where an HTTPS query succeeds but the same host serves files over HTTP on port 8530, causing `HTTP_CONTENT_DISABLED`. This option permits that additional source only. Metadata still uses HTTPS. For `SOURCE_REJECTED`, check the protocol, host, port and path of the full MSU.
+
+如明确填写 `http://`，两项选项均不可用，只允许同主机同端口的 HTTP 文件。HTTP 流量可能被读取或篡改。通过 HTTP 查询时，下载请求中的主机名和客户端 ID 也会暴露。
+
+With an explicit `http://` address, both options are unavailable. Only HTTP files on the same host and port are allowed. HTTP traffic can be read or modified in transit. HTTP queries also expose the hostname and client ID during downloads.
+
 ### 选择下载方式 / Choose packages
+
+选包窗口按本机 Windows 产品类型（服务器或客户端）和 Build 选中匹配的系统，标记为 **本机推荐**。无需先扫描，可以切换系统。若显示 **请选择系统**，请手动选择。程序不会自动勾选 KB。
+
+The picker selects the matching Windows product type (server or client) and build and marks it **Recommended**, even before a scan. Switch systems as needed. If you see **Select a system**, choose one manually. All KBs start unchecked.
 
 - **下载所选** 可按目标系统和 Build 勾选具体 KB，包括本机已安装或不适用的补丁。请自行勾选所需前置包。程序仅获取所选包，不自动追加前置包或改用替代包。
 
@@ -50,13 +85,13 @@ Select **WSUS**. **Download patches** opens the same dialog if no server is set.
 
   **Download missing** appears when the local scan finds eligible missing updates. The app rechecks installation records, skips covered updates and downloads outstanding updates and required prerequisites. `PLANNED` means a package is still awaiting download.
 
-只有确认下载才会查询 WSUS。扫描、复查、设置地址、选包和取消均离线。WSUS 可能记录主机名和客户端 ID。下载不改变本机适用性判定或漏洞结论。
+只有点击 **测试连接** 或确认下载才会联系 WSUS。扫描、复查、输入或应用地址、选包和取消均离线。下载时 WSUS 可能记录主机名和客户端 ID。下载不改变本机适用性判定或漏洞结论。
 
-Only confirming a download queries WSUS. Scanning, rescanning, editing the address, selecting packages and canceling stay offline. WSUS may log the hostname and client ID. Downloads leave the host's applicability checks and security verdict unchanged.
+Only **Test connection** and confirmed downloads contact WSUS. Scanning, rescanning, editing or applying the address, selecting packages and canceling stay offline. WSUS may log the hostname and client ID during download. Downloads leave the host's applicability checks and security verdict unchanged.
 
-程序只从同一 HTTPS 主机和端口获取支持的完整 MSU。校验通过后保存在 EXE 旁的 `Packages` 中。下载不修改更新源、不安装、不重启，也不会自动导出报告。详见[地址限制与结果判读](../../release/nemes-local/START-HERE.txt)。
+点击 **下载补丁** 旁的 **打开补丁目录** 可查看 EXE 旁的 `Packages`。首次打开时按需在安全路径下创建目录，不生成报告。所有模式都禁止自动降级、跨主机和重定向。仅保存通过大小、SHA-256 和微软签名校验的完整 MSU。下载不修改更新源、不安装、不重启，也不会自动导出报告。详见[操作指南](../../release/nemes-local/START-HERE.txt)。
 
-The app retrieves supported full MSUs over HTTPS from the same host and port. It saves verified packages in `Packages` beside the EXE. Downloading leaves the update source unchanged and never triggers installation, a reboot or report export. See the [operator guide](../../release/nemes-local/START-HERE.txt) for address limits and status codes.
+Select **Open packages** beside **Download patches** to view `Packages` next to the EXE. The first click creates the folder if needed after checking the path, without exporting a report. All modes block automatic downgrades, cross-host requests and redirects. The app saves full MSUs only after checking the size, SHA-256 and Microsoft signature. Downloading leaves the update source unchanged and never triggers installation, a reboot or report export. See the [operator guide](../../release/nemes-local/START-HERE.txt).
 
 ## 查看结果 / Read the result
 
@@ -66,9 +101,9 @@ The app retrieves supported full MSUs over HTTPS from the same host and port. It
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.4.2 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.4.3 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.4.2 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.4.3 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

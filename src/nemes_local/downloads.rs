@@ -1,6 +1,7 @@
 //! Direct WSUS client for known x64 MSUs. Nothing is registered with Windows Update.
 //! File locations are server responses, never generated from KB numbers.
-use anyhow::{Context, Result, ensure};
+use super::wsus::{TransportError, TransportSecurity};
+use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -169,8 +170,38 @@ fn dns_name(host: &str) -> bool {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WsusOptions {
+    pub skip_certificate_check: bool,
+    pub allow_http_content: bool,
+}
+
+impl WsusOptions {
+    fn origin(self, input: &str) -> Result<String> {
+        let origin = wsus_origin(input)?;
+        ensure!(
+            self == Self::default() || origin.starts_with("https://"),
+            "WSUS 例外选项仅适用于 HTTPS / WSUS exceptions require HTTPS."
+        );
+        Ok(origin)
+    }
+
+    fn security(self, origin: &str) -> TransportSecurity {
+        let https = origin.starts_with("https://");
+        TransportSecurity {
+            https,
+            skip_certificate_check: https && self.skip_certificate_check,
+        }
+    }
+}
+
 fn origin_parts(origin: &str) -> Option<(&str, u16)> {
-    let authority = origin.strip_prefix("https://")?;
+    let (scheme, authority) = origin.split_once("://")?;
+    let default = match scheme {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
     let (host, port) = match authority.split_once(':') {
         Some((host, port)) => {
             if port.starts_with('0') || !port.bytes().all(|b| b.is_ascii_digit()) {
@@ -178,7 +209,7 @@ fn origin_parts(origin: &str) -> Option<(&str, u16)> {
             }
             (host, port.parse::<u16>().ok()?)
         }
-        None => (authority, 443),
+        None => (authority, default),
     };
     (private_ip(host) || dns_name(host)).then_some((host, port))
 }
@@ -189,7 +220,7 @@ pub(super) fn parse_url(url: &str) -> Option<(&str, u16, &str)> {
     if url.len() > 2048 {
         return None;
     }
-    let (_, suffix) = url.strip_prefix("https://")?.split_once('/')?;
+    let (_, suffix) = url.split_once("://")?.1.split_once('/')?;
     let path = &url[url.len() - suffix.len() - 1..];
     let (host, port) = origin_parts(&url[..url.len() - path.len()])?;
     let file = suffix.rsplit('/').next()?;
@@ -218,8 +249,17 @@ pub(crate) fn wsus_origin(input: &str) -> Result<String> {
         .to_ascii_lowercase();
     ensure!(
         origin_parts(&origin).is_some(),
-        "请填写内网 WSUS HTTPS 地址 / Enter an internal WSUS HTTPS address."
+        "请填写内网 WSUS HTTP 或 HTTPS 地址 / Enter an internal WSUS HTTP or HTTPS address."
     );
+    if let Some(host) = origin.strip_prefix("http://") {
+        // The WSUS input defaults to 8530. File URLs always use HTTP's
+        // standard port 80 when the server omits a port.
+        return Ok(if host.contains(':') {
+            origin
+        } else {
+            format!("{origin}:8530")
+        });
+    }
     Ok(origin.strip_suffix(":443").unwrap_or(&origin).to_owned())
 }
 
@@ -228,26 +268,43 @@ fn resolve(host: &str, port: u16) -> Result<String> {
         return Ok(String::new());
     }
     // Pin the chosen private address for the entire transaction. Never follow
-    // another host, port, or a redirect, even when an update server requests it.
+    // another host or a redirect, even when an update server requests it.
     let mut pin = None;
-    for address in (host, port).to_socket_addrs()? {
+    for address in (host, port)
+        .to_socket_addrs()
+        .map_err(|e| TransportError("DNS_RESOLVE", e.raw_os_error().unwrap_or_default() as u32))?
+    {
         if let std::net::IpAddr::V4(ip) = address.ip() {
-            ensure!(ip.is_private(), "non-private WSUS address");
+            ensure!(ip.is_private(), TransportError("DNS_PRIVATE", 0));
             pin.get_or_insert(ip);
         }
     }
-    Ok(pin.context("no private WSUS address")?.to_string())
+    Ok(pin.ok_or(TransportError("DNS_PRIVATE", 0))?.to_string())
 }
 
-fn content_url(origin: &str, raw: &str) -> Option<String> {
-    let (source, path) = raw.strip_prefix("https://")?.split_once('/')?;
-    let authority = format!("https://{}", source.to_ascii_lowercase());
-    if origin_parts(&authority)? != origin_parts(origin)? {
-        return None;
+fn content_url(origin: &str, raw: &str, allow_http_content: bool) -> Result<String, &'static str> {
+    const REJECTED: &str = "SOURCE_REJECTED";
+    let (host, port) = origin_parts(origin).ok_or(REJECTED)?;
+    let (prefix, suffix) = raw.split_once("://").ok_or(REJECTED)?;
+    let (authority, path) = suffix.split_once('/').ok_or(REJECTED)?;
+    let canonical = format!("{prefix}://{}/{path}", authority.to_ascii_lowercase());
+    let (source, source_port, path) = parse_url(&canonical).ok_or(REJECTED)?;
+    if host != source {
+        return Err(REJECTED);
     }
-    let url = format!("{origin}/{path}");
-    parse_url(&url)?;
-    Some(url)
+    let tls = origin.starts_with("https://");
+    let source_tls = raw.starts_with("https://");
+    if tls == source_tls && port == source_port {
+        return Ok(format!("{origin}{path}"));
+    }
+    if tls && !source_tls && source_port == 8530 {
+        return if allow_http_content {
+            Ok(format!("http://{host}:8530{path}"))
+        } else {
+            Err("HTTP_CONTENT_DISABLED")
+        };
+    }
+    Err(REJECTED)
 }
 
 fn find(data: &Value, kb: &str) -> Option<&'static Package> {
@@ -410,6 +467,7 @@ fn stage(
     origin: &str,
     dir: &Path,
     order: Order<'_>,
+    settings: WsusOptions,
     mut announce: impl FnMut(String),
     lookup: impl FnOnce(&[String]) -> Result<Locations>,
     mut fetch: impl FnMut(&str, &Package) -> (&'static str, String, String),
@@ -449,6 +507,18 @@ fn stage(
     let locations = if needs.is_empty() {
         Ok(Locations::new())
     } else {
+        if origin.starts_with("http://") {
+            announce("HTTP 明文连接，无法验证服务器身份 / HTTP is unencrypted. Server identity is not verified.".into());
+        }
+        if settings.skip_certificate_check {
+            announce(
+                "本次跳过 WSUS 证书校验 / WSUS certificate verification skipped for this request."
+                    .into(),
+            );
+        }
+        if settings.allow_http_content {
+            announce("允许同主机 HTTP 8530 明文下载 / Cleartext package downloads allowed from this host on port 8530.".into());
+        }
         lookup(&needs)
     };
     let mut files = false;
@@ -483,9 +553,12 @@ fn stage(
             items[n]["State"] = json!("MISSING");
             continue;
         };
-        let Some(url) = content_url(origin, raw) else {
-            items[n]["State"] = json!("SOURCE_REJECTED");
-            continue;
+        let url = match content_url(origin, raw, settings.allow_http_content) {
+            Ok(url) => url,
+            Err(reason) => {
+                items[n]["State"] = json!(reason);
+                continue;
+            }
         };
         items[n]["KB"] = json!(selected.kb);
         if selected.sha256.len() != 64 {
@@ -511,7 +584,7 @@ fn stage(
     } else {
         "INCOMPLETE"
     };
-    result(
+    let mut outcome = result(
         state,
         origin,
         &items,
@@ -520,7 +593,13 @@ fn stage(
         } else {
             ""
         },
-    )
+    );
+    outcome["SkipCertificateCheck"] = json!(settings.skip_certificate_check);
+    outcome["AllowHttpContent"] = json!(settings.allow_http_content);
+    if let Err(error) = locations {
+        outcome["Diagnostic"] = super::wsus::diagnostic(&error);
+    }
+    outcome
 }
 
 // Only read local inventory here. The desktop scan has no WSUS origin or transport.
@@ -595,6 +674,7 @@ pub(super) fn actionable(downloads: &Value) -> bool {
                         "PLANNED"
                             | "MISSING"
                             | "SOURCE_REJECTED"
+                            | "HTTP_CONTENT_DISABLED"
                             | "HASH_ERROR"
                             | "SIGNATURE_ERROR"
                             | "FAILED"
@@ -606,8 +686,13 @@ pub(super) fn actionable(downloads: &Value) -> bool {
     }
 }
 
-pub(crate) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Value {
-    let Ok(origin) = wsus_origin(input) else {
+pub(crate) fn run(
+    data: &Value,
+    input: &str,
+    settings: WsusOptions,
+    announce: impl FnMut(String),
+) -> Value {
+    let Ok(origin) = settings.origin(input) else {
         return result("CONFIG_ERROR", "", &[], "");
     };
     if origin.is_empty() {
@@ -621,24 +706,61 @@ pub(crate) fn run(data: &Value, input: &str, announce: impl FnMut(String)) -> Va
         data["Host"].as_str().unwrap_or_default(),
         &origin,
         Order::Missing(plan),
+        settings,
         announce,
     )
 }
 
 #[cfg(any(feature = "desktop", test))]
 impl Selection {
-    pub fn download(&self, input: &str, announce: impl FnMut(String)) -> Value {
-        let Ok(origin) = wsus_origin(input) else {
+    pub fn download(
+        &self,
+        input: &str,
+        settings: WsusOptions,
+        announce: impl FnMut(String),
+    ) -> Value {
+        let Ok(origin) = settings.origin(input) else {
             return result("CONFIG_ERROR", "", &[], "");
         };
         if origin.is_empty() {
             return result("OFFLINE", "", &[], "");
         }
         let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into());
-        let mut outcome = transfer_order(&host, &origin, Order::Manual(self), announce);
+        let mut outcome = transfer_order(&host, &origin, Order::Manual(self), settings, announce);
         outcome["Mode"] = json!("MANUAL");
         outcome["Target"] = json!(self.target);
         outcome
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String {
+    use super::{transfer, wsus};
+    let Ok(origin) = settings.origin(input) else {
+        return "请核对 WSUS 地址和协议选项 / Check the WSUS address and protocol settings.".into();
+    };
+    let Some((host, port)) = origin_parts(&origin) else {
+        return "请填写 WSUS 地址 / Enter the WSUS address.".into();
+    };
+    let response = resolve(host, port).and_then(|ip| {
+        wsus::get_config(&mut |path, action, xml| {
+            transfer::post(
+                host,
+                port,
+                &ip,
+                path,
+                action,
+                xml,
+                settings.security(&origin),
+            )
+        })
+    });
+    match response {
+        Ok(_) => "GetConfig 成功。仅读取了服务配置，未测试授权或下载。\r\nGetConfig succeeded. Authorization and package downloads were not tested.".into(),
+        Err(err) => {
+            let d=wsus::diagnostic(&err);
+            format!("{}\r\n{}\r\n{}", d["Summary"].as_str().unwrap_or_default(), d["Message"].as_str().unwrap_or_default(), d["MessageEn"].as_str().unwrap_or_default())
+        }
     }
 }
 
@@ -646,6 +768,7 @@ fn transfer_order(
     computer: &str,
     origin: &str,
     order: Order<'_>,
+    settings: WsusOptions,
     announce: impl FnMut(String),
 ) -> Value {
     use super::{package_inventory, transfer, wsus};
@@ -659,12 +782,21 @@ fn transfer_order(
         origin,
         &dir,
         order,
+        settings,
         announce,
         |digests| {
             let ip = resolve(host, port)?;
             pin.set(ip).unwrap();
             wsus::locations(computer, digests, |path, action, xml| {
-                transfer::post(host, port, pin.get().unwrap(), path, action, xml)
+                transfer::post(
+                    host,
+                    port,
+                    pin.get().unwrap(),
+                    path,
+                    action,
+                    xml,
+                    settings.security(origin),
+                )
             })
         },
         |url, p| {
@@ -676,6 +808,7 @@ fn transfer_order(
                 &p.sha256,
                 p.size,
                 pin.get().unwrap(),
+                settings.security(url).skip_certificate_check,
             )
         },
     )
@@ -752,11 +885,15 @@ mod tests {
             .unwrap();
         let selected = server.select(&[row])?;
         assert_eq!(
-            selected.download("", |_| unreachable!())["State"],
+            selected.download("", WsusOptions::default(), |_| unreachable!())["State"],
             "OFFLINE"
         );
         assert_eq!(
-            selected.download("https://192.1.1.1:8531", |_| unreachable!())["State"],
+            selected.download(
+                "https://192.1.1.1:8531",
+                WsusOptions::default(),
+                |_| unreachable!()
+            )["State"],
             "CONFIG_ERROR"
         );
         for (source, expected) in [
@@ -783,6 +920,7 @@ mod tests {
                 ORIGIN,
                 Path::new("Packages"),
                 Order::Manual(&selected),
+                WsusOptions::default(),
                 |_| {},
                 |needs| {
                     assert_eq!(needs, std::slice::from_ref(&selected.packages[0].digest));
@@ -826,6 +964,7 @@ mod tests {
             ORIGIN,
             Path::new("Packages"),
             Order::Manual(&selected),
+            WsusOptions::default(),
             |_| {},
             |needs| {
                 assert_eq!(needs.len(), 2);
@@ -924,7 +1063,7 @@ mod tests {
         }
     }
     #[test]
-    fn only_same_origin_https_full_msu_urls_are_eligible() {
+    fn only_same_origin_full_msu_urls_are_eligible_by_default() {
         assert_eq!(
             wsus_origin(" HTTPS://WSUS.Example.Test:443/ ").unwrap(),
             "https://wsus.example.test"
@@ -934,7 +1073,7 @@ mod tests {
             "https://10.9.8.7:8531"
         );
         for invalid in [
-            "http://wsus.example.test",
+            "ftp://wsus.example.test",
             "https://wsus.example.test:0",
             "https://10.0.0.1:65536",
             "https://user@wsus.example.test",
@@ -956,10 +1095,15 @@ mod tests {
             "https://wsus.example.test:8531/x%2fy.msu",
             "https://wsus.example.test:8531/x.msu?y",
         ] {
-            assert!(content_url(ORIGIN, invalid).is_none());
+            assert!(content_url(ORIGIN, invalid, false).is_err());
         }
         assert_eq!(
-            content_url(ORIGIN, "https://WSUS.example.test:8531/Content/88/file.MSU").unwrap(),
+            content_url(
+                ORIGIN,
+                "https://WSUS.example.test:8531/Content/88/file.MSU",
+                false
+            )
+            .unwrap(),
             format!("{ORIGIN}/Content/88/file.MSU")
         );
     }
@@ -967,7 +1111,10 @@ mod tests {
     #[test]
     fn no_network_for_offline_covered_pending_and_ambiguous_updates() {
         let mut data = server(None);
-        assert_eq!(run(&data, "", |_| unreachable!())["State"], "OFFLINE");
+        assert_eq!(
+            run(&data, "", WsusOptions::default(), |_| unreachable!())["State"],
+            "OFFLINE"
+        );
         for (kb, state) in [
             ("KB5143584", "INSTALLED"),
             ("KB5143584", "PENDING"),
@@ -981,6 +1128,7 @@ mod tests {
                 ORIGIN,
                 Path::new("Packages"),
                 Order::Missing(p),
+                WsusOptions::default(),
                 |_| {},
                 |_| unreachable!(),
                 |_, _| unreachable!(),
@@ -996,9 +1144,58 @@ mod tests {
         }
         data["Decision"]["Plan"] = json!({"MissingKBs":"","MissingCount":0});
         assert_eq!(
-            run(&data, ORIGIN, |_| unreachable!())["State"],
+            run(&data, ORIGIN, WsusOptions::default(), |_| unreachable!())["State"],
             "NOT_NEEDED"
         );
+    }
+
+    #[test]
+    fn http_does_not_enable_implicit_downgrades_or_relax_local_source_checks() {
+        let origin = wsus_origin(" HTTP://WSUS.Example.Test/ ").unwrap();
+        assert_eq!(origin, "http://wsus.example.test:8530");
+        let file = format!("{origin}/Content/01/full.msu");
+        assert_eq!(content_url(&origin, &file, false).unwrap(), file);
+        assert_eq!(
+            content_url(ORIGIN, &file, false),
+            Err("HTTP_CONTENT_DISABLED")
+        );
+        assert_eq!(content_url(ORIGIN, &file, true).unwrap(), file);
+        let settings = WsusOptions {
+            skip_certificate_check: true,
+            allow_http_content: true,
+        };
+        assert!(!settings.security(&file).skip_certificate_check);
+        assert!(settings.security(ORIGIN).skip_certificate_check);
+        assert!(
+            !WsusOptions::default()
+                .security(ORIGIN)
+                .skip_certificate_check
+        );
+        assert!(!settings.security(&file).https);
+        for invalid in [
+            "http://8.8.8.8",
+            "http://127.0.0.1",
+            "http://wsus.example.test:0",
+            "http://user@wsus.example.test",
+        ] {
+            assert!(wsus_origin(invalid).is_err());
+        }
+        for bad in [
+            "http://wsus.example.test/x.msu",
+            "http://other.example.test:8530/x.msu",
+            "http://wsus.example.test:8531/x.msu",
+            "https://wsus.example.test:8530/x.msu",
+            "http://wsus.example.test:8530/x.cab",
+        ] {
+            assert!(content_url(ORIGIN, bad, true).is_err());
+            assert!(content_url(&origin, bad, false).is_err());
+        }
+        for input in ["", &origin] {
+            assert_eq!(
+                run(&Value::Null, input, settings, |_| unreachable!())["State"],
+                "CONFIG_ERROR"
+            );
+        }
     }
 
     #[test]
@@ -1013,6 +1210,7 @@ mod tests {
                 ORIGIN,
                 Path::new("Packages"),
                 Order::Missing(plan(&data)),
+                WsusOptions::default(),
                 |_| {},
                 |ids| {
                     assert_eq!(ids.len(), if ubr == 5800 { 1 } else { 2 });
@@ -1042,7 +1240,10 @@ mod tests {
         let data = json!({"Build":14393,"UBR":9000,"ProductType":3,"Decision":{"Plan":{"MissingKBs":"KB5134786"}}});
         for (response, expected) in [
             ("https://wsus.example.test:8531/a.msu", "SIGNATURE_ERROR"),
-            ("http://wsus.example.test:8530/a.msu", "SOURCE_REJECTED"),
+            (
+                "http://wsus.example.test:8530/a.msu",
+                "HTTP_CONTENT_DISABLED",
+            ),
             ("empty", "MISSING"),
             ("error", "WSUS_ERROR"),
         ] {
@@ -1051,6 +1252,7 @@ mod tests {
                 ORIGIN,
                 Path::new("Packages"),
                 Order::Missing(plan(&data)),
+                WsusOptions::default(),
                 |_| {},
                 |ids| {
                     assert_eq!(ids.len(), 2);

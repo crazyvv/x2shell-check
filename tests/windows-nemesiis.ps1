@@ -137,10 +137,16 @@ public static class NemesWindow {
     private static extern IntPtr FindWindow(string kind, string caption);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint="SendMessageTimeoutW", ExactSpelling=true)]
     private static extern IntPtr SendText(IntPtr hwnd, uint message, IntPtr wParam, string text, uint flags, uint timeoutMs, out UIntPtr result);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", ExactSpelling=true)]
+    private static extern IntPtr SendScalar(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out UIntPtr result);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongW", ExactSpelling=true)]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
     private const string WsusDialog = "WSUS 地址 / WSUS address";
     private const string DownloadDialog = "下载补丁 / Download patches";
     private const string WsusOrigin = "https://wsus.example.test:8531";
     private static bool Click(IntPtr hwnd, uint expectedPid, int id) {
+        // Never open Explorer, test the connection, or confirm a planned or manual transfer.
+        if (id == 20 || id == 107 || id == 202 || (id == 1 && ReadText(hwnd, 128) != WsusDialog)) return false;
         IntPtr button = Button(hwnd, expectedPid, id, true);
         return button != IntPtr.Zero && PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
     }
@@ -164,46 +170,95 @@ public static class NemesWindow {
         }
         return false;
     }
+    private static bool OptionState(IntPtr dialog, uint pid, int id, bool enabled, bool selected) {
+        const int GWL_STYLE = -16, BS_TYPEMASK = 0xf, BS_AUTOCHECKBOX = 3;
+        const uint BM_GETCHECK = 0x00f0;
+        IntPtr checkbox = Button(dialog, pid, id, enabled);
+        UIntPtr state;
+        return checkbox != IntPtr.Zero && (GetWindowLong(checkbox, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX &&
+            SendScalar(checkbox, BM_GETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 1000, out state) != IntPtr.Zero &&
+            state.ToUInt64() == (selected ? 1UL : 0UL);
+    }
+    // Inspect the connection controls without triggering any network operation.
+    private static bool ConnectionControls(IntPtr dialog, uint pid, bool valid, bool https) {
+        const int GWL_STYLE = -16, ES_READONLY = 0x800;
+        IntPtr output = GetDlgItem(dialog, 108);
+        var kind = new StringBuilder(32);
+        var text = new StringBuilder(256);
+        UIntPtr length;
+        return Button(dialog, pid, 107, valid) != IntPtr.Zero &&
+            output != IntPtr.Zero && OwnedBy(output, pid) && IsWindowVisible(output) &&
+            GetClassName(output, kind, kind.Capacity) != 0 && kind.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
+            (GetWindowLong(output, GWL_STYLE) & ES_READONLY) != 0 &&
+            SendMessageTimeout(output, WM_GETTEXT, new IntPtr(text.Capacity), text, SMTO_ABORTIFHUNG, 1000, out length) != IntPtr.Zero &&
+            length == UIntPtr.Zero && text.Length == 0 &&
+            OptionState(dialog, pid, 109, valid && https, false) && OptionState(dialog, pid, 110, valid && https, false);
+    }
+    private static bool ToggleOptions(IntPtr dialog, uint pid) {
+        if (!ConnectionControls(dialog, pid, true, true) || !Click(dialog, pid, 109) || !Click(dialog, pid, 110)) return false;
+        for (int i=0; i<40; i++) {
+            System.Threading.Thread.Sleep(50);
+            if (OptionState(dialog, pid, 109, true, true) && OptionState(dialog, pid, 110, true, true)) return true;
+        }
+        return false;
+    }
     // WM_SETTEXT updates the live preview synchronously through EN_CHANGE.
-    private static bool Preview(IntPtr dialog, uint pid, string input, string host, string port, bool valid) {
+    private static bool Preview(IntPtr dialog, uint pid, string input, string host, string port, bool valid, string protocol = "https") {
         IntPtr edit = GetDlgItem(dialog, 101);
         UIntPtr result;
         return edit != IntPtr.Zero && OwnedBy(edit, pid) &&
             SendText(edit, 0x000C, IntPtr.Zero, input, SMTO_ABORTIFHUNG, 1000, out result) != IntPtr.Zero &&
             ReadText(edit, 256) == input &&
-            ReadText(GetDlgItem(dialog, 103), 32) == "https" &&
+            ReadText(GetDlgItem(dialog, 103), 32) == protocol &&
             ReadText(GetDlgItem(dialog, 104), 256) == host &&
             ReadText(GetDlgItem(dialog, 105), 32) == port &&
-            Button(dialog, pid, 1, valid) != IntPtr.Zero;
+            Button(dialog, pid, 1, valid) != IntPtr.Zero && ConnectionControls(dialog, pid, valid, protocol == "https");
     }
     public static bool SetWsus(IntPtr hwnd, uint expectedPid, bool clear) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 16, WsusDialog);
-        if (dialog == IntPtr.Zero) return false;
+        if (dialog == IntPtr.Zero || !ConnectionControls(dialog, expectedPid, clear, true)) return false;
         if (clear) {
-            return ReadText(GetDlgItem(dialog, 101), 256) == WsusOrigin &&
+            // The next empty-address prompt must again start in strict mode.
+            return ReadText(GetDlgItem(dialog, 101), 256) == WsusOrigin && ToggleOptions(dialog, expectedPid) &&
                 CloseDialog(hwnd, expectedPid, dialog, 102, "离线 / Offline");
         }
         // Apply only a reserved .test name. Preview both private and non-private examples offline.
         return Preview(dialog, expectedPid, "10.20.30.40", "10.20.30.40", "8531", true) &&
             Preview(dialog, expectedPid, "https://192.1.1.1:8531", "192.1.1.1", "8531", false) &&
             Preview(dialog, expectedPid, "https://10.20.30.40:8443", "10.20.30.40", "8443", true) &&
+            // Editing the address must clear both opt-ins. HTTP has neither HTTPS option.
+            ToggleOptions(dialog, expectedPid) &&
             Preview(dialog, expectedPid, "wsus.example.test:443", "wsus.example.test", "443", true) &&
+            ToggleOptions(dialog, expectedPid) &&
+            Preview(dialog, expectedPid, "http://wsus.example.test", "wsus.example.test", "8530", true, "http") &&
             Preview(dialog, expectedPid, "wsus.example.test", "wsus.example.test", "8531", true) &&
             CloseDialog(hwnd, expectedPid, dialog, 1, WsusOrigin);
     }
     public static bool CancelAddressPrompt(IntPtr hwnd, uint expectedPid) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, WsusDialog);
         return dialog != IntPtr.Zero && Button(dialog, expectedPid, 1, false) != IntPtr.Zero &&
+            ConnectionControls(dialog, expectedPid, false, true) &&
             Preview(dialog, expectedPid, "wsus.example.test", "wsus.example.test", "8531", true) &&
             CloseDialog(hwnd, expectedPid, dialog, 2, "离线 / Offline");
     }
+    // WM_GETTEXT is marshalled by USER32. Never pass a process-local buffer to a custom control message.
+    private static bool RecommendedSystem(IntPtr systems, uint pid, string build) {
+        var kind = new StringBuilder(32);
+        if (systems == IntPtr.Zero || !OwnedBy(systems, pid) || !IsWindowVisible(systems) ||
+            GetClassName(systems, kind, kind.Capacity) == 0 ||
+            !kind.ToString().Equals("ComboBox", StringComparison.OrdinalIgnoreCase)) return false;
+        string selected = System.Text.RegularExpressions.Regex.Replace(ReadText(systems, 256), @"\s+", "");
+        string year = build == "20348" ? "2022" : "2025";
+        return selected.Contains("WindowsServer" + year) && selected.Contains("Build" + build) &&
+            selected.Contains("x64") && selected.Contains("本机推荐") && selected.Contains("Recommended");
+    }
     // Exercise the picker without ever confirming a transfer or contacting a WSUS server.
-    public static bool CancelPackageSelection(IntPtr hwnd, uint expectedPid) {
+    public static bool CancelPackageSelection(IntPtr hwnd, uint expectedPid, string build) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, DownloadDialog);
         if (dialog == IntPtr.Zero) return false;
         IntPtr systems = GetDlgItem(dialog, 201);
         IntPtr package = Button(dialog, expectedPid, 210, true);
-        if (systems == IntPtr.Zero || !OwnedBy(systems, expectedPid) || !IsWindowVisible(systems) ||
+        if (!RecommendedSystem(systems, expectedPid, build) ||
             package == IntPtr.Zero || !ReadText(package, 256).Contains("KB") ||
             Button(dialog, expectedPid, 1, false) == IntPtr.Zero || !Click(dialog, expectedPid, 210)) return false;
         for (int i=0; i<40; i++) {
@@ -230,6 +285,10 @@ public static class NemesWindow {
     }
     public static bool CheckFolderButton(IntPtr hwnd, uint expectedPid, bool enabled) {
         return Button(hwnd, expectedPid, 12, enabled) != IntPtr.Zero;
+    }
+    public static bool CheckPackagesButton(IntPtr hwnd, uint expectedPid) {
+        IntPtr button = Button(hwnd, expectedPid, 20, true);
+        return button != IntPtr.Zero && ReadText(button, 128) == "打开补丁目录 / Open packages";
     }
     // Check the launched app's summary without copying host details into the CI log.
     public static bool HasDualResult(IntPtr hwnd, uint expectedPid) {
@@ -370,7 +429,8 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
         # Open and cancel the picker even if this runner has no missing updates.
         # 无论有无缺项，均进入选包窗口并取消，禁止确认下载。
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'Win32 enables manual package selection on every scan result'
-        Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id)) 'an existing address opens the package picker on results'
+        Assert-Test ([NemesWindow]::CheckPackagesButton($Window,$App.Id)) 'Open packages stays available before report export'
+        Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id,$os.BuildNumber)) 'the picker recommends this Windows Server version and build after scanning'
         Assert-Test ([NemesWindow]::SetWsus($Window,$App.Id,$true)) 'the pre-scan address survives scanning and can be cleared on results'
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'clearing the address keeps the download button enabled'
         Assert-Test ([NemesWindow]::CancelAddressPrompt($Window,$App.Id)) 'Download asks for a missing address and respects Cancel on results'
@@ -413,7 +473,8 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
     Assert-Test ($scan.FinishedUtc -and ([datetimeoffset]$scan.FinishedUtc) -le $completedBy.AddMilliseconds(100)) 'editing the address and exporting use the already completed scan'
     if ($Compat) {
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'manual package selection remains available after report export'
-        Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id)) 'open and cancel manual selection after export'
+        Assert-Test ([NemesWindow]::CheckPackagesButton($Window,$App.Id)) 'Open packages stays available after report export'
+        Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id,$os.BuildNumber)) 'open and cancel manual selection with the local system recommended after export'
         Assert-Test ([NemesWindow]::CheckFolderButton($Window,$App.Id,$true)) 'canceling selection preserves the exported report'
         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'canceling package selection preserves update policy'
         Assert-NoGuiExport (@($Prior) + @($folder))
@@ -461,13 +522,15 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'Win32 report button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'Win32 download button is enabled before scanning or entering an address'
+                        Assert-Test ([NemesWindow]::CheckPackagesButton($window,$App.Id)) 'Open packages is enabled before scanning or entering an address'
                         Assert-Test ([NemesWindow]::CancelAddressPrompt($window,$App.Id)) 'Download opens address entry and Cancel leaves the address empty'
                         Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'preview HTTPS, host and port, enforce private sources and apply defaults to a bare domain'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'configured WSUS enables selection before scanning'
-                        Assert-Test ([NemesWindow]::CancelPackageSelection($window,$App.Id)) 'select a KB before scanning and cancel without a transfer'
+                        Assert-Test ([NemesWindow]::CancelPackageSelection($window,$App.Id,$os.BuildNumber)) 'recommend the local Windows Server build and select a KB before scanning, then cancel without a transfer'
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'a canceled download creates no scan result'
                         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the WSUS dialog preserves update policy'
                         Write-Host 'PASS  WSUS preview, HTTPS and port 8531 defaults, manual selection before scan / WSUS 实时预览、自动补全和扫描前选包'
+                        Write-Host "PASS  Local build $($os.BuildNumber) recommended, HTTP 8530 preview and HTTPS options reset / 本机推荐、HTTP 8530 预览与 HTTPS 选项复位，未联网"
                         $click=$false
                         foreach ($days in 30,90,7,14,30) {
                             Assert-Test ([NemesWindow]::CheckDaysButton($window,$App.Id,$click,"回溯 / Days $days")) "Win32 lookback button shows $days days"

@@ -148,6 +148,7 @@ enum Worker {
 // Keep its progress independent of the assessment and the report controls.
 #[derive(Default)]
 struct State {
+    settings: crate::nemes_local::WsusOptions,
     scan: Option<Result<Assessment>>,
     worker: Option<Worker>,
 }
@@ -163,10 +164,11 @@ impl State {
             Some(Worker::Downloading(_)) => {
                 "正在下载并校验补丁 / Downloading and verifying updates…"
             }
-            None if url.is_empty() => {
+            None => crate::ui::wsus_warning(url,self.settings).unwrap_or(if url.is_empty() {
                 "点击“下载补丁”填写地址并选包 / Select Download patches to set WSUS and choose packages."
-            }
-            None => "无需先扫描。仅下载，不安装。 / Choose packages without a scan. Download only.",
+            } else {
+                "无需先扫描。仅下载，不安装。 / Choose packages without a scan. Download only."
+            }),
         };
         (self.worker.is_none(), hint)
     }
@@ -335,7 +337,7 @@ pub(super) fn launch() -> Result<i32> {
                     16,
                     416,
                 ),
-                16 | 19 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
+                16 | 19 | 20 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
                 // The address is selectable even when it is wider than the window.
                 17 => (
                     w!("EDIT"),
@@ -390,9 +392,10 @@ pub(super) fn launch() -> Result<i32> {
         let folder = control(12, "目录 / Folder", 630, 99)?;
         let exit = control(14, "退出 / Exit", 734, 74)?;
         let mut wsus_url = String::new();
-        let wsus = control(16, WSUS_BUTTON, 16, 169)?;
-        let source_label = control(17, wsus_status(&wsus_url), 190, 396)?;
-        let download = control(19, DOWNLOAD_BUTTON, 591, 217)?;
+        let wsus = control(16, WSUS_BUTTON, 16, 137)?;
+        let source_label = control(17, wsus_status(&wsus_url), 158, 205)?;
+        let download = control(19, DOWNLOAD_BUTTON, 368, 204)?;
+        let packages = control(20, crate::ui::PACKAGES_BUTTON, 577, 231)?;
         let source_note = control(18, "", 16, 792)?;
         let refresh_download = |state: &State, url: &str| {
             let (enabled, hint) = state.download_status(url);
@@ -406,7 +409,9 @@ pub(super) fn launch() -> Result<i32> {
         };
         let lock_controls = || {
             SetFocus(body);
-            for button in [report, folder, scan, lookback, wsus, download, exit] {
+            for button in [
+                report, folder, scan, lookback, wsus, download, packages, exit,
+            ] {
                 EnableWindow(button, 0);
             }
         };
@@ -414,7 +419,7 @@ pub(super) fn launch() -> Result<i32> {
             let check = state.assessment();
             EnableWindow(report, check.is_some() as i32);
             EnableWindow(folder, check.is_some_and(|c| c.folder.is_some()) as i32);
-            for button in [scan, lookback, wsus, exit] {
+            for button in [scan, lookback, wsus, packages, exit] {
                 EnableWindow(button, 1);
             }
             refresh_download(state, url);
@@ -544,9 +549,14 @@ pub(super) fn launch() -> Result<i32> {
                         set_text(body, &ready(days));
                     }
                     SetFocus(scan);
+                } else if source == packages {
+                    if let Err(err) = crate::open_packages() {
+                        set_text(source_note, &format!("{err:#}"));
+                    }
+                    SetFocus(packages);
                 } else if source == wsus {
                     refresh_download(&state, &wsus_url);
-                    match crate::choose_wsus(&wsus_url) {
+                    match crate::choose_wsus(&wsus_url, &mut state.settings) {
                         Ok(Some(url)) => {
                             wsus_url = url;
                             refresh_url(&wsus_url);
@@ -569,7 +579,7 @@ pub(super) fn launch() -> Result<i32> {
                     let started = if SetTimer(hwnd, 1, 120, None) == 0 {
                         Err(io::Error::last_os_error().into())
                     } else {
-                        crate::choose_download(input, &mut wsus_url)
+                        crate::choose_download(input, &mut wsus_url, &mut state.settings)
                     };
                     refresh_url(&wsus_url);
                     match started {

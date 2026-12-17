@@ -5,7 +5,176 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use roxmltree::{Document, Node, ParsingOptions};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TransportSecurity {
+    pub https: bool,
+    pub skip_certificate_check: bool,
+}
+
+// Only fixed local identifiers and numeric codes may reach reports. Never
+// propagate a server fault string, response bytes or cookies to a UI or log.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TransportError(pub &'static str, pub u32);
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.0, self.1)
+    }
+}
+impl std::error::Error for TransportError {}
+
+#[derive(Debug)]
+struct Phase(&'static str);
+impl std::fmt::Display for Phase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+pub(super) fn diagnostic(error: &anyhow::Error) -> Value {
+    let TransportError(op, native) = error
+        .downcast_ref::<TransportError>()
+        .copied()
+        .unwrap_or(TransportError("SOAP_INVALID", 0));
+    let stage = error.downcast_ref::<Phase>().map_or_else(
+        || {
+            if op.starts_with("DNS_") {
+                "DNS"
+            } else {
+                "Request"
+            }
+        },
+        |p| p.0,
+    );
+    let code = match (op, native) {
+        ("HTTP", n) => format!("HTTP_{n}"),
+        (op, _) if op.starts_with("SOAP_") || op.starts_with("DNS_") || op.starts_with("TLS_") => {
+            op.to_owned()
+        }
+        ("WinHttpSetOption(RESOLUTION_HOSTNAME)", _) => "DNS_PIN".into(),
+        (_, 12002) => "TIMEOUT".into(),
+        (_, 12007) => "DNS_RESOLVE".into(),
+        (_, 12029..=12031) => "CONNECT".into(),
+        (_, 12037) => "TLS_CERT_DATE_INVALID".into(),
+        (_, 12038) => "TLS_CERT_CN_INVALID".into(),
+        (_, 12045) => "TLS_INVALID_CA".into(),
+        (_, 12175 | 12157) => "TLS".into(),
+        (_, 0) => op.to_owned(),
+        (_, n) => format!("WINHTTP_{n}"),
+    };
+    let (zh, en) = match code.as_str() {
+        "TLS_CERT_CN_INVALID" => (
+            "证书名称不匹配。请填写证书 SAN 中的完整域名。使用 IP 时证书须包含对应 IP。",
+            "Certificate name mismatch. Use the DNS name in the certificate SAN or an IP listed in its IP SAN.",
+        ),
+        "TLS_INVALID_CA" => (
+            "证书颁发机构不受信任，请核对内网 CA 和中间证书链。",
+            "Untrusted certificate authority. Check the internal CA and intermediate chain.",
+        ),
+        "TLS_CERT_DATE_INVALID" => (
+            "请检查证书有效期和本机时间。",
+            "Check certificate validity dates and the local clock.",
+        ),
+        "TLS_CERT_REVOKED" => (
+            "证书已吊销，请联系管理员更换。",
+            "The certificate was revoked. Ask the administrator to replace it.",
+        ),
+        "TLS_CERT_REV_FAILED" => (
+            "无法验证证书吊销状态，请核对内网证书服务。",
+            "Could not verify certificate revocation. Check the internal certificate services.",
+        ),
+        "TLS_CERT_WRONG_USAGE" => (
+            "证书用途不符，请核对服务器身份验证用途。",
+            "Check the certificate's server authentication usage.",
+        ),
+        "TLS" | "TLS_SECURITY_CHANNEL_ERROR" | "TLS_INVALID_CERT" => (
+            "TLS 验证或协商失败，请核对 HTTPS 端口、证书域名、信任链和 TLS 版本。",
+            "TLS failed. Check the HTTPS port, certificate DNS name, trust chain and TLS version.",
+        ),
+        "CONNECT" | "TIMEOUT" => (
+            "请核对 WSUS 监听端口、网络和防火墙。HTTPS 常用 8531，HTTP 常用 8530。",
+            "Check the WSUS listener and firewall. Typical ports are 8531 for HTTPS and 8530 for HTTP.",
+        ),
+        "DNS_PIN" => (
+            "系统无法固定 DNS 解析结果。请核对 WinHTTP 版本，或使用证书覆盖的私网 IP。",
+            "Cannot pin the resolved address. Check WinHTTP support or use a private IP listed in the certificate.",
+        ),
+        "DNS_PRIVATE" => (
+            "域名必须解析到内网私有 IPv4 地址。",
+            "The hostname must resolve only to private IPv4 addresses.",
+        ),
+        "DNS_RESOLVE" => (
+            "无法解析内网域名，请检查 DNS。",
+            "Cannot resolve the internal name. Check DNS.",
+        ),
+        "HTTP_401" | "HTTP_403" => (
+            "服务拒绝请求，请检查 IIS 身份验证、SSL 要求和客户端访问权限。",
+            "Access denied. Check IIS authentication, SSL requirements and client permissions.",
+        ),
+        "HTTP_404" | "HTTP_410" => (
+            "找不到 WSUS 服务端点，请核对站点绑定、端口和虚拟目录。",
+            "WSUS endpoint not found. Check site bindings, port and virtual directories.",
+        ),
+        "HTTP_503" | "SOAP_ServerBusy" => (
+            "WSUS 暂不可用，请核对 WsusPool 状态并稍后重试。",
+            "WSUS unavailable. Check WsusPool and retry later.",
+        ),
+        "HTTP_500" | "SOAP_InternalServerError" => (
+            "WSUS 内部错误，请按失败阶段检查 IIS 与 WSUS 日志。",
+            "Server error. Check IIS and WSUS logs for the failed operation.",
+        ),
+        "CLIENT_NAME" => (
+            "本机名不符合 DNS 标签格式，无法生成 WSUS 客户端请求。",
+            "The local computer name is not a valid DNS name for WSUS.",
+        ),
+        "SOAP_RegistrationRequired" => (
+            "服务端要求注册，请联系 WSUS 管理员。程序未注册此主机。",
+            "WSUS requires registration. Contact its administrator. This tool does not register clients.",
+        ),
+        "SOAP_InvalidCookie"
+        | "SOAP_CookieExpired"
+        | "SOAP_ConfigChanged"
+        | "SOAP_ServerChanged"
+        | "SOAP_InvalidAuthorizationCookie" => (
+            "请核对服务器时间、配置及负载均衡节点的会话一致性。",
+            "Check server time, configuration and session consistency across load-balanced nodes.",
+        ),
+        "SOAP_AUTH" => (
+            "请核对 SimpleAuthWebService 和 SimpleTargeting 配置。",
+            "Check SimpleAuthWebService and SimpleTargeting configuration.",
+        ),
+        "SOAP_INVALID" | "SOAP_FAULT" | "SOAP_InvalidParameters" => (
+            "返回内容不符合 WSUS SOAP 协议，请核对端口、服务类型和 WSUS 日志。",
+            "Unexpected WSUS SOAP response. Check the endpoint, port and WSUS logs.",
+        ),
+        s if s.starts_with("HTTP_3") => (
+            "为防止跨站请求，程序不跟随重定向。请填写 WSUS 的直接地址。",
+            "Redirects are blocked. Enter the direct WSUS origin.",
+        ),
+        _ => (
+            "请按步骤和错误码核对客户端、端口及 WSUS 日志。",
+            "Use the stage and code to check the client, port and WSUS logs.",
+        ),
+    };
+    let mut d = json!({"Stage":stage,"Operation":op,"NativeCode":native,"Code":code,"Message":zh,"MessageEn":en});
+    d["Summary"] = json!(failure_line(&d));
+    d
+}
+
+pub(super) fn failure_line(d: &Value) -> String {
+    let stage = d["Stage"].as_str().unwrap_or("WSUS");
+    let code = d["Code"].as_str().unwrap_or("WSUS_ERROR");
+    let native = d["NativeCode"].as_u64().unwrap_or(0);
+    let operation = d["Operation"].as_str().unwrap_or_default();
+    let detail = if native > 0 && operation != "HTTP" {
+        format!(" · {native}")
+    } else {
+        String::new()
+    };
+    format!("WSUS 查询失败 / Query failed    {stage} · {code}{detail}")
+}
 
 const SOAP: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const CLIENT: &str = "http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService";
@@ -109,24 +278,9 @@ fn binary(parent: Node<'_, '_>, name: &str, limit: usize) -> Result<String> {
     Ok(value)
 }
 
-fn call<T>(
-    post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
-    method: &str,
-    parameters: &str,
-    parse: impl FnOnce(Node<'_, '_>) -> Result<T>,
-) -> Result<T> {
-    let (namespace, path) = match method {
-        "GetConfig" | "GetCookie" | "GetFileLocations" => (CLIENT, CLIENT_PATH),
-        "GetAuthorizationCookie" => (SIMPLE, SIMPLE_PATH),
-        _ => bail!("Unsupported WSUS method"),
-    };
-    // Only validated DNS labels, UUIDs, timestamps and Base64 are interpolated.
-    let xml = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP}"><s:Body><{method} xmlns="{namespace}">{parameters}</{method}></s:Body></s:Envelope>"#
-    );
-    let raw = post(path, &format!("{namespace}/{method}"), xml.as_bytes())?;
+fn parse_response(raw: &[u8]) -> Result<Document<'_>> {
     ensure!(raw.len() <= 1024 * 1024, "WSUS response too large");
-    let response = std::str::from_utf8(&raw)?;
+    let response = std::str::from_utf8(raw)?;
     let options = ParsingOptions {
         allow_dtd: false,
         nodes_limit: 20_000,
@@ -143,12 +297,86 @@ fn call<T>(
                 .all(|n| n.ancestors().nth(33).is_none()),
         "Invalid WSUS envelope"
     );
+    Ok(doc)
+}
+
+// MS-WUSP 2.2.2.4. The server's Message, ID, Method and faultstring
+// are never diagnostics. Accept only the enumerated direct ErrorCode.
+fn fault_code(fault: Node<'_, '_>) -> Option<&'static str> {
+    if !fault.has_tag_name((SOAP, "Fault")) {
+        return None;
+    }
+    let mut details = fault
+        .children()
+        .filter(|n| n.has_tag_name("detail") && n.tag_name().namespace().is_none());
+    let first = details.next()?;
+    if details.next().is_some() {
+        return None;
+    }
+    let value = text(first, "ErrorCode").ok()?;
+    [
+        "SOAP_InvalidCookie",
+        "SOAP_ConfigChanged",
+        "SOAP_RegistrationRequired",
+        "SOAP_ServerChanged",
+        "SOAP_InternalServerError",
+        "SOAP_CookieExpired",
+        "SOAP_InvalidParameters",
+        "SOAP_InvalidAuthorizationCookie",
+        "SOAP_RegistrationNotRequired",
+        "SOAP_ServerBusy",
+        "SOAP_FileLocationChanged",
+    ]
+    .into_iter()
+    .find(|code| code.strip_prefix("SOAP_") == Some(value))
+}
+pub(super) fn soap_fault(raw: &[u8]) -> Option<&'static str> {
+    let doc = parse_response(raw).ok()?;
+    let body = required(doc.root_element(), "Body").ok()?;
+    let mut elements = body.children().filter(Node::is_element);
+    let fault = elements.next()?;
+    if elements.next().is_some() {
+        return None;
+    }
+    fault_code(fault)
+}
+
+fn call<T>(
+    post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+    method: &'static str,
+    parameters: &str,
+    parse: impl FnOnce(Node<'_, '_>) -> Result<T>,
+) -> Result<T> {
+    exchange(post, method, parameters, parse).context(Phase(method))
+}
+
+fn exchange<T>(
+    post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+    method: &str,
+    parameters: &str,
+    parse: impl FnOnce(Node<'_, '_>) -> Result<T>,
+) -> Result<T> {
+    let (namespace, path) = match method {
+        "GetConfig" | "GetCookie" | "GetFileLocations" => (CLIENT, CLIENT_PATH),
+        "GetAuthorizationCookie" => (SIMPLE, SIMPLE_PATH),
+        _ => bail!("Unsupported WSUS method"),
+    };
+    // Only validated DNS labels, UUIDs, timestamps and Base64 are interpolated.
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP}"><s:Body><{method} xmlns="{namespace}">{parameters}</{method}></s:Body></s:Envelope>"#
+    );
+    let raw = post(path, &format!("{namespace}/{method}"), xml.as_bytes())?;
+    let doc = parse_response(&raw)?;
+    let envelope = doc.root_element();
     let body = required(envelope, "Body")?;
     let mut elements = body.children().filter(Node::is_element);
     let reply = elements.next().context("Empty SOAP body")?;
+    ensure!(elements.next().is_none(), "Unexpected SOAP body");
+    if reply.has_tag_name((SOAP, "Fault")) {
+        return Err(TransportError(fault_code(reply).unwrap_or("SOAP_FAULT"), 0).into());
+    }
     ensure!(
-        elements.next().is_none()
-            && reply.has_tag_name((namespace, format!("{method}Response").as_str())),
+        reply.has_tag_name((namespace, format!("{method}Response").as_str())),
         "WSUS SOAP fault or unexpected response"
     );
     let result = required(reply, &format!("{method}Result"))?;
@@ -165,10 +393,8 @@ pub(super) fn locations(
     if digests.is_empty() {
         return Ok(HashMap::new());
     }
-    ensure!(
-        digests.len() <= 256 && dns_name(hostname),
-        "Invalid WSUS request"
-    );
+    ensure!(digests.len() <= 256, "Invalid WSUS request");
+    ensure!(dns_name(hostname), TransportError("CLIENT_NAME", 0));
     let mut requested = HashSet::new();
     let mut files = String::new();
     for digest in digests {
@@ -181,7 +407,37 @@ pub(super) fn locations(
         }
     }
 
-    let last_change = call(&mut post, "GetConfig", VERSION, |config| {
+    let id = client_id();
+    for attempt in 0..=1 {
+        let result = resolve_files(hostname, &id, &files, requested.clone(), &mut post);
+        if attempt == 0
+            && result.as_ref().is_err_and(|err| {
+                matches!(
+                    err.downcast_ref::<Phase>(),
+                    Some(Phase("GetCookie" | "GetFileLocations"))
+                ) && matches!(
+                    err.downcast_ref::<TransportError>(),
+                    Some(TransportError(
+                        "SOAP_InvalidCookie"
+                            | "SOAP_CookieExpired"
+                            | "SOAP_ConfigChanged"
+                            | "SOAP_ServerChanged",
+                        _
+                    ))
+                )
+            })
+        {
+            continue;
+        }
+        return result;
+    }
+    unreachable!()
+}
+
+pub(super) fn get_config(
+    post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+) -> Result<String> {
+    call(post, "GetConfig", VERSION, |config| {
         let auth = required(config, "AuthInfo")?;
         let plugin = required(auth, "AuthPlugInInfo")?;
         let service = text(plugin, "ServiceUrl")?;
@@ -192,14 +448,22 @@ pub(super) fn locations(
                 && text(plugin, "PlugInID")? == "SimpleTargeting"
                 && (service.eq_ignore_ascii_case(SIMPLE_PATH)
                     || service.eq_ignore_ascii_case(&SIMPLE_PATH[1..])),
-            "Unsupported WSUS authorization"
+            TransportError("SOAP_AUTH", 0)
         );
         timestamp(config, "LastChange")
-    })?;
+    })
+}
 
-    let id = client_id();
+fn resolve_files(
+    hostname: &str,
+    id: &str,
+    files: &str,
+    mut requested: HashSet<&str>,
+    post: &mut impl FnMut(&str, &str, &[u8]) -> Result<Vec<u8>>,
+) -> Result<HashMap<String, String>> {
+    let last_change = get_config(post)?;
     let auth = format!("<clientId>{id}</clientId><targetGroupName/><dnsName>{hostname}</dnsName>");
-    let cookie = call(&mut post, "GetAuthorizationCookie", &auth, |reply| {
+    let cookie = call(post, "GetAuthorizationCookie", &auth, |reply| {
         ensure!(
             text(reply, "PlugInId")? == "SimpleTargeting",
             "Unexpected WSUS authorization"
@@ -211,7 +475,7 @@ pub(super) fn locations(
     let params = format!(
         "<authCookies><AuthorizationCookie><PlugInId>SimpleTargeting</PlugInId><CookieData>{cookie}</CookieData></AuthorizationCookie></authCookies><lastChange>{last_change}</lastChange><currentTime>{now}</currentTime>{VERSION}"
     );
-    let (expiration, encrypted) = call(&mut post, "GetCookie", &params, |reply| {
+    let (expiration, encrypted) = call(post, "GetCookie", &params, |reply| {
         Ok((
             timestamp(reply, "Expiration")?,
             binary(reply, "EncryptedData", 65536)?,
@@ -221,7 +485,7 @@ pub(super) fn locations(
     let params = format!(
         "<cookie><Expiration>{expiration}</Expiration><EncryptedData>{encrypted}</EncryptedData></cookie><fileDigests>{files}</fileDigests>"
     );
-    call(&mut post, "GetFileLocations", &params, |reply| {
+    call(post, "GetFileLocations", &params, |reply| {
         let mut map = HashMap::new();
         let Some(rows) = optional(reply, "FileLocations")? else {
             return Ok(map);
@@ -402,6 +666,143 @@ mod tests {
             });
             assert!(result.is_err());
             assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn config_probe_sends_only_protocol_version_once() -> Result<()> {
+        let mut count = 0;
+        let changed = get_config(&mut |path, action, request| {
+            count += 1;
+            assert_eq!(path, CLIENT_PATH);
+            assert_eq!(action, format!("{CLIENT}/GetConfig"));
+            // Pin the entire probe, including the absence of SOAP headers, client
+            // identifiers, hostname and cookies. Other methods may send these.
+            assert_eq!(
+                std::str::from_utf8(request)?,
+                format!(
+                    r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP}"><s:Body><GetConfig xmlns="{CLIENT}"><protocolVersion>1.8</protocolVersion></GetConfig></s:Body></s:Envelope>"#
+                )
+            );
+            Ok(envelope(CLIENT, "GetConfig", CONFIG))
+        })?;
+        assert_eq!(changed, "2025-01-31T04:16:35.24Z");
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
+    fn fault(detail: &str) -> Vec<u8> {
+        format!(r#"<s:Envelope xmlns:s="{SOAP}"><s:Body><s:Fault><faultstring>PRIVATE_RESPONSE</faultstring><detail>{detail}<Message>PRIVATE_RESPONSE</Message></detail></s:Fault></s:Body></s:Envelope>"#).into_bytes()
+    }
+
+    fn check_failure(err: anyhow::Error, phase: &str, code: &str, native: u32) {
+        let report = diagnostic(&err);
+        assert_eq!(report["Stage"], phase);
+        assert_eq!(report["Code"], code);
+        assert_eq!(report["NativeCode"], native);
+        for field in ["Message", "MessageEn"] {
+            assert!(!report[field].as_str().unwrap().is_empty());
+        }
+        let line = failure_line(&report);
+        assert!(line.contains(phase) && line.contains(code));
+        assert!(!line.contains("PRIVATE_RESPONSE"));
+        assert!(!report.to_string().contains("PRIVATE_RESPONSE"));
+    }
+
+    #[test]
+    fn probe_diagnostics_keep_tls_and_http_codes_without_error_context() {
+        for (op, native, code) in [
+            ("TLS_CERT_CN_INVALID", 12175, "TLS_CERT_CN_INVALID"),
+            ("WinHttpSendRequest", 12045, "TLS_INVALID_CA"),
+            ("WinHttpSendRequest", 12037, "TLS_CERT_DATE_INVALID"),
+            ("WinHttpReceiveResponse", 12002, "TIMEOUT"),
+            ("HTTP", 403, "HTTP_403"),
+            ("HTTP", 503, "HTTP_503"),
+            ("SOAP_ServerBusy", 500, "SOAP_ServerBusy"),
+        ] {
+            let err = get_config(&mut |_, _, _| {
+                Err(TransportError(op, native)).context("PRIVATE_RESPONSE")
+            })
+            .unwrap_err();
+            assert_eq!(diagnostic(&err)["Operation"], op);
+            check_failure(err, "GetConfig", code, native);
+        }
+        let err = get_config(&mut |_, _, _| Ok(b"<PRIVATE_RESPONSE>".to_vec())).unwrap_err();
+        check_failure(err, "GetConfig", "SOAP_INVALID", 0);
+    }
+
+    #[test]
+    fn faults_expose_only_a_single_direct_allowlisted_error_code() {
+        for (detail, expected) in [
+            (
+                "<ErrorCode>RegistrationRequired</ErrorCode>",
+                Some("SOAP_RegistrationRequired"),
+            ),
+            ("<ErrorCode>ServerBusy</ErrorCode>", Some("SOAP_ServerBusy")),
+            ("<ErrorCode>PRIVATE_RESPONSE</ErrorCode>", None),
+            ("<ErrorCode>ServerBusy:PRIVATE_RESPONSE</ErrorCode>", None),
+            (
+                "<ErrorCode>ServerBusy</ErrorCode><ErrorCode>InvalidCookie</ErrorCode>",
+                None,
+            ),
+            ("<Other><ErrorCode>CookieExpired</ErrorCode></Other>", None),
+            (
+                r#"<ErrorCode xmlns="urn:other">InvalidCookie</ErrorCode>"#,
+                None,
+            ),
+        ] {
+            let body = fault(detail);
+            // The same parser handles HTTP 500 and SOAP faults returned with HTTP 200.
+            assert_eq!(soap_fault(&body), expected);
+            let err = get_config(&mut |_, _, _| Ok(body.clone())).unwrap_err();
+            check_failure(err, "GetConfig", expected.unwrap_or("SOAP_FAULT"), 0);
+        }
+    }
+
+    #[test]
+    fn only_session_faults_restart_the_exchange_at_most_once() {
+        let steps = [
+            ("GetConfig", CLIENT, CONFIG),
+            ("GetAuthorizationCookie", SIMPLE, AUTH),
+            ("GetCookie", CLIENT, SESSION),
+            ("GetFileLocations", CLIENT, "<FileLocations/>"),
+        ];
+        for (failed, reason, http, retry) in [
+            (2, "ConfigChanged", 500, true),
+            (3, "CookieExpired", 0, true),
+            (2, "ServerChanged", 0, true),
+            (3, "InvalidCookie", 500, true),
+            (0, "ConfigChanged", 0, false),
+            (1, "InvalidCookie", 500, false),
+            (2, "RegistrationRequired", 0, false),
+            (3, "ServerBusy", 500, false),
+        ] {
+            for persistent in [false, true] {
+                let body = fault(&format!("<ErrorCode>{reason}</ErrorCode>"));
+                let label = soap_fault(&body).unwrap();
+                let mut calls = 0;
+                // A retry must restart at GetConfig, even for a failure at GetFileLocations.
+                let mut expected = steps[..=failed].iter().chain(steps.iter());
+                let result = locations("node", &[FIRST.to_owned()], |_, action, _| {
+                    let &(method, ns, fields) = expected.next().expect("unexpected WSUS retry");
+                    assert_eq!(action, format!("{ns}/{method}"));
+                    calls += 1;
+                    if method == steps[failed].0 && (persistent || calls == failed + 1) {
+                        if http == 500 {
+                            return Err(TransportError(label, http).into());
+                        }
+                        return Ok(body.clone());
+                    }
+                    Ok(envelope(ns, method, fields))
+                });
+                if retry && !persistent {
+                    assert!(result.unwrap().is_empty());
+                    assert_eq!(calls, failed + 1 + steps.len());
+                } else {
+                    check_failure(result.unwrap_err(), steps[failed].0, label, http);
+                    assert_eq!(calls, (failed + 1) * if retry { 2 } else { 1 });
+                }
+            }
         }
     }
 

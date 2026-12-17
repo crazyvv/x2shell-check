@@ -4,6 +4,28 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.4.3 WSUS 连接诊断与系统推荐 / WSUS diagnostics and system selection
+
+| 场景 / Scenario | 预期结果 | Expected behavior |
+| --- | --- | --- |
+| 本机系统 / Local OS | 未扫描时也按服务器或客户端及 Build 推荐系统。同为 26100 时区分 Server 2025 与 Windows 11。可切换，未匹配时手动选。初始 KB 均未勾选。 | Suggest the local product and build before a scan. Distinguish Server 2025 and Windows 11 on build 26100. Allow changes and require manual selection for an unknown build. Start with no KBs checked. |
+| 协议 / Protocol | 省略协议时默认 HTTPS 8531。显式 `http://` 默认 8530。手填端口优先。HTTP 模式不可勾选两项 HTTPS 选项。 | Default to HTTPS 8531. Explicit `http://` defaults to 8530. Preserve explicit ports. Disable both HTTPS options for HTTP. |
+| 测试连接 / Test connection | 两个窗口均由用户主动触发。按所选协议仅调用 `GetConfig`。不发送客户端主机名或 ID，不取授权 Cookie，不下载文件。 | Both windows require explicit input. Issue only `GetConfig` over the chosen protocol. Omit the client hostname and ID, authorization cookies and file downloads. |
+| 证书 / Certificates | 默认验证名称和信任链。优先使用证书 SAN 覆盖的完整域名，核对内网 CA 和时钟。单独测试证书名称错误和过期。 | Validate names and trust by default. Prefer the FQDN covered by the certificate SAN. Check the internal CA and clocks. Test a name mismatch and an expired certificate separately. |
+| 跳过证书校验 / Skip certificate checks | 仅用户勾选后影响测试，应用后限当前地址和本次运行。编辑地址或重启程序后恢复校验。跳过校验不改变下载协议。 | The option affects the test only when explicitly selected. Apply scopes it to the current address and session. Editing or restarting restores validation. Skipping checks leaves the download protocol unchanged. |
+| PowerShell | 支持 `-WsusUrl http://wsus.corp.example:8530`。`-SkipWsusCertificateCheck` 和 `-AllowWsusHttpContent` 仅配合显式 HTTPS 地址使用。 | Test an explicit HTTP URL with `-WsusUrl`. Use `-SkipWsusCertificateCheck` or `-AllowWsusHttpContent` only with an explicit HTTPS URL. |
+| 完整版 / Full CLI | 支持 `--wsus-url http://wsus.corp.example:8530`。`--skip-wsus-certificate-check` 和 `--allow-wsus-http-content` 仅配合显式 HTTPS 地址使用。 | Test an explicit HTTP URL with `--wsus-url`. Use `--skip-wsus-certificate-check` or `--allow-wsus-http-content` only with an explicit HTTPS URL. |
+| 失败定位 / Failure stage | 分别模拟 DNS、WinHTTP、HTTP 状态和 SOAP 故障。仅下载查询失败时记录 `Downloads.Diagnostic`，核对 `Stage`、`Code`、`Message` 和 `MessageEn`，防止回显服务端正文或 Cookie。 | Simulate DNS, WinHTTP, HTTP status and SOAP failures separately. Only failed download queries should have `Downloads.Diagnostic`. Check the stage, code and bilingual messages. Never echo a server response or cookie. |
+| 文件来源 / File source | 默认要求协议、主机和端口均相同。HTTPS 源返回同主机 HTTP 8530 文件时默认显示 `HTTP_CONTENT_DISABLED`。勾选“允许同机 HTTP 8530 下载”可放行，元数据仍走 HTTPS。编辑地址会清除选项。跨主机文件始终为 `SOURCE_REJECTED`。 | Match protocol, host and port by default. For HTTPS, expect `HTTP_CONTENT_DISABLED` for same-host HTTP 8530 files unless **Allow HTTP content on port 8530** is selected. Metadata stays on HTTPS. Editing the address clears the option. Cross-host files always return `SOURCE_REJECTED`. |
+| 下载校验 / Validation | 每种模式都禁止自动降级、跨主机和重定向，校验大小、SHA-256 和微软签名，不改更新策略。 | Block automatic downgrades, cross-host requests and redirects in every mode. Check size, SHA-256 and the Microsoft signature. Leave update policy unchanged. |
+| 打开补丁目录 / Open packages | 按钮位于下载按钮旁。首次点击时按需在安全路径下创建 EXE 旁的 `Packages`，不生成报告。 | Place the button next to **Download patches**. Check the path and create `Packages` beside the EXE on first use if needed. Do not export a report. |
+
+测试连接成功只表示可获取配置。仍需单独核对下载授权和完整包可用性。HTTP 流量可能被读取或篡改。跳过证书校验可能使冒充服务器的第三方获取下载请求中的主机名和客户端 ID。系统仍可能拒绝已吊销的证书。向管理员求助时仅提供阶段和错误码，避免分享内网截图、完整报告或凭据。
+
+A successful test confirms configuration access only. Verify download authorization and full package availability separately. HTTP traffic can be read or modified in transit. Skipping certificate checks may expose the hostname and client ID in download requests to a server impersonator. Windows may still reject revoked certificates. Share only the stage and error code with administrators. Keep internal screenshots, full reports and credentials private.
+
+[排障步骤 / Troubleshooting](../../README.md#wsus-查询排障--wsus-troubleshooting) · [微软 WSUS TLS 配置指南 / Microsoft WSUS TLS guidance](https://learn.microsoft.com/en-us/windows-server/administration/windows-server-update-services/deploy/2-configure-wsus#23-secure-wsus-with-the-tls-protocol)
+
 ## 2.4.2 手动选包与地址预览 / Manual selection and address preview
 
 [GPUI](../../release/nemes-local/ui.rs) 和 [Win32](../../release/nemes-local/compat.rs) 共用[地址窗口](../../release/nemes-local/address.rs)和[选包窗口](../../release/nemes-local/picker.rs)。复核两个窗口时分别检查以下场景。
@@ -16,7 +38,7 @@ Patch compliance, signs of compromise and attribution are separate questions. Ve
 | 地址 / Address | 输入 `192.168.1.1` 或完整域名，核对下方协议 `https`、地址和端口 `8531`。显式端口优先。`192.1.1.1` 可预览但不能应用。 | Enter `192.168.1.1` or a fully qualified domain name. Check the live preview of `https`, the host and port `8531`. An explicit port wins. `192.1.1.1` can be previewed but cannot be applied. |
 | 手动选包 / Manual selection | 核对目标系统及 Build，仅请求勾选的 KB。前置包可单选。已安装或本机不适用的更新也可选择。 | **Download selected** requests the exact KBs checked for the target OS and build. Prerequisites can be selected separately. Local installation and applicability do not filter manual choices. |
 | 本机缺项 / Missing updates | 仅扫描确认有可下载项时提供“下载缺项”。复核安装记录和前置条件，跳过已覆盖的更新。 | **Download missing** is offered for an actionable scan plan. Recheck installation records and prerequisites, and skip covered updates. |
-| 离线与报告 / Offline and reporting | 仅确认下载才查询 WSUS。取消选包、修改地址、扫描和复查均离线。下载不改写 `Decision.Plan`、风险、重启证据或退出码，不自动导出报告。 | Only a confirmed download queries WSUS. Canceling, editing the address and scanning stay offline. Downloads preserve `Decision.Plan`, risk, reboot evidence and the exit code. Report export remains explicit. |
+| 离线与报告 / Offline and reporting | 取消选包、修改或应用地址、扫描和复查均离线。下载不改写 `Decision.Plan`、风险、重启证据或退出码，不自动导出报告。 | Canceling, editing or applying the address and scanning stay offline. Downloads preserve `Decision.Plan`, risk, reboot evidence and the exit code. Report export remains explicit. |
 
 ## 2.4.1 独立下载按钮 / Separate download button
 
@@ -34,9 +56,9 @@ All editions [default to offline](../../README.md#内网下载--wsus-downloads).
 
 The [WSUS client](../../src/nemes_local/wsus.rs) uses the four MS-WUSP operations above to request file locations by known digest. The server may log the hostname and client ID. The client reuses a valid `SusClientId` or generates a temporary UUID. It never calls WUA, changes update policy, invokes `RegisterComputer` or sends scan reports. The [transfer module](../../src/nemes_local/transfer.rs) verifies the source, size, digests and Microsoft signature.
 
-协议测试使用模拟响应。上线前请在目标 WSUS 验证证书、客户端接口及同主机同端口的 HTTPS 完整 MSU 下载。仅元数据可用时，按[操作指南](../../release/nemes-local/START-HERE.txt)核对下载状态。
+协议测试使用模拟响应。上线前请在目标 WSUS 按实际协议验证证书、客户端接口及完整 MSU 下载。仅元数据可用时，按[操作指南](../../release/nemes-local/START-HERE.txt)核对下载状态。
 
-Protocol tests use simulated responses. Before rollout, validate certificates, client services and full HTTPS MSUs on the same host and port against the intended WSUS server. If only metadata is available, review the download status in the [operator guide](../../release/nemes-local/START-HERE.txt).
+Protocol tests use simulated responses. Before rollout, verify certificates, client services and full MSU downloads using the protocols configured on the intended WSUS server. If only metadata is available, review the download status in the [operator guide](../../release/nemes-local/START-HERE.txt).
 
 ## 2.3.0 组件适用性与按需导出 / Component scope and on-demand export
 

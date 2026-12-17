@@ -11,8 +11,8 @@
   Offline by default / 默认离线自查
   Set -WsusUrl to query WSUS directly for missing MSUs. This sends the host name and client ID to WSUS.
   指定 -WsusUrl 后，直接向该 WSUS 查询缺失的 MSU。查询会向 WSUS 发送主机名及客户端标识。
-  Only approved HTTPS sources are used. Size, SHA-256 and Microsoft signature are checked before saving each MSU.
-  仅从获准的内网 HTTPS 源下载，核验大小、SHA-256 和微软签名后保存 MSU。不会更改更新源。
+  Prefer verified HTTPS. Each MSU must pass size, SHA-256 and Microsoft signature checks before use.
+  建议使用已验证的 HTTPS 内网源。每个 MSU 都须通过大小、SHA-256 和微软签名校验。不会更改更新源。
   It does not install updates, recycle application pools, restart services or reboot the server.
   脚本不安装更新、不回收应用程序池、不重启服务或服务器。
   The default review period is 30 days. Use absolute paths on local fixed drives. The script skips reparse points.
@@ -110,10 +110,16 @@
   Retain 10 to 5,000 detail records, with a default limit of 300. Totals include records omitted from the report.
   证据明细保留上限可设为 10 至 5,000 条，默认 300 条。汇总仍包含省略的记录。
 .PARAMETER WsusUrl
-  Optional intranet HTTPS origin, e.g. https://wsus.corp.example:8531. Verified MSUs go in Packages next to this script.
-  可选内网 HTTPS 地址，例如 https://wsus.corp.example:8531。验证通过的 MSU 存入脚本同级的 Packages 子目录。
-  No Windows Update policy changes, installation or restart. Only same-origin HTTPS content is accepted.
-  不更改 Windows 更新策略，不安装或重启。仅接受同一主机和端口的 HTTPS 下载。
+  Intranet origin, e.g. https://wsus.corp.example:8531. Verified MSUs go in Packages next to this script.
+  内网地址，例如 https://wsus.corp.example:8531。验证通过的 MSU 存入脚本同级的 Packages 子目录。
+  Explicit http:// uses 8530 unless a port is given. It exposes host identity, session data and packages in transit.
+  显式填写 http:// 时默认使用 8530 端口。主机标识、会话及补丁均以明文传输，可能被截取或篡改。
+.PARAMETER SkipWsusCertificateCheck
+  HTTPS only. Skip server identity verification for this WSUS during this run. An impostor may intercept the session.
+  仅限 HTTPS。本次运行期间跳过指定 WSUS 的证书验证，无法核实服务器身份，可能遭遇冒充或拦截。
+.PARAMETER AllowWsusHttpContent
+  HTTPS only. Also accept complete MSUs advertised on this same host over HTTP port 8530. Cleartext can be altered.
+  仅限 HTTPS 源。额外允许同主机 HTTP 8530 端口提供的完整 MSU。明文内容可能被篡改，查询仍使用 HTTPS。
 .PARAMETER TimeLimitSeconds
   Time limit / 采集时限
   Set a soft time limit of 30 to 3,600 seconds. The default is 300 seconds. Pending system queries may finish later.
@@ -174,6 +180,8 @@ param(
     [ValidateRange(10,5000)][int]$MaxFindings = 300,
     [ValidateRange(30,3600)][int]$TimeLimitSeconds = 300,
     [string]$WsusUrl,
+    [switch]$SkipWsusCertificateCheck,
+    [switch]$AllowWsusHttpContent,
     [switch]$Help
 )
 
@@ -186,7 +194,7 @@ if ($Help) {
 $NemesLabelsZh = [ordered]@{
     Download = [ordered]@{
         OFFLINE='离线自查，未配置下载'
-        CONFIG_ERROR='请检查 WSUS HTTPS 地址或本地补丁目录'
+        CONFIG_ERROR='请检查 WSUS 地址、传输选项或本地补丁目录'
         NOT_NEEDED='无需下载补丁包'
         READY='所需包均已核验，未执行安装'
         INCOMPLETE='部分补丁包未就绪，请按明细复核'
@@ -204,8 +212,9 @@ $NemesLabelsZh = [ordered]@{
         HASH_ERROR='大小或 SHA-256 校验失败，未采用'
         SIGNATURE_ERROR='未能验证微软签名，未采用'
         FAILED='下载或本地文件操作失败'
-        WSUS_ERROR='WSUS 查询失败，请核对内网地址、证书和服务权限'
-        SOURCE_REJECTED='下载地址被拒绝，仅允许同一主机和端口的 HTTPS 完整 MSU'
+        WSUS_ERROR='查询失败，未下载'
+        HTTP_CONTENT_DISABLED='WSUS 提供同主机 HTTP 8530 文件，默认已阻止。接受明文风险后可显式允许'
+        SOURCE_REJECTED='下载地址被拒绝，请核对完整 MSU 的协议、主机和端口'
         UNSUPPORTED='内置目录暂无可核验的适用完整 MSU'
     }
     DefenderService = [ordered]@{
@@ -301,7 +310,7 @@ $NemesLabelsZh = [ordered]@{
 # 仅翻译工具生成的文案，站点名、主机名、路径和证书主体保留原文。
 $NemesEnglish = @{
     '离线自查，未配置下载' = 'Offline check. No download configuration.'
-    '请检查 WSUS HTTPS 地址或本地补丁目录' = 'Check the WSUS HTTPS address or local package folder.'
+    '请检查 WSUS 地址、传输选项或本地补丁目录' = 'Check the WSUS address, transport options or local package folder.'
     '无需下载补丁包' = 'No downloads needed.'
     '所需包均已核验，未执行安装' = 'Required packages verified. No installation performed.'
     '部分补丁包未就绪，请按明细复核' = 'Some packages are unavailable. Review the details.'
@@ -317,7 +326,9 @@ $NemesEnglish = @{
     '大小或 SHA-256 校验失败，未采用' = 'Size or SHA-256 mismatch. Rejected.'
     '未能验证微软签名，未采用' = 'Microsoft signature could not be verified. Rejected.'
     '下载或本地文件操作失败' = 'Download or local file operation failed.'
-    '下载地址被拒绝，仅允许同一主机和端口的 HTTPS 完整 MSU' = 'Download URL rejected. Only full MSUs over HTTPS on the same host and port are accepted.'
+    '查询失败，未下载' = 'Query failed. No download.'
+    'WSUS 提供同主机 HTTP 8530 文件，默认已阻止。接受明文风险后可显式允许' = 'Same-host HTTP files on port 8530 are blocked by default. Allow only if you accept the cleartext risk.'
+    '下载地址被拒绝，请核对完整 MSU 的协议、主机和端口' = 'Download URL rejected. Check the full MSU location, protocol, host and port.'
     '内置目录暂无可核验的适用完整 MSU' = 'No verifiable full MSU for this platform in the built-in catalog.'
     '未加载 System.Web 模块' = 'No System.Web module loaded'
     '已加载的 System.Web 模块与 .NET 安装记录不一致' = 'A loaded System.Web module conflicts with .NET Framework installation records.'
@@ -739,7 +750,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.4.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.4.3'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -1457,12 +1468,144 @@ namespace NemesIIS {
 function Test-NemesTransferUrl([string]$Url,[string]$PinnedIp,[switch]$Origin) {
     $addresses=$null
     if ($PinnedIp) {
-        if ($Url -cnotmatch '\Ahttps://([^:/]+)') { return $false }
+        if ($Url -cnotmatch '\Ahttps?://([^:/]+)') { return $false }
         $name=$Matches[1]
         $addresses=@{ $name=$PinnedIp }
     }
     if ($Origin) { return Test-NemesOrigin $Url $addresses }
     return Test-NemesPackageUrl $Url $null $addresses
+}
+
+# Throw a local marker only. Never include request data, HTTP headers or SOAP text in a report.
+# 只记录本地分类，避免在诊断中泄漏请求、响应、Cookie 或凭据。
+function Stop-NemesQuery([string]$Code) {
+    $failure=[IO.InvalidDataException]::new('FAILED')
+    $failure.Data['NemesQueryCode']=$Code
+    throw $failure
+}
+
+function Get-NemesQueryDiagnostic([string]$Stage,[Exception]$Failure,[bool]$LiteralIp) {
+    # Unwrap task and PowerShell exceptions without depending on localized OS error text.
+    # 逐层读取异常类型和数字代码，不解析本地化系统错误文本。
+    $code='SOAP_INVALID'
+    $native=$null
+    for ($e=$Failure; $e; $e=$e.InnerException) {
+        if ($e.Data['NemesQueryCode']) { $code=$e.Data['NemesQueryCode']; break }
+        if ($e -is [Net.Sockets.SocketException]) {
+            $native=$e.NativeErrorCode
+            $code=if ($e.SocketErrorCode -eq [Net.Sockets.SocketError]::TimedOut) { 'TIMEOUT' } else { 'CONNECT' }
+        } elseif ($e -is [Security.Authentication.AuthenticationException]) {
+            $code='TLS'
+            break
+        } elseif ($e -is [TimeoutException]) { $code='TIMEOUT' }
+    }
+    if ($Stage -eq 'DNS' -and $code -notin 'DNS_PRIVATE','TIMEOUT') { $code='DNS_RESOLVE' }
+    if ($Stage -eq 'Request') { $code='REQUEST' }
+    $message=switch -CaseSensitive -Regex ($code) {
+        '^DNS_RESOLVE$' {
+            '无法解析 WSUS 私网 IPv4 地址。请核对完整域名和 DNS 记录。'
+            'No private IPv4 address was resolved. Check the WSUS FQDN and DNS records.'
+            break
+        }
+        '^DNS_PRIVATE$' {
+            '域名解析结果包含非私网 IPv4 地址，已停止连接。请核对内部 DNS。'
+            'DNS returned a non-private IPv4 address. The connection was blocked. Check internal DNS.'
+            break
+        }
+        '^TIMEOUT$' {
+            '查询超时。请核对 DNS、端口、防火墙和 WSUS 服务状态。'
+            'The query timed out. Check DNS, the port, firewall and WSUS availability.'
+            break
+        }
+        '^CONNECT$' {
+            '连接失败或中断。请核对 WSUS 地址、端口和防火墙。'
+            'The connection failed or was interrupted. Check the WSUS address, port and firewall.'
+            break
+        }
+        '^TLS$' {
+            if ($LiteralIp) {
+                'TLS 握手失败。请优先使用证书匹配的 WSUS 完整域名。使用 IP 时证书 SAN 必须包含该 IP。核对证书链、有效期和 HTTPS 绑定。'
+                'TLS failed. Use the WSUS FQDN on its certificate. An IP address needs a matching IP SAN. Check the trust chain, validity and HTTPS binding.'
+            } else {
+                'TLS 握手失败。请核对 WSUS 域名与证书 SAN、信任链、有效期和 HTTPS 绑定。'
+                'TLS failed. Verify the WSUS name against the certificate SAN, trust chain, validity and HTTPS binding.'
+            }
+            break
+        }
+        '^TLS_SETUP$' {
+            '无法为本次连接设置独立的证书选项。请核对 PowerShell 策略并使用受信的 WSUS 证书。'
+            'Could not configure per-connection certificate settings. Check PowerShell policy and use a trusted WSUS certificate.'
+            break
+        }
+        '^HTTP_(401|403|407)$' {
+            '访问被拒绝。请核对 WSUS 服务的访问权限和身份验证要求。客户端不发送登录凭据。'
+            'Access was denied. Check WSUS permissions and authentication requirements. The client sends no login credentials.'
+            break
+        }
+        '^HTTP_(404|405)$' {
+            '未找到 WSUS 接口或不支持 POST。请核对端口、站点绑定和对应的 ASMX 服务。'
+            'The WSUS endpoint is missing or POST is disabled. Check the port, site binding and ASMX service.'
+            break
+        }
+        '^HTTP_3[0-9]{2}$' {
+            '服务返回重定向，客户端未跟随。请填写实际 WSUS 地址和端口，优先使用已验证的 HTTPS。'
+            'A redirect was blocked. Enter the direct WSUS address and port. Prefer verified HTTPS.'
+            break
+        }
+        '^HTTP_503$' {
+            'WSUS 服务暂不可用。请核对 WsusPool 应用程序池状态，稍后重试。'
+            'WSUS is unavailable. Check the WsusPool application pool and retry later.'
+            break
+        }
+        '^HTTP_[1-5][0-9]{2}$' {
+            'WSUS 返回 HTTP 错误。请对照状态码检查 IIS 日志和 WSUS 应用池。'
+            'WSUS returned an HTTP error. Check this status in IIS logs and inspect the WSUS application pool.'
+            break
+        }
+        '^HTTP_RESPONSE$' {
+            'HTTP 响应无效或不完整。请核对响应长度、编码及网关限制。'
+            'Invalid or incomplete HTTP response. Check response framing, encoding and gateway limits.'
+            break
+        }
+        '^SOAP_RegistrationRequired$' {
+            'WSUS 要求客户端注册。本工具不会注册，请联系 WSUS 管理员。'
+            'WSUS requires client registration. This tool does not register clients. Contact your WSUS administrator.'
+            break
+        }
+        '^SOAP_(CookieExpired|InvalidCookie|ServerChanged|ConfigChanged|InvalidAuthorizationCookie)$' {
+            'WSUS 配置或授权会话无效。请核对服务器间配置、系统时间和授权服务。'
+            'WSUS configuration or session validation failed. Check server consistency, system time and authorization services.'
+            break
+        }
+        '^SOAP_(ServerBusy|InternalServerError)$' {
+            'WSUS 繁忙或内部错误。请检查 WSUS 服务日志，稍后重试。'
+            'WSUS is busy or reported an internal error. Check the WSUS service logs and retry later.'
+            break
+        }
+        '^SOAP_(FAULT|InvalidParameters|VersionMismatch|FileLocationChanged|RegistrationNotRequired)$' {
+            'WSUS 返回 SOAP 故障。请核对服务接口、协议版本及 WSUS 日志。'
+            'WSUS returned a SOAP fault. Check the endpoint, protocol version and WSUS logs.'
+            break
+        }
+        '^SOAP_AUTH$' {
+            'WSUS 授权配置不受支持。请核对 SimpleTargeting 和 SimpleAuthWebService。'
+            'Unsupported WSUS authorization settings. Check SimpleTargeting and SimpleAuthWebService.'
+            break
+        }
+        '^REQUEST$' {
+            '无法构造查询。请核对本机 DNS 名称和补丁目录。'
+            'Could not build the query. Check the local DNS host name and package catalog.'
+            break
+        }
+        default {
+            $code='SOAP_INVALID'
+            '响应不符合 WSUS SOAP 1.1 格式。请核对 WSUS 服务地址、XML 字段和协议版本。'
+            'The reply is not a valid WSUS SOAP 1.1 response. Check the WSUS endpoint, XML fields and protocol version.'
+        }
+    }
+    $detail=[ordered]@{Stage=$Stage;Code=$code;Message=$message[0];MessageEn=$message[1]}
+    if ($null -ne $native) { $detail.NativeCode=$native }
+    $detail
 }
 
 function Read-NemesSoapChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnostics.Stopwatch]$clock,
@@ -1475,9 +1618,10 @@ function Read-NemesSoapChunks([IO.Stream]$tls, [IO.Stream]$Destination, [Diagnos
     while ($true) {
         if ($Offset -ge $Used) {
             $left=[int](30000L-$clock.ElapsedMilliseconds)
-            if ($left -le 0) { throw 'FAILED' }
+            if ($left -le 0) { Stop-NemesQuery 'TIMEOUT' }
             $read=$tls.ReadAsync($Buffer,0,$Buffer.Length)
-            if (!$read.Wait($left) -or !$read.Result) { throw 'FAILED' }
+            if (!$read.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
+            if (!$read.Result) { throw 'FAILED' }
             $Offset=0
             $Used=$read.Result
         }
@@ -1522,16 +1666,35 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
     $used=0
     do {
         $left=[int](30000L-$clock.ElapsedMilliseconds)
-        if ($left -le 0 -or $used -ge $header.Length) { throw 'FAILED' }
+        if ($left -le 0) { Stop-NemesQuery 'TIMEOUT' }
+        if ($used -ge $header.Length) { throw 'FAILED' }
         $read=$tls.ReadAsync($header,$used,$header.Length-$used)
-        if (!$read.Wait($left) -or !$read.Result) { throw 'FAILED' }
+        if (!$read.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
+        if (!$read.Result) { throw 'FAILED' }
         $used+=$read.Result
         $raw=[Text.Encoding]::ASCII.GetString($header,0,$used)
         $end=$raw.IndexOf("`r`n`r`n",[StringComparison]::Ordinal)
     } while ($end -lt 0)
     $lines=$raw.Substring(0,$end) -split '\r\n'
     if (!$Soap -and $lines[0] -cmatch '\AHTTP/1\.[01] (?:404|410)(?: [ -~]*)?\z') { throw 'MISSING' }
+    if ($Soap -and $lines[0] -cmatch '\AHTTP/1\.[01] ([1-5][0-9]{2})(?: [ -~]*)?\z' -and $Matches[1] -ne '200') {
+        $code='HTTP_'+$Matches[1]
+        if ($code -eq 'HTTP_500') {
+            # SOAP 1.1 application faults use HTTP 500. Never accept a success body on this path.
+            # 只从 HTTP 500 中读取允许的 SOAP 故障代码，禁止将响应当作成功结果。
+            try {
+                Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines
+                $fault=Get-NemesSoapFault (Get-NemesSoapBody $Destination.ToArray())
+                if ($fault) { $code=$fault }
+            } catch { }
+        }
+        Stop-NemesQuery $code
+    }
     if ($lines[0] -cnotmatch '\AHTTP/1\.[01] 200(?: [ -~]*)?\z') { throw 'FAILED' }
+    Read-NemesBody $tls $Destination $Size $clock $Soap $header $used $end $lines
+}
+
+function Read-NemesBody($tls,$Destination,$Size,$clock,$Soap,$header,$used,$end,$lines) {
     $length=$null
     $chunked=$false
     for ($i=1; $i -lt $lines.Length; $i++) {
@@ -1565,10 +1728,10 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
     $deadline=if ($Soap) { 30000L } else { 1200000L }
     while ($total -lt $length) {
         $timeout=[int][Math]::Min(30000L,$deadline-$clock.ElapsedMilliseconds)
-        if ($timeout -le 0) { throw 'FAILED' }
+        if ($timeout -le 0) { Stop-NemesQuery 'TIMEOUT' }
         $limit=[int][Math]::Min([long]$buffer.Length,$length-$total)
         $read=$tls.ReadAsync($buffer,0,$limit)
-        if (!$read.Wait($timeout)) { throw 'FAILED' }
+        if (!$read.Wait($timeout)) { Stop-NemesQuery 'TIMEOUT' }
         if (!$read.Result) {
             if ($Soap) { throw 'FAILED' }
             throw 'HASH_ERROR'
@@ -1578,10 +1741,33 @@ function Read-NemesResponse([IO.Stream]$tls, [IO.Stream]$Destination, [long]$Siz
     }
 }
 
-function Invoke-NemesHttps([string]$Origin, [string]$Path, [string]$PinnedIp, [IO.Stream]$Destination,
-    [long]$Size, [string]$SoapAction, [byte[]]$Xml) {
+function New-NemesTlsStream([IO.Stream]$Stream,[switch]$SkipCertificateCheck) {
+    if (!$SkipCertificateCheck) { return [Net.Security.SslStream]::new($Stream,$false) }
+    # Async TLS callbacks run without a PowerShell runspace. Scope this callback to a single stream.
+    # 异步 TLS 回调没有 PowerShell 运行空间。只绑定到本次连接，禁止设置全局回调。
+    try {
+        if (!('NemesIIS.WsusTls' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System.IO;
+using System.Net.Security;
+namespace NemesIIS {
+    public static class WsusTls {
+        public static SslStream WithoutIdentityCheck(Stream stream) {
+            return new SslStream(stream, false, (sender, cert, chain, errors) => cert != null);
+        }
+    }
+}
+'@
+        }
+        return [NemesIIS.WsusTls]::WithoutIdentityCheck($Stream)
+    } catch { Stop-NemesQuery 'TLS_SETUP' }
+}
+
+function Invoke-NemesRequest([string]$Origin, [string]$Path, [string]$PinnedIp, [IO.Stream]$Destination,
+    [long]$Size, [string]$SoapAction, [byte[]]$Xml, [switch]$SkipCertificateCheck) {
     if (!(Test-NemesTransferUrl $Origin $PinnedIp -Origin)) { throw 'FAILED' }
     $uri=[uri]$Origin
+    if ($SkipCertificateCheck -and $uri.Scheme -ne 'https') { throw 'FAILED' }
     $post=![string]::IsNullOrEmpty($SoapAction)
     if ($post) {
         if (!$Xml -or $Xml.Length -gt 4MB -or $Path -cnotmatch '\A[A-Za-z/.]+\z' -or
@@ -1610,16 +1796,18 @@ function Invoke-NemesHttps([string]$Origin, [string]$Path, [string]$PinnedIp, [I
     $tls=$null
     try {
         $connect=$tcp.ConnectAsync([Net.IPAddress]::Parse($PinnedIp),$uri.Port)
-        if (!$connect.Wait(30000)) { throw 'FAILED' }
-        $tls=[Net.Security.SslStream]::new($tcp.GetStream(),$false)
-        $protocols=[Security.Authentication.SslProtocols]::Tls12
-        if ([Enum]::IsDefined([Security.Authentication.SslProtocols],'Tls13')) {
-            $protocols=$protocols -bor [Security.Authentication.SslProtocols]::Tls13
-        }
-        $empty=[Security.Cryptography.X509Certificates.X509CertificateCollection]::new()
-        $auth=$tls.AuthenticateAsClientAsync($uri.Host,$empty,$protocols,$false)
-        $left=[int](30000L-$clock.ElapsedMilliseconds)
-        if ($left -le 0 -or !$auth.Wait($left)) { throw 'FAILED' }
+        if (!$connect.Wait(30000)) { Stop-NemesQuery 'TIMEOUT' }
+        if ($uri.Scheme -eq 'https') {
+            $tls=New-NemesTlsStream $tcp.GetStream() -SkipCertificateCheck:$SkipCertificateCheck
+            $protocols=[Security.Authentication.SslProtocols]::Tls12
+            if ([Enum]::IsDefined([Security.Authentication.SslProtocols],'Tls13')) {
+                $protocols=$protocols -bor [Security.Authentication.SslProtocols]::Tls13
+            }
+            $empty=[Security.Cryptography.X509Certificates.X509CertificateCollection]::new()
+            $auth=$tls.AuthenticateAsClientAsync($uri.Host,$empty,$protocols,$false)
+            $left=[int](30000L-$clock.ElapsedMilliseconds)
+            if ($left -le 0 -or !$auth.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
+        } else { $tls=$tcp.GetStream() }
         $request="$method $Path HTTP/1.1`r`nHost: $($uri.Authority)`r`nAccept-Encoding: identity`r`nConnection: close`r`n"
         if ($post) {
             $request+="Content-Type: text/xml; charset=utf-8`r`nSOAPAction: `"$SoapAction`"`r`nContent-Length: $($Xml.Length)`r`n"
@@ -1627,11 +1815,11 @@ function Invoke-NemesHttps([string]$Origin, [string]$Path, [string]$PinnedIp, [I
         $bytes=[Text.Encoding]::ASCII.GetBytes($request+"`r`n")
         $send=$tls.WriteAsync($bytes,0,$bytes.Length)
         $left=[int](30000L-$clock.ElapsedMilliseconds)
-        if ($left -le 0 -or !$send.Wait($left)) { throw 'FAILED' }
+        if ($left -le 0 -or !$send.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
         if ($post) {
             $send=$tls.WriteAsync($Xml,0,$Xml.Length)
             $left=[int](30000L-$clock.ElapsedMilliseconds)
-            if ($left -le 0 -or !$send.Wait($left)) { throw 'FAILED' }
+            if ($left -le 0 -or !$send.Wait($left)) { Stop-NemesQuery 'TIMEOUT' }
         }
         Read-NemesResponse $tls $Destination $Size $clock -Soap:$post
     } finally {
@@ -1640,18 +1828,18 @@ function Invoke-NemesHttps([string]$Origin, [string]$Path, [string]$PinnedIp, [I
     }
 }
 
-function Invoke-NemesPost([string]$Origin, [string]$PinnedIp, [string]$Path, [string]$SoapAction, [byte[]]$Xml) {
+function Invoke-NemesPost([string]$Origin, [string]$PinnedIp, [string]$Path, [string]$SoapAction, [byte[]]$Xml, [switch]$SkipCertificateCheck) {
     if (!$SoapAction) { throw 'FAILED' }
     $response=[IO.MemoryStream]::new()
     try {
-        Invoke-NemesHttps $Origin $Path $PinnedIp $response 0 $SoapAction $Xml
+        Invoke-NemesRequest $Origin $Path $PinnedIp $response 0 $SoapAction $Xml -SkipCertificateCheck:$SkipCertificateCheck
         return ,$response.ToArray()
     } finally { $response.Dispose() }
 }
 
-function Receive-NemesPackage([string]$Url, [IO.Stream]$Destination, [long]$Size, [string]$PinnedIp) {
-    if ($Url -cnotmatch '\A(https://[^/]+)(/.+)\z') { throw 'FAILED' }
-    Invoke-NemesHttps $Matches[1] $Matches[2] $PinnedIp $Destination $Size
+function Receive-NemesPackage([string]$Url, [IO.Stream]$Destination, [long]$Size, [string]$PinnedIp, [switch]$SkipCertificateCheck) {
+    if ($Url -cnotmatch '\A(https?://[^/]+)(/.+)\z') { throw 'FAILED' }
+    Invoke-NemesRequest $Matches[1] $Matches[2] $PinnedIp $Destination $Size -SkipCertificateCheck:$SkipCertificateCheck
 }
 
 function Assert-NemesPackageDirectory([string]$Directory) {
@@ -1681,7 +1869,7 @@ function Assert-NemesPackageDirectory([string]$Directory) {
     }
 }
 
-function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1) {
+function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256, [long]$Size, [string]$PinnedIp, [string]$Sha1, [switch]$SkipCertificateCheck) {
     $temporary=$null
     try {
         if (($Sha1 -and $Sha1 -cnotmatch '\A[0-9A-Fa-f]{40}\z') -or
@@ -1700,7 +1888,7 @@ function Invoke-NemesTransfer([string]$Directory, [string]$Url, [string]$Sha256,
             $path=[IO.Path]::Combine($Directory,[Guid]::NewGuid().ToString('N')+'.msu')
             $stream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
             $temporary=$path
-            try { Receive-NemesPackage $Url $stream $Size $PinnedIp }
+            try { Receive-NemesPackage $Url $stream $Size $PinnedIp -SkipCertificateCheck:$SkipCertificateCheck }
             finally { $stream.Dispose() }
             $attrs=[IO.File]::GetAttributes($path)
             $state='VERIFIED'
@@ -1812,6 +2000,32 @@ function Get-NemesSoapValue($Parent,[string]$Name) {
     return $value
 }
 
+function Get-NemesSoapBody([byte[]]$Bytes) {
+    $doc=Read-NemesSoapXml $Bytes
+    $envelope=Get-NemesSoapElement $doc Envelope 'http://schemas.xmlsoap.org/soap/envelope/'
+    $body=Get-NemesSoapElement $envelope Body
+    if ($body.SelectNodes('*').Count -ne 1) { throw 'WSUS SOAP body' }
+    return $body
+}
+
+function Get-NemesSoapFault($Body) {
+    $fault=Get-NemesSoapElement $Body Fault -Optional
+    if (!$fault) { return }
+    # MS-WUSP 2.2.2.4. Do not forward the server's message, ID, faultstring or stack trace.
+    # 仅保留标准枚举，忽略服务器返回的消息、标识、地址和调用栈。
+    $detail=Get-NemesSoapElement $fault detail '' -Optional
+    if ($detail) { $detail=Get-NemesSoapElement $detail ErrorCode '' -Optional }
+    if ($detail -and $detail.PSBase.ChildNodes.Count -eq 1 -and $detail.PSBase.FirstChild.PSBase.NodeType -eq 'Text' -and
+        $detail.PSBase.InnerText -cmatch '\A[A-Za-z]+\z' -and $detail.PSBase.InnerText -cin 'InvalidCookie','ConfigChanged','RegistrationRequired','ServerChanged',
+        'InternalServerError','CookieExpired','InvalidParameters','InvalidAuthorizationCookie','RegistrationNotRequired',
+        'ServerBusy','FileLocationChanged') {
+        return 'SOAP_'+$detail.PSBase.InnerText
+    }
+    $kind=$fault.SelectSingleNode('faultcode')
+    if ($kind -and $kind.PSBase.InnerText -cmatch '\A(?:[a-zA-Z0-9]+:)?VersionMismatch\z') { return 'SOAP_VersionMismatch' }
+    'SOAP_FAULT'
+}
+
 function Invoke-NemesSoap([scriptblock]$Post,[string]$Method,[string]$Fields) {
     $soap='http://schemas.xmlsoap.org/soap/envelope/'
     if ($Method -ceq 'GetAuthorizationCookie') {
@@ -1823,11 +2037,14 @@ function Invoke-NemesSoap([scriptblock]$Post,[string]$Method,[string]$Fields) {
     } else { throw 'WSUS method' }
     $ns="http://www.microsoft.com/SoftwareDistribution/Server/$service"
     $request='<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="'+$soap+'"><s:Body><'+$Method+' xmlns="'+$ns+'">'+$Fields+'</'+$Method+'></s:Body></s:Envelope>'
-    [byte[]]$response=& $Post $path "$ns/$Method" ([Text.Encoding]::UTF8.GetBytes($request))
-    $doc=Read-NemesSoapXml $response
-    $envelope=Get-NemesSoapElement $doc Envelope $soap
-    $body=Get-NemesSoapElement $envelope Body
-    if ($body.SelectNodes('*').Count -ne 1) { throw 'WSUS SOAP body' }
+    try { [byte[]]$response=& $Post $path "$ns/$Method" ([Text.Encoding]::UTF8.GetBytes($request)) }
+    catch {
+        if ($_.Exception.Message -ceq 'FAILED' -and !$_.Exception.Data['NemesQueryCode']) { Stop-NemesQuery 'HTTP_RESPONSE' }
+        throw
+    }
+    $body=Get-NemesSoapBody $response
+    $fault=Get-NemesSoapFault $body
+    if ($fault) { Stop-NemesQuery $fault }
     $reply=Get-NemesSoapElement $body ($Method+'Response') $ns
     return Get-NemesSoapElement $reply ($Method+'Result')
 }
@@ -1842,7 +2059,22 @@ function Get-NemesWsusClientId {
     return [Guid]::NewGuid().ToString('D')
 }
 
-function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[scriptblock]$Post) {
+function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[scriptblock]$Post,[hashtable]$Trace=@{}) {
+    # One renewed exchange for stale server state. Never retry access, TLS or input failures.
+    # 仅在服务状态或会话失效时重新握手一次，不重试认证、证书或输入错误。
+    for ($attempt=0;$attempt -lt 2;$attempt++) {
+        $Trace.Stage='Request'
+        try { return Get-NemesWsusSession $ComputerName $Digests $Post $Trace }
+        catch {
+            if ($attempt -or $Trace.Stage -notin 'GetCookie','GetFileLocations' -or
+                $_.Exception.Data['NemesQueryCode'] -cnotin 'SOAP_ConfigChanged','SOAP_InvalidCookie','SOAP_CookieExpired','SOAP_ServerChanged') {
+                throw
+            }
+        }
+    }
+}
+
+function Get-NemesWsusSession([string]$ComputerName,[string[]]$Digests,[scriptblock]$Post,[hashtable]$Trace) {
     $ErrorActionPreference='Stop'
     $locations=[hashtable]::new([StringComparer]::Ordinal)
     if (!$Digests.Count) { return $locations }
@@ -1859,6 +2091,7 @@ function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[script
     # Only fixed endpoints are called. Never follow a service URL supplied in a response.
     # 只访问预设接口，不跳转到响应中指定的路径。回传的时间和令牌已按 XML 类型校验。
     $version='<protocolVersion>1.8</protocolVersion>'
+    $Trace.Stage='GetConfig'
     $config=Invoke-NemesSoap $Post GetConfig $version
     $change=Get-NemesSoapValue $config LastChange
     $auth=Get-NemesSoapElement $config AuthInfo
@@ -1866,19 +2099,22 @@ function Get-NemesWsusLocations([string]$ComputerName,[string[]]$Digests,[script
     $service=Get-NemesSoapValue $plugin ServiceUrl
     $simple='SimpleAuthWebService/SimpleAuth.asmx'
     $validService=$service.Equals($simple,[StringComparison]::OrdinalIgnoreCase) -or $service.Equals('/'+$simple,[StringComparison]::OrdinalIgnoreCase)
-    if (!$validService -or $auth.SelectNodes('*').Count -ne 1 -or !(Get-NemesSoapValue $plugin PlugInID).Equals('SimpleTargeting')) { throw 'WSUS SimpleTargeting' }
+    if (!$validService -or $auth.SelectNodes('*').Count -ne 1 -or !(Get-NemesSoapValue $plugin PlugInID).Equals('SimpleTargeting')) { Stop-NemesQuery 'SOAP_AUTH' }
 
     $clientId=Get-NemesWsusClientId
+    $Trace.Stage='GetAuthorizationCookie'
     $ticket=Invoke-NemesSoap $Post GetAuthorizationCookie "<clientId>$clientId</clientId><targetGroupName/><dnsName>$ComputerName</dnsName>"
-    if (!(Get-NemesSoapValue $ticket PlugInId).Equals('SimpleTargeting')) { throw 'WSUS authorization' }
+    if (!(Get-NemesSoapValue $ticket PlugInId).Equals('SimpleTargeting')) { Stop-NemesQuery 'SOAP_AUTH' }
     $token=Get-NemesSoapValue $ticket CookieData
     $now=[DateTime]::UtcNow.ToString('o')
     $fields="<authCookies><AuthorizationCookie><PlugInId>SimpleTargeting</PlugInId><CookieData>$token</CookieData></AuthorizationCookie></authCookies>" +
         "<lastChange>$change</lastChange><currentTime>$now</currentTime>$version"
+    $Trace.Stage='GetCookie'
     $cookie=Invoke-NemesSoap $Post GetCookie $fields
     $expires=Get-NemesSoapValue $cookie Expiration
     $encrypted=Get-NemesSoapValue $cookie EncryptedData
     $fields="<cookie><Expiration>$expires</Expiration><EncryptedData>$encrypted</EncryptedData></cookie><fileDigests>"+($entries -join '')+'</fileDigests>'
+    $Trace.Stage='GetFileLocations'
     $result=Invoke-NemesSoap $Post GetFileLocations $fields
     $files=Get-NemesSoapElement $result FileLocations -Optional
     if ($null -ne $files) {
@@ -1911,7 +2147,7 @@ function Test-NemesDnsName([string]$Name) {
 }
 
 function Test-NemesOrigin([string]$Origin,$HostAddresses) {
-    if ($Origin -cnotmatch '\Ahttps://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?\z') { return $false }
+    if ($Origin -cnotmatch '\Ahttps?://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?\z') { return $false }
     $name=$Matches[1]
     if ([int]$Matches[2] -gt 65535) { return $false }
     if (Test-NemesPrivateIp $name) { return ($null -eq $HostAddresses -or $null -eq $HostAddresses.$name) }
@@ -1921,7 +2157,7 @@ function Test-NemesOrigin([string]$Origin,$HostAddresses) {
 }
 
 function Test-NemesPackageUrl([string]$Url,[string[]]$AllowedOrigins,$HostAddresses) {
-    if ($Url.Length -gt 2048 -or $Url -cnotmatch '\A(https://[^/]+)((?:/[a-zA-Z0-9_.-]+)+)\z') { return $false }
+    if ($Url.Length -gt 2048 -or $Url -cnotmatch '\A(https?://[^/]+)((?:/[a-zA-Z0-9_.-]+)+)\z') { return $false }
     $origin=$Matches[1]; $path=$Matches[2]
     if (!(Test-NemesOrigin $origin $HostAddresses) -or ($null -ne $AllowedOrigins -and $origin -cnotin $AllowedOrigins)) { return $false }
     return ($path -cnotmatch '/\.{1,2}(?:/|\z)' -and $path -cmatch '/[^/]+\.[mM][sS][uU]\z')
@@ -1942,11 +2178,13 @@ function Get-NemesOrigin([string]$Address) {
     if ($value -cmatch '[^\x21-\x7e]') { throw 'WSUS address' }
     $value=$value.ToLowerInvariant()
     if ($value.EndsWith('/')) { $value=$value.Substring(0,$value.Length-1) }
-    if ($value -cnotmatch '\Ahttps://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?\z') { throw 'WSUS origin' }
+    if ($value -cnotmatch '\Ahttps?://([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?\z') { throw 'WSUS origin' }
     $name=$Matches[1]
     $port=[int]$Matches[2]
     if ($port -gt 65535 -or (!(Test-NemesPrivateIp $name) -and !(Test-NemesDnsName $name))) { throw 'WSUS origin' }
-    if ($port -eq 443) { return "https://$name" }
+    if ($value.StartsWith('http://')) {
+        if (!$port) { return "http://${name}:8530" }
+    } elseif ($port -eq 443) { return "https://$name" }
     $value
 }
 
@@ -1954,23 +2192,35 @@ function Resolve-NemesPrivateAddress([string]$Name) {
     # Reject the entire set if any IPv4 answer is public. Pin once for SOAP and MSU transfers.
     # 任一 IPv4 结果不属于私网就停止。整个会话固定使用同一内网地址。
     $query=[Net.Dns]::GetHostAddressesAsync($Name)
-    if (!$query.Wait(15000)) { throw 'DNS timeout' }
+    if (!$query.Wait(15000)) { Stop-NemesQuery 'TIMEOUT' }
     $pin=''
     foreach ($ip in $query.Result) {
         if ($ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { continue }
-        if (!(Test-NemesPrivateIp $ip.ToString())) { throw 'Non-private WSUS address' }
+        if (!(Test-NemesPrivateIp $ip.ToString())) { Stop-NemesQuery 'DNS_PRIVATE' }
         if (!$pin) { $pin=$ip.ToString() }
     }
     if (!$pin) { throw 'No private IPv4 address' }
     $pin
 }
 
-function Get-NemesContentUrl([string]$Origin,[string]$Url,[string]$PinnedIp) {
-    if ($Url.Length -gt 2048 -or $Url -cnotmatch '\A(https://[a-zA-Z0-9.-]+(?::[1-9][0-9]{0,4})?)(/.*)\z') { return }
-    $authority=$Matches[1].ToLowerInvariant() -creplace ':443\z',''
-    if ($authority -cne $Origin) { return }
-    $content=$Origin+$Matches[2]
-    if (Test-NemesTransferUrl $content $PinnedIp) { $content }
+function Get-NemesContentUrl([string]$Origin,[string]$Url,[string]$PinnedIp,[switch]$AllowHttpContent,[ref]$Reason) {
+    if ($Url.Length -gt 2048 -or $Url -cnotmatch '\A(https?://[a-zA-Z0-9.-]+(?::[1-9][0-9]{0,4})?)(/.*)\z') { return }
+    $authority=$Matches[1].ToLowerInvariant()
+    $path=$Matches[2]
+    # A returned absolute URL uses standard URI ports. 8530 is a user-input default only.
+    # 服务器返回的绝对地址按标准端口解析，8530 仅用于用户输入。
+    if ($authority.StartsWith('https://')) { $authority=$authority -creplace ':443\z','' }
+    elseif ($authority -cmatch '\Ahttp://[^:]+\z') { $authority+=':80' }
+    $content=$authority+$path
+    if (!(Test-NemesTransferUrl $content $PinnedIp)) { return }
+    if ($authority -cne $Origin) {
+        if (!$Origin.StartsWith('https://') -or $authority -cne ('http://'+([uri]$Origin).Host+':8530')) { return }
+        if (!$AllowHttpContent) {
+            if ($null -ne $Reason) { $Reason.Value='HTTP_CONTENT_DISABLED' }
+            return
+        }
+    }
+    $content
 }
 
 # Select only approved catalog rows. Dependencies precede the first requesting package.
@@ -2051,12 +2301,33 @@ function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
     $ctx
 }
 
-function Get-NemesDownloads($Data,[string]$Address,[string]$Parent) {
+function Get-NemesTransportWarnings($Downloads,[switch]$English) {
+    if ($Downloads.Server -clike 'http://*') {
+        if ($English) { 'Warning! Plain HTTP exposes the host name, client ID, session and files to interception and tampering.' }
+        else { '警告！HTTP 明文传输主机名、客户端标识、会话和文件，可能被截取或篡改。' }
+    }
+    if ($Downloads.SkipCertificateCheck) {
+        if ($English) { 'Warning! WSUS certificate validation was disabled for this run. Server identity is unverified.' }
+        else { '警告！本次运行跳过 WSUS 证书验证，无法核实服务器身份，可能遭遇冒充。' }
+    }
+    if ($Downloads.AllowHttpContent) {
+        if ($English) { 'Warning! MSUs on HTTP port 8530 of the same host are allowed. Cleartext can be altered. Queries still use HTTPS.' }
+        else { '警告！允许同主机 HTTP 8530 端口的 MSU，明文可能被篡改。查询仍使用 HTTPS。' }
+    }
+}
+
+function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$SkipCertificateCheck,[switch]$AllowHttpContent) {
     $ErrorActionPreference='Stop'
     $result=[ordered]@{State='CONFIG_ERROR'; Server=''; Directory=''; Items=@()}
     try { $origin=Get-NemesOrigin $Address } catch { return $result }
-    if (!$origin) { $result.State='OFFLINE'; return $result }
+    if (!$origin) {
+        if (!$SkipCertificateCheck -and !$AllowHttpContent) { $result.State='OFFLINE' }
+        return $result
+    }
+    if ($origin.StartsWith('http://') -and ($SkipCertificateCheck -or $AllowHttpContent)) { return $result }
     $result.Server=$origin
+    $result.SkipCertificateCheck=[bool]$SkipCertificateCheck
+    $result.AllowHttpContent=[bool]$AllowHttpContent
     $result.State='REVIEW'
     try {
         $plan=$Data.Decision.Plan
@@ -2090,15 +2361,22 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent) {
     $pinnedIp=''
     $result.State='READY'
     if ($ctx.Needs.Count) {
+        $trace=@{Stage='DNS'}
         try {
-            $serverName=$origin.Substring(8).Split(':')[0]
+            foreach ($warning in (Get-NemesTransportWarnings $result)) { Write-Warning $warning }
+            foreach ($warning in (Get-NemesTransportWarnings $result -English)) { Write-Warning $warning }
+            $serverName=([uri]$origin).Host
             if (!(Test-NemesPrivateIp $serverName)) { $pinnedIp=Resolve-NemesPrivateAddress $serverName }
+            $trace.Stage='GetConfig'
             $locations=Get-NemesWsusLocations $Data.Host ([string[]]$ctx.Needs) {
                 param($Path,$Action,$Bytes)
-                Invoke-NemesPost $origin $pinnedIp $Path $Action $Bytes
-            }
+                Invoke-NemesPost $origin $pinnedIp $Path $Action $Bytes -SkipCertificateCheck:$SkipCertificateCheck
+            } $trace
             if ($locations -isnot [Collections.IDictionary]) { throw 'WSUS locations' }
-        } catch { $result.State='WSUS_ERROR' }
+        } catch {
+            $result.State='WSUS_ERROR'
+            $result.Diagnostic=Get-NemesQueryDiagnostic $trace.Stage $_.Exception (Test-NemesPrivateIp $serverName)
+        }
     }
     foreach ($step in $ctx.Steps.Values) {
         $row=$step.Item
@@ -2115,14 +2393,15 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent) {
             if ($locations.Contains($candidate.Digest)) { $selected=$candidate; break }
         }
         if (!$selected) { $row.State='MISSING'; continue }
-        $url=Get-NemesContentUrl -Origin $origin -Url $locations[$selected.Digest] -PinnedIp $pinnedIp
-        if (!$url) { $row.State='SOURCE_REJECTED'; continue }
+        $reason='SOURCE_REJECTED'
+        $url=Get-NemesContentUrl -Origin $origin -Url $locations[$selected.Digest] -PinnedIp $pinnedIp -AllowHttpContent:$AllowHttpContent -Reason ([ref]$reason)
+        if (!$url) { $row.State=$reason; continue }
         $row.KB=$selected.KB
         if ($selected.SHA256 -cnotmatch '\A[0-9a-fA-F]{64}\z') { $row.State='UNSUPPORTED'; continue }
         $row.State='FAILED'
         try {
             $sha1=[BitConverter]::ToString([Convert]::FromBase64String($selected.Digest)).Replace('-','')
-            $download=Invoke-NemesTransfer $directory $url $selected.SHA256 $selected.Size $pinnedIp $sha1
+            $download=Invoke-NemesTransfer $directory $url $selected.SHA256 $selected.Size $pinnedIp $sha1 -SkipCertificateCheck:($SkipCertificateCheck -and $url.StartsWith('https://'))
             if ($download.State -cin 'VERIFIED','CACHED' -and $download.File -ceq ($selected.SHA256.ToUpperInvariant()+'.msu') -and
                 $download.SHA256 -ieq $selected.SHA256) {
                 $row.State=$download.State
@@ -4009,6 +4288,13 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
         if ($English) { $status=Get-CheckEnglish $status }
         "$name $status $($item.File)".TrimEnd()
     }
+    $detail=$Data.Downloads.Diagnostic
+    if ($detail) {
+        $message=if ($English) { $detail.MessageEn } else { $detail.Message }
+        $number=if ($detail.NativeCode) { " ($($detail.NativeCode))" }
+        $results=@("$($detail.Stage) / $($detail.Code)$number    $message") + @($results)
+    }
+    $results=@(Get-NemesTransportWarnings $Data.Downloads -English:$English) + @($results)
     $state=if ($Data.Downloads.State) { $Data.Downloads.State } else { 'OFFLINE' }
     $values=@($state,($deps -join ', '),($results -join "`n"),([string]$Data.Downloads.Directory))
     $index=0
@@ -4594,7 +4880,7 @@ function Invoke-NemesIISCheck {
     $r.FinishedUtc=[datetime]::UtcNow.ToString('o')
     $r.Decision=Get-Decision $r
     Write-Host "[4/4] 补丁清单与可选下载 / Package plan and optional downloads"
-    $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot
+    $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
     $zh=$r.Summary
