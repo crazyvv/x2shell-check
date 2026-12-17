@@ -10,8 +10,10 @@
 <div class="results">
 <div class="grade"><small>综合等级 / Overall risk</small><strong>{risk}</strong><code>退出码 / Exit {exit}</code></div>
 <a class="cve" href="#patch" data-state="{patch_code}"><small>CVE-2026-142748 · .NET Framework</small><strong>{patch}</strong><code>{patch_code}</code>
+{framework_indicators}
 <div data-state="{restart_code}"><small>整机重启 / Server reboot</small>{restart}<code>{restart_code}</code></div></a>
 <a class="cve" href="#patch" data-state="{iis_patch_code}"><small>CVE-2026-105519 · Windows IIS</small><strong>{iis_patch}</strong><code>{iis_patch_code}</code>
+{iis_indicators}
 <div data-state="{iis_restart_code}"><small>整机重启 / Server reboot</small>{iis_restart}<code>{iis_restart_code}</code></div></a>
 <div class="counts">
 <a href="#signals"><small>需复核线索 / Findings</small><strong class="metric">{count}</strong></a>
@@ -31,6 +33,8 @@
 </section>
 <nav aria-label="报告目录 / Report sections"><a href="#signals">线索 / Findings</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#remediation">修复方案 / Remediation</a><a href="#guide">说明 / Guide</a></nav>
 <section id="signals"><h2>检查结果 / Check results</h2>
+<p class="note">可疑请求或 HTTP 200 单独出现时，无法确认利用成功。各列可能共享证据，计数不可相加。请结合审计覆盖和原始记录复核。<span lang="en">A request or HTTP 200 alone cannot establish successful exploitation. Evidence can overlap across columns. Check coverage and the original records before drawing conclusions.</span></p>
+{incident_comparison}
 <dl>{signals}</dl>
 {findings}
 {inventory}

@@ -19,6 +19,19 @@ small,dt,.muted{font-size:13px;color:var(--muted)}span[lang=en]{display:block;fo
 .cve[data-state=UNKNOWN],.cve[data-state=PATCHED_PENDING_RESTART]{--tone:var(--ochre)}
 .cve>div{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:13px}
 .cve>div small{display:block;margin-bottom:2px}
+.cve .incident{--alert:var(--ochre)}
+.cve .incident[data-state=CORRELATED]{--alert:var(--red)}
+.cve .incident[data-state=NO_INDICATORS]{--alert:var(--teal)}
+.cve .incident strong,.cve .incident strong span[lang=en]{color:var(--alert);margin:0 0 3px}
+.incident>span{display:block;line-height:1.4;font-variant-numeric:tabular-nums}
+.incident .audit,.incident .audit span[lang=en]{color:var(--muted)}
+.incident .audit[data-state=LIMITED],.incident .audit[data-state=LIMITED] span[lang=en]{color:var(--ochre)}
+.incident .audit span[lang=en]{display:inline;margin-left:5px}
+.incident-grid{table-layout:fixed;min-width:580px}
+.incident-grid th:first-child{width:30%}
+.incident-grid th[scope=row]{color:var(--muted);background:#f5f9fc;border-top:1px solid var(--line);font-weight:500}
+.incident-grid td{font-variant-numeric:tabular-nums}
+.incident-grid+dl{margin-top:14px}
 .comparison>div:last-child{grid-column:1/-1}
 .results>*,.checks>div,dl>div{min-width:0;background:white;padding:13px 18px}
 .results strong,.checks strong{display:block;margin-top:5px;font-size:16px;line-height:1.35}

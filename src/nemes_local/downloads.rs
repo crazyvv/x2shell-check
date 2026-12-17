@@ -1,5 +1,5 @@
 //! Direct WSUS client for known x64 MSUs. Nothing is registered with Windows Update.
-//! File locations are server responses, never generated from KB numbers.
+//! Use server locations or a pinned MSU content digest, never a KB-derived URL.
 use super::wsus::{TransportError, TransportSecurity};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -463,6 +463,96 @@ enum Order<'a> {
     Manual(&'a Selection),
 }
 
+// MS-WUSP §3.1.5.10, note 57. A successful lookup can omit a digest.
+// Only then check WSUS's standard local store, never other servers or arbitrary
+// filenames. The digest identifies the full MSU, not its KB, CABs or deltas.
+fn store_urls(origin: &str, sha1: &str, allow_http: bool) -> Result<Vec<String>, &'static str> {
+    let (host, _) = origin_parts(origin).ok_or("SOURCE_REJECTED")?;
+    if sha1.len() != 40 || !sha1.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("UNSUPPORTED");
+    }
+    let path = format!("/Content/{}/{sha1}.msu", &sha1[38..]);
+    let mut urls = vec![format!("{origin}{path}")];
+    if allow_http && origin.starts_with("https://") {
+        urls.push(format!("http://{host}:8530{path}"));
+    }
+    Ok(urls)
+}
+
+// Transfer state, local name, verified SHA-256 and optional server error.
+pub(super) type FetchResult = (&'static str, String, String, Option<String>);
+
+fn retrieve(
+    row: &mut Value,
+    origin: &str,
+    settings: WsusOptions,
+    packages: &[&Package],
+    locations: &Locations,
+    announce: &mut impl FnMut(String),
+    fetch: &mut impl FnMut(&str, &Package) -> FetchResult,
+) -> Result<(), &'static str> {
+    // An advertised URL is authoritative, including rejection by source policy.
+    // Do not retry across sources or packages on authorization or trust failure.
+    let advertised = packages
+        .iter()
+        .position(|p| locations.contains_key(&p.digest));
+    let candidates = advertised.map_or(packages, |i| &packages[i..=i]);
+    for p in candidates {
+        let digest = STANDARD.decode(&p.digest).map_err(|_| "UNSUPPORTED")?;
+        if digest.len() != 20 || p.sha256.len() != 64 {
+            return Err("UNSUPPORTED");
+        }
+        let sha1 = hex::encode_upper(digest);
+        row["KB"] = json!(p.kb);
+        row["ContentSHA1"] = json!(sha1);
+        let targets = if let Some(raw) = locations.get(&p.digest) {
+            row["LocationSource"] = json!("GET_FILE_LOCATIONS");
+            vec![raw.clone()]
+        } else {
+            row["LocationSource"] = json!("WSUS_CONTENT");
+            store_urls(origin, &sha1, settings.allow_http_content)?
+        };
+        for target in targets {
+            // Clear the previous response before a permitted fallback.
+            row.as_object_mut().ok_or("FAILED")?.remove("ServerMessage");
+            let url = content_url(origin, &target, settings.allow_http_content)?;
+            row["ContentProtocol"] = json!(if url.starts_with("https://") {
+                "https"
+            } else {
+                "http"
+            });
+            announce(if advertised.is_some() {
+                format!(
+                    "正在获取并校验 {} / Retrieving and verifying {}",
+                    p.kb, p.kb
+                )
+            } else {
+                format!(
+                    "WSUS 未返回文件地址，按摘要核对内容库 {} / Checking WSUS content by digest for {}",
+                    p.kb, p.kb
+                )
+            });
+            let (state, file, hash, message) = fetch(&url, p);
+            if let Some(message) = message {
+                row["ServerMessage"] = Value::String(message);
+            }
+            match state {
+                "CACHED" | "VERIFIED" => {
+                    row["State"] = json!(state);
+                    row["File"] = json!(file);
+                    row["SHA256"] = json!(hash);
+                    return Ok(());
+                }
+                // Only a definitive 404/410 for a derived location permits a
+                // second explicitly allowed origin or another eligible digest.
+                "MISSING" if advertised.is_none() => continue,
+                _ => return Err(state),
+            }
+        }
+    }
+    Err("NO_LOCATION")
+}
+
 fn stage(
     origin: &str,
     dir: &Path,
@@ -470,7 +560,7 @@ fn stage(
     settings: WsusOptions,
     mut announce: impl FnMut(String),
     lookup: impl FnOnce(&[String]) -> Result<Locations>,
-    mut fetch: impl FnMut(&str, &Package) -> (&'static str, String, String),
+    mut fetch: impl FnMut(&str, &Package) -> FetchResult,
 ) -> Value {
     let automatic = matches!(order, Order::Missing(_));
     let (mut items, needs, choices) = match order {
@@ -546,35 +636,17 @@ fn stage(
             items[n]["State"] = json!("WSUS_ERROR");
             continue;
         };
-        let Some((selected, raw)) = packages
-            .into_iter()
-            .find_map(|p| urls.get(&p.digest).map(|url| (p, url)))
-        else {
-            items[n]["State"] = json!("MISSING");
-            continue;
-        };
-        let url = match content_url(origin, raw, settings.allow_http_content) {
-            Ok(url) => url,
-            Err(reason) => {
-                items[n]["State"] = json!(reason);
-                continue;
-            }
-        };
-        items[n]["KB"] = json!(selected.kb);
-        if selected.sha256.len() != 64 {
-            items[n]["State"] = json!("UNSUPPORTED");
-            continue;
-        }
-        announce(format!(
-            "正在获取并校验 {} / Retrieving and verifying {}",
-            selected.kb, selected.kb
-        ));
-        let (state, file, hash) = fetch(&url, selected);
-        items[n]["State"] = json!(state);
-        if matches!(state, "CACHED" | "VERIFIED") {
-            files = true;
-            items[n]["File"] = json!(file);
-            items[n]["SHA256"] = json!(hash);
+        match retrieve(
+            &mut items[n],
+            origin,
+            settings,
+            &packages,
+            urls,
+            &mut announce,
+            &mut fetch,
+        ) {
+            Ok(()) => files = true,
+            Err(reason) => items[n]["State"] = json!(reason),
         }
     }
     let state = if locations.is_err() {
@@ -597,7 +669,7 @@ fn stage(
     outcome["SkipCertificateCheck"] = json!(settings.skip_certificate_check);
     outcome["AllowHttpContent"] = json!(settings.allow_http_content);
     if let Err(error) = locations {
-        outcome["Diagnostic"] = super::wsus::diagnostic(&error);
+        outcome["Diagnostic"] = super::wsus::endpoint_diagnostic(&error, origin);
     }
     outcome
 }
@@ -673,6 +745,8 @@ pub(super) fn actionable(downloads: &Value) -> bool {
                     Some(
                         "PLANNED"
                             | "MISSING"
+                            | "NO_LOCATION"
+                            | "ACCESS_DENIED"
                             | "SOURCE_REJECTED"
                             | "HTTP_CONTENT_DISABLED"
                             | "HASH_ERROR"
@@ -742,7 +816,33 @@ pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String
     let Some((host, port)) = origin_parts(&origin) else {
         return "请填写 WSUS 地址 / Enter the WSUS address.".into();
     };
+    // Only the explicit test opens a short TCP probe. Connect to the same
+    // private IP used for GetConfig, never a second DNS result or another port.
+    let mut connected = false;
     let response = resolve(host, port).and_then(|ip| {
+        use std::{
+            io::ErrorKind,
+            net::{SocketAddr, TcpStream},
+            time::Duration,
+        };
+        let target = if ip.is_empty() { host } else { ip.as_str() };
+        let addr = target
+            .parse::<Ipv4Addr>()
+            .ok()
+            .filter(Ipv4Addr::is_private)
+            .ok_or(TransportError("DNS_PRIVATE", 0))?;
+        let endpoint = SocketAddr::from((addr, port));
+        let probe =
+            TcpStream::connect_timeout(&endpoint, Duration::from_secs(8)).map_err(|err| {
+                let op = match err.kind() {
+                    ErrorKind::TimedOut | ErrorKind::WouldBlock => "TCP_TIMEOUT",
+                    ErrorKind::ConnectionRefused => "TCP_REFUSED",
+                    _ => "TCP_CONNECT",
+                };
+                TransportError(op, err.raw_os_error().unwrap_or_default() as u32)
+            })?;
+        drop(probe);
+        connected = true;
         wsus::get_config(&mut |path, action, xml| {
             transfer::post(
                 host,
@@ -758,8 +858,15 @@ pub(crate) fn test_wsus_connection(input: &str, settings: WsusOptions) -> String
     match response {
         Ok(_) => "GetConfig 成功。仅读取了服务配置，未测试授权或下载。\r\nGetConfig succeeded. Authorization and package downloads were not tested.".into(),
         Err(err) => {
-            let d=wsus::diagnostic(&err);
-            format!("{}\r\n{}\r\n{}", d["Summary"].as_str().unwrap_or_default(), d["Message"].as_str().unwrap_or_default(), d["MessageEn"].as_str().unwrap_or_default())
+            let d = wsus::endpoint_diagnostic(&err, &origin);
+            let prefix = if connected { "TCP 可达 / TCP reachable    " } else { "" };
+            let reply = super::server_response(&d, true).unwrap_or_default();
+            format!(
+                "{prefix}{}\r\n{reply}\r\n{}\r\n{}",
+                d["Summary"].as_str().unwrap_or_default(),
+                d["Message"].as_str().unwrap_or_default(),
+                d["MessageEn"].as_str().unwrap_or_default(),
+            )
         }
     }
 }
@@ -913,7 +1020,7 @@ mod tests {
                 "https://wsus.example.test:8531/delta.cab",
                 "SOURCE_REJECTED",
             ),
-            ("", "MISSING"),
+            ("", "CACHED"),
         ] {
             let mut fetched = 0;
             let result = stage(
@@ -933,7 +1040,7 @@ mod tests {
                 |_, package| {
                     fetched += 1;
                     assert_eq!(package.kb, "KB5134786");
-                    ("CACHED", "checked.msu".into(), package.sha256.clone())
+                    ("CACHED", "checked.msu".into(), package.sha256.clone(), None)
                 },
             );
             assert_eq!(fetched, usize::from(expected == "CACHED"));
@@ -942,6 +1049,134 @@ mod tests {
             assert_eq!(result["Items"][0]["State"], expected);
         }
         Ok(())
+    }
+
+    #[test]
+    fn manual_26h2_missing_location_checks_only_the_pinned_msu() -> Result<()> {
+        let groups = catalog_groups();
+        let group = groups
+            .iter()
+            .find(|g| g.build == 26300 && g.product == "Client")
+            .unwrap();
+        let index = group
+            .packages
+            .iter()
+            .position(|p| p.kb == "KB5137299")
+            .unwrap();
+        let selected = group.select(&[index])?;
+        const SHA1: &str = "39076C826F79CF5F914C7765254F17EE244DE294";
+        const PATH: &str = "/Content/94/39076C826F79CF5F914C7765254F17EE244DE294.msu";
+        const HTTP: &str = "http://wsus.example.test:8530";
+        for (origin, allow, first, expected, count) in [
+            (HTTP, false, "VERIFIED", "VERIFIED", 1),
+            (ORIGIN, false, "MISSING", "NO_LOCATION", 1),
+            (ORIGIN, true, "MISSING", "VERIFIED", 2),
+            (ORIGIN, true, "CACHED", "CACHED", 1),
+            (ORIGIN, true, "ACCESS_DENIED", "ACCESS_DENIED", 1),
+            (ORIGIN, true, "HASH_ERROR", "HASH_ERROR", 1),
+            (ORIGIN, true, "SIGNATURE_ERROR", "SIGNATURE_ERROR", 1),
+            (ORIGIN, true, "FAILED", "FAILED", 1),
+        ] {
+            let mut calls = 0;
+            let out = stage(
+                origin,
+                Path::new("Packages"),
+                Order::Manual(&selected),
+                WsusOptions {
+                    allow_http_content: allow,
+                    ..Default::default()
+                },
+                |_| {},
+                |needs| {
+                    assert_eq!(needs, ["OQdsgm95z1+RTHdlJU8X7iRN4pQ="]);
+                    Ok(Locations::new())
+                },
+                |url, p| {
+                    let endpoint = if calls == 0 { origin } else { HTTP };
+                    assert_eq!(url, format!("{endpoint}{PATH}"));
+                    assert_eq!(p.kb, "KB5137299");
+                    assert_eq!(p.size, 106_604_901);
+                    assert_eq!(
+                        p.sha256,
+                        "CE24BA9600F2CBE80ECFB77F62B7ACE19F65B5FA4AFC8C0B93C26909716FB111"
+                    );
+                    calls += 1;
+                    (
+                        if calls == 1 { first } else { "VERIFIED" },
+                        format!("{}.msu", p.sha256),
+                        p.sha256.clone(),
+                        match (calls, first) {
+                            (1, "MISSING") => Some("HTTP/1.1 404 Not Found".to_owned()),
+                            (1, "ACCESS_DENIED") => Some("HTTP/1.1 403 Forbidden".to_owned()),
+                            _ => None,
+                        },
+                    )
+                },
+            );
+            let item = &out["Items"][0];
+            assert_eq!(calls, count);
+            assert_eq!(item["LocationSource"], "WSUS_CONTENT");
+            assert_eq!(item["ContentSHA1"], SHA1);
+            assert_eq!(
+                item["ServerMessage"],
+                match expected {
+                    "NO_LOCATION" => json!("HTTP/1.1 404 Not Found"),
+                    "ACCESS_DENIED" => json!("HTTP/1.1 403 Forbidden"),
+                    _ => Value::Null,
+                }
+            );
+            assert_eq!(
+                item["ContentProtocol"],
+                if origin == HTTP || count == 2 {
+                    "http"
+                } else {
+                    "https"
+                }
+            );
+            assert_eq!(item["State"], expected);
+            if !matches!(expected, "VERIFIED" | "CACHED") {
+                assert_eq!(item["File"], "");
+                assert_eq!(out["Directory"], "");
+                assert!(actionable(&out));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn supplied_location_is_never_overridden_even_when_unavailable() {
+        let p = CATALOG.iter().find(|p| p.kb == "KB5137299").unwrap();
+        let settings = WsusOptions {
+            allow_http_content: true,
+            ..Default::default()
+        };
+        for (raw, expected) in [
+            ("https://wsus.example.test:8531/item.msu", "MISSING"),
+            (
+                "https://elsewhere.example.test:8531/item.msu",
+                "SOURCE_REJECTED",
+            ),
+            ("http://wsus.example.test:8530/item.cab", "SOURCE_REJECTED"),
+        ] {
+            let mut row = json!({});
+            let mut calls = 0;
+            let result = retrieve(
+                &mut row,
+                ORIGIN,
+                settings,
+                &[p],
+                &Locations::from([(p.digest.clone(), raw.to_owned())]),
+                &mut |_| {},
+                &mut |url, _| {
+                    assert_eq!(url, raw);
+                    calls += 1;
+                    ("MISSING", String::new(), String::new(), None)
+                },
+            );
+            assert_eq!(result, Err(expected));
+            assert_eq!(calls, usize::from(expected == "MISSING"));
+            assert_eq!(row["LocationSource"], "GET_FILE_LOCATIONS");
+        }
     }
 
     #[test]
@@ -975,9 +1210,9 @@ mod tests {
             },
             |_, p| {
                 if p.kb == "KB5062572" {
-                    ("HASH_ERROR", String::new(), String::new())
+                    ("HASH_ERROR", String::new(), String::new(), None)
                 } else {
-                    ("VERIFIED", "full.msu".into(), p.sha256.clone())
+                    ("VERIFIED", "full.msu".into(), p.sha256.clone(), None)
                 }
             },
         );
@@ -1017,6 +1252,8 @@ mod tests {
         assert!(!actionable(&result("READY", ORIGIN, &[], "")));
         for state in [
             "MISSING",
+            "NO_LOCATION",
+            "ACCESS_DENIED",
             "SOURCE_REJECTED",
             "HASH_ERROR",
             "SIGNATURE_ERROR",
@@ -1222,9 +1459,14 @@ mod tests {
                 |_, p| {
                     calls.push(p.kb.clone());
                     if ubr == 3000 {
-                        ("HASH_ERROR", String::new(), String::new())
+                        ("HASH_ERROR", String::new(), String::new(), None)
                     } else {
-                        ("VERIFIED", format!("{}.msu", p.sha256), p.sha256.clone())
+                        (
+                            "VERIFIED",
+                            format!("{}.msu", p.sha256),
+                            p.sha256.clone(),
+                            None,
+                        )
                     }
                 },
             );
@@ -1244,7 +1486,7 @@ mod tests {
                 "http://wsus.example.test:8530/a.msu",
                 "HTTP_CONTENT_DISABLED",
             ),
-            ("empty", "MISSING"),
+            ("empty", "NO_LOCATION"),
             ("error", "WSUS_ERROR"),
         ] {
             let mut calls = 0;
@@ -1264,11 +1506,22 @@ mod tests {
                 },
                 |_, p| {
                     calls += 1;
+                    if response == "empty" {
+                        assert_eq!(p.kb, if calls == 1 { "KB5143581" } else { "KB5134786" });
+                        return ("MISSING", String::new(), String::new(), None);
+                    }
                     assert_eq!(p.kb, "KB5143581");
-                    ("SIGNATURE_ERROR", String::new(), String::new())
+                    ("SIGNATURE_ERROR", String::new(), String::new(), None)
                 },
             );
-            assert_eq!(calls, usize::from(expected == "SIGNATURE_ERROR"));
+            assert_eq!(
+                calls,
+                match expected {
+                    "SIGNATURE_ERROR" => 1,
+                    "NO_LOCATION" => 2,
+                    _ => 0,
+                }
+            );
             assert_eq!(result["Items"][1]["State"], expected);
             assert_eq!(result["Directory"], "");
         }

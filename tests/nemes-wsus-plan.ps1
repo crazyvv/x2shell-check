@@ -63,6 +63,7 @@ function Start-WsusPlan([int]$Build,$Ubr,[string]$Missing,[int]$ProductType=3) {
     $scenario.Source='https://WSUS.CORP.TEST:443'
     $scenario.Inventory=@{}
     $scenario.Transfers=@()
+    $scenario.Urls=@()
 }
 function Test-NemesX64 { !$scenario.UnsupportedCpu }
 function Get-NemesSSU($Build) { $scenario.SSU }
@@ -98,11 +99,18 @@ function Get-NemesWsusLocations($ComputerName,$Digests,$Post) {
 function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$SkipCertificateCheck) {
     $scenario.FileSkip=$SkipCertificateCheck.IsPresent
     $expectedOrigin=if ($scenario.ExpectedOrigin) { $scenario.ExpectedOrigin } else { $scenario.Origin }
-    $pkg=$rustCatalog | Where-Object { $Url.EndsWith('/'+$_.Name) } | Select-Object -First 1
+    $scenario.Urls+=$Url
+    $standard=$Url.EndsWith('/Content/'+$Sha1.Substring(38)+'/'+$Sha1+'.msu')
+    if ($standard -and $scenario.Allow -and $scenario.Urls.Count -eq 2) { $expectedOrigin='http://wsus.corp.test:8530' }
+    $pkg=$rustCatalog | Where-Object {
+        $Url.EndsWith('/'+$_.Name) -or ($standard -and $Sha1 -ceq (Get-HexDigest $_.Digest))
+    } | Select-Object -First 1
     $scenario.Transfers+=@($pkg.KB)
     if (!$pkg -or $Sha256 -cne $pkg.SHA256 -or $Size -ne $pkg.Size -or $Sha1 -cne (Get-HexDigest $pkg.Digest) -or
         $PinnedIp -cne $scenario.Pin -or !$Url.StartsWith($expectedOrigin+'/')) { throw 'unexpected transfer arguments' }
-    if ($pkg.KB -eq $scenario.FailKB) { return @{State=$scenario.Failure} }
+    if ($standard -and $scenario.StoreMissing) { return @{State='MISSING'} }
+    if ($standard -and $scenario.TryMixed -and $Url.StartsWith('https://')) { return @{State='MISSING';ServerMessage='HTTP/1.1 404 Not Found'} }
+    if ($pkg.KB -eq $scenario.FailKB) { return @{State=$scenario.Failure;ServerMessage=$scenario.ServerMessage} }
     $outcome=if ($scenario.Cached) { 'CACHED' } else { 'VERIFIED' }
     @{State=$outcome;File=$Sha256+'.msu';SHA256=$Sha256}
 }
@@ -204,8 +212,9 @@ $scenario.Omitted=@('KB5143899')
 Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5043080,KB5060842,KB5143579'
 Start-WsusPlan 26100 4349 'KB5143579' 1
 $scenario.Omitted=@('KB5143899','KB5143579')
-Test-WsusPlan INCOMPLETE 'INSTALLED,INSTALLED,MISSING' 1
-foreach ($failure in 'HASH_ERROR','SIGNATURE_ERROR','MISSING') {
+$scenario.StoreMissing=$true
+Test-WsusPlan INCOMPLETE 'INSTALLED,INSTALLED,NO_LOCATION' 1 'KB5143899,KB5143579'
+foreach ($failure in 'HASH_ERROR','SIGNATURE_ERROR','MISSING','ACCESS_DENIED') {
     Start-WsusPlan 26100 4349 'KB5143579' 1
     $scenario.FailKB='KB5143899'
     $scenario.Failure=$failure
@@ -231,6 +240,49 @@ foreach ($source in 'https://other.corp.test:8531','https://wsus.corp.test','htt
     $scenario.Source=$source
     Test-WsusPlan INCOMPLETE 'SOURCE_REJECTED' 1
 }
+# A WSUS query with no matching location can still have the exact standalone file.
+# SOAP 成功但位置为空时，按 Windows 11 26H2 x64 完整包摘要核对同机内容库。
+$expectedSHA1='39076C826F79CF5F914C7765254F17EE244DE294'
+$expectedPath='/Content/94/'+$expectedSHA1+'.msu'
+Start-WsusPlan 26300 9999 KB5137299 1
+$scenario.Omitted=@('KB5137299')
+$scenario.Address='http://10.20.30.40:8530'
+Test-WsusPlan READY VERIFIED 1 KB5137299
+$pkg=$scenario.Report.Items[0]
+Assert-WsusPlan ($scenario.Urls.Count -eq 1 -and $scenario.Urls[0] -ceq $scenario.Address+$expectedPath -and
+    $pkg.ContentSHA1 -ceq $expectedSHA1 -and $pkg.LocationSource -ceq 'WSUS_CONTENT' -and $pkg.ContentProtocol -ceq 'http' -and
+    $pkg.SHA256 -ceq 'CE24BA9600F2CBE80ECFB77F62B7ACE19F65B5FA4AFC8C0B93C26909716FB111') 'full MSU recovered by digest only'
+foreach ($allow in $false,$true) {
+    Start-WsusPlan 26300 9999 KB5137299 1
+    $scenario.Address='https://wsus.corp.test:8531'
+    $scenario.Omitted=@('KB5137299')
+    $scenario.Allow=$allow
+    $scenario.Skip=$true
+    $scenario.TryMixed=$true
+    if ($allow) {
+        Test-WsusPlan READY VERIFIED 1 'KB5137299,KB5137299'
+        Assert-WsusPlan ($scenario.Urls[1] -ceq 'http://wsus.corp.test:8530'+$expectedPath -and !$scenario.FileSkip) 'authorized mixed content only after a 404'
+    } else { Test-WsusPlan INCOMPLETE NO_LOCATION 1 KB5137299 }
+    if ($allow) { Assert-WsusPlan (!$scenario.Report.Items[0].ServerMessage) 'successful retry has no stale 404' }
+    else { Assert-WsusPlan ($scenario.Report.Items[0].ServerMessage -ceq 'HTTP/1.1 404 Not Found') 'last 404 retained' }
+    Assert-WsusPlan ($scenario.Urls[0] -ceq $scenario.Address+$expectedPath -and $scenario.Dns -eq 1) 'HTTPS first and single private address pin'
+}
+foreach ($failure in 'HASH_ERROR','SIGNATURE_ERROR','ACCESS_DENIED','FAILED') {
+    Start-WsusPlan 26300 9999 KB5137299 1
+    $scenario.Omitted=@('KB5137299')
+    $scenario.Allow=$true
+    $scenario.FailKB='KB5137299'
+    $scenario.Failure=$failure
+    Test-WsusPlan INCOMPLETE $failure 1 KB5137299
+    Assert-WsusPlan ($scenario.Urls.Count -eq 1 -and $scenario.Urls[0].StartsWith('https://')) 'no downgrade on failed checks'
+}
+Start-WsusPlan 26300 9999 KB5137299 1
+$scenario.Allow=$true
+$scenario.FailKB='KB5137299'
+$scenario.Failure='MISSING'
+Test-WsusPlan INCOMPLETE MISSING 1 KB5137299
+Assert-WsusPlan ($scenario.Report.Items[0].LocationSource -ceq 'GET_FILE_LOCATIONS') 'do not override an advertised address'
+
 # HTTP input defaults to 8530. HTTP URLs in SOAP retain their actual port, normally 80.
 # HTTP 输入默认 8530，响应中省略端口的绝对地址仍表示 80。
 foreach ($port in 8530,80,8123) {
@@ -295,4 +347,34 @@ $lines=(Get-DownloadLines $sample) -join ' '
 Assert-WsusPlan ($sample.Summary.补丁包结果 -match '跳过 WSUS 证书验证' -and $sample.SummaryEn.PackageResults -match 'HTTP port 8530' -and
     $lines -match 'GetConfig / TLS' -and $lines -match 'IP SAN' -and $lines -match '完整域名' -and $lines -notmatch 'secret') 'bilingual safe diagnostics and warnings'
 
+Assert-WsusPlan ($lines -match '未收到服务端错误原文' -and $lines -match 'No server error text received') 'local failures have no server text'
+Start-WsusPlan 26100 0 'KB5137282'
+$scenario.FailKB='KB5137282'
+$scenario.Failure='ACCESS_DENIED'
+$scenario.ServerMessage='HTTP/1.1 403 Forbidden'
+Test-WsusPlan INCOMPLETE ACCESS_DENIED 1 KB5137282
+Assert-WsusPlan ($scenario.Report.Items[0].ServerMessage -ceq $scenario.ServerMessage) 'file response in JSON'
+$sample.Downloads=$scenario.Report
+Add-DownloadSummary $sample $sample.Summary
+Add-DownloadSummary $sample $sample.SummaryEn -English
+$lines=(Get-DownloadLines $sample) -join ' '
+Assert-WsusPlan ($sample.Summary.补丁包结果 -match '服务端原文 +HTTP/1.1 403 Forbidden' -and
+    $sample.SummaryEn.PackageResults -match 'Server response +HTTP/1.1 403 Forbidden' -and
+    $lines -match '服务端原文 / Server response +HTTP/1.1 403 Forbidden' -and
+    [regex]::Matches($lines,'HTTP/1.1 403 Forbidden').Count -eq 1) 'one raw line in the console plus both summaries'
+
 Write-Host 'WSUS download plan fixtures passed / WSUS 下载计划离线测试通过'
+
+foreach ($stage in 'TCP','TLS','Response') {
+    $failure=[TimeoutException]::new('secret')
+    $failure.Data['NemesPhase']=$stage
+    $info=Get-NemesQueryDiagnostic GetConfig $failure $true 'https://10.0.0.1:8531'
+    if ($stage -eq 'Response') {
+        $custom=Get-NemesQueryDiagnostic GetConfig $failure $true 'https://10.0.0.1:8530'
+        Assert-WsusPlan ($custom.MessageEn -match 'response') 'a response timeout on custom TLS is not a handshake error'
+    }
+    Assert-WsusPlan ($info.TransportPhase -ceq $stage -and $info.Code -ceq 'TIMEOUT' -and
+        $info.MessageEn -match $stage -and $info.MessageEn -notmatch 'secret') "timeout during $stage"
+}
+$info=Get-NemesQueryDiagnostic GetConfig ([Security.Authentication.AuthenticationException]::new('secret')) $true 'https://10.0.0.1:8530'
+Assert-WsusPlan ($info.Code -eq 'TLS' -and $info.MessageEn -match 'HTTP 8530' -and $info.Message -match 'HTTPS 8531') 'TLS on common HTTP port'

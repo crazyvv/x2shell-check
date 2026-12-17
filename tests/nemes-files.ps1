@@ -80,6 +80,7 @@
         [IO.File]::WriteAllText($path,'<preserve virtualPath="/note%22%0Atext?secret=redact-me"/>')
         Get-FileEvidence (Get-Item $path) Temp $budget
         Assert-FileCase ($r.Counts.File -eq 1 -and ($r.Findings | ConvertTo-Json -Depth 8) -notmatch 'redact-me') 'metadata redaction / 编译元数据脱敏'
+        Assert-FileCase ($r.Findings[1].Details.Signal -eq 'Compiled' -and $r.Findings[1].Details.CVE -eq 'CVE-2026-142748') 'attribute metadata / 编译元数据分类'
         $path=Join-Path $folder 'iis.exe'
         [IO.File]::WriteAllText($path,'inert example')
         Get-FileEvidence (Get-Item $path) Temp $budget
@@ -134,6 +135,45 @@
         Assert-FileCase ($r.Counts.Request -eq 1 -and !$r.Counts.Incident -and $r.Findings[0].Rule -like 'CVE-2026-105519 *') 'HTTP 200 is not proof of compromise / HTTP 200 不能证明成功入侵'
         Assert-FileCase ((Get-CheckEnglish $r.Findings[0].Rule) -match '^Suspicious request.*CVE-2026-105519') 'English guidance / 英文指引'
         Assert-FileCase ($r.Findings[0].Details.Status -eq '200' -and ($r | ConvertTo-Json -Depth 8) -notmatch 'redact-me') 'redacted request evidence / 请求证据脱敏'
+        # Inert log fields only. Anonymous activity and a 2xx status alone are not evidence.
+        # 仅回放模拟日志。不能仅凭匿名访问或 2xx 状态码认定利用成功。
+        foreach ($value in 'data&term=/web.config','admin/signin.aspx','admin/images/logo.png','web.config.bak') {
+            $hit=Get-RequestSignal '/assets/WebResource.axd' -LogRecord -AsRecord -Query ("text=/(X(label/../"+$value)
+            Assert-FileCase ($hit.Signal -eq 'RequestIIS' -and !$hit.Target) 'exclude unrelated paths / 排除无关目标'
+        }
+        [IO.File]::WriteAllLines($log,@(
+            '#Fields: date time cs-method cs-username cs-uri-stem cs-uri-query sc-status sc-substatus',
+            "$stamp GET - /admin/signin.aspx - 200 0",
+            "$stamp GET - /admin/home.aspx - 200 0",
+            "$stamp GET - /assets/WebResource.axd d=normal 200 0",
+            "$stamp GET - /machine.config - 200 0",
+            "$stamp GET - /note%22 - 200 0",
+            "$stamp GET - /note%22 - 200 0",
+            "$stamp GET - /manual/../site - 200 0",
+            "$stamp GET - /admin/note%22%0Atext - 200 0",
+            "$stamp GET redact-user /admin/note%22%0Atext - 200 0",
+            "$stamp GET - /note%22%0Atext/web.config - 403 0",
+            "$stamp HEAD - /note%22%0Atext/web.config - 200 0",
+            "$stamp GET - /note%22%0Atext/web.config - 200 1",
+            "$stamp GET - /WebResource.axd test=/(X(redact-param/../machine.config 206 0",
+            "$stamp GET - /(X(label/../note%22%0Atext - 200 0",
+            '#Fields: date time cs-method cs-uri-stem sc-status',
+            "$stamp GET /admin/note%22%0Atext 200"
+        ))
+        $r=New-Check
+        Get-LogEvidence
+        Assert-FileCase ($r.Counts.Request -eq 8 -and $r.Counts.Inventory -eq 2 -and !$r.Counts.Incident) 'separate requests and weak markers / 区分请求和弱线索'
+        Assert-FileCase ($r.Findings[0].Details.AuthAnomaly -and $r.Findings[0].Details.CVE -eq 'CVE-2026-142748') 'anonymous sensitive access / 敏感路径的匿名访问'
+        foreach ($f in $r.Findings[1..4]) {
+            Assert-FileCase (!$f.Details.AuthAnomaly -and !$f.Details.KeyExposure) 'method, identity and status matter / 核对方法、用户和响应状态'
+        }
+        $config=$r.Findings[5].Details
+        Assert-FileCase ($config.CVE -eq 'CVE-2026-105519' -and $config.AuthAnomaly -and $config.KeyExposure) 'configuration hint only / 配置访问线索'
+        Assert-FileCase ($r.Findings[6].Details.Signal -eq 'RequestBoth') 'count an overlapping request once / 重叠请求仅记一条'
+        Assert-FileCase ($r.Findings[7].Details.AuthUnavailable -and !$r.Findings[7].Details.AuthAnomaly -and
+            ($r.Gaps.Keys -like 'AuthScope | *')) 'missing user leaves auth unknown / 缺用户字段时授权待核实'
+        Assert-FileCase ($r.Findings[8].Details.Occurrences -eq 2 -and $r.Findings[9].Details.Occurrences -eq 1) 'aggregate weak markers / 汇总单一特征'
+        Assert-FileCase (($r | ConvertTo-Json -Depth 8) -notmatch 'redact-') 'no raw identity or query / 不导出用户名和查询参数'
         [IO.File]::WriteAllLines($log,@($header,"$stamp /normal - 200","$stamp /normal - 200 0 extra",
             "$stamp - - 200 0","$stamp /normal - abc 0","$stamp /normal - 200 err","2026-02-30 12:00:00 /normal - 200 0",
             '#Fields: date time cs-uri-stem sc-status',"$stamp /health 200",

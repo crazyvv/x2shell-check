@@ -24,7 +24,9 @@
     "WSUS_ERROR": "查询失败，未下载",
     "SOURCE_REJECTED": "下载地址被拒绝，请核对完整 MSU 的协议、主机和端口",
     "HTTP_CONTENT_DISABLED": "WSUS 提供同主机 HTTP 8530 文件，默认已阻止。接受明文风险后可显式允许",
-    "UNSUPPORTED": "内置目录暂无可核验的适用完整 MSU"
+    "UNSUPPORTED": "内置目录暂无可核验的适用完整 MSU",
+    "NO_LOCATION": "WSUS 未返回文件位置，内容库也未找到完整 MSU。请核对产品同步、审批和文件缓存。",
+    "ACCESS_DENIED": "WSUS 文件访问被拒绝。请核对 Content 目录权限及 SSL 要求。"
   },
   "DownloadWarning": {
     "HTTP": "警告！HTTP 明文传输主机名、客户端标识、会话和文件，可能被截取或篡改。",
@@ -136,7 +138,16 @@
     "Boot": "系统启动事件",
     "HashScope": "文件哈希范围",
     "QueryScope": "请求字段范围",
-    "DefenderScope": "Defender 历史记录范围"
+    "DefenderScope": "Defender 历史记录范围",
+    "CrashScope": "IIS 进程故障与 WAS 事件",
+    "NetworkScope": "历史网络与 DNS 事件",
+    "IISFault": "应用错误与 Windows 错误报告",
+    "WAS": "应用程序池故障",
+    "Sysmon3": "Sysmon 网络连接",
+    "Sysmon22": "Sysmon DNS 查询",
+    "Security5156": "安全日志中命中目标 IP 的连接",
+    "AuthScope": "授权上下文",
+    "TraceScope": "时序关联范围"
   },
   "Details": {
     "Status": "HTTP 状态码",
@@ -155,7 +166,19 @@
     "ChildRecord": "子进程记录号",
     "WindowStartUtc": "关联开始时间",
     "SignalLine": "可疑调用行号",
-    "SubStatus": "HTTP 子状态码"
+    "SubStatus": "HTTP 子状态码",
+    "ThreatFamily": "威胁家族",
+    "Indicator": "命中指标",
+    "EventId": "事件编号",
+    "Signal": "证据类型",
+    "CVE": "漏洞编号",
+    "WorkerPID": "工作进程 PID",
+    "WorkerGuid": "工作进程 GUID",
+    "ChildPID": "子进程 PID",
+    "AuthAnomaly": "访问敏感资源的匿名请求，需核实授权",
+    "KeyExposure": "配置访问线索，未证实密钥泄露",
+    "AuthUnavailable": "授权信息不足",
+    "Occurrences": "记录数"
   },
   "ComponentState": {
     "NOT_APPLICABLE": "不适用",
@@ -186,5 +209,28 @@
     "INSTALLED": "当前已安装",
     "UNKNOWN": "安装状态待核实",
     "CONFLICT": "更新证据冲突"
+  },
+  "Signal": {
+    "RequestFramework": "运行时编译相关请求",
+    "RequestIIS": "IIS 路径异常请求",
+    "RequestBoth": "同时命中两项请求规则",
+    "Compiled": "异常编译元数据",
+    "WeakFramework": "孤立编译路径特征",
+    "WeakIIS": "孤立 IIS 路径特征",
+    "Child": "异常工作进程子进程",
+    "CompileChain": "编译、加载及异常子进程关联",
+    "CompileLead": "短时间编译与子进程线索",
+    "Task": "可疑计划任务",
+    "Exclusion": "敏感排除项",
+    "Crash": "IIS 故障记录",
+    "DefenderFramework": "ASP.NET 漏洞防护记录",
+    "DefenderIIS": "IIS 漏洞防护记录",
+    "DefenderPayload": "关联载荷告警",
+    "DefenderOther": "其他相关防护记录",
+    "NetworkIOC": "IIS 工作进程网络指标",
+    "NetworkOther": "其他进程网络指标",
+    "Drop": "可疑文件线索",
+    "Connection": "工作进程外联命中",
+    "AuthAnomalyIIS": "IIS 匿名访问线索"
   }
 }

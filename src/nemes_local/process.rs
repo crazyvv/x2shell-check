@@ -170,6 +170,8 @@ fn identity(
 
 struct Child {
     pid: Option<u32>,
+    worker_pid: Option<u32>,
+    worker_guid: Option<String>,
     name: String,
     at: DateTime<Utc>,
     reference: String,
@@ -177,13 +179,33 @@ struct Child {
     alert: bool,
 }
 
+// A payload alias is not sufficient on its own. For ProgramData require
+// both a known campaign name and an unusual launch or exclusion context.
+pub(super) fn staged_alias(path: &str) -> bool {
+    static ALIAS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:[a-z]:[/\\]programdata|%programdata%)[/\\](?:[^/\\\r\n]+[/\\])*(?:iis|iisadmin(?:\.exe)?|dllhost|dll|sihosts)\.exe$").unwrap()
+    });
+    ALIAS.is_match(path)
+}
+
+pub(super) fn staged_program(path: &str) -> bool {
+    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)^(?:(?:[a-z]:)?(?:[/\\][^/\\"]*)*[/\\](?:temp|users[/\\]public|inetpub[/\\]wwwroot)|%(?:temp|tmp|public)%)[/\\][^"\r\n]{1,240}\.(?:exe|ps1|cmd|bat|vbs|hta|js|wsf|scr|com)$"#).unwrap()
+    });
+    PROGRAM.is_match(path) || staged_alias(path)
+}
+
 // Treat a single argument as a path. Do not join a temporary log directory
 // with an unrelated file argument, or interpret text passed to dir/echo.
-fn suspicious_arguments(name: &str, command: &str) -> bool {
-    static ARG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"\r\n]*"|[^\s"]+"#).unwrap());
-    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)^(?:[a-z]:)?(?:[/\\][^/\\"]*)*[/\\](?:temp|users[/\\]public|appdata)[/\\][^"\r\n]{1,240}\.(?:exe|ps1|cmd|bat|vbs|hta|js)$"#).unwrap()
+pub(super) fn suspicious_arguments(name: &str, command: &str, from_worker: bool) -> bool {
+    // User-local programs are common in maintenance tasks. Require IIS worker
+    // parentage to treat an AppData target alone as unusual.
+    static USER_PROGRAM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)^(?:[a-z]:)?(?:[/\\][^/\\"]*)*[/\\]appdata[/\\][^"\r\n]{1,240}\.(?:exe|ps1|cmd|bat|vbs|hta|js|wsf|scr|com)$"#).unwrap()
     });
+    let risky_target =
+        |path: &str| staged_program(path) || (from_worker && USER_PROGRAM.is_match(path));
+    static ARG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"\r\n]*"|[^\s"]+"#).unwrap());
     let mut tokens = ARG
         .find_iter(command)
         .map(|m| m.as_str().trim_matches('"'))
@@ -204,7 +226,7 @@ fn suspicious_arguments(name: &str, command: &str) -> bool {
         if target.eq_ignore_ascii_case("call") {
             target = tokens.next().unwrap_or_default();
         }
-        if PROGRAM.is_match(target) {
+        if risky_target(target) {
             return true;
         }
         launcher = tool(target);
@@ -228,7 +250,7 @@ fn suspicious_arguments(name: &str, command: &str) -> bool {
                     } else {
                         inline
                     };
-                    return PROGRAM.is_match(target);
+                    return risky_target(target);
                 }
                 "-executionpolicy" | "-ep" | "-windowstyle" | "-w" | "-inputformat"
                 | "-outputformat" | "-workingdirectory" | "-configurationname" => {
@@ -237,17 +259,23 @@ fn suspicious_arguments(name: &str, command: &str) -> bool {
                     }
                 }
                 _ if token.starts_with('-') => (),
-                _ => return PROGRAM.is_match(token),
+                _ => return risky_target(token),
             }
         }
         return false;
+    }
+    if matches!(launcher.as_str(), "wscript" | "cscript") {
+        // Arguments following the actual script may be ordinary output files.
+        return tokens
+            .find(|t| !t.starts_with("//"))
+            .is_some_and(risky_target);
     }
     let remote = matches!(
         launcher.as_str(),
         "mshta" | "regsvr32" | "rundll32" | "certutil" | "bitsadmin"
     );
     tokens.any(|arg| {
-        PROGRAM.is_match(arg)
+        risky_target(arg)
             || (remote && {
                 let lower = arg.to_ascii_lowercase();
                 lower.contains("http://") || lower.contains("https://")
@@ -274,19 +302,26 @@ fn child(
     if name.is_empty() {
         return None;
     }
-    let (alert, reason) = if UNUSUAL.is_match(image) {
+    let (alert, reason) = if staged_alias(image) {
+        (
+            true,
+            "子进程映像位于 ProgramData，文件名与已知活动相符，需核对签名与哈希",
+        )
+    } else if UNUSUAL.is_match(image) {
         (true, "子进程映像位于临时、公共或用户数据目录")
     } else if name == "vbc.exe" {
         (false, "VB 编译器，可由正常页面编译触发")
     } else if !TOOL.is_match(&name) {
         return None;
-    } else if suspicious_arguments(&name, command) {
+    } else if suspicious_arguments(&name, command, true) {
         (true, "工具调用同时出现编码命令、临时目录程序或异常远程参数")
     } else {
         (false, "仅观察到工具启动，未取得其他异常证据")
     };
     Some(Child {
         pid,
+        worker_pid: None,
+        worker_guid: None,
         name,
         at,
         reference,
@@ -367,7 +402,7 @@ impl<'a> History<'a> {
     // events.rs filters process starts by w3wp parent image and loads by worker image.
     fn observe(&mut self, s: &mut Scan, e: &'a Event) {
         static PAGE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?i)^App_Web_default\.aspx\..+\.dll$").unwrap());
+            LazyLock::new(|| Regex::new(r"(?i)^App_Web_[^/\\:\r\n]{1,240}\.dll$").unwrap());
         let (image, id, mut guid) = match e.id {
             1 => (
                 e.get("Image"),
@@ -423,9 +458,16 @@ impl<'a> History<'a> {
             PAGE.is_match(basename(image)).then_some(Role::Image)
         } else {
             let reference = format!("{} #{}", e.channel, e.record);
-            let Some(obs) = child(image, e.get("CommandLine"), pid, e.at, reference) else {
+            let Some(mut obs) = child(image, e.get("CommandLine"), pid, e.at, reference) else {
                 return;
             };
+            obs.worker_pid = process_id(e.get(if e.id == 1 {
+                "ParentProcessId"
+            } else {
+                "ProcessId"
+            }))
+            .filter(|&p| p > 0);
+            obs.worker_guid = guid.clone();
             // A compiler in a temporary folder can warrant review on its own,
             // but never supplies the independent child required for escalation.
             let role = if obs.name == "vbc.exe" {
@@ -454,6 +496,8 @@ fn correlated(events: &mut [Trace]) -> Option<(DateTime<Utc>, Value)> {
     let mut starts = HashMap::new();
     let mut compilers = VecDeque::with_capacity(3);
     let mut loaded = None;
+    let mut precursor = None;
+    let mut lead = None;
     for &event in events.iter() {
         if !matches!(event.role, Role::Image)
             && let Some(pid) = event.pid
@@ -464,6 +508,9 @@ fn correlated(events: &mut [Trace]) -> Option<(DateTime<Utc>, Value)> {
                 continue;
             }
             starts.insert(pid, event.at);
+        }
+        if matches!(event.role, Role::Compiler | Role::Image) {
+            precursor = Some(event);
         }
         match event.role {
             Role::Compiler => {
@@ -482,6 +529,9 @@ fn correlated(events: &mut [Trace]) -> Option<(DateTime<Utc>, Value)> {
                     return Some((
                         event.at,
                         json!({
+                            "Signal": "CompileChain",
+                            "CVE": "CVE-2026-142748",
+                            "ChildPID": event.pid,
                             "WindowStartUtc": sources[0].at,
                             "CompilerRecords": sources.map(|e| format!("Sysmon1 #{}", e.record)).join(", "),
                             "ImageRecord": format!("Sysmon7 #{image}"),
@@ -489,11 +539,31 @@ fn correlated(events: &mut [Trace]) -> Option<(DateTime<Utc>, Value)> {
                         }),
                     ));
                 }
+                // Keep at most one weak lead per worker. A stronger sequence
+                // later in this worker's history takes precedence.
+                if lead.is_none()
+                    && let Some(start) = precursor
+                    && event.at - start.at <= TimeDelta::seconds(10)
+                {
+                    let mut details = json!({
+                        "Signal": "CompileLead",
+                        "CVE": "CVE-2026-142748",
+                        "WindowStartUtc": start.at,
+                        "ChildPID": event.pid,
+                        "ChildRecord": format!("Sysmon1 #{}", event.record),
+                    });
+                    if matches!(start.role, Role::Compiler) {
+                        details["CompilerRecords"] = json!(format!("Sysmon1 #{}", start.record));
+                    } else {
+                        details["ImageRecord"] = json!(format!("Sysmon7 #{}", start.record));
+                    }
+                    lead = Some((event.at, details));
+                }
             }
             Role::Image => (),
         }
     }
-    None
+    lead
 }
 
 // Sysmon records UtcTime at the load. System.TimeCreated may be written
@@ -724,7 +794,7 @@ fn live(s: &mut Scan, history: &mut History<'_>) {
                 continue;
             };
             if at >= started
-                && let Some(obs) = child(
+                && let Some(mut obs) = child(
                     &image,
                     "",
                     Some(row.pid),
@@ -732,6 +802,7 @@ fn live(s: &mut Scan, history: &mut History<'_>) {
                     format!("PID {pid} -> {}", row.pid),
                 )
             {
+                obs.worker_pid = Some(pid);
                 history.children.push(obs);
             }
         }
@@ -802,14 +873,23 @@ pub(super) fn collect(s: &mut Scan, events: &[Event]) {
 
 fn report(s: &mut Scan, history: History<'_>) {
     for (guid, mut traces) in history.traces {
-        if let Some((at, details)) = correlated(&mut traces) {
-            s.finding(
-                "Incident",
-                "同一 IIS 工作进程 60 秒内出现多次 VB 编译、动态页面程序集加载及可疑子进程",
-                &format!("Sysmon {guid}"),
-                Some(at),
-                details,
-            );
+        if let Some((at, mut details)) = correlated(&mut traces) {
+            details["WorkerGuid"] = json!(guid);
+            if let Some(pid) = history.worker_pids.get(&guid) {
+                details["WorkerPID"] = json!(pid);
+            }
+            let (kind, rule) = if details["Signal"] == "CompileChain" {
+                (
+                    "Incident",
+                    "同一 IIS 工作进程 60 秒内出现多次 VB 编译、动态页面程序集加载及可疑子进程",
+                )
+            } else {
+                (
+                    "Inventory",
+                    "同一 IIS 工作进程编译或加载动态程序集后 10 秒内启动可疑子进程，仅供关联复核",
+                )
+            };
+            s.finding(kind, rule, &format!("Sysmon {guid}"), Some(at), details);
         }
     }
     for obs in deduplicate(history.children) {
@@ -820,7 +900,24 @@ fn report(s: &mut Scan, history: History<'_>) {
             &format!("w3wp.exe launched {}. {}", obs.name, super::en(obs.reason)),
             &obs.reference,
             Some(obs.at),
-            Value::Null,
+            if obs.alert {
+                let mut details = json!({"Signal":"Child"});
+                if let Some(worker_pid) = obs.worker_pid {
+                    details["WorkerPID"] = json!(worker_pid);
+                }
+                if let Some(guid) = obs
+                    .worker_guid
+                    .filter(|id| history.worker_pids.get(id) != Some(&0))
+                {
+                    details["WorkerGuid"] = json!(guid);
+                }
+                if let Some(child_pid) = obs.pid {
+                    details["ChildPID"] = json!(child_pid);
+                }
+                details
+            } else {
+                Value::Null
+            },
         );
     }
 }
@@ -982,9 +1079,36 @@ mod tests {
                     .to_string()
                     .contains("private-fixture-marker")
             );
+            let mut leads = data["Findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["Details"]["Signal"] == "CompileLead");
+            if let Some(key) = case["lead"].as_str() {
+                let lead = leads.next().unwrap();
+                assert_eq!(lead["Kind"], "Inventory");
+                assert_eq!(lead["Details"]["WorkerPID"], 800);
+                assert_eq!(lead["Details"]["CVE"], "CVE-2026-142748");
+                assert!(lead["Details"][key].is_string());
+            }
+            assert!(leads.next().is_none(), "{case}");
+            for hit in data["Findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["Kind"] == "Process")
+            {
+                assert_eq!(hit["Details"]["Signal"], "Child");
+                assert!(hit["Details"]["ChildPID"].is_number());
+            }
             if case["incident"] == 1 {
                 let hit = &data["Findings"][0];
                 assert_eq!(hit["Kind"], "Incident");
+                assert_eq!(hit["Details"]["Signal"], "CompileChain");
+                assert_eq!(hit["Details"]["CVE"], "CVE-2026-142748");
+                assert_eq!(hit["Details"]["WorkerGuid"], fixtures["worker"]);
+                assert_eq!(hit["Details"]["WorkerPID"], 800);
+                assert_eq!(hit["Details"]["ChildPID"], 119);
                 assert_eq!(
                     hit["Details"]["CompilerRecords"],
                     "Sysmon1 #11, Sysmon1 #12, Sysmon1 #13"

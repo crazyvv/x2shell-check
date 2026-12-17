@@ -143,7 +143,7 @@ public static class NemesWindow {
     private static extern int GetWindowLong(IntPtr hwnd, int index);
     private const string WsusDialog = "WSUS 地址 / WSUS address";
     private const string DownloadDialog = "下载补丁 / Download patches";
-    private const string WsusOrigin = "https://wsus.example.test:8531";
+    private const string WsusOrigin = "https://wsus.example.test:8443";
     private static bool Click(IntPtr hwnd, uint expectedPid, int id) {
         // Never open Explorer, test the connection, or confirm a planned or manual transfer.
         if (id == 20 || id == 107 || id == 202 || (id == 1 && ReadText(hwnd, 128) != WsusDialog)) return false;
@@ -202,43 +202,82 @@ public static class NemesWindow {
         }
         return false;
     }
-    // WM_SETTEXT updates the live preview synchronously through EN_CHANGE.
-    private static bool Preview(IntPtr dialog, uint pid, string input, string host, string port, bool valid, string protocol = "https") {
-        IntPtr edit = GetDlgItem(dialog, 101);
+    // Three independent controls. Verify the selected protocol and the actual
+    // editable values. Connection tests and downloads stay off in this job.
+    private static bool ProtocolSelected(IntPtr dialog, uint pid, int id, bool selected) {
+        IntPtr radio = Button(dialog, pid, id, true);
+        UIntPtr state;
+        return radio != IntPtr.Zero &&
+            SendScalar(radio, 0x00f0, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 1000, out state) != IntPtr.Zero &&
+            state.ToUInt64() == (selected ? 1UL : 0UL);
+    }
+    private static bool EditAddress(IntPtr dialog, uint pid, int id, string value) {
+        IntPtr edit = GetDlgItem(dialog, id);
+        var kind = new StringBuilder(32);
         UIntPtr result;
-        return edit != IntPtr.Zero && OwnedBy(edit, pid) &&
-            SendText(edit, 0x000C, IntPtr.Zero, input, SMTO_ABORTIFHUNG, 1000, out result) != IntPtr.Zero &&
-            ReadText(edit, 256) == input &&
-            ReadText(GetDlgItem(dialog, 103), 32) == protocol &&
-            ReadText(GetDlgItem(dialog, 104), 256) == host &&
+        return edit != IntPtr.Zero && OwnedBy(edit, pid) && IsWindowVisible(edit) && IsWindowEnabled(edit) &&
+            GetClassName(edit, kind, kind.Capacity) != 0 && kind.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
+            (GetWindowLong(edit, -16) & 0x800) == 0 &&
+            SendText(edit, 0x000C, IntPtr.Zero, value, SMTO_ABORTIFHUNG, 1000, out result) != IntPtr.Zero &&
+            ReadText(edit, 320) == value;
+    }
+    private static bool CheckEndpoint(IntPtr dialog, uint pid, bool https, string host, string port, bool valid) {
+        return ProtocolSelected(dialog, pid, 112, !https) && ProtocolSelected(dialog, pid, 111, https) &&
+            ReadText(GetDlgItem(dialog, 104), 320) == host &&
             ReadText(GetDlgItem(dialog, 105), 32) == port &&
-            Button(dialog, pid, 1, valid) != IntPtr.Zero && ConnectionControls(dialog, pid, valid, protocol == "https");
+            Button(dialog, pid, 1, valid) != IntPtr.Zero && ConnectionControls(dialog, pid, valid, https);
+    }
+    private static bool SelectProtocol(IntPtr dialog, uint pid, bool https, string host, string port) {
+        if (!Click(dialog, pid, https ? 111 : 112)) return false;
+        for (int i=0; i<40; i++) {
+            System.Threading.Thread.Sleep(50);
+            if (CheckEndpoint(dialog, pid, https, host, port, host.Length > 0)) return true;
+        }
+        return false;
     }
     public static bool SetWsus(IntPtr hwnd, uint expectedPid, bool clear) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 16, WsusDialog);
-        if (dialog == IntPtr.Zero || !ConnectionControls(dialog, expectedPid, clear, true)) return false;
+        if (dialog == IntPtr.Zero) return false;
+        const string local = "10.20.30.40", domain = "wsus.example.test";
         if (clear) {
-            // The next empty-address prompt must again start in strict mode.
-            return ReadText(GetDlgItem(dialog, 101), 256) == WsusOrigin && ToggleOptions(dialog, expectedPid) &&
-                CloseDialog(hwnd, expectedPid, dialog, 102, "离线 / Offline");
+            // Reopening must retain the saved custom port. Clear forgets it and both TLS exceptions.
+            return CheckEndpoint(dialog, expectedPid, true, domain, "8443", true) &&
+                ToggleOptions(dialog, expectedPid) && CloseDialog(hwnd, expectedPid, dialog, 102, "离线 / Offline");
         }
-        // Apply only a reserved .test name. Preview both private and non-private examples offline.
-        return Preview(dialog, expectedPid, "10.20.30.40", "10.20.30.40", "8531", true) &&
-            Preview(dialog, expectedPid, "https://192.1.1.1:8531", "192.1.1.1", "8531", false) &&
-            Preview(dialog, expectedPid, "https://10.20.30.40:8443", "10.20.30.40", "8443", true) &&
-            // Editing the address must clear both opt-ins. HTTP has neither HTTPS option.
+        if (!CheckEndpoint(dialog, expectedPid, false, "", "8530", false) ||
+            !SelectProtocol(dialog, expectedPid, true, "", "8531") ||
+            !SelectProtocol(dialog, expectedPid, false, "", "8530")) return false;
+        if (!EditAddress(dialog, expectedPid, 104, "192.1.1.1") ||
+            !CheckEndpoint(dialog, expectedPid, false, "192.1.1.1", "8530", false) ||
+            !EditAddress(dialog, expectedPid, 104, local) ||
+            !CheckEndpoint(dialog, expectedPid, false, local, "8530", true)) return false;
+        foreach (string invalid in new string[] { "", "0", "65536" }) {
+            if (!EditAddress(dialog, expectedPid, 105, invalid) ||
+                !CheckEndpoint(dialog, expectedPid, false, local, invalid, false)) return false;
+        }
+        return EditAddress(dialog, expectedPid, 105, "8080") &&
+            SelectProtocol(dialog, expectedPid, false, local, "8080") &&
+            SelectProtocol(dialog, expectedPid, true, local, "8531") &&
             ToggleOptions(dialog, expectedPid) &&
-            Preview(dialog, expectedPid, "wsus.example.test:443", "wsus.example.test", "443", true) &&
+            EditAddress(dialog, expectedPid, 105, "8530") &&
+            CheckEndpoint(dialog, expectedPid, true, local, "8530", true) &&
+            ReadText(GetDlgItem(dialog, 106), 512).Contains("8530 usually serves HTTP") &&
             ToggleOptions(dialog, expectedPid) &&
-            Preview(dialog, expectedPid, "http://wsus.example.test", "wsus.example.test", "8530", true, "http") &&
-            Preview(dialog, expectedPid, "wsus.example.test", "wsus.example.test", "8531", true) &&
+            SelectProtocol(dialog, expectedPid, false, local, "8530") &&
+            EditAddress(dialog, expectedPid, 105, "8531") &&
+            ReadText(GetDlgItem(dialog, 106), 512).Contains("8531 usually serves HTTPS") &&
+            SelectProtocol(dialog, expectedPid, true, local, "8531") &&
+            EditAddress(dialog, expectedPid, 105, "8443") &&
+            ToggleOptions(dialog, expectedPid) &&
+            EditAddress(dialog, expectedPid, 104, domain) &&
+            CheckEndpoint(dialog, expectedPid, true, domain, "8443", true) &&
             CloseDialog(hwnd, expectedPid, dialog, 1, WsusOrigin);
     }
     public static bool CancelAddressPrompt(IntPtr hwnd, uint expectedPid) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, WsusDialog);
-        return dialog != IntPtr.Zero && Button(dialog, expectedPid, 1, false) != IntPtr.Zero &&
-            ConnectionControls(dialog, expectedPid, false, true) &&
-            Preview(dialog, expectedPid, "wsus.example.test", "wsus.example.test", "8531", true) &&
+        return dialog != IntPtr.Zero && CheckEndpoint(dialog, expectedPid, false, "", "8530", false) &&
+            EditAddress(dialog, expectedPid, 104, "wsus.example.test") &&
+            CheckEndpoint(dialog, expectedPid, false, "wsus.example.test", "8530", true) &&
             CloseDialog(hwnd, expectedPid, dialog, 2, "离线 / Offline");
     }
     // WM_GETTEXT is marshalled by USER32. Never pass a process-local buffer to a custom control message.
@@ -524,13 +563,14 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'Win32 download button is enabled before scanning or entering an address'
                         Assert-Test ([NemesWindow]::CheckPackagesButton($window,$App.Id)) 'Open packages is enabled before scanning or entering an address'
                         Assert-Test ([NemesWindow]::CancelAddressPrompt($window,$App.Id)) 'Download opens address entry and Cancel leaves the address empty'
-                        Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'preview HTTPS, host and port, enforce private sources and apply defaults to a bare domain'
+                        Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'verify HTTP defaults, separate host and port, private sources, protocol changes and custom ports'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'configured WSUS enables selection before scanning'
                         Assert-Test ([NemesWindow]::CancelPackageSelection($window,$App.Id,$os.BuildNumber)) 'recommend the local Windows Server build and select a KB before scanning, then cancel without a transfer'
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'a canceled download creates no scan result'
                         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'the WSUS dialog preserves update policy'
-                        Write-Host 'PASS  WSUS preview, HTTPS and port 8531 defaults, manual selection before scan / WSUS 实时预览、自动补全和扫描前选包'
-                        Write-Host "PASS  Local build $($os.BuildNumber) recommended, HTTP 8530 preview and HTTPS options reset / 本机推荐、HTTP 8530 预览与 HTTPS 选项复位，未联网"
+                        Write-Host 'PASS  WSUS three-row editor, HTTP 8530 default, custom port retained and manual selection before scan / WSUS 三行输入、默认 HTTP 8530、自定义端口回填和扫描前选包'
+                        Write-Host 'PASS  WSUS binding warnings and HTTPS 8531 / HTTP 8530 selection / 协议端口提醒、手动切换和例外重置，未联网'
+                        Write-Host "PASS  Local build $($os.BuildNumber) recommended, HTTP 8530 default and HTTPS options reset / 本机推荐、HTTP 8530 默认值与 HTTPS 选项复位，未联网"
                         $click=$false
                         foreach ($days in 30,90,7,14,30) {
                             Assert-Test ([NemesWindow]::CheckDaysButton($window,$App.Id,$click,"回溯 / Days $days")) "Win32 lookback button shows $days days"
@@ -674,7 +714,7 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
         $card=$Overview.Substring($start,$end-$start)
         Assert-Test ($check.PatchState -cin 'PATCHED','VULNERABLE_UNPATCHED','PATCHED_PENDING_RESTART','PATCHED_STALE_WORKER','UNKNOWN','NOT_APPLICABLE') "$id patch code"
         Assert-Test ($check.Restart -cin 'VERIFIED','PENDING','UNKNOWN','NOT_APPLICABLE','NOT_REQUIRED') "$id restart code"
-        foreach ($field in 'PatchState','Restart') {
+        foreach ($field in 'PatchState','Restart','IncidentState','CoverageState') {
             $zh=$check.($field+'Zh')
             $en=$check.($field+'En')
             Assert-English $en "$id $field"
@@ -683,7 +723,11 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
         }
         Assert-Test ($check.Advice -match '[\u3400-\u9fff]') "$id Chinese advice"
         Assert-English $check.AdviceEn "$id advice"
+        Assert-English $check.IncidentAdviceEn "$id investigation advice"
+        Assert-Test ($check.IncidentAdvice -match '[\u3400-\u9fff]') "$id Chinese investigation advice"
         $fields=@{CVE=$id; PatchState=$check.PatchState; Restart=$check.Restart; Advice=$check.AdviceEn
+            IncidentState=$check.IncidentState; CoverageState=$check.CoverageState; IncidentAdvice=$check.IncidentAdviceEn
+            RequestCount=$check.RequestCount; CorrelationCount=$check.CorrelationCount; FollowOnCount=$check.FollowOnCount
             ApplicableKBs=$check.ApplicableKBs; EvidenceKBs=$check.EvidenceKBs; Minimum=$check.Minimum; ObservedVersion=$check.Version}
         foreach ($field in $fields.Keys) {
             $name=$key+$field
@@ -773,7 +817,8 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
     # Compare each scan with its own evidence. Live events may arrive between the two runs.
     # 两次采集之间可能出现新事件，分别核对各自的入侵线索与判定。
     Assert-Test (($d.IncidentState -in 'INCOMPLETE','NO_INDICATORS') -eq ($findings -eq 0)) 'incident state agrees with finding counts'
-    if ($Report.Counts.Incident -or $Report.Counts.MaliciousFile) {
+    $correlated='CORRELATED' -in $d.Framework.IncidentState,$d.IIS.IncidentState
+    if ($Report.Counts.Incident -or $Report.Counts.MaliciousFile -or $correlated) {
         Assert-Test ($d.ExitCode -eq 5 -and $d.IncidentState -in 'CORRELATED','MALICIOUS_FILE') 'incident evidence requires emergency review'
     }
     if ($Report.Disk.State -contains 'OLD') {
@@ -794,8 +839,9 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
         $clears=@($Report.Findings | Where-Object { $_.Kind -eq 'Persistence' -and $_.Rule -match '事件 1102$' }).Count
         Write-Host "Review counts / 复核计数  $($summary -join ' ')  privilegedGroupAdds=$groupAdds  logClears=$clears"
     }
-    if ($findings -gt 0 -and !$Report.Counts.Incident -and !$Report.Counts.MaliciousFile) {
-        $expected=if ($findings -eq $Report.Counts.Request) { 'ATTEMPT' } else { 'REVIEW' }
+    if ($findings -gt 0 -and !$Report.Counts.Incident -and !$Report.Counts.MaliciousFile -and !$correlated) {
+        $review='REVIEW' -in $d.Framework.IncidentState,$d.IIS.IncidentState
+        $expected=if ($findings -eq $Report.Counts.Request -and !$review) { 'ATTEMPT' } else { 'REVIEW' }
         Assert-Test ($d.IncidentState -ceq $expected) 'request-only and host findings are distinct'
     }
     Write-Host "Update status / 更新状态  patch=$($d.PatchState)  reboot=$($Report.Restart)"

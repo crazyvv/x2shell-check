@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.4.3
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.5.0
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -23,12 +23,13 @@ You can minimize the window during the scan. The app displays results from memor
 To keep them, export as described in section 2. The check does not change IIS
 or updates, reboot the host, restart services or upload results.
 
-先看综合结论和处置建议，再分别查看 .NET Framework 与 IIS 两项补丁的结果。
+先看综合结论和处置建议，再分别看 .NET Framework 与 IIS 的修复状态和利用迹象。
 GPUI 界面还会显示 IIS 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。
 点击“本机”“修复证据”“线索”“缺口”分别核对证据。用滚轮或 Page Up / Page Down 翻页，Home / End 跳到首尾。
 回溯按钮在 7、14、30、90 天之间循环切换。点击“重新检查”才会应用新天数。
-Review the overall verdict, then each CVE and its recommended action. Check the IIS
-service, disk versions, reboot, loaded versions, incident assessment and coverage.
+Read the overall verdict, then the remediation status and exploitation indicators
+for each CVE. Check the IIS service, disk versions, reboot, loaded versions,
+incident assessment and coverage.
 Select Host, Updates, Findings or Gaps to inspect evidence.
 Scroll or use Page Up, Page Down, Home and End. The Days button cycles through 7, 14, 30 and 90 days.
 Rescan applies the new lookback.
@@ -60,20 +61,39 @@ download, even if this host already has the update.
 1. 填写 WSUS 地址 / Set the WSUS address
 
    点击“WSUS 地址”。尚未设置时，点击“下载补丁”也会先打开地址窗口。
-   在上方输入可信的私网 IPv4、完整域名或带协议的地址，不附带路径或凭据。
-   下方三栏实时预览。默认使用 HTTPS 8531。显式输入 http:// 时默认使用
-   8530。手填端口优先。
-   Select WSUS. Download patches opens the same dialog if no server is set.
-   Enter a trusted private IPv4 address, fully qualified domain name or origin
-   with its protocol. Omit paths and credentials. The preview updates as you
-   type. The default is HTTPS 8531. Explicit http:// defaults to 8530.
-   Any port you specify takes precedence.
+   新地址默认 HTTP 8530，明文传输可能被截取或篡改。服务器支持 TLS 时建议用 HTTPS。
+   Select WSUS. Download patches opens this dialog if no server is set.
+   A new address defaults to HTTP 8530. Cleartext traffic may be intercepted
+   or altered. Prefer HTTPS if the server supports TLS.
 
-   输入 / Input                      协议 / Protocol   地址 / Host          端口 / Port
-   192.168.1.1                       https             192.168.1.1          8531
-   wsus.corp.example                 https             wsus.corp.example    8531
-   https://wsus.corp.example:8443    https             wsus.corp.example    8443
-   http://wsus.corp.example          http              wsus.corp.example    8530
+   第一行，协议 / Row 1, protocol
+   选择 HTTP 或 HTTPS。切换时保留已有主机，自动填写对应默认端口。
+   Choose HTTP or HTTPS. Switching keeps the host and fills the default port.
+
+   第二行，IP 或域名 / Row 2, IP or hostname
+   仅填写内网 IPv4 或完整域名，例如 wsus.corp.example。不要附带协议、端口、
+   路径或凭据。
+   Enter just the private IPv4 address or FQDN, such as wsus.corp.example.
+   Omit the protocol, port, path and credentials.
+
+   第三行，端口 / Row 3, port
+   HTTP 自动填 8530，HTTPS 自动填 8531。若有自定义端口，请在选择协议后手动修改。
+   HTTP fills 8530. HTTPS fills 8531. Enter any custom port after choosing
+   the protocol.
+
+   再次打开会保留已应用的协议、地址和端口。编辑连接信息会清除旧测试结果和两项
+   传输例外。填写、切换协议和应用均不联网，不会自动切换端口或协议。
+   Reopening restores the applied protocol, host and port. Editing the endpoint
+   clears the prior test result and both transport exceptions. Editing and
+   applying stay offline. The app never switches ports or protocols automatically.
+
+   本独立版只提供图形界面。另行分发的 PowerShell 和完整版 Rust 命令行需要完整 URL，
+   使用 HTTPS 8531 时请显式指定 https://wsus.corp.example:8531。
+   命令行 URL 省略端口时，HTTPS 使用 443，HTTP 使用 8530。
+   This standalone app is GUI only. The separate PowerShell and full Rust CLI
+   editions require a full URL. For HTTPS 8531 specify
+   https://wsus.corp.example:8531 explicitly. Omitting the port in command-line
+   URLs uses 443 for HTTPS and 8530 for HTTP.
 
    “应用”仅保存到本次运行。“取消”保留原地址，“清空”删除地址。
    只支持 RFC 1918 私网 IPv4。域名的所有 IPv4 解析结果都须为私网地址。
@@ -86,11 +106,11 @@ download, even if this host already has the update.
 2. 连接方式与测试 / Connection options and test
 
    建议使用 HTTPS，并填写证书使用者备用名称（SAN）覆盖的内网完整域名。
-   使用 IP 时需要匹配的 IP SAN。默认只接受同主机、同端口的 HTTPS 文件。
+   使用 IP 时需要匹配的 IP SAN。选择 HTTPS 时默认只接受同主机、同端口的 HTTPS 文件。
    下列两项默认关闭，应用后仅限本次运行的当前地址，编辑地址会清除两项。
    Prefer HTTPS and the internal fully qualified domain name covered by the
    certificate's Subject Alternative Name (SAN). An IP requires a matching IP
-   SAN. The default allows only HTTPS files from the same host and port. Both
+   SAN. HTTPS mode defaults to HTTPS files on the same host and port. Both
    options below are off by default. Once applied, they last for this address
    and session only. Editing the address clears both.
 
@@ -108,19 +128,21 @@ download, even if this host already has the update.
    This adds only HTTP files on port 8530 of the same host. Metadata queries
    continue to use HTTPS.
 
-   显式填写 http:// 时两项选项均不可用，只接受同主机同端口的 HTTP 文件。
+   选择 HTTP 时两项 HTTPS 选项均不可用，只接受同主机同端口的 HTTP 文件。
    HTTP 流量可能被读取或篡改。若查询也使用 HTTP，下载请求中的主机名和
    客户端 ID 也会暴露。
-   An explicit http:// address disables both options and permits only HTTP
+   Selecting HTTP disables both HTTPS options and permits only HTTP
    files from the same host and port. HTTP traffic can be read or altered in
    transit. HTTP queries also expose the hostname and client ID during downloads.
 
-   点击“测试连接”仅按所选协议调用 GetConfig，不发送本机名称或客户端 ID，
-   不下载文件。测试成功表示可以读取配置。下载时还需通过授权并找到可用文件。
-   Select Test connection to call only GetConfig over the selected protocol.
-   The test omits the client hostname and ID and downloads no files. Success
-   confirms configuration access. Downloads still require authorization and
-   available files.
+   点击“测试连接”先测试所填私网 IPv4 或域名固定的一个私网 IPv4 及所选端口。
+   TCP 连接超时 8 秒。连通后仅向同一地址调用 GetConfig，不发送本机名或客户端
+   ID，不下载文件。配置可读时仍需在下载环节验证权限和包可用性。
+   Test connection first checks TCP on the entered private IPv4 address or one
+   pinned private IPv4 for the hostname, using only the chosen port and an
+   eight-second timeout. On success it calls only GetConfig at that endpoint.
+   It sends no client name or ID and downloads no files. A readable configuration
+   leaves authorization and package availability untested.
 
 3. 选择下载方式 / Choose packages
 
@@ -153,6 +175,14 @@ download, even if this host already has the update.
    EXE. On first use the app checks the path and creates the folder if needed,
    without exporting a report. Allow space and restrict write access.
 
+   下载失败或部分失败时，窗口自动滚动到错误位置。先查看失败的 KB 和状态。
+   WSUS_ERROR 查看查询阶段和错误码，BLOCKED 优先核对前置条件。HASH_ERROR
+   或 SIGNATURE_ERROR 表示完整性或微软签名校验失败，该文件未被采用。
+   If some or all downloads fail, the window scrolls to the error. Check the
+   affected KB and status. For WSUS_ERROR inspect the query stage and code.
+   For BLOCKED check prerequisites first. HASH_ERROR or SIGNATURE_ERROR means
+   the file was rejected after an integrity or Microsoft signature check.
+
    未扫描时在窗口查看下载结果。扫描后下载并导出报告，可在 result.json
    查看 Downloads.State、Downloads.Items 和 SummaryEn.DownloadState。
    Before scanning, review download results in the window. After a scan and
@@ -162,7 +192,9 @@ download, even if this host already has the update.
    PLANNED      已列入计划，尚未下载 / Awaiting download
    READY        所选项已满足或包已备好 / Requirements met or files ready
    INCOMPLETE   逐项核对前置包和文件校验 / Check prerequisites and file validation
-   MISSING      WSUS 缺包 / Package missing from WSUS
+   NO_LOCATION  未返回位置，内容库也未找到 / No location or file in the allowed store
+   ACCESS_DENIED 文件被拒绝访问 / File access denied (401 or 403)
+   MISSING      已返回的文件地址无文件 / Advertised file missing (404 or 410)
    UNSUPPORTED  内置目录缺少可核验的包 / No verifiable package in the catalog
    WSUS_ERROR   查询失败，请按下文排查 / Query failed. See below.
 
@@ -178,23 +210,88 @@ download, even if this host already has the update.
    the full MSU's protocol, host, port and path. For other sources, CAB files
    or deltas, use your enterprise update process.
 
+   当 GetFileLocations 成功却未返回候选摘要的位置，程序按 MS-WUSP 3.1.5.10
+   附注 57，使用内置文件摘要查询同源内容库。只有推导地址返回 404 或 410，
+   才可能继续查已明确允许的同机 HTTP 8530 或其他适用摘要。已返回的地址被拒、
+   授权失败或校验失败时，该项停止。可在 Downloads.Items[] 查看 LocationSource、
+   ContentSHA1 和 ContentProtocol。SHA-1 用于定位文件，仍需校验大小、SHA-256 和微软签名。
+   If GetFileLocations succeeds but omits locations for all candidate digests,
+   the app checks the same-origin store by built-in digest per MS-WUSP 3.1.5.10,
+   note 57. Only a 404 or 410 at a derived location permits another check on
+   explicitly allowed same-host HTTP 8530 or another eligible digest. A rejected
+   advertised URL, authorization failure or verification failure stops that item.
+   See LocationSource, ContentSHA1 and ContentProtocol in Downloads.Items[].
+   SHA-1 locates the file. Size, SHA-256 and Microsoft signature checks still apply.
+
+   例如 KB5137299 在内置目录中只有一个 x64 完整包，覆盖适用的 .NET Framework
+   3.5 和 4.8.1。若显示 NO_LOCATION，请管理员核对下列产品、分类、同步、审批
+   和文件缓存。若为 ACCESS_DENIED，核对内容目录权限。MISSING 则核对返回路径及缓存。
+   For KB5137299, one full x64 package in the catalog covers the applicable
+   .NET Framework 3.5 and 4.8.1 components. For NO_LOCATION ask the administrator
+   to check product, classification, synchronization, approval and cache. For
+   ACCESS_DENIED check content permissions. For MISSING check the path and cache.
+
+   产品 / Product              Windows 11, version 26H2 (Build 26300)
+   分类 / Classification       Security Updates
+   更新标识 / UpdateID         556e7fdd-6b2b-432a-a4ae-380165dabd0e
+
 5. 查询排障 / Troubleshoot failed queries
 
-   仅下载查询失败时记录 Downloads.Diagnostic。先查看阶段 Stage 和错误码 Code，
-   再按 Message 或 MessageEn 排查。向管理员提供阶段和错误码即可。报告可能包含
-   内网地址。请勿转发内网截图、完整报告、凭据或 Cookie。
-   Only failed download queries include Downloads.Diagnostic. Start with Stage
-   and Code, then follow Message or MessageEn. Share only the stage and code
-   with support. Reports may contain intranet addresses. Keep screenshots,
-   full reports, credentials and cookies private.
+   “服务端原文 / Server response”优先显示有长度上限的原语言摘要。可用内容包括 HTTP
+   状态行、SOAP Fault 的 faultstring 和 detail.Message、符合条件的简短纯文本或
+   IIS HTML 页面标题。实际内容取决于服务器返回、编码和过滤结果。
+   The app shows an available Server response excerpt first, in the original
+   language and within a length limit. It may contain the HTTP status line,
+   SOAP Fault faultstring and detail.Message, eligible short plain text or
+   the title of an IIS HTML page. The server response, encoding and filtering
+   determine which details are available.
 
-   WinHTTP 12007 核对内网解析。12029 或 12002 核对端口、监听和防火墙。
-   12175 表示安全连接失败。核对证书 SAN、内网 CA 信任链、证书有效期和两端时钟。
-   使用 IP 遇到名称错误时，改填证书覆盖的内网完整域名。
-   For WinHTTP 12007 check internal DNS. For 12029 or 12002 check the port,
-   listener and firewall. 12175 means a secure connection failed. Check the
-   certificate SAN, internal CA trust chain, validity dates and both clocks.
-   For a name mismatch with an IP, use the FQDN on the certificate.
+   导出后在 result.json 查看服务端摘要。查询失败时查看
+   Downloads.Diagnostic.ServerMessage，文件失败时查看对应 KB 的
+   Downloads.Items[].ServerMessage。
+   After export, find the excerpt in result.json. Check
+   Downloads.Diagnostic.ServerMessage for a failed query or
+   Downloads.Items[].ServerMessage for the affected KB if a file request failed.
+
+   无可用原文时，查看本地查询诊断中的 Stage、Code、Message 和 MessageEn，
+   或查看文件状态 State。超时且未收到响应时，显示的是客户端诊断，需结合服务端
+   日志确认原因。
+   If no excerpt is available, check the client's Stage, Code, Message and
+   MessageEn for a failed query or State for a failed file. A timeout before
+   a response yields client diagnostics. Check server logs to identify the cause.
+
+   仅供内部排障。程序不回显整段响应，会省略识别出的凭据、Cookie 等敏感内容。
+   服务端文字不可信，不参与重试、文件校验或安全判定。请勿照其指示执行操作。
+   摘要仍可能含内网信息。先向管理员提供阶段和错误码，确需分享摘录时先人工脱敏。
+   请勿转发内网截图、完整报告或凭据。
+   For internal troubleshooting only. The app omits full responses and detected
+   sensitive details such as credentials and cookies. Server text is untrusted
+   and never controls retries, file verification or security decisions. Do not
+   follow instructions in it. Excerpts may still contain internal details.
+   Share the stage and code first, and manually redact any necessary excerpt.
+   Keep internal screenshots, complete reports and credentials private.
+
+   WinHTTP 12007 核对内网解析。TCP_REFUSED、TCP_TIMEOUT 或 12029 核对端口、
+   监听、路由和防火墙。TCP 可达仅表明端口接受连接。
+   For WinHTTP 12007 check internal DNS. For TCP_REFUSED, TCP_TIMEOUT or 12029,
+   check the port, listener, route and firewall. TCP reachability only means
+   that the port accepted a connection.
+
+   HTTPS 8530 报 12175 表示安全连接失败。8530 常用明文 HTTP，先确认该端口是否
+   启用了 TLS。跳过证书检查不能启用 TLS。若确有 HTTPS 绑定，请核对证书 SAN、
+   内网 CA、有效期和两端时钟。使用 IP 遇到名称错误时，请改填证书覆盖的完整域名。
+   With HTTPS 8530, 12175 means a secure connection failed. Port 8530 commonly
+   serves plain HTTP. Confirm the binding first. Skipping certificate checks
+   cannot enable TLS. For HTTPS check the certificate SAN, internal CA, validity
+   dates and both clocks. For an IP name mismatch, try the FQDN on the certificate.
+
+   HTTPS 8531 报 12002 表示超时。查看 TransportPhase 或 Operation。连接、TLS
+   或发送阶段核对 HTTPS 绑定、证书域名、TLS 和防火墙。若已发出请求，核对
+   WsusPool、ClientWebService 及 IIS 日志。SOAP 响应超时为 60 秒。
+   With HTTPS 8531, 12002 indicates a timeout. Check TransportPhase or Operation.
+   During connect, TLS or send, verify the HTTPS binding, certificate name, TLS
+   and firewall. If the request was sent, check WsusPool, ClientWebService and
+   IIS logs. The SOAP response timeout is 60 seconds.
 
    HTTP 401、403 核对身份验证和权限。404 核对 WSUS 站点绑定和虚拟目录。
    For HTTP 401 or 403 check authentication and permissions. For 404 check
@@ -207,6 +304,9 @@ download, even if this host already has the update.
    GetAuthorizationCookie 授权 / Authorization
    GetCookie             会话 / Session
    GetFileLocations      文件位置 / File lookup
+
+微软 WSUS 客户端协议 / Microsoft WSUS client protocol
+https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wusp/b8a2ad1d-11c4-4b64-a2cc-12771fcb079b
 
 微软 WSUS TLS 配置指南 / Microsoft WSUS TLS guidance
 https://learn.microsoft.com/en-us/windows-server/administration/windows-server-update-services/deploy/2-configure-wsus#23-secure-wsus-with-the-tls-protocol
@@ -378,11 +478,74 @@ Gaps shows file hash and log field coverage. Ordinary programs above 8 MiB and
 missing W3C query logging limit coverage. Neither alone creates an incident alert
 or changes a verified patch decision.
 
-IncidentState 单列入侵排查。仅有可疑请求时显示 ATTEMPT，审计证据不足时显示 INCOMPLETE。
-关联事件或文件哈希命中需要紧急复核，不能单独证明成功执行。检查时间及大小限制见报告。
-IncidentState distinguishes suspicious requests (ATTEMPT) from insufficient audit
-evidence (INCOMPLETE). Correlation or an exact hash match warrants urgent review.
-Confirm execution separately. See the report for lookback and file limits.
+按漏洞查看利用迹象 / Review exploitation indicators by CVE
+----------------------------------------------------------
+导出后分别查看 Decision.Framework 和 Decision.IIS。每项的 PatchState 是修复状态，
+IncidentState 是历史利用迹象，CoverageState 是审计覆盖。补丁已生效时仍可能发现
+历史线索。请按 IncidentAdvice 复核，再查看 EvidenceRefs、Links 和 GapGuide。
+After export, inspect Decision.Framework and Decision.IIS separately. PatchState
+covers remediation, IncidentState covers signs of exploitation and CoverageState
+describes audit coverage. Patched systems can still have historical findings.
+Follow IncidentAdvice and check EvidenceRefs, Links and GapGuide.
+
+ATTEMPT        仅见可疑请求 / Suspicious requests only
+REVIEW         有线索需核实 / Findings need review
+CORRELATED     多项证据符合紧急复核条件 / Correlated evidence warrants urgent review
+INCOMPLETE     证据不足 / Insufficient evidence
+NO_INDICATORS  本次范围内未见专项线索 / No indicators for this CVE in scope
+
+CVE-2026-142748 结合 W3C、HTTPERR 和 ASP.NET 1309 检查请求，核对与该漏洞相关的
+Defender 家族记录。紧急关联要求同一有效 Sysmon 工作进程 GUID 在 60 秒内依次出现
+三次去重的 VB 编译、App_Web_*.dll 页面程序集加载及独立异常子进程。普通编译或单独
+加载不会触发紧急关联。较短的编译或加载与子进程序列保留供复核。
+CVE-2026-142748 uses W3C, HTTPERR and ASP.NET 1309 request evidence and related
+Defender families. Urgent correlation requires three distinct VB compiler starts,
+an App_Web_*.dll page assembly load and a separate suspicious child, in order
+within 60 seconds under one valid Sysmon worker GUID. Ordinary compilation or
+module loading alone cannot trigger it. Shorter sequences can warrant review.
+
+CVE-2026-105519 核对匿名敏感资源请求、相关 Defender 家族、异常子进程及命中公开
+指标的外联。紧急关联须四项齐备，子进程与外联须指向同一工作进程 PID。请结合 IIS
+崩溃、WER 和 WAS 故障记录复核时间。成功状态码不能证明绕过授权。配置资源命中时，
+请另行核实响应内容、访问权限和 MachineKey 影响。本机扫描不读取密钥或站点响应正文。
+CVE-2026-105519 checks suspicious anonymous access to sensitive resources, relevant
+Defender families, a suspicious child and a connection to a listed destination.
+Urgent correlation requires all four, with the child and connection attributed to
+the same worker PID. Compare IIS crashes, WER and WAS faults. A success status
+cannot establish an access bypass. For configuration resources verify the actual
+response, permissions and MachineKey impact. The local scan reads no keys or site response bodies.
+
+RequestCount 每项单独统计，同一条请求同时命中两项时主机只计一次。WeakCount 只统计
+弱特征。DefenderCount 按相关事件计，检测和处置可各有记录。CrashCount 是 IIS 故障
+记录数。AuthCount 和 KeyExposureCount 提示需要复核授权和配置资源访问。
+RequestCount is per CVE. A request matching both counts once on the host.
+WeakCount includes isolated markers only. DefenderCount counts relevant records,
+including separate detection and action events. CrashCount counts IIS failures.
+AuthCount and KeyExposureCount flag authorization and configuration access to check.
+
+进程和网络线索参考请求后 120 秒的证据。Sysmon 3、22 和 Security 5156 的历史域名、
+IP 和进程字段仅在本机比对，不主动连接。DNS 查询无法证明已建立连接。FollowOnCount
+统计请求后 300 秒内的可疑文件、任务、排除项变更和载荷告警。CorrelationCount 汇总
+关联证据和专项强关联标记，一次请求可能对应多条记录。Decision.HostLinks 单列主机
+行为的时序关系。时间相近不能证明因果或归因。
+Process and network review uses evidence within 120 seconds after a request.
+Historical Sysmon 3 and 22 and Security 5156 domain, IP and process fields are
+matched offline. A DNS query cannot confirm a connection. FollowOnCount covers
+suspicious files, tasks, exclusion changes and payload alerts within 300 seconds.
+CorrelationCount includes matched observations and a strong correlation flag.
+One request may have several matches. Decision.HostLinks records separate host
+activity. Timing alone cannot establish causation or attribution.
+
+每类信号最多保留 2,048 个时间点。超出后保留总数，标注 TraceScope 缺口。未启用
+W3C、缺少 Sysmon 或 Defender 时仍核查其余来源。LIMITED 表示覆盖受限，请从集中
+审计或终端平台补证。普通清单和孤立弱特征不会提升风险。主机 MALICIOUS_FILE 表示
+已知恶意哈希命中。该项或 CORRELATED 需要立即保全证据，另行核实执行及入侵路径。
+Each signal retains up to 2,048 timestamps. Further records still count and
+produce a TraceScope gap. If W3C, Sysmon or Defender is missing, remaining sources
+are checked. For LIMITED coverage seek central audit or endpoint records. Inventory
+and isolated weak markers alone do not raise risk. MALICIOUS_FILE at host level
+indicates a known malicious hash match. For that or CORRELATED, preserve evidence
+immediately and investigate execution and the entry point separately.
 
 内置基线日期为 2026-12-16。后续替代更新、缺少基线的旧系统（如 Server 2008 R2）
 均需单独复核。权限不足、WMI 不可用、日志缺失或达到采集上限时，请查看采集缺口。

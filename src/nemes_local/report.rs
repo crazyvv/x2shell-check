@@ -98,6 +98,76 @@ const CHECK_FIELDS: &[(&str, &str, &str, &str)] = &[
     ("建议", "Advice", "Advice", "AdviceEn"),
 ];
 
+// The final column labels the evidence comparison. Omit machine-readable
+// codes from that table while retaining them in result.json and CSV.
+const INCIDENT_FIELDS: &[(&str, &str, &str)] = &[
+    ("入侵线索状态", "IncidentState", ""),
+    (
+        "入侵线索状态说明",
+        "IncidentDescription",
+        "利用线索 / Exploitation indicators",
+    ),
+    ("采集覆盖状态", "CoverageState", ""),
+    (
+        "采集覆盖状态说明",
+        "CoverageDescription",
+        "审计覆盖 / Audit coverage",
+    ),
+    (
+        "可疑请求数",
+        "RequestCount",
+        "可疑请求 / Suspicious requests",
+    ),
+    ("关联证据数", "CorrelationCount", "关联证据 / Correlations"),
+    (
+        "防病毒告警数",
+        "DefenderCount",
+        "Defender 记录 / Defender events",
+    ),
+    ("异常进程数", "ProcessCount", "异常进程 / Unusual processes"),
+    ("异常崩溃数", "CrashCount", "IIS 异常退出 / IIS failures"),
+    (
+        "外联线索数",
+        "NetworkCount",
+        "异常外联 / Network indicators",
+    ),
+    (
+        "授权异常数",
+        "AuthCount",
+        "授权异常 / Authorization anomalies",
+    ),
+    (
+        "密钥风险数",
+        "KeyExposureCount",
+        "MachineKey 风险线索 / Key exposure indicators",
+    ),
+    (
+        "后续行为数",
+        "FollowOnCount",
+        "后续行为 / Follow-on activity",
+    ),
+    (
+        "弱线索数",
+        "WeakCount",
+        "低置信度线索 / Low-confidence signals",
+    ),
+    ("证据索引", "EvidenceRefs", "证据索引 / Evidence references"),
+    (
+        "排查建议",
+        "IncidentAdvice",
+        "排查建议 / Investigation steps",
+    ),
+];
+
+fn incident_properties(field: &str) -> (&str, &str) {
+    match field {
+        "IncidentDescription" => ("IncidentStateZh", "IncidentStateEn"),
+        "CoverageDescription" => ("CoverageStateZh", "CoverageStateEn"),
+        "IncidentAdvice" => ("IncidentAdvice", "IncidentAdviceEn"),
+        _ => (field, field),
+    }
+}
+
 const PLAN_FIELDS: &[(&str, &str, &str)] = &[
     ("常规补丁组合", "StandardKBs", "KBs"),
     ("常规补丁数量", "StandardKBCount", "Count"),
@@ -117,6 +187,30 @@ const DOWNLOAD_FIELDS: &[(&str, &str)] = &[
     ("补丁包结果", "PackageResults"),
     ("补丁包目录", "PackageDirectory"),
 ];
+
+// The transport supplies a bounded, redacted excerpt. Keep it one literal
+// line so server text cannot add UI entries, terminal controls or CSV rows.
+// Never use a client diagnostic (Message/MessageEn) in place of server text.
+pub(crate) fn server_response(value: &Value, missing: bool) -> Option<String> {
+    if let Some(raw) = value["ServerMessage"].as_str() {
+        let safe = raw.replace(
+            |c: char| {
+                c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            },
+            " ",
+        );
+        let message = safe.trim();
+        if !message.is_empty() {
+            return Some(format!("服务端原文 / Server response    {message}"));
+        }
+    }
+    (missing
+        || matches!(
+            value["State"].as_str(),
+            Some("FAILED" | "ACCESS_DENIED" | "MISSING" | "NO_LOCATION")
+        ))
+    .then(|| "未收到服务端错误原文 / No server error text received".to_owned())
+}
 
 fn package_values(data: &Value, english: bool) -> [String; 4] {
     let download = &data["Downloads"];
@@ -148,6 +242,9 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         let message = text(&detail[if english { "MessageEn" } else { "Message" }]);
         results.push(format!("{stage} / {code}{number}    {message}"));
     }
+    if let Some(response) = server_response(detail, download["State"] == "WSUS_ERROR") {
+        results.push(response);
+    }
     if download["Mode"] == "MANUAL" {
         let title = if english {
             "Manual selection only"
@@ -170,6 +267,9 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         let label = localized("DownloadItem", &text(&item["State"]));
         let file = text(&item["File"]);
         results.push(format!("{name} {label} {file}").trim_end().to_owned());
+        if let Some(response) = server_response(item, false) {
+            results.push(response);
+        }
     }
     [
         download["State"].as_str().unwrap_or("OFFLINE").to_owned(),
@@ -213,7 +313,11 @@ pub(crate) fn download_lines(data: &Value) -> String {
         .lines()
         .zip(text(&en["PackageResults"]).lines())
     {
-        lines.push(format!("{a}\n{b}"));
+        // A bilingual server excerpt belongs to both CSV summaries, once in the UI.
+        lines.push(a.to_owned());
+        if a != b {
+            lines.push(b.to_owned());
+        }
     }
     if let Some(path) = en["PackageDirectory"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("补丁包目录 / Package folder    {path}"));
@@ -329,6 +433,27 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
             values.push(csv_cell(&data[language][name]));
         }
     }
+    // Per-CVE incident fields go last so prior fleet column offsets stay stable.
+    for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
+        for &(zh, key, _) in CHECKS {
+            for &(zh_suffix, en_suffix, _) in INCIDENT_FIELDS {
+                let name = if prefix.is_empty() {
+                    format!("{zh}{zh_suffix}")
+                } else {
+                    format!("{key}{en_suffix}")
+                };
+                headers.push(format!("{prefix}{name}"));
+                values.push(csv_cell(&data[language][name]));
+            }
+        }
+        let name = if prefix.is_empty() {
+            "主机关联"
+        } else {
+            "HostLinks"
+        };
+        headers.push(format!("{prefix}{name}"));
+        values.push(csv_cell(&data[language][name]));
+    }
     csv.write_record(headers)?;
     csv.write_record(values)?;
     csv.flush()?;
@@ -416,7 +541,17 @@ pub(super) fn add_summary(data: &mut Value) {
             "File",
             "HashScope",
         ]);
-    let audit = logs || processes || gap(&["Defender", "DefenderScope", "Account"]);
+    let audit = logs
+        || processes
+        || gap(&[
+            "Defender",
+            "DefenderScope",
+            "Account",
+            "NetworkScope",
+            "CrashScope",
+            "AuthScope",
+            "TraceScope",
+        ]);
     let persistence = limit
         || gap(&[
             "Tasks",
@@ -585,8 +720,18 @@ pub(super) fn add_summary(data: &mut Value) {
             english[key] = summary[zh].clone();
         }
     }
+    // Cross-channel correlation can exist without a standalone Incident finding.
+    if count("Incident") == 0 && decision["IncidentState"] == "CORRELATED" {
+        summary["入侵关联线索"] = summary["入侵线索状态说明"].clone();
+        english["CorrelatedIndicators"] = english["IncidentDescription"].clone();
+    }
     for &(zh, key, cve) in CHECKS {
         let check = &decision[key];
+        for &(zh_suffix, en_suffix, _) in INCIDENT_FIELDS {
+            let (zh_field, en_field) = incident_properties(en_suffix);
+            summary[format!("{zh}{zh_suffix}")] = check[zh_field].clone();
+            english[format!("{key}{en_suffix}")] = check[en_field].clone();
+        }
         for &(zh_suffix, en_suffix, zh_field, en_field) in CHECK_FIELDS {
             let value = |field: &str| {
                 if field == "CVE" {
@@ -602,6 +747,32 @@ pub(super) fn add_summary(data: &mut Value) {
     for &(zh, en, key) in PLAN_FIELDS.iter().chain(ACTION_FIELDS) {
         summary[zh] = decision["Plan"][key].clone();
         english[en] = summary[zh].clone();
+    }
+    // Keep host-wide temporal matches separate from CVE-specific evidence.
+    for (labels, output, name) in [
+        ("LabelsZh", &mut summary, "主机关联"),
+        ("LabelsEn", &mut english, "HostLinks"),
+    ] {
+        let signal = |code: &Value| {
+            let key = code.as_str().unwrap_or("—");
+            data[labels]["Signal"][key]
+                .as_str()
+                .unwrap_or(key)
+                .to_owned()
+        };
+        output[name] = json!(
+            rows(&decision["HostLinks"])
+                .iter()
+                .map(|link| format!(
+                    "{} @ {} → {} @ {}",
+                    signal(&link["From"]),
+                    text(&link["FromUtc"]),
+                    signal(&link["To"]),
+                    text(&link["ToUtc"])
+                ))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
     }
     data["Summary"] = summary;
     data["SummaryEn"] = english;
@@ -660,6 +831,8 @@ fn details(data: &Value, value: &Value) -> String {
             pair("未记录", "Not recorded")
         } else if matches!(k.as_str(), "Area" | "Source") {
             labeled(data, "Area", &raw)
+        } else if k == "Signal" {
+            labeled(data, "Signal", &raw)
         } else if k == "EmbeddedSigner" {
             signer(&raw)
         } else {
@@ -682,6 +855,7 @@ fn cell(data: &Value, table: &str, row: &Value, key: &str) -> String {
         return labeled(data, "Boolean", &raw);
     }
     match (table, key) {
+        ("HostLinks", "From" | "To") => labeled(data, "Signal", &raw),
         (_, "EmbeddedSigner") => signer(&raw),
         (_, "InstalledUtc") if row["Precision"] != "Event19" => "—".into(),
         (_, "Area" | "Type") | ("Channels", "Name") => labeled(data, "Area", &raw),
@@ -963,6 +1137,72 @@ fn update_tables(data: &Value, key: &str, title: &str) -> String {
     out
 }
 
+fn incident_card(check: &Value) -> String {
+    let count = |field: &str| {
+        check[field]
+            .as_u64()
+            .map_or_else(|| "—".into(), |n| n.to_string())
+    };
+    let status = |field: &str| {
+        pair(
+            &text(&check[format!("{field}Zh")]),
+            &text(&check[format!("{field}En")]),
+        )
+    };
+    format!(
+        r#"<div class="incident" data-state="{}"><small>利用线索 / Exploitation indicators</small><strong>{}</strong>
+        <span>可疑请求 / Requests <b>{}</b>　关联 / Correlations <b>{}</b></span>
+        <span class="audit" data-state="{}">审计 / Audit　{}</span></div>"#,
+        escape(&text(&check["IncidentState"])),
+        status("IncidentState"),
+        count("RequestCount"),
+        count("CorrelationCount"),
+        escape(&text(&check["CoverageState"])),
+        status("CoverageState")
+    )
+}
+
+fn incident_comparison(data: &Value) -> String {
+    let mut out = String::from(
+        "<div class='table'><table class='incident-grid'><thead><tr><th scope='col'>利用线索 / Exploitation indicators</th>",
+    );
+    for &(_, _, cve) in CHECKS {
+        out.push_str(&format!("<th scope='col'>{cve}</th>"));
+    }
+    out.push_str("</tr></thead><tbody>");
+    for &(_, field, label) in INCIDENT_FIELDS {
+        let (zh_field, en_field) = incident_properties(field);
+        if label.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("<tr><th scope='row'>{label}</th>"));
+        for &(_, key, _) in CHECKS {
+            let check = &data["Decision"][key];
+            let value = pair(&text(&check[zh_field]), &text(&check[en_field]));
+            out.push_str(&format!("<td>{value}</td>"));
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table></div>");
+    let events = rows(&data["Decision"]["HostLinks"]);
+    if !events.is_empty() {
+        out.push_str(&table(
+            data,
+            "HostLinks",
+            "主机行为时间线 / Host activity timeline",
+            events,
+            &[
+                ("FromUtc", "起始时间", "Start (UTC)"),
+                ("From", "起始行为", "Initial activity"),
+                ("ToUtc", "后续时间", "End (UTC)"),
+                ("To", "后续行为", "Follow-on activity"),
+            ],
+        ));
+        out.push_str("<p class='note'>时间相近不能单独证明因果关系或归因到某个漏洞。<span lang='en'>Timing alone cannot establish causation or identify the vulnerability involved.</span></p>");
+    }
+    out
+}
+
 fn check_details(data: &Value) -> String {
     let mut out = String::new();
     for &(zh, key, cve) in CHECKS {
@@ -1072,6 +1312,9 @@ fn html(data: &Value) -> String {
         component = summary_pair(data, "ComponentDescription"),
         runtime_code = escape(&text(&summary["RuntimeState"])),
         runtime = summary_pair(data, "RuntimeDescription"),
+        framework_indicators = incident_card(&data["Decision"]["Framework"]),
+        iis_indicators = incident_card(&data["Decision"]["IIS"]),
+        incident_comparison = incident_comparison(data),
         incident_code = escape(&text(&summary["IncidentState"])),
         incident = summary_pair(data, "IncidentDescription"),
         coverage_code = escape(&text(&summary["CoverageState"])),
@@ -1144,6 +1387,32 @@ pub(super) fn console(data: &Value) -> String {
             format!("{a} / {b}")
         }
     };
+    let indicators = |scope: &str| {
+        let check = &data["Decision"][scope];
+        let number = |field: &str| {
+            check[field]
+                .as_u64()
+                .map_or_else(|| "—".into(), |n| n.to_string())
+        };
+        let status = |field: &str| {
+            let zh = text(&check[format!("{field}Zh")]);
+            let en = text(&check[format!("{field}En")]);
+            if zh.is_empty() {
+                "—".into()
+            } else if en.is_empty() {
+                zh
+            } else {
+                format!("{zh} / {en}")
+            }
+        };
+        format!(
+            "  利用线索 / Exploitation indicators  {}\n  可疑请求 / Requests  {}    关联 / Correlations  {}    审计 / Audit  {}",
+            status("IncidentState"),
+            number("RequestCount"),
+            number("CorrelationCount"),
+            status("CoverageState")
+        )
+    };
     let lines = [
         format!(
             "主机 / Host  {}    综合等级 / Overall risk  {}    退出码 / Exit code  {}",
@@ -1161,6 +1430,7 @@ pub(super) fn console(data: &Value) -> String {
             text(&en["Restart"]),
             value("重启验证说明", "RestartDescription")
         ),
+        indicators("Framework"),
         format!(
             "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  {}  {}",
             text(&en["IISPatchState"]),
@@ -1171,6 +1441,7 @@ pub(super) fn console(data: &Value) -> String {
             text(&en["IISRestart"]),
             value("IIS重启验证说明", "IISRestartDescription")
         ),
+        indicators("IIS"),
         format!(
             "需复核线索 / Findings  {}    采集缺口 / Coverage gaps  {}",
             text(&en["FindingCount"]),
@@ -1218,7 +1489,13 @@ pub(super) fn console(data: &Value) -> String {
         ),
         "Defender 历史日志单独检查。 / Defender event history is checked separately.".to_owned(),
     ];
-    lines.join("\n")
+    let mut output = lines.join("\n");
+    if !rows(&data["Decision"]["HostLinks"]).is_empty() {
+        output.push_str("\n主机行为时间线 / Host activity timeline\n");
+        output.push_str(&value("主机关联", "HostLinks"));
+        output.push_str("\n时间相近不能单独归因。 / Timing alone cannot establish attribution.");
+    }
+    output
 }
 
 /// The caller validates and creates a dedicated directory for this run.
@@ -1301,6 +1578,50 @@ mod tests {
             assert_eq!(output.matches(zh).count(), 1);
             assert_eq!(output.matches(en).count(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn literal_server_responses_are_separate_from_local_diagnostics_and_safe_to_export()
+    -> Result<()> {
+        let mut data = json!({"Downloads":{
+            "State":"WSUS_ERROR",
+            "Diagnostic":{"Stage":"GetCookie","Code":"HTTP_403","Operation":"HTTP","NativeCode":403,
+                "Message":"请核对权限","MessageEn":"Check permissions",
+                "ServerMessage":"<denied> \"denied\" & read\r\n=1+2\u{1b}[2J"},
+            "Items":[{"KB":"KB5000101","State":"WSUS_ERROR"},{"KB":"KB5000102","State":"WSUS_ERROR"}]
+        }});
+        add_summary(&mut data);
+        let lines = download_lines(&data);
+        assert_eq!(lines.matches("服务端原文 / Server response").count(), 1);
+        assert!(lines.contains("Server response    <denied> \"denied\" & read"));
+        assert!(!lines.contains('\u{1b}') && !lines.contains("\n=1+2"));
+        assert!(!lines.contains("Server response    Check permissions"));
+        assert!(console(&data).contains("Server response    <denied>"));
+        let page = html(&data);
+        assert!(page.contains("&lt;denied&gt;") && !page.contains("<denied>"));
+        let mut raw = Vec::new();
+        write_csv(&data, &mut raw)?;
+        let rows = csv::Reader::from_reader(raw.as_slice())
+            .deserialize()
+            .collect::<std::result::Result<Vec<std::collections::HashMap<String, String>>, _>>()?;
+        assert_eq!(rows.len(), 1);
+        for field in ["补丁包结果", "EN_PackageResults"] {
+            assert!(rows[0][field].contains("Server response    <denied>"));
+            assert!(!rows[0][field].contains(['\n', '\r', '\u{1b}']));
+        }
+        data["Downloads"] = json!({"State":"INCOMPLETE","Items":[
+            {"KB":"KB1","State":"FAILED","ServerMessage":"HTTP 503 Service Unavailable"},
+            {"KB":"KB2","State":"SIGNATURE_ERROR"},
+            {"KB":"KB3","State":"VERIFIED"},
+            {"KB":"KB4","State":"FAILED","ServerMessage":"  "}
+        ]});
+        summarize_downloads(&mut data);
+        let lines = download_lines(&data);
+        assert_eq!(lines.matches("HTTP 503 Service Unavailable").count(), 1);
+        assert!(lines.find("KB1").unwrap() < lines.find("HTTP 503").unwrap());
+        assert!(lines.find("HTTP 503").unwrap() < lines.find("KB2").unwrap());
+        assert_eq!(lines.matches("No server error text received").count(), 1);
         Ok(())
     }
 
@@ -1468,6 +1789,99 @@ mod tests {
         assert_eq!(page.matches("2026-12-12T02:00:00Z").count(), 1);
         assert!(page.contains("2026-12-13T02:00:00Z"));
         assert!(page.contains("2026-12-14") && !page.contains("2026-12-14T00:00:00Z"));
+    }
+
+    #[test]
+    fn cross_channel_evidence_is_visible_without_a_standalone_incident_record() {
+        for area in ["NetworkScope", "CrashScope", "AuthScope", "TraceScope"] {
+            let mut data = json!({
+                "GapGuide":[{"Area":area}],
+                "Counts":{"Incident":0},
+                "Decision":{
+                    "IncidentState":"CORRELATED","IncidentStateZh":"高度疑似入侵","IncidentStateEn":"Likely compromise",
+                    "IIS":{"IncidentState":"CORRELATED","IncidentStateZh":"高度疑似入侵","IncidentStateEn":"Likely compromise"}
+                }
+            });
+            add_summary(&mut data);
+            assert_eq!(data["Summary"]["入侵关联线索"], "高度疑似入侵");
+            assert_eq!(
+                data["SummaryEn"]["CorrelatedIndicators"],
+                "Likely compromise"
+            );
+            assert_eq!(data["Summary"]["日志覆盖"], "有缺口", "{area}");
+            assert_eq!(data["Counts"]["Incident"], 0);
+        }
+    }
+
+    #[test]
+    fn separate_incident_evidence_and_missing_coverage_are_preserved() -> Result<()> {
+        let mut data = json!({"LabelsZh":{"Signal":{"Child":"异常子进程"}},"LabelsEn":{"Signal":{"Child":"Unusual child"}},
+        "Decision":{
+            "HostLinks":[{"From":"Child","To":"<task>","FromUtc":"2026-12-10T08:00:10Z","ToUtc":"2026-12-10T08:00:25Z"}],
+            "Framework":{"IncidentState":"CORRELATED","IncidentStateZh":"高度疑似入侵","IncidentStateEn":"Likely compromise",
+             "RequestCount":9,"CorrelationCount":2,"FollowOnCount":1,"CoverageState":"COMPLETE","CoverageStateZh":"完整","CoverageStateEn":"Complete",
+             "IncidentAdvice":"保全证据","IncidentAdviceEn":"Preserve evidence","EvidenceRefs":"@unsafe<ref>"},
+            "IIS":{"IncidentState":"ATTEMPT","IncidentStateZh":"仅见可疑请求","IncidentStateEn":"Suspicious requests only",
+             "RequestCount":3,"CorrelationCount":0,"CoverageState":"LIMITED","CoverageStateZh":"部分缺失","CoverageStateEn":"Partial coverage",
+             "AuthCount":1,"KeyExposureCount":2}
+        }});
+        add_summary(&mut data);
+        let page = html(&data);
+        let overview = page.split_once("</section>").unwrap().0;
+        let (framework, iis) = overview
+            .split_once("CVE-2026-142748")
+            .unwrap()
+            .1
+            .split_once("CVE-2026-105519")
+            .unwrap();
+        for (card, expected, excluded) in [
+            (framework, "Likely compromise", "ATTEMPT"),
+            (iis, "Suspicious requests only", "CORRELATED"),
+        ] {
+            assert!(card.contains(expected) && !card.contains(excluded));
+        }
+        assert!(
+            framework.contains("可疑请求 / Requests <b>9</b>")
+                && iis.contains("关联 / Correlations <b>0</b>")
+        );
+        assert!(iis.contains("Partial coverage") && iis.contains("仅见可疑请求"));
+        assert!(
+            page.contains("Preserve evidence")
+                && page.contains("@unsafe&lt;ref&gt;")
+                && !page.contains("<ref>")
+        );
+        let console = console(&data);
+        assert!(
+            console.contains("Likely compromise") && console.contains("Suspicious requests only")
+        );
+        let mut bytes = Vec::new();
+        write_csv(&data, &mut bytes)?;
+        let row: std::collections::HashMap<String, String> =
+            csv::Reader::from_reader(bytes.as_slice())
+                .deserialize()
+                .next()
+                .unwrap()?;
+        assert!(
+            page.contains("Unusual child")
+                && page.contains("2026-12-10T08:00:10Z")
+                && page.contains("&lt;task&gt;")
+                && !page.contains("<task>")
+        );
+        assert!(console.contains("Timing alone cannot establish attribution"));
+        assert!(
+            row["主机关联"].contains("异常子进程") && row["EN_HostLinks"].contains("Unusual child")
+        );
+        assert_eq!(row["EN_FrameworkIncidentState"], "CORRELATED");
+        assert_eq!(row["框架排查建议"], "保全证据");
+        assert_eq!(row["EN_FrameworkFollowOnCount"], "1");
+        assert_eq!(row["EN_FrameworkEvidenceRefs"], "'@unsafe<ref>");
+        assert_eq!(row["EN_IISCorrelationCount"], "0");
+        assert_eq!(row["IIS可疑请求数"], "3");
+        assert_eq!(row["EN_IISKeyExposureCount"], "2");
+        assert_eq!(row["EN_IISCoverageState"], "LIMITED");
+        assert!(row["EN_IISCrashCount"].is_empty());
+        assert!(incident_card(&Value::Null).contains("可疑请求 / Requests <b>—</b>"));
+        Ok(())
     }
 
     #[test]
@@ -1664,7 +2078,9 @@ mod tests {
                 + CHECKS.len() * CHECK_FIELDS.len()
                 + PLAN_FIELDS.len()
                 + ACTION_FIELDS.len()
-                + DOWNLOAD_FIELDS.len())
+                + DOWNLOAD_FIELDS.len()
+                + CHECKS.len() * INCIDENT_FIELDS.len()
+                + 1)
         );
         assert_eq!(row["主机"], "' =1+1");
         assert_eq!(row["EN_Host"], row["主机"]);

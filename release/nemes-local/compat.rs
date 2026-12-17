@@ -25,7 +25,7 @@ use windows_sys::{
     w,
 };
 
-fn summary(check: &Assessment) -> String {
+fn summary(check: &Assessment, include_downloads: bool) -> String {
     let zh = &check.data["Summary"];
     let en = &check.data["SummaryEn"];
     let pair = |a: &str, b: &str| {
@@ -55,11 +55,16 @@ fn summary(check: &Assessment) -> String {
     };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
     let [framework, iis] = cve_views(&check.data);
-    let downloads = download_lines(&check.data).replace('\n', "\r\n");
+    let downloads = if include_downloads {
+        download_lines(&check.data).replace('\n', "\r\n")
+    } else {
+        String::new()
+    };
     // After a download, show its outcome immediately after the security verdict.
-    let (outcome, details) = if check.data["Downloads"]["Server"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty())
+    let (outcome, details) = if include_downloads
+        && check.data["Downloads"]["Server"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
     {
         let (status, rest) = downloads.split_once("\r\n").unwrap_or((&downloads, ""));
         (format!("{status}\r\n"), rest)
@@ -71,12 +76,29 @@ fn summary(check: &Assessment) -> String {
         .join("\r\n");
     let brief = |view: &crate::ui::CveView<'_>| {
         format!(
-            "{}\r\n{}\r\n{}     {}\r\n重启 / Reboot    {}",
+            "{}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}\r\n补丁 / Patch    {}\r\n{}     {}\r\n重启 / Reboot    {}",
             view.title,
+            view.incident(),
+            view.requests(),
+            view.coverage(),
             view.patch(),
             view.applicable(),
             view.evidence(),
             view.reboot()
+        )
+    };
+    let host = crate::ui::host_timeline(&check.data).map_or_else(String::new, |lines| {
+        format!(
+            "主机行为时间线 / Host activity timeline\r\n{}\r\n\r\n",
+            lines.replace('\n', "\r\n")
+        )
+    });
+    let investigation = |view: &crate::ui::CveView<'_>| {
+        format!(
+            "{}\r\n证据索引 / References    {}\r\n排查建议 / Investigation    {}",
+            view.indicators().replace('\n', "\r\n"),
+            view.refs(),
+            view.investigation()
         )
     };
     format!(
@@ -88,11 +110,13 @@ fn summary(check: &Assessment) -> String {
          {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
          入侵线索 / Incident assessment    {}\r\n\
          采集覆盖 / Coverage    {}\r\n\r\n\
-         {}\r\n{}\r\n{}\r\n\
+         {}\r\n{}\r\n{}\r\n{}\r\n\
          .NET 磁盘组件 / On-disk components    {}\r\n\
          .NET 加载版本 / Loaded version    {}\r\n\r\n\
-         {}\r\n{}\r\n{}\r\n\r\n\
-         回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\
+         {}\r\n{}\r\n{}\r\n{}\r\n\r\n\
+         两项可能共享证据。可疑请求本身无法确认利用成功。\r\n\
+         Evidence may overlap. A suspicious request alone cannot establish exploitation.\r\n\r\n\
+         {host}回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\
          线索 / Indicators    请求 / Requests {}    进程 / Processes {}    WebShell {}    文件 / Files {}\r\n\
          持久化等 / Persistence and other {}    关联线索 / Correlated {}    采集缺口类型 / Gap types {}\r\n\
          普通清单 / Inventory {}    日志覆盖 / Log coverage    {}\r\n\r\n\
@@ -113,11 +137,13 @@ fn summary(check: &Assessment) -> String {
         framework.title,
         framework.versions(),
         framework.advice(),
+        investigation(&framework),
         state("ComponentState"),
         state("RuntimeState"),
         iis.title,
         iis.versions(),
         iis.advice(),
+        investigation(&iis),
         en["LookbackDays"],
         pair("W3C日志配置", "W3CLogging"),
         n("Request"),
@@ -125,7 +151,7 @@ fn summary(check: &Assessment) -> String {
         n("WebShell"),
         n("File") + n("MaliciousFile"),
         n("Persistence") + n("Account") + n("Defender"),
-        n("Incident"),
+        pair("入侵关联线索", "CorrelatedIndicators"),
         en["GapTypes"],
         n("Inventory"),
         pair("日志覆盖", "LogCoverage"),
@@ -174,16 +200,20 @@ impl State {
     }
 
     fn finish_download(&mut self, result: Result<serde_json::Value>) -> String {
-        match (result, &mut self.scan) {
-            (Ok(value), Some(Ok(check))) => {
-                check.apply_downloads(value);
-                String::new()
-            }
-            (Ok(value), _) => format!(
-                "{}\r\n\r\n",
-                crate::standalone_status(&value).replace('\n', "\r\n")
-            ),
-            (Err(err), _) => format!("下载失败 / Download failed\r\n{err:#}\r\n\r\n"),
+        let check = self.scan.as_mut().and_then(|r| r.as_mut().ok());
+        let has_scan = check.is_some();
+        let view = crate::ui::DownloadResult::finish(result, check);
+        if let Some(problem) = view.problem {
+            format!(
+                "{}\n{problem}\n\n{}\n\n",
+                crate::ui::DOWNLOAD_PROBLEM,
+                view.details
+            )
+            .replace('\n', "\r\n")
+        } else if has_scan {
+            String::new()
+        } else {
+            format!("{}\r\n\r\n", view.details.replace('\n', "\r\n"))
         }
     }
 }
@@ -222,6 +252,18 @@ fn set_text(hwnd: HWND, text: &str) {
     // SetWindowTextW copies the UTF-16 string synchronously.
     unsafe {
         SetWindowTextW(hwnd, wide(text).as_ptr());
+    }
+}
+
+fn show_from_start(body: HWND, message: &str) {
+    set_text(body, message);
+    // Focus the read-only edit so Page Down works immediately on long failures.
+    unsafe {
+        if message.starts_with(crate::ui::DOWNLOAD_PROBLEM) {
+            SetFocus(body);
+        }
+        SendMessageW(body, EM_SETSEL, 0, 0);
+        SendMessageW(body, EM_SCROLLCARET, 0, 0);
     }
 }
 
@@ -446,7 +488,7 @@ pub(super) fn launch() -> Result<i32> {
         let show_result = |state: &State, url: &str, days: u32, mut notice: String| {
             let title = match &state.scan {
                 Some(Ok(check)) => {
-                    notice.push_str(&summary(check));
+                    notice.push_str(&summary(check, notice.is_empty()));
                     set_text(scan, "重新扫描 / Rescan");
                     format!("NemesIIS Local | Result {}", check.code)
                 }
@@ -460,9 +502,7 @@ pub(super) fn launch() -> Result<i32> {
                     "NemesIIS Local | Ready".to_owned()
                 }
             };
-            set_text(body, &notice);
-            SendMessageW(body, EM_SETSEL, 0, 0);
-            SendMessageW(body, EM_SCROLLCARET, 0, 0);
+            show_from_start(body, &notice);
             unlock_controls(state, url);
             set_text(hwnd, &title);
         };
@@ -597,10 +637,8 @@ pub(super) fn launch() -> Result<i32> {
                         }
                         Err(err) => {
                             KillTimer(hwnd, 1);
-                            let notice =
-                                format!("无法开始下载 / Cannot start download\r\n{err:#}\r\n\r\n");
+                            let notice = state.finish_download(Err(err));
                             show_result(&state, &wsus_url, days, notice);
-                            SetFocus(download);
                         }
                     }
                 } else if source == scan {
@@ -622,7 +660,7 @@ pub(super) fn launch() -> Result<i32> {
                         .report_path(folder_only)
                         .and_then(|path| open_report(&path, folder_only));
                     EnableWindow(folder, check.folder.is_some() as i32);
-                    let mut text = summary(check);
+                    let mut text = summary(check, true);
                     if let Err(err) = result {
                         text = format!("{err:#}\r\n\r\n{text}");
                     }
@@ -708,6 +746,80 @@ mod tests {
         assert_eq!(check.data["Downloads"]["State"], "READY");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn download_failure_brings_a_scrolled_native_control_back_to_the_first_line() {
+        use windows_sys::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINESCROLL};
+        // Hidden multiline edit on this test thread. No WSUS or visible desktop required.
+        unsafe {
+            let body = CreateWindowExW(
+                0,
+                w!("EDIT"),
+                w!(""),
+                WS_POPUP | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+                0,
+                0,
+                480,
+                120,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!body.is_null(), "{}", io::Error::last_os_error());
+            let _guard = Window(body, null_mut(), null_mut());
+            let long = "Previous line\r\n".repeat(100);
+            set_text(body, &long);
+            SendMessageW(body, EM_LINESCROLL, 0, 70);
+            assert!(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
+            let msg = State::default().finish_download(Ok(json!({
+                "State":"INCOMPLETE","Items":[{"KB":"KB5137299","State":"NO_LOCATION"}]
+            })));
+            show_from_start(body, &format!("{msg}{long}"));
+            assert_eq!(SendMessageW(body, EM_GETFIRSTVISIBLELINE, 0, 0), 0);
+        }
+    }
+
+    #[test]
+    fn errors_come_before_the_scan_and_are_replaced_on_retry() {
+        let mut state = State::default();
+        let issue = || {
+            Ok(
+                json!({"State":"INCOMPLETE","Items":[{"KB":"KB5137299","State":"NO_LOCATION","ServerMessage":"404 Not Found"}]}),
+            )
+        };
+        for scan in [
+            None,
+            Some(Err(anyhow!("scan failed"))),
+            Some(Ok(Assessment {
+                code: 0,
+                folder: None,
+                data: json!({"Decision":{"RiskEn":"Pass"}}),
+            })),
+        ] {
+            state.scan = scan;
+            let message = state.finish_download(issue());
+            assert!(message.starts_with(crate::ui::DOWNLOAD_PROBLEM));
+            assert!(message.lines().nth(1).unwrap().contains("KB5137299"));
+            assert!(
+                message
+                    .lines()
+                    .nth(2)
+                    .unwrap()
+                    .contains("Server response    404 Not Found")
+            );
+            assert_eq!(message.matches("404 Not Found").count(), 1);
+            let first = state.finish_download(Err(anyhow!("WSUS address required")));
+            assert!(first.contains("address required") && !first.contains("KB5137299"));
+            let next = state.finish_download(Ok(json!({"State":"READY"})));
+            assert!(!next.contains("address required") && !next.contains("NO_LOCATION"));
+        }
+        assert_eq!(
+            state.assessment().unwrap().data["Decision"]["RiskEn"],
+            "Pass"
+        );
+    }
+
     #[test]
     fn both_verdicts_precede_advice_and_keep_separate_evidence() {
         let report = Assessment {
@@ -721,17 +833,21 @@ mod tests {
                     "Framework":{
                         "PatchStateZh":"已修复","PatchStateEn":"Patched",
                         "RestartZh":"已验证","RestartEn":"Verified",
+                        "IncidentStateZh":"高度疑似入侵","IncidentStateEn":"Likely compromise","RequestCount":7,
+                        "CorrelationCount":2,"EvidenceRefs":"Sysmon #112",
                         "ApplicableKBs":"KB5137299","EvidenceKBs":"KB5137299"
                     },
                     "IIS":{
                         "PatchStateZh":"待重启","PatchStateEn":"Pending reboot",
                         "RestartZh":"尚未重启","RestartEn":"Reboot required",
+                        "IncidentStateZh":"仅见可疑请求","IncidentStateEn":"Requests only","RequestCount":4,
+                        "CoverageStateZh":"有缺口","CoverageStateEn":"Partial coverage","CorrelationCount":0,
                         "ApplicableKBs":"KB5143579","EvidenceKBs":"KB5143899"
                     }
                 }
             }),
         };
-        let display = summary(&report);
+        let display = summary(&report, true);
         assert!(display.contains("本机适用 / Applicable KBs    2 · KB5137299, KB5143579"));
         assert!(display.contains("需补装 / Missing KBs    0 · 无 / None"));
         assert!(display.contains("已安装 / Installed KBs    KB5137299, KB5143899"));
@@ -740,6 +856,13 @@ mod tests {
         let (framework, iis) = overview.split_once("CVE-2026-105519").unwrap();
         assert!(framework.contains("CVE-2026-142748") && framework.contains("已修复 / Patched"));
         assert!(framework.contains("KB5137299") && framework.contains("已验证 / Verified"));
+        assert!(
+            framework.contains("高度疑似入侵 / Likely compromise")
+                && framework.contains("Requests  7")
+        );
+        assert!(iis.contains("仅见可疑请求 / Requests only") && iis.contains("Requests  4"));
+        assert!(iis.contains("有缺口 / Partial coverage") && !iis.contains("Likely compromise"));
+        assert!(display.contains("Sysmon #112"));
         assert!(!framework.contains("KB5143579") && !iis.contains("KB5137299"));
         assert!(iis.contains("KB5143579") && iis.contains("KB5143899"));
         assert!(

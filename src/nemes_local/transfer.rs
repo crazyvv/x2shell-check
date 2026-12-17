@@ -1,9 +1,9 @@
 //! Direct HTTP(S) transport for the configured intranet WSUS server.
 //! No proxy discovery, executable invocation, certificate downloads by WinTrust
-//! or updates to servicing policy. Report only static stages and numeric codes.
+//! or updates to servicing policy. Diagnostic excerpts never affect decisions.
 
 use super::{
-    downloads::parse_url,
+    downloads::{FetchResult, parse_url},
     safe_path,
     wsus::{TransportError, TransportSecurity},
 };
@@ -38,6 +38,8 @@ const FAILED: &str = "FAILED";
 const HASH_ERROR: &str = "HASH_ERROR";
 const MAX_SIZE: u64 = 8 << 30;
 const TIMEOUT_MS: i32 = 30_000;
+// An idle WSUS application pool may need to start before the first reply.
+const SOAP_TIMEOUT_MS: i32 = 60_000;
 const DEADLINE: Duration = Duration::from_secs(20 * 60);
 
 const MAX_SOAP: u64 = 4 << 20;
@@ -90,8 +92,8 @@ pub(super) fn fetch(
     size: u64,
     pinned_ip: &str,
     skip_certificate_check: bool,
-) -> (&'static str, String, String) {
-    let failed = (FAILED, String::new(), String::new());
+) -> FetchResult {
+    let failed = (FAILED, String::new(), String::new(), None);
     let expected = Expected { sha1, sha256, size };
     // Reuse the planner's parser. Never pass the entire URL to a second parser.
     let (Some((host, port, path)), Some(name)) = (parse_url(url), expected.filename()) else {
@@ -108,15 +110,21 @@ pub(super) fn fetch(
         https,
         skip_certificate_check,
     };
+    let mut message = None;
     match acquire(dir, &name, expected, |file| {
         let started = Instant::now();
         let prepared =
             prepare(host, port, path, pinned_ip, false, security).map_err(package_failure)?;
         send(&prepared, None).map_err(package_failure)?;
-        receive(&prepared.request, Response::Package(size), file, started).map_err(package_failure)
+        receive(&prepared.request, Response::Package(size), file, started).map_err(|err| {
+            message = super::wsus::server_message(&err).map(str::to_owned);
+            err.downcast_ref::<TransportError>()
+                .copied()
+                .map_or(FAILED, package_failure)
+        })
     }) {
-        Ok((state, measured)) => (state, name, measured),
-        Err(state) => (state, String::new(), String::new()),
+        Ok((state, measured)) => (state, name, measured, None),
+        Err(state) => (state, String::new(), String::new(), message),
     }
 }
 
@@ -463,6 +471,7 @@ type HttpResult<T> = Result<T, TransportError>;
 fn package_failure(err: TransportError) -> &'static str {
     match err {
         TransportError("HTTP", 404 | 410) => "MISSING",
+        TransportError("HTTP", 401 | 403) => "ACCESS_DENIED",
         TransportError("SizeMismatch", _) => HASH_ERROR,
         _ => FAILED,
     }
@@ -659,7 +668,8 @@ fn prepare(
             ),
             "WinHttpOpen",
         )?;
-        if WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS) == 0 {
+        let receive_ms = if soap { SOAP_TIMEOUT_MS } else { TIMEOUT_MS };
+        if WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, receive_ms) == 0 {
             return Err(last_error("WinHttpSetTimeouts"));
         }
         session.option(WINHTTP_OPTION_CONNECT_RETRIES, 1)?;
@@ -749,8 +759,9 @@ fn prepare(
 }
 
 fn header(request: &Http, query: u32, index: &mut u32) -> HttpResult<Option<String>> {
-    // Only status, decimal length and a short encoding token are accepted.
-    let mut value = [0u16; 32];
+    // No raw header block or cookies are ever queried. Status text and
+    // Content-Type may be longer than the numeric and framing fields.
+    let mut value = [0u16; 512];
     let mut length = size_of_val(&value) as u32;
     // SAFETY: the request is live, the UTF-16 buffer size is in bytes, and
     // WinHTTP writes the size excluding the terminating NUL on success.
@@ -866,6 +877,7 @@ fn send(prepared: &Prepared, soap: Option<(&[u16], &[u8])>) -> HttpResult<()> {
 #[derive(Clone, Copy)]
 enum Response {
     Soap,
+    ErrorText,
     Package(u64), // Zero when WSUS does not specify the size.
 }
 
@@ -889,6 +901,7 @@ impl Response {
         let n = value.parse::<u64>().map_err(|_| FAILED)?;
         match self {
             Self::Soap if (1..=MAX_SOAP).contains(&n) => Ok(Some(n)),
+            Self::ErrorText if (1..=32768).contains(&n) => Ok(Some(n)),
             Self::Package(size) if (1..=MAX_SIZE).contains(&n) => {
                 if n != size {
                     Err(HASH_ERROR)
@@ -902,7 +915,7 @@ impl Response {
 
     fn mismatch(self) -> &'static str {
         match self {
-            Self::Soap => FAILED,
+            Self::Soap | Self::ErrorText => FAILED,
             Self::Package(_) => HASH_ERROR,
         }
     }
@@ -922,22 +935,64 @@ fn receive(
     kind: Response,
     output: &mut impl Write,
     started: Instant,
-) -> HttpResult<()> {
+) -> anyhow::Result<()> {
     let status = header(request, WINHTTP_QUERY_STATUS_CODE, &mut 0)?
         .ok_or(TransportError("MissingStatus", 0))?;
-    if matches!(kind, Response::Soap) && status == "500" {
-        // MS-WUSP faults commonly arrive as HTTP 500. Parse only a bounded
-        // response and expose only allowlisted fault labels. Never treat the
-        // error body as a successful result, even for a valid-looking reply.
-        let mut fault = Vec::new();
-        let stage = receive_body(request, kind, &mut fault, started)
+    if let Err(err @ TransportError(_, code)) = check_status(&status) {
+        if code == 0 {
+            return Err(err.into());
+        }
+        let field = |key| {
+            header(request, key, &mut 0)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        let version = field(WINHTTP_QUERY_VERSION);
+        let reason = field(WINHTTP_QUERY_STATUS_TEXT);
+        let mime = single_header(request, WINHTTP_QUERY_CONTENT_TYPE)
             .ok()
-            .and_then(|()| super::wsus::soap_fault(&fault))
-            .unwrap_or("HTTP");
-        return Err(TransportError(stage, 500));
+            .flatten()
+            .unwrap_or_default();
+        let soap = matches!(kind, Response::Soap);
+        // Never write an error response to a package. Preserve the existing
+        // SOAP fault limit, and only inspect short, framed text errors otherwise.
+        let mut body = Vec::new();
+        let short_text = (400..600).contains(&code)
+            && matches!(
+                mime.split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "text/plain" | "text/html"
+            )
+            && field(WINHTTP_QUERY_CONTENT_LENGTH)
+                .parse::<u64>()
+                .is_ok_and(|n| (1..=32768).contains(&n));
+        let read = if soap && code == 500 {
+            Some(receive_body(request, Response::Soap, &mut body, started))
+        } else if short_text && request.option(WINHTTP_OPTION_RECEIVE_TIMEOUT, 1500).is_ok() {
+            // Optional context must never delay a known HTTP error for the
+            // full download timeout. The connection will not be reused.
+            Some(receive_body(
+                request,
+                Response::ErrorText,
+                &mut body,
+                Instant::now(),
+            ))
+        } else {
+            None
+        };
+        if matches!(read, Some(Err(_))) {
+            body.clear();
+        }
+        return Err(super::wsus::http_error(
+            code, &version, &reason, &mime, &body, soap,
+        ));
     }
-    check_status(&status)?;
-    receive_body(request, kind, output, started)
+    Ok(receive_body(request, kind, output, started)?)
 }
 
 fn receive_body(
@@ -968,8 +1023,9 @@ fn receive_body(
         )
         .map_err(framing_error)?;
     let deadline = match kind {
-        Response::Soap => Duration::from_secs(30),
+        Response::Soap => Duration::from_millis(SOAP_TIMEOUT_MS as u64),
         Response::Package(_) => DEADLINE,
+        Response::ErrorText => Duration::from_millis(1500),
     };
     let mut remaining = length.unwrap_or(MAX_SOAP);
     let mut buf = vec![0u8; 64 * 1024];
@@ -1038,7 +1094,7 @@ mod tests {
         ] {
             assert_eq!(
                 fetch(&dir, url, "", digest, size, "", false),
-                (FAILED, String::new(), String::new())
+                (FAILED, String::new(), String::new(), None)
             );
         }
         for (url, pin) in [
@@ -1050,10 +1106,22 @@ mod tests {
         ] {
             assert_eq!(
                 fetch(&dir, url, "", &hash, 1, pin, true),
-                (FAILED, String::new(), String::new())
+                (FAILED, String::new(), String::new(), None)
             );
         }
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn optional_http_error_context_needs_a_small_framed_body() {
+        assert_eq!(
+            Response::ErrorText.length(Some("32768"), None),
+            Ok(Some(32768))
+        );
+        for bad in [None, Some("0"), Some("32769"), Some("invalid")] {
+            assert!(Response::ErrorText.length(bad, None).is_err());
+        }
+        assert!(Response::ErrorText.length(None, Some("chunked")).is_err());
     }
 
     #[test]
@@ -1197,7 +1265,13 @@ mod tests {
                 Err("MISSING")
             );
         }
-        for status in ["206", "302", "401", "403", "407", "429", "500", "503", ""] {
+        for status in ["401", "403"] {
+            assert_eq!(
+                check_status(status).map_err(package_failure),
+                Err("ACCESS_DENIED")
+            );
+        }
+        for status in ["206", "302", "407", "429", "500", "503", ""] {
             assert_eq!(check_status(status).map_err(package_failure), Err(FAILED));
         }
     }
@@ -1441,13 +1515,13 @@ mod tests {
         fs::write(dir.join(&name), &data).unwrap();
         assert_eq!(
             fetch(&dir, URL, "", &digest, size, "", true),
-            (FAILED, String::new(), String::new())
+            (FAILED, String::new(), String::new(), None)
         );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::write(dir.join(&name), vec![0; data.len()]).unwrap();
         assert_eq!(
             fetch(&dir, URL, "", &digest, size, "", true),
-            (HASH_ERROR, String::new(), String::new())
+            (HASH_ERROR, String::new(), String::new(), None)
         );
     }
 }

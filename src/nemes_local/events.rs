@@ -100,6 +100,61 @@ fn aspnet_request(provider: &str, data: roxmltree::Node<'_, '_>) -> Option<&'sta
     (expected && !found).then_some("missing")
 }
 
+// New channels are supplemental. A missing provider or short archive limits
+// historical coverage independently of patch verification and IIS presence.
+fn scope(channel: &str) -> &str {
+    match channel {
+        "IISFault" | "WAS" => "CrashScope",
+        "Sysmon3" | "Sysmon22" | "Security5156" => "NetworkScope",
+        _ => channel,
+    }
+}
+
+fn auxiliary_keys(channel: &str, id: u32, provider: &str) -> &'static [&'static str] {
+    match (channel, id) {
+        ("IISFault", 1000) if provider.eq_ignore_ascii_case("Application Error") => {
+            &["AppName", "ProcessId"]
+        }
+        ("IISFault", 1001) if provider.eq_ignore_ascii_case("Windows Error Reporting") => {
+            &["EventName", "P1"]
+        }
+        ("WAS", 5002 | 5009 | 5011)
+            if provider.eq_ignore_ascii_case("Microsoft-Windows-WAS")
+                || provider.eq_ignore_ascii_case("WAS") =>
+        {
+            &["AppPoolID", "ProcessId"]
+        }
+        ("Security5156", 5156)
+            if provider.eq_ignore_ascii_case("Microsoft-Windows-Security-Auditing") =>
+        {
+            &["Direction", "Application", "DestAddress", "ProcessId"]
+        }
+        ("Sysmon3", 3) if provider.eq_ignore_ascii_case("Microsoft-Windows-Sysmon") => &[
+            "Image",
+            "ProcessId",
+            "Initiated",
+            "DestinationIp",
+            "DestinationHostname",
+        ],
+        ("Sysmon22", 22) if provider.eq_ignore_ascii_case("Microsoft-Windows-Sysmon") => {
+            &["Image", "ProcessId", "QueryName"]
+        }
+        _ => &[],
+    }
+}
+
+// Classic Application Error / WER records may have positional insertions.
+// Never search free-form fault messages, exception text or file lists.
+fn positional_key(id: u32, slot: usize) -> Option<&'static str> {
+    match (id, slot) {
+        (1000, 0) => Some("AppName"),
+        (1000, 8) => Some("ProcessId"),
+        (1001, 2) => Some("EventName"),
+        (1001, 5) => Some("P1"),
+        _ => None,
+    }
+}
+
 fn parse_event(xml: &str, channel: &str) -> Option<Event> {
     // Use the non-localized schema and the parser's default DTD prohibition.
     let doc = roxmltree::Document::parse(xml).ok()?;
@@ -112,6 +167,10 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
         .attribute("SystemTime")?
         .parse()
         .ok()?;
+    let provider = property("Provider")
+        .and_then(|n| n.attribute("Name"))
+        .unwrap_or_default();
+    let aux = auxiliary_keys(channel, id, provider);
     let keys: &[&str] = match id {
         19 | 20 | 43 => &["updateTitle", "updateGuid", "updateRevisionNumber"],
         1 => &[
@@ -138,24 +197,28 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
             "UtcTime",
         ],
         4728 | 4732 | 4756 => &["TargetSid"],
+        4698 | 4702 => &["TaskContent", "TaskContentNew"],
         1116..=1119 => &["Threat Name"],
         5007 => &["New Value"],
-        _ => &[],
+        _ => aux,
     };
     let mut fields = HashMap::new();
+    if !aux.is_empty() {
+        fields.insert("ProviderVerified".to_owned(), "1".to_owned());
+    }
     if let Some(data) = root.children().find(|n| n.has_tag_name("EventData")) {
         if id == 1309
             && channel == "ASPNET1309"
-            && let Some(provider) = property("Provider").and_then(|n| n.attribute("Name"))
             && let Some(result) = aspnet_request(provider, data)
         {
             fields.insert("RequestSignal".to_owned(), result.to_owned());
         }
-        for field in data
+        for (slot, field) in data
             .children()
             .filter(|n| !keys.is_empty() && n.has_tag_name("Data"))
+            .enumerate()
         {
-            let Some(name) = field.attribute("Name") else {
+            let Some(name) = field.attribute("Name").or_else(|| positional_key(id, slot)) else {
                 continue;
             };
             let key = if name.eq_ignore_ascii_case("Title") {
@@ -170,7 +233,14 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
             if let Some(&canonical) = keys.iter().find(|k| k.eq_ignore_ascii_case(key))
                 && let Some(text) = field.text()
             {
-                fields.insert(canonical.to_owned(), text.to_owned());
+                if matches!(id, 4698 | 4702) {
+                    // Do not retain XML or any task arguments.
+                    if super::persistence::suspicious_task_xml(text) {
+                        fields.insert("SuspiciousTask".to_owned(), "1".to_owned());
+                    }
+                } else {
+                    fields.insert(canonical.to_owned(), text.to_owned());
+                }
             }
         }
     }
@@ -368,11 +438,215 @@ fn exclusion_changed(value: &str) -> bool {
         .is_some_and(|v| v.split('\\').any(|part| part == "temporary asp.net files"))
 }
 
+// Microsoft Security Blog, December 15, 2026 IOC update. Compare only
+// structured DNS and destination fields. No DNS or other live requests.
+const CAMPAIGN_IPS: [&str; 2] = ["103.169.206.73", "177.104.169.18"];
+const CAMPAIGN_NAMES: [&str; 5] = [
+    "i.jiancai008.com",
+    "i.zhzy999.net",
+    "x.trustx.cc",
+    "i.vietnam852.com",
+    "site.jiancai008.com",
+];
+
+fn network_name(name: &str) -> Option<&'static str> {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    CAMPAIGN_NAMES
+        .iter()
+        .copied()
+        .find(|v| name.eq_ignore_ascii_case(v))
+}
+
+fn network_ip(ip: &str) -> Option<&'static str> {
+    let ip = ip
+        .strip_prefix("::ffff:")
+        .or_else(|| ip.strip_prefix("::FFFF:"))
+        .unwrap_or(ip);
+    CAMPAIGN_IPS.iter().copied().find(|&v| v == ip)
+}
+
+fn worker_name(path: &str) -> bool {
+    path.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("w3wp.exe"))
+}
+
+fn worker_id(details: &mut serde_json::Value, raw: &str) {
+    let number = raw
+        .strip_prefix("0x")
+        .or_else(|| raw.strip_prefix("0X"))
+        .map_or_else(|| raw.parse::<u32>(), |hex| u32::from_str_radix(hex, 16));
+    if let Ok(pid) = number
+        && pid != 0
+    {
+        details["WorkerPID"] = json!(pid);
+    }
+}
+
+fn auxiliary_review(s: &mut Scan, event: &Event) {
+    if event.get("ProviderVerified") != "1" {
+        return;
+    }
+    let field = |k| event.get(k);
+    let missing = |v: &str| matches!(v.trim(), "" | "-" | "?");
+    let mut details = json!({"EventId":event.id});
+    let mut kind = "Inventory";
+    let rule = if scope(&event.channel) == "CrashScope" {
+        let app = match event.id {
+            1000 => field("AppName"),
+            1001 => {
+                if !matches!(
+                    field("EventName").to_ascii_uppercase().as_str(),
+                    "APPCRASH" | "BEX" | "BEX64" | "CLR20R3" | "MOAPPCRASH"
+                ) {
+                    if missing(field("EventName")) {
+                        s.gap("CrashScope", "IIS 故障日志缺少必要字段，部分记录无法核实");
+                    }
+                    return;
+                }
+                field("P1")
+            }
+            _ => field("AppPoolID"),
+        };
+        if missing(app) {
+            s.gap("CrashScope", "IIS 故障日志缺少必要字段，部分记录无法核实");
+            return;
+        }
+        if event.id <= 1001 && !worker_name(app) {
+            return;
+        }
+        details["Signal"] = json!("Crash");
+        if event.id != 5002 {
+            worker_id(&mut details, field("ProcessId"));
+        }
+        match event.id {
+            1000 => "IIS 工作进程崩溃记录，需对照请求时序",
+            1001 => "Windows 错误报告记录 IIS 工作进程故障，需对照请求时序",
+            5002 => "应用程序池反复故障后停用，需核实运维记录",
+            5009 => "IIS 工作进程异常退出，需对照请求时序",
+            5011 => "IIS 工作进程与 WAS 通信异常，需对照请求时序",
+            _ => return,
+        }
+    } else {
+        let (image, indicator) = match event.id {
+            3 => {
+                if field("Initiated").eq_ignore_ascii_case("false") {
+                    return;
+                }
+                if !field("Initiated").eq_ignore_ascii_case("true")
+                    || (missing(field("DestinationIp")) && missing(field("DestinationHostname")))
+                {
+                    s.gap("NetworkScope", "网络事件缺少方向或目标，部分记录无法核实");
+                    return;
+                }
+                (
+                    field("Image"),
+                    network_name(field("DestinationHostname"))
+                        .or_else(|| network_ip(field("DestinationIp"))),
+                )
+            }
+            22 => {
+                if missing(field("QueryName")) {
+                    s.gap("NetworkScope", "网络事件缺少方向或目标，部分记录无法核实");
+                    return;
+                }
+                (field("Image"), network_name(field("QueryName")))
+            }
+            5156 => {
+                if field("Direction") == "%%14592"
+                    || field("Direction").eq_ignore_ascii_case("inbound")
+                {
+                    return;
+                }
+                if (field("Direction") != "%%14593"
+                    && !field("Direction").eq_ignore_ascii_case("outbound"))
+                    || missing(field("DestAddress"))
+                {
+                    s.gap("NetworkScope", "网络事件缺少方向或目标，部分记录无法核实");
+                    return;
+                }
+                (field("Application"), network_ip(field("DestAddress")))
+            }
+            _ => return,
+        };
+        let Some(indicator) = indicator else {
+            return;
+        };
+        details["Indicator"] = json!(indicator);
+        if worker_name(image) {
+            kind = "Process";
+            details["Signal"] = json!("NetworkIOC");
+            worker_id(&mut details, field("ProcessId"));
+            if event.id == 22 {
+                "IIS 工作进程查询了微软通报的域名，不能证明已连接"
+            } else {
+                "IIS 工作进程外联目标命中微软公开指标，需复核"
+            }
+        } else {
+            details["Signal"] = json!("NetworkOther");
+            "其他或未知进程的目标命中微软公开指标，未关联 IIS"
+        }
+    };
+    let reference = format!("{} #{}", event.channel, event.record);
+    s.finding(kind, rule, &reference, Some(event.at), details);
+}
+
+// A family detection is a lead, including when the action was successful.
+// Retain only allowlisted family labels, never the original threat/path field.
+fn defender_details(id: u32, threat: &str) -> Option<serde_json::Value> {
+    let name = threat.trim().to_ascii_lowercase();
+    let short = name.rsplit('/').next()?;
+    let family = short.split(['.', '!']).next()?;
+    let (signal, label) = match family {
+        "iisnemes" if name.starts_with("worm:") => ("DefenderPayload", "Worm.IISNemes"),
+        "iisnemes" | "nemesiis" => ("DefenderFramework", "IISNemes"),
+        "iismemleak" => ("DefenderIIS", "IISMemLeak"),
+        "iisleak" => ("DefenderIIS", "IISLeak"),
+        "iisauthbypass" => ("DefenderIIS", "IISAuthBypass"),
+        "convagent"
+            if matches!(
+                short.split('!').next(),
+                Some("convagent.da" | "convagent.db")
+            ) =>
+        {
+            ("DefenderPayload", "Convagent")
+        }
+        "suspsharepointinstance" if short == "suspsharepointinstance.g" => {
+            ("DefenderOther", "SuspSharePointInstance.G")
+        }
+        "sharepointloadshell" if short == "sharepointloadshell.g" => {
+            ("DefenderOther", "SharePointLoadShell.G")
+        }
+        _ if name.contains("webshell") || name.starts_with("backdoor:asp") => {
+            ("DefenderOther", "WebShell/ASP")
+        }
+        _ => return None,
+    };
+    let mut details = json!({"Signal":signal,"ThreatFamily":label,"EventId":id});
+    match signal {
+        "DefenderIIS" => details["CVE"] = json!("CVE-2026-105519"),
+        "DefenderFramework" => details["CVE"] = json!("CVE-2026-142748"),
+        _ => {}
+    }
+    Some(details)
+}
+
 fn review(s: &mut Scan, event: &Event) {
+    if matches!(scope(&event.channel), "CrashScope" | "NetworkScope") {
+        return auxiliary_review(s, event);
+    }
+    let mut details = serde_json::Value::Null;
     let id = event.id;
     let (kind, rule) = match id {
         4728 | 4732 | 4756 if privileged(event.get("TargetSid")) => {
             ("Account", format!("高权限组新增成员，事件 {id}"))
+        }
+        4698 | 4702 if event.get("SuspiciousTask") == "1" => {
+            details = json!({"Signal":"Task","EventId":id});
+            (
+                "Persistence",
+                "任务创建或更新记录包含可疑操作，需核实".to_owned(),
+            )
         }
         4720 | 4728 | 4732 | 4756 | 4698 | 4702 => (
             "Inventory",
@@ -383,17 +657,15 @@ fn review(s: &mut Scan, event: &Event) {
             ("Persistence", "安全日志被清除，事件 1102".to_owned())
         }
         1116..=1119 => {
-            let threat = event.get("Threat Name").to_ascii_lowercase();
+            let threat = event.get("Threat Name");
             if threat.trim().is_empty() {
                 s.gap("Defender", "Defender 检测或处置事件缺少威胁名称");
                 return;
             }
-            if !["iisnemes", "nemesiis", "webshell", "backdoor:asp"]
-                .iter()
-                .any(|part| threat.contains(part))
-            {
+            let Some(match_details) = defender_details(id, threat) else {
                 return;
-            }
+            };
+            details = match_details;
             let rule = match id {
                 1116 => "相关 Defender 检测，事件 1116，需核对处置结果",
                 1117 => "相关 Defender 处置记录，事件 1117，需核对动作与状态",
@@ -402,15 +674,21 @@ fn review(s: &mut Scan, event: &Event) {
             };
             ("Defender", rule.to_owned())
         }
-        5007 if exclusion_changed(event.get("New Value")) => (
-            "Defender",
-            "Defender 排除项变更涉及 IIS 工作进程或 ASP.NET 临时编译目录，事件 5007".to_owned(),
-        ),
+        5007 if exclusion_changed(event.get("New Value")) => {
+            details = json!({"Signal":"Exclusion","EventId":id});
+            (
+                "Defender",
+                "Defender 排除项变更涉及 IIS 工作进程或 ASP.NET 临时编译目录，事件 5007".to_owned(),
+            )
+        }
         1309 => match event.get("RequestSignal") {
-            "match" => (
-                "Request",
-                "ASP.NET 事件 1309 中的请求路径包含多项异常特征".to_owned(),
-            ),
+            "match" => {
+                details = json!({"Signal":"RequestFramework","CVE":"CVE-2026-142748","EventId":id});
+                (
+                    "Request",
+                    "ASP.NET 事件 1309 中的请求路径包含多项异常特征".to_owned(),
+                )
+            }
             "missing" => {
                 s.gap("ASPNET1309", "部分 ASP.NET 请求事件缺少可用的请求路径");
                 return;
@@ -420,7 +698,7 @@ fn review(s: &mut Scan, event: &Event) {
         _ => return,
     };
     let reference = format!("{} #{}", event.channel, event.record);
-    s.finding(kind, &rule, &reference, Some(event.at), json!(null));
+    s.finding(kind, &rule, &reference, Some(event.at), details);
 }
 
 fn filter(label: &str, ids: &[u32], since: DateTime<Utc>, until: DateTime<Utc>) -> String {
@@ -436,7 +714,22 @@ fn filter(label: &str, ids: &[u32], since: DateTime<Utc>, until: DateTime<Utc>) 
         .join(" or ");
     let start = since.to_rfc3339_opts(SecondsFormat::Millis, true);
     let end = until.to_rfc3339_opts(SecondsFormat::Millis, true);
-    format!("*[System[({ids}) and TimeCreated[@SystemTime>='{start}' and @SystemTime<='{end}']]]")
+    let window =
+        format!("System[({ids}) and TimeCreated[@SystemTime>='{start}' and @SystemTime<='{end}']]");
+    if label == "Security5156" {
+        // WFP can record millions of unrelated permits. Filter in the event
+        // service before rendering XML, using only constant public indicators.
+        let targets = CAMPAIGN_IPS
+            .iter()
+            .flat_map(|ip| {
+                ["", "::ffff:", "::FFFF:"]
+                    .map(|prefix| format!("Data[@Name='DestAddress']='{prefix}{ip}'"))
+            })
+            .collect::<Vec<_>>()
+            .join(" or ");
+        return format!("*[{window} and EventData[{targets}]]");
+    }
+    format!("*[{window}]")
 }
 
 #[derive(Default)]
@@ -475,6 +768,7 @@ impl ImageCoverage {
 }
 
 fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, ids: &[u32]) {
+    let area = scope(label);
     let updates = label == "Update";
     let max = if updates { 2000 } else { s.options.max_events };
     let failure = if updates {
@@ -487,7 +781,7 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
     let mut earliest = None;
     let mut state = "未完成";
     if s.expired() {
-        s.gap(label, "超时未采集");
+        s.gap(area, "超时未采集");
     } else {
         // The WinEvent archive may outlive the service. Only confirmed absence
         // or short retention is a scope limitation. Read errors stay actionable.
@@ -502,9 +796,9 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
         if skip {
             s.gap("DefenderScope", "Defender 历史通道不存在或为空");
         } else if disabled(path) || earliest.is_none() {
-            s.gap(label, "事件通道未启用、为空或不可读");
+            s.gap(area, "事件通道未启用、为空或不可读");
         } else if !updates && earliest.is_some_and(|at| at > s.since) {
-            let area = if archive_only { "DefenderScope" } else { label };
+            let area = if archive_only { "DefenderScope" } else { area };
             s.gap(area, "通道保留时间不足");
         }
         let query = (!skip).then(|| {
@@ -513,14 +807,14 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
         });
         match query {
             None => (),
-            Some(Err(_)) => s.gap(label, failure),
+            Some(Err(_)) => s.gap(area, failure),
             Some(Ok(mut query)) => {
                 let mut incomplete = false;
                 // Large command lines must not make the retained event set unbounded.
                 let mut budget = 32usize * 1024 * 1024;
                 loop {
                     if s.expired() {
-                        s.gap(label, "超时未采集");
+                        s.gap(area, "超时未采集");
                         break;
                     }
                     let next = match query.next() {
@@ -537,7 +831,7 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
                         }
                     };
                     if count >= max {
-                        s.gap(label, "超过事件读取上限");
+                        s.gap(area, "超过事件读取上限");
                         state = "截断";
                         break;
                     }
@@ -567,17 +861,34 @@ fn collect_channel(s: &mut Scan, out: &mut Vec<Event>, label: &str, path: &str, 
                     }
                 }
                 if incomplete {
-                    s.gap(label, failure);
+                    s.gap(area, failure);
+                }
+                if count == 0 && !incomplete && state == "已读取" && area == "NetworkScope" {
+                    // No matching 5156 destinations is normal. Only flag a gap
+                    // if the unfiltered audit type is absent or unreadable.
+                    if label == "Sysmon22" {
+                        s.gap(area, "未见 DNS 查询审计事件，无法确认覆盖");
+                    } else if label != "Security5156"
+                        || !Query::open(
+                            path,
+                            &filter(area, ids, s.since, s.until),
+                            EvtQueryReverseDirection,
+                        )
+                        .and_then(|mut q| q.next())
+                        .is_ok_and(|item| item.is_some())
+                    {
+                        s.gap(area, "未见网络连接审计事件，无法确认覆盖");
+                    }
                 }
                 if matches!(label, "Security4688" | "Sysmon1") && images.with_parent == 0 {
-                    s.gap(label, "无可用的父进程审计记录");
+                    s.gap(area, "无可用的父进程审计记录");
                 } else if images.missing_parent {
-                    s.gap(label, "部分进程创建事件缺少父进程名称");
+                    s.gap(area, "部分进程创建事件缺少父进程名称");
                 }
                 if label == "Sysmon7" && count == 0 {
-                    s.gap(label, "未见模块加载事件");
+                    s.gap(area, "未见模块加载事件");
                 } else if images.missing_module_process {
-                    s.gap(label, "部分模块加载事件缺少进程映像");
+                    s.gap(area, "部分模块加载事件缺少进程映像");
                 }
             }
         }
@@ -640,6 +951,11 @@ pub(super) fn collect(s: &mut Scan) -> Vec<Event> {
             &[1116, 1117, 1118, 1119, 5007],
         ),
         ("ASPNET1309", "Application", &[1309]),
+        ("IISFault", "Application", &[1000, 1001]),
+        ("WAS", "System", &[5002, 5009, 5011]),
+        ("Sysmon3", SYSMON, &[3]),
+        ("Sysmon22", SYSMON, &[22]),
+        ("Security5156", "Security", &[5156]),
     ] {
         collect_channel(s, &mut events, label, path, ids);
     }
@@ -879,6 +1195,183 @@ mod tests {
             "",
         ] {
             assert!(!privileged(sid));
+        }
+    }
+
+    fn auxiliary(channel: &str, id: u32, provider: &str, fields: &str) -> Event {
+        let xml = format!(
+            r#"<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+          <System><Provider Name="{provider}"/><EventID>{id}</EventID>
+          <EventRecordID>100</EventRecordID><TimeCreated SystemTime="2026-12-11T12:00:00Z"/></System>
+          <EventData>{fields}</EventData></Event>"#
+        );
+        parse_event(&xml, channel).unwrap()
+    }
+
+    #[test]
+    fn defender_exploits_and_payloads_do_not_assume_success() {
+        for (threat, signal) in [
+            ("Exploit:Script/IISNemes.A!gen", "DefenderFramework"),
+            ("Exploit:Win32/IISMemLeak.BT", "DefenderIIS"),
+            ("Exploit:Script/IISLeak.A", "DefenderIIS"),
+            ("IISAuthBypass", "DefenderIIS"),
+            ("Trojan:Win64/Convagent.DA!MTB", "DefenderPayload"),
+            ("Trojan:Win64/Convagent.DB!MTB", "DefenderPayload"),
+            ("Worm:Win32/IISNemes.A", "DefenderPayload"),
+            ("Behavior:Win32/SuspSharePointInstance.G", "DefenderOther"),
+            ("Behavior:Win32/SharePointLoadShell.G", "DefenderOther"),
+        ] {
+            let details = defender_details(1116, threat).unwrap();
+            assert_eq!(details["Signal"], signal);
+            assert_eq!(details["EventId"], 1116);
+            assert_eq!(
+                details["CVE"].is_string(),
+                matches!(signal, "DefenderFramework" | "DefenderIIS")
+            );
+        }
+        for threat in [
+            "IISLeakage",
+            "UnrelatedIISNemes",
+            "Trojan:Win64/Convagent.X",
+        ] {
+            assert!(defender_details(1116, threat).is_none());
+        }
+    }
+
+    #[test]
+    fn crash_reports_require_provider_and_iis_identity() {
+        let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+        let err = r#"<Data Name="AppName">w3wp.exe</Data><Data Name="ProcessId">0x2a</Data>"#;
+        let wer = r#"<Data Name="EventName">APPCRASH</Data><Data Name="P1">w3wp.exe</Data>"#;
+        for (id, provider, fields) in [
+            (1000, "Application Error", err),
+            (
+                1000,
+                "Application Error",
+                "<Data>W3WP.EXE</Data><Data>private</Data>",
+            ),
+            (1001, "Windows Error Reporting", wer),
+            (
+                1001,
+                "Windows Error Reporting",
+                "<Data/><Data>0</Data><Data>BEX64</Data><Data>private</Data><Data>0</Data><Data>w3wp.exe</Data>",
+            ),
+            (1000, "Other", err),
+            (
+                1000,
+                "Application Error",
+                r#"<Data Name="AppName">normal.exe</Data><Data Name="ModuleName">w3wp.exe</Data>"#,
+            ),
+            (
+                1001,
+                "Windows Error Reporting",
+                &wer.replace("APPCRASH", "Other"),
+            ),
+        ] {
+            review(&mut scan, &auxiliary("IISFault", id, provider, fields));
+        }
+        assert_eq!(scan.data["Counts"]["Inventory"], 4);
+        assert_eq!(scan.data["Findings"][0]["Details"]["WorkerPID"], 42);
+        for id in [5002, 5009, 5011] {
+            let fields = r#"<Data Name="AppPoolID">private</Data><Data Name="ProcessID">45</Data>"#;
+            for provider in ["Microsoft-Windows-WAS", "Other"] {
+                review(&mut scan, &auxiliary("WAS", id, provider, fields));
+            }
+        }
+        assert_eq!(scan.data["Counts"]["Inventory"], 7);
+        assert!(scan.data["Findings"][4]["Details"]["WorkerPID"].is_null());
+        assert_eq!(scan.data["Findings"][5]["Details"]["WorkerPID"], 45);
+        assert!(
+            scan.data["Findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["Details"]["Signal"] == "Crash")
+        );
+        assert_eq!(scan.data["Counts"]["Incident"], 0);
+        assert!(!scan.data["Findings"].to_string().contains("private"));
+    }
+
+    #[test]
+    fn network_indicators_are_exact_directional_and_local_only() {
+        let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+        let image =
+            r#"<Data Name="Image">C:\private\w3wp.exe</Data><Data Name="ProcessId">31</Data>"#;
+        let net =
+            r#"<Data Name="Initiated">true</Data><Data Name="DestinationIp">103.169.206.73</Data>"#;
+        let dns = r#"<Data Name="QueryName">I.JIANCAI008.COM.</Data>"#;
+        for (label, id, data) in [
+            ("Sysmon3", 3, format!("{image}{net}")),
+            (
+                "Sysmon3",
+                3,
+                format!("{image}{}", net.replace("true", "false")),
+            ),
+            (
+                "Sysmon3",
+                3,
+                format!("{image}{}", net.replace(".73", ".74")),
+            ),
+            ("Sysmon22", 22, format!("{image}{dns}")),
+            (
+                "Sysmon22",
+                22,
+                format!("{image}{}", dns.replace("COM.", "COM.private")),
+            ),
+            (
+                "Sysmon22",
+                22,
+                format!("{}{dns}", image.replace("w3wp.exe", "other.exe")),
+            ),
+        ] {
+            for provider in ["Microsoft-Windows-Sysmon", "Other"] {
+                review(&mut scan, &auxiliary(label, id, provider, &data));
+            }
+        }
+        assert_eq!(scan.data["Counts"]["Process"], 2);
+        assert_eq!(scan.data["Counts"]["Inventory"], 1);
+        assert_eq!(scan.data["Findings"][1]["Details"]["WorkerPID"], 31);
+        assert_eq!(
+            scan.data["Findings"][2]["Details"]["Signal"],
+            "NetworkOther"
+        );
+        let permit = r#"<Data Name="Direction">%%14593</Data><Data Name="Application">\Device\private\w3wp.exe</Data><Data Name="DestAddress">::ffff:177.104.169.18</Data>"#;
+        for data in [permit, &permit.replace("14593", "14592")] {
+            review(
+                &mut scan,
+                &auxiliary(
+                    "Security5156",
+                    5156,
+                    "Microsoft-Windows-Security-Auditing",
+                    data,
+                ),
+            );
+        }
+        assert_eq!(scan.data["Counts"]["Process"], 3);
+        assert_eq!(scan.data["Findings"][3]["Details"]["Signal"], "NetworkIOC");
+        assert_eq!(scan.data["Counts"]["Incident"], 0);
+        assert!(!scan.data["Findings"].to_string().contains("private"));
+        let query = filter("Security5156", &[5156], scan.since, scan.until);
+        assert!(query.contains("EventID=5156") && query.contains("DestAddress"));
+        for ip in CAMPAIGN_IPS {
+            assert!(query.contains(ip))
+        }
+        assert!(!filter("NetworkScope", &[5156], scan.since, scan.until).contains("DestAddress"));
+    }
+
+    #[test]
+    fn only_task_action_classification_survives_event_parsing() {
+        for (id, key) in [(4698, "TaskContent"), (4702, "TaskContentNew")] {
+            let data = format!(
+                r#"<Data Name="{key}"><![CDATA[<Task><Actions><Exec><Command>C:\Temp\private.exe</Command></Exec></Actions></Task>]]></Data>"#
+            );
+            let e = sample("Account", id, &data);
+            assert_eq!(e.get("SuspiciousTask"), "1");
+            assert_eq!(e.fields.len(), 1);
+            let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+            review(&mut scan, &e);
+            assert_eq!(scan.data["Findings"][0]["Details"]["Signal"], "Task");
+            assert!(!scan.data["Findings"].to_string().contains("private"));
         }
     }
 }
