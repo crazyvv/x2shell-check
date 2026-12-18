@@ -2,15 +2,19 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.8.7 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.8.8 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.8.7 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.8.8 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
 The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LAB-01 data. The current version adds a second CVE, separates **Download settings** and **Download patches**, and changes the report button. The native Win32 window has a different layout.
 
-### 2.8.7 本机复验 / Verify remediation
+2.8.8 独立版移除了对 Windows ICU 的静态导入。仍需在实际 Server 2016 主机上验证启动和下载。
+
+The 2.8.8 standalone build removes static Windows ICU imports. Startup and downloads still require verification on an actual Server 2016 host.
+
+### 2.8.8 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -84,9 +88,9 @@ The screenshots below show an earlier bilingual layout. Use the six tabs in this
 
 ## 开始扫描 / Start scan
 
-解压 `nemes-local-v2.8.7-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
+解压 `nemes-local-v2.8.8-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
 
-Extract `nemes-local-v2.8.7-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
+Extract `nemes-local-v2.8.8-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
 
 窗口以当前权限打开，等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
 
@@ -218,7 +222,7 @@ After **Apply**, reopening the dialog during this session restores the protocol,
 
 WSUS 模式下，PowerShell 和完整版 Rust 命令行使用[完整 URL](../../README.md#内网下载--wsus-downloads)。使用 HTTPS 8531 时须显式填写 `https://wsus.corp.example:8531`。PowerShell 可搭配 `-WsusUrl` 和 `-WsusQueryOnly`，只查询本机缺项与必要前置包，不下载补丁。独立图形版无需参数。
 
-For WSUS, PowerShell and the full Rust CLI require a [full URL](../../README.md#内网下载--wsus-downloads). For HTTPS 8531 enter `https://wsus.corp.example:8531` explicitly. In PowerShell, combine `-WsusUrl` with `-WsusQueryOnly` to look up local missing updates and required prerequisites without downloading them. The standalone desktop app takes no arguments.
+For WSUS, PowerShell and the full Rust CLI require a [full URL](../../README.md#内网下载--wsus-downloads). For HTTPS 8531 enter `https://wsus.corp.example:8531` explicitly. In PowerShell, combine `-WsusUrl` with `-WsusQueryOnly` to look up local missing updates and required prerequisites without downloading them. No arguments are required to open the desktop app.
 
 ### 本机登记信息 / Local registration details
 
@@ -343,9 +347,17 @@ For OSS, choose **Review CSV** to check mappings and sources for the target syst
 
   **Download missing** appears when the local scan finds eligible missing updates. The app rechecks installation records, skips covered updates and downloads outstanding updates and required prerequisites. `PLANNED` means a package is still awaiting download.
 
-**Server 2019 提示 KB5143582 不适用时**，先查看“修复方案”。例如，`17763.107` 需要先核对 KB5005112 或覆盖它的服务堆栈更新，再按需安装 KB5062557 或适用的后续累积更新。整机重启后重新扫描，确认系统至少为 `17763.7558`，已安装的服务堆栈至少为 `17763.7557`。再由 Windows 评估 KB5143582 或已核实的替代更新。WSUS 可下载不保证本机适用。遇到“不适用”请勿强装，也不能判定已修复。
+**Server 2022** 的 [KB5143584](https://support.microsoft.com/help/5143584) 要求 Windows 至少为 `20348.3932` 且已安装的 SSU 至少为 `20348.3920`。系统版本不足时，先安装 [KB5062572](https://support.microsoft.com/help/5062572)（含 SSU KB5062793）或适用的后续累积更新，整机重启后复扫。若系统版本已达标但 SSU 偏低或未知，请核对 CBS 和适用更新，勿降级或重复安装旧包。
 
-**If Server 2019 reports that KB5143582 is inapplicable**, open **Remediation**. For example, on `17763.107`, check for KB5005112 or a superseding servicing stack update, then install KB5062557 or a later applicable cumulative update if needed. Reboot and rescan. Verify that Windows is at least `17763.7558` and the installed servicing stack is at least `17763.7557`. Have Windows reassess KB5143582 or a verified replacement. A WSUS download cannot establish applicability. If Windows rejects the update, do not force it or mark the fix complete.
+**Server 2022** requires Windows `20348.3932` and installed SSU `20348.3920` or later before KB5143584. On older builds install KB5062572 (includes SSU KB5062793) or an applicable later cumulative update first, reboot and rescan. If Windows meets the minimum but the SSU is older or unknown, check CBS records and applicable updates. Avoid downgrading or reinstalling older packages.
+
+**Server 2019 提示 KB5143582 不适用时**，先查看“修复方案”。例如，`17763.107` 需要先核对 KB5005112 或覆盖它的服务堆栈更新（至少 `17763.2111`），再按需安装 KB5062557 或适用的后续累积更新。整机重启后重新扫描，确认系统至少为 `17763.7558`，已安装的服务堆栈至少为 `17763.7557`。再由 Windows 评估 KB5143582 或已核实的替代更新。WSUS 可下载不保证本机适用。遇到“不适用”请勿强装，也不能判定已修复。
+
+**If Server 2019 reports that KB5143582 is inapplicable**, open **Remediation**. For example, on `17763.107`, check for KB5005112 or a superseding servicing stack update (at least `17763.2111`), then install KB5062557 or a later applicable cumulative update if needed. Reboot and rescan. Verify that Windows is at least `17763.7558` and the installed servicing stack is at least `17763.7557`. Have Windows reassess KB5143582 or a verified replacement. A WSUS download cannot establish applicability. If Windows rejects the update, do not force it or mark the fix complete.
+
+在“修复方案”和两项 CVE 的报告中分别核对本机 Windows、SSU 与最低要求。未核实的版本请先查证。安装前置条件满足后，仍须核实适用性，安装后按要求重启再扫描。
+
+In **Remediation** and each CVE report, compare local Windows and SSU versions with the minimums. Resolve unverified versions first. Once prerequisites are met, check applicability, install applicable updates, reboot as required and rescan.
 
 **Server 2016 和 Windows 10 1607 的安装顺序 / Installation order for build 14393**
 
@@ -358,8 +370,8 @@ Before installing KB5134786 or KB5143581, check the OS build and active servicin
 | Windows Server 2016 | `14393.8246` | `10.0.14393.7692` | [KB5134638](https://support.microsoft.com/help/5134638) · `10.0.14393.9773` |
 | Windows 10 1607 | `14393.8246` | `10.0.14393.9503` | KB5134638 · `10.0.14393.9773` |
 
-1. 先按需更新 SSU。微软建议使用 KB5134638 或适用的后续版本。系统低于 `14393.8246` 时，再安装 [KB5062560](https://support.microsoft.com/help/5062560) 或适用的后续累积更新，整机重启后复查。
-   Update the servicing stack as needed. Microsoft recommends KB5134638 or a later applicable SSU. On systems below `14393.8246`, then install KB5062560 or a later applicable cumulative update, reboot and rescan.
+1. 先按需更新 SSU。微软建议使用 KB5134638 或适用的后续版本。系统低于 `14393.8246` 时，先确认 SSU 至少为 `14393.8232`（KB5062799），再安装 [KB5062560](https://support.microsoft.com/help/5062560) 或适用的后续累积更新，整机重启后复查。
+   Update the servicing stack as needed. Microsoft recommends KB5134638 or a later applicable SSU. On systems below `14393.8246`, verify at least SSU `14393.8232` (KB5062799) before installing KB5062560 or a later applicable cumulative update, reboot and rescan.
 2. 由 Windows 确认目标包适用后再安装。两项都需要时，KB5143581 可覆盖 KB5134786。[.NET Framework 4.8 的 KB5137295](https://support.microsoft.com/help/5137295) 仍须单独核对。仅缺该 .NET 包时，无需追加上表的 Windows 前置包。
    Have Windows confirm applicability before installing the target. When both updates are needed, KB5143581 covers KB5134786. Check KB5137295 for .NET Framework 4.8 separately. If only that .NET package is missing, the Windows prerequisites above do not apply.
 
@@ -408,6 +420,20 @@ Select **Open packages** beside **Download patches** to view `Packages` next to 
 下载失败或部分失败时，窗口会自动滚动到错误位置。先看具体 KB 和状态。`WSUS_ERROR` 查看查询阶段和错误码。`INCOMPLETE` 查看失败项及其前置包，`BLOCKED` 需先解决缺失的前置条件。出现 `HASH_ERROR` 或 `SIGNATURE_ERROR` 时，该包未通过完整性或签名校验，不应使用。
 
 If some or all downloads fail, the window scrolls to the error. Start with the affected KB and status. For `WSUS_ERROR` review the query stage and error code. For `INCOMPLETE` inspect each failed item and prerequisite. For `BLOCKED` resolve the unmet prerequisite first. Avoid packages marked `HASH_ERROR` or `SIGNATURE_ERROR` because integrity or signature checks failed.
+
+**2.8.8 独立版 OSS 域名实测 / Standalone OSS hostname test**
+
+在 Server 2019 x64 的全新可写目录中，将 `oss-packages.csv` 放在 `IIS-check.exe` 旁。为 KB5143582 的 x64 行填写使用域名的主 URL。打开该目录中的 PowerShell，运行以下命令。它会实际下载完整包到 `Packages` 并核验，可能产生较大流量。无需先扫描，不安装、不重启、不生成扫描报告。
+
+On Server 2019 x64, use a fresh writable folder. Place `oss-packages.csv` beside `IIS-check.exe` and set a hostname-based primary URL for KB5143582 x64. Run the following in PowerShell from that folder. It downloads and verifies the full package in `Packages`, which may use substantial bandwidth. It requires no scan and performs no installation, reboot or scan report export.
+
+```powershell
+.\IIS-check.exe --test-oss KB5143582 | ConvertFrom-Json
+```
+
+仅 `Result=PRIMARY_VERIFIED`（退出码 0）证明主地址完成整包传输并通过校验。缓存命中、仅备用地址成功或部分传输均不算通过。`Recovered12009` 统计兼容路径触发次数，数值为零也可能成功。现场网络仍需实测，下载结果不能判定补丁适用性。
+
+Only `Result=PRIMARY_VERIFIED` (exit 0) confirms a complete verified transfer from the primary URL. A cache hit, backup-only success or partial transfer does not qualify. `Recovered12009` counts uses of the compatibility path and may be zero on success. The local network still needs testing. This result cannot establish patch applicability.
 
 **域名下载在 0 B 报 `WinHttpSetOption(RESOLUTION_HOSTNAME) 12009`。** [微软文档](https://learn.microsoft.com/windows/win32/winhttp/option-flags#winhttp_option_resolution_hostname)列出该选项从 Windows 10 21H1 开始支持。v2.8.7 起，独立版在发送前遇到此错误会自动直连已核验的 IPv4，保留原域名、端口、HTTPS 校验和签名查询参数。OSS 和 WSUS 均适用。无需改 CSV、关闭证书校验或切换更新源。PowerShell 已使用固定 IP 直连。
 
@@ -463,9 +489,9 @@ If you need the KB5137299 MSU and WSUS does not provide it, use an approved inte
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.8.7 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.8.8 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.8.7 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.8.8 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

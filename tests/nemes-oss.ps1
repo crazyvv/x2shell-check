@@ -392,6 +392,9 @@ try {
     $data.UBR=8245
     Set-OssMap "KB,URL`nKB5062560,http://oss.corp.test:80/first.msu`nKB5143581,http://oss.corp.test:80/newer.msu"
     $v=Invoke-OssPlan
+    Assert-Oss (($v.Items.State -join ',') -ceq 'NO_LOCATION,CACHED,CACHED' -and $test.Sent.Count -eq 2) 'SSU newer than 8232 can stage the bridge despite a missing recommended URL'
+    $test.SSU=8231
+    $v=Invoke-OssPlan
     Assert-Oss (($v.Items.State -join ',') -ceq 'NO_LOCATION,BLOCKED,BLOCKED' -and !$test.Sent) 'missing mandatory SSU URL blocks KB5062560 and dependents'
     $data.UBR=9999
     $test.SSU=9773

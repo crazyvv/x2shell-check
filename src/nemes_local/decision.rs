@@ -95,9 +95,9 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
                 && row["Incomplete"] == false
                 && row["EvidenceConflict"] == false
         }))
-    .then(|| prerequisites_14393(data))
+    .then(|| prerequisites(data, "KB5134786"))
     .flatten();
-    let advice = readiness.map_or(advice, |(_, guidance)| guidance);
+    let advice = readiness.as_ref().map_or(advice, |ready| ready.advice);
     let mut result = patch_result(
         "CVE-2026-142748",
         state,
@@ -106,8 +106,8 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
         base,
         rows(&data["Updates"]),
     );
-    if let Some((code, _)) = readiness {
-        result["InstallReadiness"] = json!(code);
+    if let Some(ready) = readiness {
+        ready.add_to(&mut result);
     }
     let mut versions = Vec::new();
     let mut minima = Vec::new();
@@ -133,8 +133,9 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
 }
 
 // The December Windows rollups on 14393 use different WSUS stack detectoids
-// on Server (8b031147) and Client (865e1f0e). KB5062560 itself uses 7692 on
-// both products. The December SSU revision 9773 is a recommendation only.
+// on Server (8b031147) and Client (865e1f0e). The KB5062560 installation
+// instructions separately require KB5062799 (8232) or later when stepping up
+// to the July 2025 LCU. The December SSU revision 9773 is a recommendation.
 pub(super) fn ssu_floor_14393(product: u64) -> Option<u64> {
     match product {
         1 => Some(9503),
@@ -143,21 +144,73 @@ pub(super) fn ssu_floor_14393(product: u64) -> Option<u64> {
     }
 }
 
-fn prerequisites_14393(data: &Value) -> Option<(&'static str, &'static str)> {
-    if data["Build"] != 14393 {
-        return None;
+struct Readiness {
+    code: &'static str,
+    advice: &'static str,
+    minimum_ubr: u64,
+    minimum_ssu: u64,
+}
+
+impl Readiness {
+    fn add_to(self, result: &mut Value) {
+        result["InstallReadiness"] = json!(self.code);
+        result["MinimumUBR"] = json!(self.minimum_ubr);
+        result["MinimumSSU"] = json!(self.minimum_ssu);
     }
-    let product = data["ProductType"].as_u64()?;
-    let floor = ssu_floor_14393(product)?;
-    let client = product == 1;
+}
+
+// UBR is a registry DWORD. The SSU revision is a nonzero component of
+// the installed package version. Use identical bounds when displaying both.
+pub(super) fn prerequisite_versions(data: &Value) -> (Option<u64>, Option<u64>) {
     let ubr = data["UBR"].as_u64().filter(|n| *n <= u32::MAX as u64);
     let stack = data["ServicingStackRevision"]
         .as_u64()
         .filter(|n| (1..=u16::MAX as u64).contains(n));
-    Some(match (ubr, stack) {
-        (Some(0..=8245), _) => (
+    (ubr, stack)
+}
+
+fn prerequisites(data: &Value, kb: &str) -> Option<Readiness> {
+    let build = data["Build"].as_u64()?;
+    let product = data["ProductType"].as_u64()?;
+    let (minimum_ubr, minimum_ssu) = match (build, product, kb) {
+        (14393, _, "KB5134786" | "KB5143581") => (8246, ssu_floor_14393(product)?),
+        (17763, 1..=3, "KB5143582") => (7558, 7557),
+        (20348, 2 | 3, "KB5143584") => (3932, 3920),
+        _ => return None,
+    };
+    let (ubr, stack) = prerequisite_versions(data);
+    let (code, advice) = if build == 14393 {
+        guidance_14393(ubr, stack, product == 1, minimum_ubr, minimum_ssu)
+    } else {
+        // The July 2025 cumulative update and *installed* servicing stack
+        // are both required. A newer SSU in a downloaded package cannot count.
+        let code = match (ubr, stack) {
+            (Some(u), _) if u < minimum_ubr => "NEEDS_LCU",
+            (None, _) | (_, None) => "UNKNOWN",
+            (_, Some(ssu)) if ssu < minimum_ssu => "NEEDS_SSU",
+            _ => "PREREQS_MET",
+        };
+        (code, rollup_advice(build, code, stack))
+    };
+    Some(Readiness {
+        code,
+        advice,
+        minimum_ubr,
+        minimum_ssu,
+    })
+}
+
+fn guidance_14393(
+    ubr: Option<u64>,
+    stack: Option<u64>,
+    client: bool,
+    minimum_ubr: u64,
+    floor: u64,
+) -> (&'static str, &'static str) {
+    match (ubr, stack) {
+        (Some(u), _) if u < minimum_ubr => (
             "NEEDS_LCU",
-            "Windows 版本低于 14393.8246。先确认服务堆栈至少为 14393.7692（推荐 KB5134638 或更新的 SSU），再安装 KB5062560 或适用的后续累积更新，整机重启并复查后再安装目标补丁。",
+            "Windows 版本低于 14393.8246。安装 KB5062560 前请先确认服务堆栈至少为 14393.8232（KB5062799，推荐 KB5134638 或更新的 SSU），再安装 KB5062560 或适用的后续累积更新，整机重启并复查后再安装目标补丁。",
         ),
         (_, Some(ssu)) if ssu < floor => (
             "NEEDS_SSU",
@@ -187,30 +240,41 @@ fn prerequisites_14393(data: &Value) -> Option<(&'static str, &'static str)> {
             "PREREQS_MET",
             "已达到 14393.8246，服务堆栈已达到推荐版本。请核对适用性，安装目标补丁后整机重启并复查。",
         ),
-    })
+    }
 }
 
-// KB5143582 has a separate applicability floor. The July 2025 LCU and
-// installed servicing stack are both required, even for the standalone MSU.
-// File availability and the SSU bundled in the target do not satisfy this test.
-fn prerequisites_17763(ubr: Option<u64>, stack: Option<u64>) -> (&'static str, &'static str) {
-    match (ubr, stack) {
-        (Some(0..=7557), _) => (
-            "NEEDS_LCU",
-            "Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。",
-        ),
-        (None, _) | (_, None) => (
-            "UNKNOWN",
-            "KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。",
-        ),
-        (_, Some(0..=7556)) => (
-            "NEEDS_SSU",
-            "服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。",
-        ),
-        _ => (
-            "PREREQS_MET",
-            "KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。",
-        ),
+fn rollup_advice(build: u64, code: &str, stack: Option<u64>) -> &'static str {
+    match (build, code, stack) {
+        (17763, "NEEDS_LCU", Some(1..=2110)) => {
+            "Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。服务堆栈低于 17763.2111，请先安装 KB5005112 或适用的后续 SSU，再安装 KB5062557 或适用的后续累积更新，整机重启后复查。"
+        }
+        (17763, "NEEDS_LCU", Some(_)) => {
+            "Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。服务堆栈已达到 KB5005112 对应版本，请先安装 KB5062557 或适用的后续累积更新，整机重启后复查。"
+        }
+        (17763, "NEEDS_LCU", None) => {
+            "Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。"
+        }
+        (17763, "NEEDS_SSU", _) => {
+            "服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请核对 CBS 记录和包含所需 SSU 的适用后续累积更新，避免降级或重复安装。"
+        }
+        (17763, "PREREQS_MET", _) => {
+            "KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。"
+        }
+        (17763, _, _) => {
+            "KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。"
+        }
+        (20348, "NEEDS_LCU", _) => {
+            "Windows 版本低于 20348.3932。暂勿直接安装 KB5143584。请先安装 KB5062572（含 SSU KB5062793）或适用的后续累积更新，整机重启后复查。"
+        }
+        (20348, "NEEDS_SSU", _) => {
+            "服务堆栈低于 20348.3920。暂勿直接安装 KB5143584。请核对 CBS 记录和包含所需 SSU 的适用后续累积更新，避免降级或重复安装。"
+        }
+        (20348, "PREREQS_MET", _) => {
+            "KB5143584 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。"
+        }
+        _ => {
+            "KB5143584 的前置条件待核实。请核对 Windows 版本至少为 20348.3932，已安装的服务堆栈至少为 20348.3920。复核 CBS 记录和适用更新，避免降级或重复安装。"
+        }
     }
 }
 
@@ -340,21 +404,14 @@ fn iis_result(data: &Value) -> Value {
         && row["KB"] == kb
         && (state == "VULNERABLE_UNPATCHED" || ubr.is_none())
     {
-        match (build, kb) {
-            (14393, "KB5143581") => prerequisites_14393(data),
-            (17763, "KB5143582") => Some(prerequisites_17763(
-                ubr,
-                data["ServicingStackRevision"].as_u64(),
-            )),
-            _ => None,
-        }
+        prerequisites(data, kb)
     } else {
         None
     };
-    let advice = readiness.map_or(advice, |(_, guidance)| guidance);
+    let advice = readiness.as_ref().map_or(advice, |ready| ready.advice);
     let mut result = patch_result("CVE-2026-105519", state, restart, advice, base, updates);
-    if let Some((code, _)) = readiness {
-        result["InstallReadiness"] = json!(code);
+    if let Some(ready) = readiness {
+        ready.add_to(&mut result);
     }
     result["Minimum"] = json!(minimum);
     result["Version"] = json!(version);
@@ -903,6 +960,8 @@ mod tests {
             json!({"KB":"KB5143582","Found":false,"EvidenceConflict":false,"Incomplete":false});
         for (ubr, ssu, code) in [
             (107, None, "NEEDS_LCU"),
+            (107, Some(2110), "NEEDS_LCU"),
+            (107, Some(2111), "NEEDS_LCU"),
             (7557, Some(7557), "NEEDS_LCU"),
             (7558, None, "UNKNOWN"),
             (7558, Some(7556), "NEEDS_SSU"),
@@ -919,7 +978,9 @@ mod tests {
             let en = result["IIS"]["AdviceEn"].as_str().unwrap();
             assert!(en.is_ascii() && en.contains("KB5143582"));
             if ubr == 107 {
-                assert!(en.contains("KB5005112") && en.contains("KB5062557"));
+                assert!(en.find("KB5005112").unwrap() < en.find("KB5062557").unwrap());
+                assert_eq!(en.contains("below 17763.2111"), ssu == Some(2110));
+                assert_eq!(en.contains("already meets"), ssu == Some(2111));
                 assert!(result["Advice"].as_str().unwrap().contains("暂勿直接安装"));
             }
         }
@@ -933,6 +994,98 @@ mod tests {
         d["IISUpdates"][0]["EvidenceConflict"] = json!(false);
         d["WebServiceInstalled"] = json!(false);
         assert!(decide(&d)["IIS"]["InstallReadiness"].is_null());
+    }
+
+    #[test]
+    fn server_2022_checks_the_combined_update_only_for_missing_iis_targets() {
+        let mut d = verified();
+        d["Build"] = json!(20348);
+        d["IISBaseline"] = json!({"KBs":["KB5143584"], "Minimum":"10.0.20348.6019"});
+        d["IISUpdates"][0] =
+            json!({"KB":"KB5143584","Found":false,"EvidenceConflict":false,"Incomplete":false});
+        for product in [2, 3] {
+            d["ProductType"] = json!(product);
+            for (ubr, stack, code) in [
+                (3931, None, "NEEDS_LCU"),
+                (3931, Some(3920), "NEEDS_LCU"),
+                (3932, None, "UNKNOWN"),
+                (3932, Some(3919), "NEEDS_SSU"),
+                (3932, Some(3920), "PREREQS_MET"),
+                (6018, Some(6000), "PREREQS_MET"),
+            ] {
+                d["UBR"] = json!(ubr);
+                d["ServicingStackRevision"] = json!(stack);
+                let decision = decide(&d);
+                let iis = &decision["IIS"];
+                assert_eq!(iis["InstallReadiness"], code);
+                assert_eq!(iis["MinimumUBR"], 3932);
+                assert_eq!(iis["MinimumSSU"], 3920);
+                assert_eq!(iis["PatchState"], "VULNERABLE_UNPATCHED");
+                assert_eq!(decision["Plan"]["MissingKBs"], "KB5143584");
+                assert_eq!(decision["ExitCode"], 1);
+                assert!(decision["Framework"]["InstallReadiness"].is_null());
+                let advice = iis["AdviceEn"].as_str().unwrap();
+                assert!(advice.is_ascii() && advice.contains("KB5143584"));
+                assert_eq!(advice.contains("KB5062572"), ubr < 3932);
+                assert_eq!(advice.contains("KB5062793"), ubr < 3932);
+                if matches!(code, "NEEDS_SSU" | "UNKNOWN") {
+                    assert!(advice.contains("Avoid downgrading"));
+                }
+            }
+        }
+        for (key, val) in [
+            ("UBR", json!(6019)),
+            ("Elevated", json!(false)),
+            ("WebServiceInstalled", json!(false)),
+            ("ProductType", json!(1)),
+        ] {
+            let mut excluded = d.clone();
+            excluded[key] = val;
+            assert!(decide(&excluded)["IIS"]["InstallReadiness"].is_null());
+        }
+        for flag in ["Found", "EvidenceConflict", "Incomplete"] {
+            let mut excluded = d.clone();
+            excluded["IISUpdates"][0][flag] = json!(true);
+            assert!(decide(&excluded)["IIS"]["InstallReadiness"].is_null());
+        }
+    }
+
+    #[test]
+    fn rollups_reject_invalid_revision_evidence_and_cross_product_targets() {
+        for (build, kb, minimum_ubr, minimum_ssu) in [
+            (17763, "KB5143582", 7558, 7557),
+            (20348, "KB5143584", 3932, 3920),
+        ] {
+            let mut d = json!({"Build":build,"ProductType":3,"UBR":minimum_ubr,
+                "ServicingStackRevision":minimum_ssu});
+            let ready = prerequisites(&d, kb).unwrap();
+            assert_eq!(ready.code, "PREREQS_MET");
+            assert_eq!(ready.minimum_ubr, minimum_ubr);
+            assert_eq!(ready.minimum_ssu, minimum_ssu);
+            for unrelated in ["KB5137287", "KB5137289", "KB5137290", "KB5143581"] {
+                assert!(prerequisites(&d, unrelated).is_none());
+            }
+            for invalid in [
+                Value::Null,
+                json!(-1),
+                json!(0),
+                json!(65536),
+                json!("6000"),
+            ] {
+                d["ServicingStackRevision"] = invalid;
+                assert_eq!(prerequisites(&d, kb).unwrap().code, "UNKNOWN");
+            }
+            d["ServicingStackRevision"] = json!(1);
+            for invalid in [
+                Value::Null,
+                json!(-1),
+                json!(u32::MAX as u64 + 1),
+                json!("5"),
+            ] {
+                d["UBR"] = invalid;
+                assert_eq!(prerequisites(&d, kb).unwrap().code, "UNKNOWN");
+            }
+        }
     }
 
     #[test]
@@ -1146,8 +1299,12 @@ mod tests {
                         result["InstallReadiness"], expected,
                         "{area} {product} {ubr:?} {ssu:?}"
                     );
+                    assert_eq!(result["MinimumUBR"], 8246);
+                    assert_eq!(result["MinimumSSU"], floor);
                     let text = result["AdviceEn"].as_str().unwrap();
                     assert!(text.is_ascii() && text.contains("14393.8246"));
+                    assert_eq!(text.contains("14393.8232"), expected == "NEEDS_LCU");
+                    assert_eq!(text.contains("KB5062799"), expected == "NEEDS_LCU");
                     if expected == "NEEDS_SSU" || expected == "SSU_RECOMMENDED" {
                         assert!(text.contains(&format!("14393.{floor}")));
                     }

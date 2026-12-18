@@ -450,6 +450,106 @@ impl Mapping {
     }
 }
 
+// Explicit field test, independent of vulnerability scope. Use the same
+// catalog, DNS, cache, transfer and verification paths as the Download button.
+// Return only fixed identifiers, counters and hashes. Never serialize the row.
+#[cfg(feature = "desktop")]
+pub(crate) fn test_oss_download(host: &Value, kb: &str) -> Value {
+    use super::{Selection, WsusOptions, find};
+    let failed = |code: &str| json!({"Result":code});
+    if !package_inventory::x64()
+        || !matches!(host["ProductType"].as_u64(), Some(2 | 3))
+        || !matches!(
+            (host["Build"].as_u64(), kb),
+            (Some(14393), "KB5143581") | (Some(17763), "KB5143582") | (Some(20348), "KB5143584")
+        )
+    {
+        return failed("TARGET_MISMATCH");
+    }
+    let Some(target) = find(host, kb) else {
+        return failed("TARGET_MISMATCH");
+    };
+    let Some(file) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("oss-packages.csv")))
+    else {
+        return failed("CONFIG_UNAVAILABLE");
+    };
+    let Some(input) = file.to_str() else {
+        return failed("CONFIG_UNAVAILABLE");
+    };
+    let Ok((map, hash)) = Mapping::read(input, None) else {
+        return failed("CONFIG_UNAVAILABLE");
+    };
+    let Ok((sources, package)) = map.select(&[target]) else {
+        return failed("PACKAGE_NOT_MAPPED");
+    };
+    if !endpoint(&sources.primary.origin)
+        .is_some_and(|(name, _)| domain(name) && name.parse::<Ipv4Addr>().is_err())
+    {
+        return failed("PRIMARY_DOMAIN_REQUIRED");
+    }
+    let selection = Selection {
+        target: kb.to_owned(),
+        packages: vec![target],
+    };
+    transfer::reset_download();
+    let before = transfer::pinned_fallbacks();
+    let outcome = selection.download(
+        input,
+        WsusOptions {
+            oss: true,
+            oss_hash: hash,
+            ..Default::default()
+        },
+        |_| {},
+    );
+    let progress = transfer::download_progress();
+    let mut report = probe_summary(&outcome["Items"][0], &package, progress.network_bytes);
+    report["Recovered12009"] = json!(transfer::pinned_fallbacks().saturating_sub(before));
+    report["Retries"] = json!(progress.retries);
+    report
+}
+
+#[cfg(feature = "desktop")]
+fn probe_summary(row: &Value, package: &Package, received: u64) -> Value {
+    let verified = row["State"] == "VERIFIED"
+        && row["SHA256"] == package.sha256
+        && row["PackageSize"] == package.size;
+    let result = if row["State"] == "CACHED" {
+        "CACHE_ONLY"
+    } else if !verified {
+        "FAILED"
+    } else if row["OSSUrlIndex"] == 2 {
+        "BACKUP_ONLY"
+    } else if row["OSSUrlIndex"] != 1 || received == 0 {
+        "NO_NETWORK_PROOF"
+    } else if received != package.size {
+        "PARTIAL_TRANSFER"
+    } else {
+        "PRIMARY_VERIFIED"
+    };
+    let mut report = json!({"Result":result,"KB":package.kb,"PackageType":package.kind(),
+        "ExpectedBytes":package.size,"NetworkBytes":received,"PackageVerified":verified,
+        "UrlIndex":row["OSSUrlIndex"], "Protocol":row["ContentProtocol"]});
+    if verified {
+        report["SHA256"] = json!(package.sha256);
+    }
+    if let Some(attempts) = row["OSSAttempts"].as_array() {
+        report["Attempts"] = Value::Array(
+            attempts
+                .iter()
+                .map(|a| {
+                    json!({
+            "Slot":a["Slot"], "State":a["State"],"Stage":a["Stage"],
+            "Code":a["Code"],"NativeCode":a["NativeCode"]})
+                })
+                .collect(),
+        );
+    }
+    report
+}
+
 #[cfg(feature = "desktop")]
 pub(crate) fn oss_config_summary(path: &str) -> Result<(String, [u8; 32])> {
     let (map, hash) = Mapping::read(path, None)?;
@@ -1131,13 +1231,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "desktop")]
+    fn primary_must_account_for_every_byte_before_claiming_success() {
+        let package = find(&json!({"Build":17763,"ProductType":3}), "KB5143582").unwrap();
+        let mut row = json!({"State":"VERIFIED","PackageSize":package.size,"SHA256":package.sha256,
+            "OSSUrlIndex":1,"ContentProtocol":"https","OSSAttempts":[{"Origin":"private.example","Slot":1,"State":"VERIFIED"}],
+            "Metadata":"secret-signature","ServerMessage":"private content"});
+        let summary = probe_summary(&row, package, 910_801_781);
+        assert_eq!(summary["Result"], "PRIMARY_VERIFIED");
+        assert!(
+            !summary.to_string().contains("private") && !summary.to_string().contains("secret")
+        );
+        assert_eq!(
+            probe_summary(&row, package, 120)["Result"],
+            "PARTIAL_TRANSFER"
+        );
+        assert_eq!(
+            probe_summary(&row, package, 0)["Result"],
+            "NO_NETWORK_PROOF"
+        );
+        row["OSSUrlIndex"] = json!(2);
+        assert_eq!(
+            probe_summary(&row, package, package.size)["Result"],
+            "BACKUP_ONLY"
+        );
+        row["State"] = json!("CACHED");
+        assert_eq!(probe_summary(&row, package, 0)["Result"], "CACHE_ONLY");
+        row["State"] = json!("FAILED");
+        assert_eq!(probe_summary(&row, package, 0)["Result"], "FAILED");
+    }
+
+    #[test]
     fn absent_ssu_mapping_blocks_only_updates_that_require_it() {
         let map = Mapping::parse("KB,URL\nKB5062560,https://oss.example/prereq.msu\nKB5143581,https://oss.example/target.msu").unwrap();
-        for (ubr, expected) in [(8245, "BLOCKED"), (8246, "VERIFIED")] {
+        for (ubr, ssu, expected) in [
+            (8245, 8231, "BLOCKED"),
+            (8245, 8232, "VERIFIED"),
+            (8246, 7692, "VERIFIED"),
+        ] {
             let data = json!({"Build":14393, "UBR":ubr, "ProductType":3,
                 "Decision":{"Plan":{"MissingKBs":"KB5143581"}}});
             let mut plan = missing_plan(&data);
-            plan.ssu = Some(9772);
+            plan.ssu = Some(ssu);
             let result = stage(
                 "ssu.csv",
                 Path::new("."),
@@ -1145,13 +1280,16 @@ mod tests {
                 prepare_order(Order::Missing(plan), |_| {}),
                 |_| {},
                 |_, pkg, _| {
-                    assert_eq!(pkg.kb, "KB5143581");
+                    assert!(matches!(pkg.kb.as_str(), "KB5062560" | "KB5143581"));
                     Ok(("VERIFIED", pkg.name.clone(), pkg.sha256.clone(), None, None))
                 },
             );
             assert_eq!(result["State"], "INCOMPLETE");
             assert_eq!(result["Items"][0]["State"], "NO_LOCATION");
-            assert_eq!(result["Items"][0]["Recommended"], ubr >= 8246);
+            assert_eq!(
+                result["Items"][0]["Recommended"],
+                ubr >= 8246 || ssu >= 8232
+            );
             assert_eq!(result["Items"][2]["State"], expected);
         }
     }

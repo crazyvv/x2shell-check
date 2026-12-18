@@ -4,6 +4,35 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.8 前置条件和 OSS 实测 / Prerequisites and OSS field test
+
+- Server 2016 检查独立版 PE 导入表中没有 `icu.dll`、`icuuc.dll` 和 `icuin.dll`。这项静态检查不覆盖真机启动、证书或下载。另见下方 Build 14393 条件。
+  On Server 2016 check for the absence of these ICU DLLs in the standalone PE import table. This static check cannot verify startup, TLS or downloads on a real host. See the build 14393 checks below.
+- Server 2019 在安装 KB5062557 前先检查 SSU。对照 `17763.2110` 与 `17763.2111`，仅低于门槛时明确要求先装 KB5005112 或适用的替代 SSU。版本未知时先核实。
+  Before KB5062557 on Server 2019, compare SSU `17763.2110` with `17763.2111`. Only the lower version requires KB5005112 or an applicable superseding SSU first. Check unknown versions separately.
+- Server 2022（ProductType 2、3）仅对适用且确认缺失的 [KB5143584](https://support.microsoft.com/help/5143584) 检查前置条件。Windows UBR 低于 3932 时为 `NEEDS_LCU`，核对 [KB5062572](https://support.microsoft.com/help/5062572)（包含 SSU KB5062793）或后续累积更新。UBR 达标时，CBS 已安装 SSU 3919、3920、未知分别应为 `NEEDS_SSU`、`PREREQS_MET`、`UNKNOWN`。不可用下载文件中的 SSU 替代已安装证据。
+  On Server 2022 (product type 2 or 3), check only a confirmed missing applicable KB5143584. UBR below 3932 requires the earlier LCU (KB5062572 including SSU KB5062793, or a later applicable LCU). Once Windows meets the floor, test installed SSU revisions 3919, 3920 and unknown for the three states above. Count only installed CBS evidence.
+- 核对 `Decision.IIS` 或 `Decision.Framework` 的 `MinimumUBR`、`MinimumSSU` 与实际 `UBR`、`ServicingStackRevision`。对照修复行、HTML 和 CSV 末尾四列。版本缺失应明确标为未核实，勿降级或重复安装。
+  Compare the two minimums with the recorded OS and SSU revisions in remediation rows, HTML and the final four CSV columns. Check that missing evidence remains unverified. Avoid downgrading or reinstalling packages.
+
+**2.8.8 独立版 OSS 域名实测 / Standalone OSS hostname test**
+
+在 Server 2019 x64 的全新可写目录中，将 `oss-packages.csv` 放在 `IIS-check.exe` 旁。为 KB5143582 的 x64 行填写使用域名的主 URL。打开该目录中的 PowerShell，运行以下命令。它会实际下载完整包到 `Packages` 并核验，可能产生较大流量。无需先扫描，不安装、不重启、不生成扫描报告。
+
+On Server 2019 x64, use a fresh writable folder. Place `oss-packages.csv` beside `IIS-check.exe` and set a hostname-based primary URL for KB5143582 x64. Run the following in PowerShell from that folder. It downloads and verifies the full package in `Packages`, which may use substantial bandwidth. It requires no scan and performs no installation, reboot or scan report export.
+
+```powershell
+.\IIS-check.exe --test-oss KB5143582 | ConvertFrom-Json
+```
+
+仅 `Result=PRIMARY_VERIFIED`（退出码 0）证明主地址完成整包传输并通过校验。缓存命中、仅备用地址成功或部分传输均不算通过。`Recovered12009` 统计兼容路径触发次数，数值为零也可能成功。现场网络仍需实测，下载结果不能判定补丁适用性。
+
+Only `Result=PRIMARY_VERIFIED` (exit 0) confirms a complete verified transfer from the primary URL. A cache hit, backup-only success or partial transfer does not qualify. `Recovered12009` counts uses of the compatibility path and may be zero on success. The local network still needs testing. This result cannot establish patch applicability.
+
+对照 `Build=17763`、`UrlIndex=1`、`NetworkBytes=ExpectedBytes`、`PackageVerified=true`。指定其他系统的 KB 应报 `TARGET_MISMATCH`，主 URL 使用 IP 应报 `PRIMARY_DOMAIN_REQUIRED`。复测请用新目录，保留原缓存和证据。
+
+Check the fields above for the Server 2019 example. A KB for another build should return `TARGET_MISMATCH`. An IP-based primary URL should return `PRIMARY_DOMAIN_REQUIRED`. Repeat in a fresh directory to preserve previous files.
+
 <a id="kb5138063"></a>
 ## 2.8.7 EXE 补丁核验 / EXE verification
 
@@ -497,8 +526,12 @@ Check the x64 parent and child prerequisites and the matching Detectoid rules in
 | 检查项 / Check | Detectoid UpdateID | 最低版本 / Minimum |
 | --- | --- | --- |
 | KB5134786、KB5143581 的系统版本 / OS for both targets | `37e8543b-fc3d-41a7-824c-d167fcc149ac` | `14393.8246` |
-| Server 2016 目标包的 SSU，以及两个系统安装 KB5062560 所需的 SSU / Server targets and KB5062560 on both systems | `8b031147-1af6-460c-b9c5-fc3fd195d738` | `10.0.14393.7692` |
+| Server 2016 目标包的 SSU / Server target SSU | `8b031147-1af6-460c-b9c5-fc3fd195d738` | `10.0.14393.7692` |
 | Windows 10 1607 目标包的 SSU / Client targets | `865e1f0e-93e6-4b26-b2a1-b8e5c18240b5` | `10.0.14393.9503` |
+
+[KB5062560 的安装说明](https://support.microsoft.com/help/5062560)另要求在安装该中间累积更新前，Server 2016 和 Windows 10 1607 均已有 KB5062799（SSU `14393.8232`）或更新的 SSU。对照低 UBR 下的 8231 和 8232 边界。已满足系统版本的机器仍按上表核对目标包。
+
+When KB5062560 itself is needed, its installation instructions require KB5062799 (SSU `14393.8232`) or later for both products. Test 8231 and 8232 on older OS builds. Keep the target-specific thresholds above for systems that already meet the OS floor.
 
 系统版本取 `CurrentVersion\UBR`。独立核对 `ServicingStackRevision`，它来自 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\SideBySide\Winners` 下原生架构的 `microsoft-windows-servicingstack` 项中 `10.0` 的默认值。拒绝其他 Build、格式错误或缺失的值。只读到补丁登记、已下载文件或暂存包时，不能推断堆栈已生效。
 

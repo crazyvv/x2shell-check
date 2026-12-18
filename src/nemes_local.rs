@@ -23,7 +23,8 @@ mod wsus;
 #[cfg(feature = "desktop")]
 pub(super) use downloads::{
     CachedPatch, Selection, WsusOptions, catalog_groups, manual_package_path, oss_config_summary,
-    oss_labels, remediation_input, run as download_packages, test_wsus_connection, wsus_origin,
+    oss_labels, remediation_input, run as download_packages, test_oss_download,
+    test_wsus_connection, wsus_origin,
 };
 
 #[cfg(feature = "desktop")]
@@ -585,7 +586,7 @@ fn registry(key: &str) -> io::Result<RegKey> {
 pub(super) fn reg_string(key: &str, name: &str) -> Option<String> {
     registry(key).ok()?.get_value(name).ok()
 }
-fn reg_dword(key: &str, name: &str) -> Option<u32> {
+pub(super) fn reg_dword(key: &str, name: &str) -> Option<u32> {
     registry(key).ok()?.get_value(name).ok()
 }
 fn reg_exists(key: &str) -> io::Result<bool> {
@@ -615,7 +616,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.7","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.8","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,

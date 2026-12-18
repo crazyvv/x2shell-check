@@ -11,6 +11,35 @@ fn words(v: &Value) -> impl Iterator<Item = &str> {
         .filter(|x| !x.is_empty())
 }
 
+// Keep the installation gate distinct from the version that fixes the CVE.
+// Unreadable values must not look like a known zero or a passing prerequisite.
+pub(super) fn readiness_summary(data: &Value, check: &Value) -> [String; 2] {
+    let (Some(build), Some(min_ubr), Some(min_ssu), Some(_)) = (
+        data["Build"].as_u64(),
+        check["MinimumUBR"].as_u64(),
+        check["MinimumSSU"].as_u64(),
+        check["InstallReadiness"].as_str(),
+    ) else {
+        return Default::default();
+    };
+    let (ubr, ssu) = super::decision::prerequisite_versions(data);
+    let version = |revision: Option<u64>, missing: &str| {
+        revision.map_or_else(|| missing.to_owned(), |v| format!("{build}.{v}"))
+    };
+    [
+        format!(
+            "本机 Windows {}，SSU {}。最低要求 Windows {build}.{min_ubr}，SSU {build}.{min_ssu}。",
+            version(ubr, "未核实"),
+            version(ssu, "未核实")
+        ),
+        format!(
+            "Current Windows {}, SSU {}. Minimum Windows {build}.{min_ubr}, SSU {build}.{min_ssu}.",
+            version(ubr, "unverified"),
+            version(ssu, "unverified")
+        ),
+    ]
+}
+
 pub(super) fn add_remediation(data: &mut Value) {
     let d = &data["Decision"];
     let p = &d["Plan"];
@@ -49,17 +78,18 @@ pub(super) fn add_remediation(data: &mut Value) {
         // The legacy Framework fix can be standalone or folded into the IIS
         // rollup. Do not apply its Windows prerequisites to the separate 4.8 KB.
         let guidance = match kb {
-            "KB5143581" | "KB5143582" => &d["IIS"],
+            "KB5143581" | "KB5143582" | "KB5143584" => &d["IIS"],
             "KB5134786" => &d["Framework"],
             _ => &Value::Null,
         };
         let (zh, en) = if guidance["InstallReadiness"].is_string() {
+            let [versions_zh, versions_en] = readiness_summary(data, guidance);
+            let advice = guidance["Advice"].as_str().unwrap_or_default();
+            let advice_en = guidance["AdviceEn"].as_str().unwrap_or_default();
+            let space = if versions_en.is_empty() { "" } else { " " };
             (
-                format!("{zh}。{}", guidance["Advice"].as_str().unwrap_or_default()),
-                format!(
-                    "{en}. {}",
-                    guidance["AdviceEn"].as_str().unwrap_or_default()
-                ),
+                format!("{zh}。{versions_zh}{advice}"),
+                format!("{en}. {versions_en}{space}{advice_en}"),
             )
         } else {
             (zh.to_owned(), en.to_owned())

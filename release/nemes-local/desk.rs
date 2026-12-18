@@ -420,10 +420,10 @@ pub fn finish_patch_copy(
 }
 
 fn windows_targets(data: &Value) -> [(&'static str, &Value); 2] {
-    let win = if data["Build"] == 14393 {
-        "KB5143581"
-    } else {
-        "KB5143582"
+    let win = match data["Build"].as_u64() {
+        Some(14393) => "KB5143581",
+        Some(20348) => "KB5143584",
+        _ => "KB5143582",
     };
     [
         (win, &data["Decision"]["IIS"]),
@@ -453,8 +453,18 @@ pub fn windows_prerequisites(data: &Value, l: Lang) -> Option<String> {
         || val(&data["Decision"]["IIS"]["Version"]),
         |ubr| format!("10.0.{build}.{ubr}"),
     );
+    let minimum = guidance["MinimumUBR"]
+        .as_u64()
+        .zip(guidance["MinimumSSU"].as_u64())
+        .map(|(ubr, ssu)| {
+            format!(
+                "\n{}    Windows {build}.{ubr}    SSU {build}.{ssu}",
+                l.pair("最低版本", "Minimum versions")
+            )
+        })
+        .unwrap_or_default();
     Some(format!(
-        "{kb}    Windows {version}    SSU {stack}\n{}",
+        "{kb}    Windows {version}    SSU {stack}{minimum}\n{}",
         l.pair(&val(&guidance["Advice"]), &val(&guidance["AdviceEn"]))
     ))
 }
@@ -559,6 +569,25 @@ mod tests {
         data["ServicingStackRevision"] = 7557.into();
         let note = windows_prerequisites(&data, Lang::En).unwrap();
         assert!(note.is_ascii() && note.contains("SSU 17763.7557"));
+    }
+
+    #[test]
+    fn server_2022_readiness_matches_only_its_windows_rollup() {
+        let data = serde_json::json!({"Build":20348,"UBR":3932,"ServicingStackRevision":3919,
+            "Decision":{"IIS":{"InstallReadiness":"NEEDS_SSU","MinimumUBR":3932,"MinimumSSU":3920}}});
+        let details = windows_prerequisites(&data, Lang::Both).unwrap();
+        assert!(
+            details.contains("KB5143584")
+                && details.contains("20348.3919")
+                && details.contains("20348.3920")
+        );
+        assert_eq!(
+            readiness_for(&data, &serde_json::json!("KB5143584")),
+            Some("NEEDS_SSU")
+        );
+        for other in ["KB5143582", "KB5137284", "KB5137287"] {
+            assert_eq!(readiness_for(&data, &serde_json::json!(other)), None);
+        }
     }
 
     #[test]

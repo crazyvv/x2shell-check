@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.7
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.8
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -10,10 +10,11 @@ If Defender detects a threat, stop execution and distribution. Preserve quaranti
 系统要求与补丁范围 / System requirements and patch coverage
 
 Windows Server 2008、2008 R2、2012 和 2012 R2 无法运行此桌面程序。
-即使没有 GPU，程序启动时仍需要较新的 Windows API。使用 Server 2016 时请先核实 ICU 库。
+即使没有 GPU，程序启动时仍需要较新的 Windows API。
+2.8.8 独立版移除了对 Windows ICU 的静态导入。仍需在实际 Server 2016 主机上验证启动和下载。
 The desktop app cannot run on Windows Server 2008, 2008 R2, 2012 or 2012 R2.
-It requires newer Windows APIs even without a GPU. On Server 2016, check for
-the required ICU library before deployment.
+It requires newer Windows APIs even without a GPU.
+The 2.8.8 standalone build removes static Windows ICU imports. Startup and downloads still require verification on an actual Server 2016 host.
 
 对这四个旧系统，两项 CVE 均无已核实的适用 KB 或修复版本基线。缺少基线不能证明系统安全。
 请勿套用较新系统的 KB 或版本号。限制对外暴露，核实应用依赖并安排迁移。
@@ -30,10 +31,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.7-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.8-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.7-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.8-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -54,7 +55,7 @@ configuration lookup beside the EXE. Use the administrator window to select
 an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
-2.8.7 本机复验 / Verify remediation
+2.8.8 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -406,13 +407,25 @@ step 4, Review files and results, and step 6, Manual install.
    hostname, must be in RFC 1918 private ranges. The client pins an IP address
    for the connection.
 
-   OSS 和 WSUS 使用域名时，如果旧版 WinHTTP 在发送前返回
+   自 2.8.7 起，OSS 和 WSUS 使用域名时，如果旧版 WinHTTP 在发送前返回
    WinHttpSetOption(RESOLUTION_HOSTNAME) 12009，程序会自动直连已核验的 IP。
    HTTP Host 和 HTTPS 证书验证仍使用原域名。无需改 CSV 或将 HTTPS 改为 HTTP。
    For OSS and WSUS hostnames, a pre-send WinHTTP error 12009 on
    RESOLUTION_HOSTNAME switches to the validated IP using a direct socket.
    The original host name is kept for HTTP Host, TLS SNI and certificate
    checks. No CSV edits or protocol changes are needed.
+
+2.8.8 独立版 OSS 域名实测 / Standalone OSS hostname test
+
+在 Server 2019 x64 的全新可写目录中，将 oss-packages.csv 放在 IIS-check.exe 旁。为 KB5143582 的 x64 行填写使用域名的主 URL。打开该目录中的 PowerShell，运行以下命令。它会实际下载完整包到 Packages 并核验，可能产生较大流量。无需先扫描，不安装、不重启、不生成扫描报告。
+
+On Server 2019 x64, use a fresh writable folder. Place oss-packages.csv beside IIS-check.exe and set a hostname-based primary URL for KB5143582 x64. Run the following in PowerShell from that folder. It downloads and verifies the full package in Packages, which may use substantial bandwidth. It requires no scan and performs no installation, reboot or scan report export.
+
+.\IIS-check.exe --test-oss KB5143582 | ConvertFrom-Json
+
+仅 Result=PRIMARY_VERIFIED（退出码 0）证明主地址完成整包传输并通过校验。缓存命中、仅备用地址成功或部分传输均不算通过。Recovered12009 统计兼容路径触发次数，数值为零也可能成功。现场网络仍需实测，下载结果不能判定补丁适用性。
+
+Only Result=PRIMARY_VERIFIED (exit 0) confirms a complete verified transfer from the primary URL. A cache hit, backup-only success or partial transfer does not qualify. Recovered12009 counts uses of the compatibility path and may be zero on success. The local network still needs testing. This result cannot establish patch applicability.
 
 2. 连接方式与测试 / Connection options and test
 
@@ -1410,11 +1423,11 @@ Server 2016                     14393.7692
 Windows 10 1607 x64             14393.9503
 
 微软推荐 KB5134638（14393.9773）或更新的 SSU。若需补装 KB5062560，
-两个系统均须先满足 SSU 14393.7692。先更新缺失的 SSU，再装所需累积更新，
+两个系统均须先满足 SSU 14393.8232（KB5062799 或更新版本）。先更新缺失的 SSU，再装所需累积更新，
 整机重启并复查两项版本，最后安装目标包。若版本未知或与登记冲突，请先核实。
 上表修复包数量不含前置包。仅需 .NET 4.8 的 KB5137295 时不追加这两项。
 Microsoft recommends KB5134638 (14393.9773) or a later SSU. KB5062560 itself
-requires SSU 14393.7692 or later on both systems. Update the stack if needed,
+requires SSU 14393.8232 (KB5062799) or later on both systems. Update the stack if needed,
 install any required cumulative update, reboot and recheck both versions
 before installing the target package. Resolve missing or conflicting version
 evidence first. Patch counts exclude prerequisites. These two checks do not
@@ -1422,13 +1435,13 @@ apply to KB5137295 for .NET Framework 4.8 alone.
 
 Server 2019 提示 KB5143582 不适用 / KB5143582 inapplicable on Server 2019
 上表中的 KB5143582 是 IIS 的目标更新。系统为 17763.107 时不能直接安装。
-1. 核实已安装 KB5005112 或覆盖它的服务堆栈更新（SSU）。已满足则跳过。
+1. 核实已安装 KB5005112 或覆盖它的服务堆栈更新（至少 17763.2111）。已满足则跳过。
 2. 按需安装 KB5062557 或适用的后续累积更新（LCU）。整机重启，再扫描。
 3. 系统至少为 17763.7558 且已安装的 SSU 至少为 17763.7557 时，
    再由 Windows 评估 KB5143582 或经核实的替代包。安装适用更新后整机重启并复验。
 WSUS 能下载不保证本机适用。若仍提示“不适用”，请勿强装或判定已修复。
 KB5143582 is the target IIS update in the table. Build 17763.107 cannot take it directly.
-1. Verify that KB5005112 or a superseding servicing stack update (SSU) is installed.
+1. Verify that KB5005112 or a later SSU (17763.2111 or later) is installed.
    Skip this installation if already covered.
 2. If needed, install KB5062557 or a later applicable cumulative update (LCU).
    Reboot the host and rescan.
@@ -1437,6 +1450,9 @@ KB5143582 is the target IIS update in the table. Build 17763.107 cannot take it 
    applicable update, reboot the host and verify remediation.
 A WSUS download does not establish applicability. If Windows still reports
 “not applicable”, do not force installation or consider the issue resolved.
+
+Server 2022 的 KB5143584 要求 Windows 至少为 20348.3932 且已安装的 SSU 至少为 20348.3920。系统版本不足时，先安装 KB5062572（含 SSU KB5062793）或适用的后续累积更新，整机重启后复扫。若系统版本已达标但 SSU 偏低或未知，请核对 CBS 和适用更新，勿降级或重复安装旧包。
+Server 2022 requires Windows 20348.3932 and installed SSU 20348.3920 or later before KB5143584. On older builds install KB5062572 (includes SSU KB5062793) or an applicable later cumulative update first, reboot and rescan. If Windows meets the minimum but the SSU is older or unknown, check CBS records and applicable updates. Avoid downgrading or reinstalling older packages.
 
 一个补丁可覆盖两项的特例。在 Build 14393 上，
 KB5143581 替代 KB5134786，

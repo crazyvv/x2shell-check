@@ -1135,6 +1135,18 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
         Assert-Test ($d.Plan.Count -eq 1 -and $d.Plan.KBs -ceq $Report.Baseline.KBs[0]) 'only the .NET package applies without IIS'
     } elseif ($Report.WebServiceInstalled -eq $true) {
         Assert-Test ($d.IIS.Version -ceq "10.0.$($os.BuildNumber).$osRevision") 'IIS check uses the actual OS build and UBR'
+        if ($os.BuildNumber -eq '20348') {
+            # Independent DISM check on the runner. Never use the bridge KB number
+            # or OS build as a substitute for the active servicing stack revision.
+            $installedSSU = Get-WindowsPackage -Online -ErrorAction Stop | ForEach-Object {
+                if ($_.PackageState -eq 'Installed' -and
+                    $_.PackageName -match '^Package_for_ServicingStack(?:_\d+)?~31bf3856ad364e35~amd64~~20348\.(\d+)\.\d+\.\d+$') {
+                    [int]$Matches[1]
+                }
+            } | Sort-Object -Descending | Select-Object -First 1
+            Write-Host "Server 2022 SSU check  engine=$($Report.Engine) UBR=$osRevision DISM=$installedSSU CBS=$($Report.ServicingStackRevision)"
+            Assert-Test ($installedSSU -gt 0 -and $Report.ServicingStackRevision -eq $installedSSU) 'installed SSU matches the live DISM package inventory'
+        }
         $minimum=if ($os.BuildNumber -eq '20348') { '10.0.20348.6019' } else { '10.0.26100.34034' }
         Assert-Test ($Report.IISBaseline.Minimum -ceq $minimum -and $Report.IISBaseline.KBs.Count -eq 1 -and
             $Report.IISBaseline.KBs[0] -ceq $kb) 'server IIS baseline, distinct from Windows client and .NET updates'

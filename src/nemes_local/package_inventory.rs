@@ -1,6 +1,9 @@
 //! Recheck selected KBs, including prerequisites absent from the CVE baseline.
 //! A second inventory does not modify the security verdict of the original scan.
-use super::{host::visit_cbs, registry, safe_path};
+use super::{
+    host::{ServicingStack, visit_cbs},
+    registry, safe_path,
+};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf};
@@ -41,27 +44,13 @@ fn stack_revision_14393(winner: &str) -> Option<u64> {
     value.parse::<u16>().ok().filter(|n| *n > 0).map(u64::from)
 }
 
-pub(super) fn ssu(build: u64) -> Option<u64> {
-    if build == 14393 {
-        let key = stack_key_14393(native_architecture())?;
-        let winner = registry(key).ok()?.get_raw_value("").ok()?;
-        if winner.vtype != REG_SZ || !winner.bytes.len().is_multiple_of(2) {
-            return None;
-        }
-        return stack_revision_14393(&String::from_reg_value(&winner).ok()?);
+pub(super) fn active_14393_ssu() -> Option<u64> {
+    let key = stack_key_14393(native_architecture())?;
+    let winner = registry(key).ok()?.get_raw_value("").ok()?;
+    if winner.vtype != REG_SZ || !winner.bytes.len().is_multiple_of(2) {
+        return None;
     }
-    let version =
-        registry(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Version")
-            .ok()?;
-    let prefix = format!("10.0.{build}.");
-    let mut latest = None;
-    for entry in version.enum_values() {
-        let (name, _) = entry.ok()?;
-        if let Some(revision) = name.strip_prefix(&prefix) {
-            latest = latest.max(revision.parse().ok());
-        }
-    }
-    latest
+    stack_revision_14393(&String::from_reg_value(&winner).ok()?)
 }
 
 fn native_architecture() -> u16 {
@@ -94,7 +83,12 @@ fn combine(previous: &str, state: u32) -> &'static str {
     }
 }
 
-pub(super) fn states(kbs: &[String]) -> Result<HashMap<String, &'static str>> {
+pub(super) struct Inventory {
+    pub states: HashMap<String, &'static str>,
+    pub stack: Option<u64>,
+}
+
+pub(super) fn states(kbs: &[String], build: u64) -> Result<Inventory> {
     let mut inventory: HashMap<_, _> = kbs.iter().cloned().map(|k| (k, "ABSENT")).collect();
     let wmi = WMIConnection::new()?;
     for fix in wmi.raw_query::<Fix>("SELECT HotFixID FROM Win32_QuickFixEngineering")? {
@@ -104,15 +98,31 @@ pub(super) fn states(kbs: &[String]) -> Result<HashMap<String, &'static str>> {
             *entry = "INSTALLED";
         }
     }
+    // Use the same evidence as the scan. CBS Version can list staged stacks.
+    let mut stack = ServicingStack::default();
     visit_cbs(
         &mut inventory,
-        None,
+        matches!(build, 17763 | 20348).then_some((build as u32, &mut stack)),
         || false,
-        |entry, state, _| {
-            *entry = combine(entry, state);
+        |entry, state, _, prerequisite| {
+            // A superseded prerequisite still needs version proof in Plan.
+            // Never use supersedence alone to mark a CVE update installed.
+            *entry = if prerequisite && state == 0x50 && !matches!(*entry, "REVIEW" | "PENDING") {
+                "SUPERSEDED"
+            } else {
+                combine(entry, state)
+            };
         },
     )?;
-    Ok(inventory)
+    let stack = match build {
+        14393 => active_14393_ssu(),
+        17763 | 20348 => stack.installed().map(u64::from),
+        _ => None,
+    };
+    Ok(Inventory {
+        states: inventory,
+        stack,
+    })
 }
 
 #[cfg(test)]

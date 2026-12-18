@@ -307,9 +307,9 @@ Download the Windows x64 ZIP from [NemesIIS Local](https://github.com/crazyvv/x2
 
 ### 系统要求与补丁范围 / System requirements and patch coverage
 
-**Windows Server 2008、2008 R2、2012 和 2012 R2 无法运行此桌面程序。** 程序在选择显示模式前就需要较新的 Windows API，无 GPU 时使用的 Win32 窗口也受此限制。在 Server 2016 上，请先核实系统是否提供所需的 ICU 库。
+**Windows Server 2008、2008 R2、2012 和 2012 R2 无法运行此桌面程序。** 程序在选择显示模式前就需要较新的 Windows API，无 GPU 时使用的 Win32 窗口也受此限制。2.8.8 独立版移除了对 Windows ICU 的静态导入。仍需在实际 Server 2016 主机上验证启动和下载。
 
-**The desktop app cannot run on Windows Server 2008, 2008 R2, 2012 or 2012 R2.** It requires newer Windows APIs before selecting a display mode. This limitation also applies to the Win32 window used without a GPU. On Server 2016, check for the required ICU library before deployment.
+**The desktop app cannot run on Windows Server 2008, 2008 R2, 2012 or 2012 R2.** It requires newer Windows APIs before selecting a display mode. This limitation also applies to the Win32 window used without a GPU. The 2.8.8 standalone build removes static Windows ICU imports. Startup and downloads still require verification on an actual Server 2016 host.
 
 对这四个旧系统，两项 CVE 均无已核实的适用 KB 或修复版本基线。**缺少基线不能证明系统安全。** 即使能通过其他工具读取组件版本，也不能套用较新系统的 KB 或版本号判定已修复。请限制对外暴露，核实应用依赖并安排迁移。
 
@@ -317,7 +317,7 @@ For both CVEs, these four releases lack verified applicable KBs and fixed-versio
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.8.7 本机复验 / Verify remediation
+### 2.8.8 本机复验 / Verify remediation
 
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
@@ -750,6 +750,20 @@ Installation may interrupt services. Use an approved maintenance window. Stop if
 
 **When all or part of a download fails, the desktop app scrolls to the error.** Check the affected KB and status, then any prerequisites. After a scan and export, review `KB`, `ForKB` and `State` in `Downloads.Items[]` in `result.json`. `INCOMPLETE` means at least one item is unavailable. For `BLOCKED` check the prerequisite failure first.
 
+**2.8.8 独立版 OSS 域名实测 / Standalone OSS hostname test**
+
+在 Server 2019 x64 的全新可写目录中，将 `oss-packages.csv` 放在 `IIS-check.exe` 旁。为 KB5143582 的 x64 行填写使用域名的主 URL。打开该目录中的 PowerShell，运行以下命令。它会实际下载完整包到 `Packages` 并核验，可能产生较大流量。无需先扫描，不安装、不重启、不生成扫描报告。
+
+On Server 2019 x64, use a fresh writable folder. Place `oss-packages.csv` beside `IIS-check.exe` and set a hostname-based primary URL for KB5143582 x64. Run the following in PowerShell from that folder. It downloads and verifies the full package in `Packages`, which may use substantial bandwidth. It requires no scan and performs no installation, reboot or scan report export.
+
+```powershell
+.\IIS-check.exe --test-oss KB5143582 | ConvertFrom-Json
+```
+
+仅 `Result=PRIMARY_VERIFIED`（退出码 0）证明主地址完成整包传输并通过校验。缓存命中、仅备用地址成功或部分传输均不算通过。`Recovered12009` 统计兼容路径触发次数，数值为零也可能成功。现场网络仍需实测，下载结果不能判定补丁适用性。
+
+Only `Result=PRIMARY_VERIFIED` (exit 0) confirms a complete verified transfer from the primary URL. A cache hit, backup-only success or partial transfer does not qualify. `Recovered12009` counts uses of the compatibility path and may be zero on success. The local network still needs testing. This result cannot establish patch applicability.
+
 **域名下载在 0 B 报 `WinHttpSetOption(RESOLUTION_HOSTNAME) 12009`。** [微软文档](https://learn.microsoft.com/windows/win32/winhttp/option-flags#winhttp_option_resolution_hostname)列出该选项从 Windows 10 21H1 开始支持。v2.8.7 起，独立版在发送前遇到此错误会自动直连已核验的 IPv4，保留原域名、端口、HTTPS 校验和签名查询参数。OSS 和 WSUS 均适用。无需改 CSV、关闭证书校验或切换更新源。PowerShell 已使用固定 IP 直连。
 
 **WinHTTP error 12009 at 0 B.** For OSS and WSUS hostnames, version 2.8.7 handles the unsupported `RESOLUTION_HOSTNAME` option before sending the request. The native client connects to the validated IPv4 address and preserves the HTTP host, TLS server name, certificate policy and signed URL. PowerShell already connects to the pinned address.
@@ -839,9 +853,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.7 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.8.8 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.7 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.8.8 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -900,10 +914,12 @@ UBR is the last part of the OS version. For example, the standard Server 2022 ba
 
 - **Server 2016 的前置检查。** 安装 KB5134786 或 KB5143581 前，分别检查 Windows 版本和服务堆栈更新（SSU）。两项都要达标。Windows 至少为 `14393.8246`，即 [KB5062560](https://support.microsoft.com/help/5062560) 或适用的后续累积更新。目标包的最低 SSU 在 Server 2016 上是 `14393.7692`，在 Windows 10 1607 x64 上是 `14393.9503`。微软推荐 [KB5134638](https://support.microsoft.com/help/5134638)（`14393.9773`）或更新的 SSU。
   **Server 2016 prerequisites.** Before installing KB5134786 or KB5143581, check the Windows build and the servicing stack update (SSU) independently. Both must meet their minimums. Windows requires `14393.8246` or later from [KB5062560](https://support.microsoft.com/help/5062560) or a later applicable cumulative update. The target SSU minimum is `14393.7692` on Server 2016 and `14393.9503` on Windows 10 1607 x64. Microsoft recommends [KB5134638](https://support.microsoft.com/help/5134638) (`14393.9773`) or a later SSU.
-- **Build 14393 的安装顺序。** 如果需要补装 KB5062560，两个系统均须先满足 SSU `14393.7692`。先更新缺失的 SSU，再装所需累积更新，整机重启并复查两项版本，最后安装目标包。若版本未知或与登记冲突，请先核实。前置包不计入表中数量。仅需 .NET 4.8 的 KB5137295 时不追加这两项。
-  **Build 14393 installation order.** KB5062560 itself requires SSU `14393.7692` or later on both systems. Update the stack if needed, install any required cumulative update, reboot and recheck both versions before installing the target package. Resolve missing or conflicting version evidence first. The table excludes prerequisites. These two checks do not apply to KB5137295 for .NET Framework 4.8 alone.
-- **Server 2019 先查前置版本。** 例如，`17763.107` 无法直接安装 [KB5143582](https://support.microsoft.com/en-us/servicing/os/windows-10/2026/12/kb5143582-windows-10-1809-security-update)。先核实已安装 [KB5005112](https://support.microsoft.com/help/5005112) 或覆盖它的服务堆栈更新（SSU），再按需安装 [KB5062557](https://support.microsoft.com/en-us/servicing/os/windows-10/2025/07/july-8-2025-kb5062557-os-build-17763-7558) 或适用的后续累积更新（LCU）。整机重启，确认系统至少为 `17763.7558` 且已安装的 SSU 至少为 `17763.7557`，再评估 KB5143582 或经核实的替代包。前置包不计入上表数量。
-  **Check Server 2019 prerequisites first.** Build `17763.107` cannot take KB5143582 directly. Verify that KB5005112 or a superseding servicing stack update (SSU) is installed. If needed, install KB5062557 or a later applicable cumulative update (LCU). Reboot and verify both the OS build (`17763.7558` or later) and the installed SSU (`17763.7557` or later). Then reassess KB5143582 or a verified replacement. The counts above exclude prerequisites.
+- **Build 14393 的安装顺序。** 如果需要补装 KB5062560，两个系统均须先满足 SSU `14393.8232`（[KB5062799](https://support.microsoft.com/help/5062799) 或更新版本）。先更新缺失的 SSU，再装所需累积更新，整机重启并复查两项版本，最后安装目标包。若版本未知或与登记冲突，请先核实。前置包不计入表中数量。仅需 .NET 4.8 的 KB5137295 时不追加这两项。
+  **Build 14393 installation order.** KB5062560 itself requires SSU `14393.8232` (KB5062799) or later on both systems. Update the stack if needed, install any required cumulative update, reboot and recheck both versions before installing the target package. Resolve missing or conflicting version evidence first. The table excludes prerequisites. These two checks do not apply to KB5137295 for .NET Framework 4.8 alone.
+- **Server 2019 先查前置版本。** 例如，`17763.107` 无法直接安装 [KB5143582](https://support.microsoft.com/en-us/servicing/os/windows-10/2026/12/kb5143582-windows-10-1809-security-update)。先核实已安装 [KB5005112](https://support.microsoft.com/help/5005112) 或覆盖它的服务堆栈更新（SSU 至少为 `17763.2111`），再按需安装 [KB5062557](https://support.microsoft.com/en-us/servicing/os/windows-10/2025/07/july-8-2025-kb5062557-os-build-17763-7558) 或适用的后续累积更新（LCU）。整机重启，确认系统至少为 `17763.7558` 且已安装的 SSU 至少为 `17763.7557`，再评估 KB5143582 或经核实的替代包。前置包不计入上表数量。
+  **Check Server 2019 prerequisites first.** Build `17763.107` cannot take KB5143582 directly. Verify that KB5005112 or a superseding servicing stack update (SSU `17763.2111` or later) is installed. If needed, install KB5062557 or a later applicable cumulative update (LCU). Reboot and verify both the OS build (`17763.7558` or later) and the installed SSU (`17763.7557` or later). Then reassess KB5143582 or a verified replacement. The counts above exclude prerequisites.
+- **Server 2022** 的 [KB5143584](https://support.microsoft.com/help/5143584) 要求 Windows 至少为 `20348.3932` 且已安装的 SSU 至少为 `20348.3920`。系统版本不足时，先安装 [KB5062572](https://support.microsoft.com/help/5062572)（含 SSU KB5062793）或适用的后续累积更新，整机重启后复扫。若系统版本已达标但 SSU 偏低或未知，请核对 CBS 和适用更新，勿降级或重复安装旧包。
+  **Server 2022** requires Windows `20348.3932` and installed SSU `20348.3920` or later before KB5143584. On older builds install KB5062572 (includes SSU KB5062793) or an applicable later cumulative update first, reboot and rescan. If Windows meets the minimum but the SSU is older or unknown, check CBS records and applicable updates. Avoid downgrading or reinstalling older packages.
 - **一个补丁可覆盖两项的特例。** 在 Build 14393 上，[KB5143581](https://support.microsoft.com/help/5143581) 替代 [KB5134786](https://support.microsoft.com/help/5134786)，覆盖 IIS、.NET 3.5 和 4.6.2 至 4.7.2。仅使用这些分支时（含 3.5 与 4.6.2 至 4.7.2 共存）可安装 [KB5143581](https://support.microsoft.com/help/5143581) 一项，再核实文件和重启。安装了 .NET 4.8 时还需 [KB5137295](https://support.microsoft.com/help/5137295)，包括 3.5 与 4.8 共存的主机。[KB5134786](https://support.microsoft.com/help/5134786) 本身没有 IIS 修复。
   **One-package exception.** On build 14393, [KB5143581](https://support.microsoft.com/help/5143581) supersedes [KB5134786](https://support.microsoft.com/help/5134786) and covers IIS, .NET 3.5 and 4.6.2 through 4.7.2. For any combination of those branches alone, install [KB5143581](https://support.microsoft.com/help/5143581) and verify files and reboot. Systems with 4.8 also need [KB5137295](https://support.microsoft.com/help/5137295), including when 3.5 is present. [KB5134786](https://support.microsoft.com/help/5134786) alone lacks the IIS fix.
 - **14393 未安装 IIS，只有 .NET 3.5。** 本机清单仅列 KB5134786。若已安装替代包 KB5143581，`CoveredKBs` 记录 KB5143581，无需补装 KB5134786。
@@ -961,9 +977,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 **Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
 
-2.8.7 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.8.8 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.8.7 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.8.8 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

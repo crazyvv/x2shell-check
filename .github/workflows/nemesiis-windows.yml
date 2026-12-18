@@ -8,6 +8,11 @@ on:
         type: boolean
         required: false
         default: false
+      test_msu:
+        description: 'Verify Microsoft KB5143582 MSU via OSS with simulated WinHTTP 12009 on Server 2022, without installing it'
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [main, 'ci/nemesiis-windows-*']
     paths:
@@ -36,7 +41,7 @@ jobs:
       matrix:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.test_msu && matrix.os == 'windows-2022' && 45 || 30 }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -65,6 +70,20 @@ jobs:
           NEMES_CAB_TEST_REQUESTED: ${{ github.event.inputs.test_cab }}
           NEMESIIS_RUNNER: ${{ runner.environment }}
         run: .\tests\nemes-cab-fixture.ps1
+      - name: Verify Microsoft KB5143582 MSU via OSS after simulated WinHTTP 12009
+        if: github.event_name == 'workflow_dispatch' && inputs.test_msu && github.ref == 'refs/heads/main' && matrix.os == 'windows-2022' && runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          NEMES_MSU_TEST_REQUESTED: ${{ github.event.inputs.test_msu }}
+          NEMES_MSU_IMAGE: ${{ matrix.os }}
+          NEMESIIS_RUNNER: ${{ runner.environment }}
+        run: |
+          cargo test --offline --locked --bin x2shell-check kb5143582_real_msu_pinned_oss -- --ignored --nocapture | Tee-Object -Variable testLog
+          if ($LASTEXITCODE -ne 0 -or !($testLog -match '^test result: ok\. 1 passed;') -or
+              !($testLog -match 'KB5143582 MSU VERIFIED .*fallback_gets=[1-9][0-9]* ')) {
+            throw 'Expected exactly one successful, uncached MSU verification via pinned fallback.'
+          }
       - name: Compare one-day PS1 and headless Rust checks with IIS absent, W3C disabled and normal ASP.NET compilation
         shell: powershell
         env:

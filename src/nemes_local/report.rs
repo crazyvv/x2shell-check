@@ -343,16 +343,28 @@ pub(crate) fn oss_item_message(
 }
 
 pub(crate) const KB5143582_PRECHECK: [&str; 2] = [
-    "安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。",
-    "Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later.",
+    "安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。系统版本不足时，先核对 SSU 至少为 17763.2111（KB5005112），再安装 KB5062557 或适用的后续累积更新，整机重启后复查。",
+    "Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later. If Windows is older, verify SSU 17763.2111 (KB5005112) or later before installing KB5062557 or an applicable later cumulative update. Reboot and rescan.",
 ];
 
 pub(crate) fn package_precheck(kb: &str) -> Option<[&'static str; 2]> {
     match kb {
         "KB5143582" => Some(KB5143582_PRECHECK),
+        "KB5143584" => Some([
+            "安装 KB5143584 前，确认 Windows 版本至少为 20348.3932，已安装的 SSU 至少为 20348.3920。系统版本不足时，先安装 KB5062572（含 SSU KB5062793）或适用的后续累积更新，整机重启后复查。",
+            "Before installing KB5143584, verify Windows build 20348.3932 or later and installed SSU 20348.3920 or later. If Windows is older, install KB5062572 (includes SSU KB5062793) or an applicable later cumulative update first. Reboot and rescan.",
+        ]),
+        "KB5062557" => Some([
+            "安装 KB5062557 前，确认服务堆栈至少为 17763.2111。低于此版本时先安装 KB5005112 或适用的后续 SSU。",
+            "Before installing KB5062557, verify servicing stack 17763.2111 or later. If it is older, install KB5005112 or an applicable later SSU first.",
+        ]),
+        "KB5062560" => Some([
+            "安装 KB5062560 前，确认服务堆栈至少为 14393.8232（KB5062799）。推荐 KB5134638 或更新的 SSU。",
+            "Before installing KB5062560, verify servicing stack 14393.8232 (KB5062799) or later. SSU KB5134638 or later is recommended.",
+        ]),
         "KB5134786" | "KB5143581" => Some([
-            "先核实 Windows 至少为 14393.8246。最低 SSU 版本为 Server 2016 的 14393.7692 或 Windows 10 1607 的 14393.9503。",
-            "Verify Windows 14393.8246 or later. The minimum SSU is 14393.7692 on Server 2016 or 14393.9503 on Windows 10 1607.",
+            "先核实 Windows 至少为 14393.8246。最低 SSU 版本为 Server 2016 的 14393.7692 或 Windows 10 1607 的 14393.9503。系统版本不足时，安装 KB5062560 前需 SSU 14393.8232（KB5062799）或更新版本，推荐 KB5134638 或更新的 SSU。",
+            "Verify Windows 14393.8246 or later. The minimum SSU is 14393.7692 on Server 2016 or 14393.9503 on Windows 10 1607. On an older build, KB5062560 requires SSU 14393.8232 (KB5062799) or later. SSU KB5134638 or later is recommended.",
         ]),
         _ => None,
     }
@@ -770,7 +782,7 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
             values.push(csv_cell(&data[language][name]));
         }
     }
-    // Per-CVE incident fields go last so prior fleet column offsets stay stable.
+    // Append per-CVE fields in release order so prior fleet column offsets stay stable.
     for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
         for &(zh, key, _) in CHECKS {
             for &(zh_suffix, en_suffix, _) in INCIDENT_FIELDS {
@@ -790,6 +802,17 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
         };
         headers.push(format!("{prefix}{name}"));
         values.push(csv_cell(&data[language][name]));
+    }
+    for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
+        for &(zh, key, _) in CHECKS {
+            let name = if prefix.is_empty() {
+                format!("{zh}前置条件")
+            } else {
+                format!("{key}Prerequisites")
+            };
+            headers.push(format!("{prefix}{name}"));
+            values.push(csv_cell(&data[language][name]));
+        }
     }
     csv.write_record(headers)?;
     csv.write_record(values)?;
@@ -1064,6 +1087,9 @@ pub(super) fn add_summary(data: &mut Value) {
     }
     for &(zh, key, cve) in CHECKS {
         let check = &decision[key];
+        let [current, current_en] = super::review::readiness_summary(data, check);
+        summary[format!("{zh}前置条件")] = json!(current);
+        english[format!("{key}Prerequisites")] = json!(current_en);
         for &(zh_suffix, en_suffix, _) in INCIDENT_FIELDS {
             let (zh_field, en_field) = incident_properties(en_suffix);
             summary[format!("{zh}{zh_suffix}")] = check[zh_field].clone();
@@ -1570,6 +1596,13 @@ fn check_details(data: &Value) -> String {
             "实际版本",
             "ObservedVersion",
         ));
+        if data["Decision"][key]["InstallReadiness"].is_string() {
+            out.push_str(&cell(
+                "安装前置条件 / Installation prerequisites",
+                "前置条件",
+                "Prerequisites",
+            ));
+        }
         out.push_str(&cell("处置建议 / Next steps", "建议", "Advice"));
         out.push_str("</dl>");
     }
@@ -2706,6 +2739,75 @@ mod tests {
     }
 
     #[test]
+    fn prerequisites_appear_on_the_target_only_and_keep_original_advice() -> Result<()> {
+        let mut data = json!({
+            "Build":20348,"UBR":3931,"ServicingStackRevision":null,
+            "Decision":{
+                "Framework":{"ApplicableKBs":"KB5137287"},
+                "IIS":{"ApplicableKBs":"KB5143584","InstallReadiness":"NEEDS_LCU",
+                    "MinimumUBR":3932,"MinimumSSU":3920,
+                    "Advice":"先安装 KB5062572。","AdviceEn":"Install KB5062572 first."},
+                "Plan":{"KBs":"KB5137287, KB5143584","MissingKBs":"KB5137287, KB5143584"}
+            }
+        });
+        super::super::review::add_remediation(&mut data);
+        add_summary(&mut data);
+        let zh =
+            "本机 Windows 20348.3931，SSU 未核实。最低要求 Windows 20348.3932，SSU 20348.3920。";
+        let en = "Current Windows 20348.3931, SSU unverified. Minimum Windows 20348.3932, SSU 20348.3920.";
+        assert_eq!(data["Remediation"][0]["StatusEn"], "Missing");
+        assert_eq!(
+            data["Remediation"][1]["StatusZh"],
+            format!("需补装。{zh}先安装 KB5062572。")
+        );
+        assert_eq!(
+            data["Remediation"][1]["StatusEn"],
+            format!("Missing. {en} Install KB5062572 first.")
+        );
+        let page = html(&data);
+        assert!(page.contains(zh) && page.contains(en));
+        let mut bytes = Vec::new();
+        write_csv(&data, &mut bytes)?;
+        let row: std::collections::HashMap<String, String> =
+            csv::Reader::from_reader(bytes.as_slice())
+                .deserialize()
+                .next()
+                .unwrap()?;
+        assert_eq!(row["IIS前置条件"], zh);
+        assert_eq!(row["EN_IISPrerequisites"], en);
+        assert_eq!(row["EN_IISAdvice"], "Install KB5062572 first.");
+        assert!(row["EN_FrameworkPrerequisites"].is_empty());
+        data["UBR"] = json!(-1);
+        data["ServicingStackRevision"] = json!(3919);
+        add_summary(&mut data);
+        assert!(
+            text(&data["SummaryEn"]["IISPrerequisites"])
+                .contains("Windows unverified, SSU 20348.3919")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn manual_prerequisites_are_scoped_to_the_selected_package() {
+        for (kb, versions) in [
+            ("KB5143581", ["14393.8246", "14393.7692", "14393.9503"]),
+            ("KB5134786", ["14393.8246", "14393.7692", "14393.9503"]),
+            ("KB5062560", ["14393.8232", "KB5062799", "KB5134638"]),
+            ("KB5143582", ["17763.7558", "17763.7557", "KB5062557"]),
+            ("KB5143584", ["20348.3932", "20348.3920", "KB5062572"]),
+        ] {
+            let advice = package_precheck(kb).unwrap();
+            for text in advice {
+                assert!(versions.iter().all(|v| text.contains(v)), "{kb} {text}");
+            }
+            assert!(advice[1].is_ascii());
+        }
+        for kb in ["KB5137295", "KB5137287", "KB5137284", "KB5137290"] {
+            assert!(package_precheck(kb).is_none());
+        }
+    }
+
+    #[test]
     fn both_checks_keep_their_own_update_and_reboot_evidence() -> Result<()> {
         let mut data = json!({
             "Restart":"VERIFIED",
@@ -2901,7 +3003,8 @@ mod tests {
                 + ACTION_FIELDS.len()
                 + DOWNLOAD_FIELDS.len()
                 + CHECKS.len() * INCIDENT_FIELDS.len()
-                + 1)
+                + 1
+                + CHECKS.len())
         );
         assert_eq!(row["主机"], "' =1+1");
         assert_eq!(row["EN_Host"], row["主机"]);

@@ -1,7 +1,96 @@
 //! Exercise the older Windows path even when the runner supports the WinHTTP
-//! option. Only these fixtures bypass address policy to pin the loopback IP.
+//! option. Only loopback fixtures bypass address policy.
 use super::*;
 use std::{net::TcpListener, thread};
+
+thread_local! {
+    pub(super) static FORCE_UNSUPPORTED_PIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+#[ignore = "requires an explicit test_msu dispatch on GitHub-hosted Windows Server 2022"]
+fn kb5143582_real_msu_pinned_oss() {
+    use super::super::{
+        downloads::{WsusOptions, catalog_groups},
+        package_inventory,
+    };
+    use serde_json::json;
+
+    for (key, value) in [
+        ("GITHUB_ACTIONS", "true"),
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("RUNNER_OS", "Windows"),
+        ("NEMESIIS_RUNNER", "github-hosted"),
+        ("NEMES_MSU_IMAGE", "windows-2022"),
+        ("NEMES_MSU_TEST_REQUESTED", "true"),
+    ] {
+        assert_eq!(std::env::var(key).as_deref(), Ok(value), "{key}");
+    }
+
+    const URL: &str = "https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/12/windows10.0-kb5143582-x64_a3fdd1b89a3ac5080ad6cf1168696b93db34c5fc.msu";
+    const SIZE: u64 = 910_801_781;
+    const SHA256: &str = "2CBFD484D41D788E5AFCE487BEFA86C0529297228238719550A766D06312719F";
+    let dir = package_inventory::folder().unwrap();
+    assert!(
+        !dir.try_exists().unwrap() || fs::read_dir(&dir).unwrap().next().is_none(),
+        "real download requires an empty Packages directory, including partial files"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let csv = root.path().join("oss-packages.csv");
+    let contents = format!("KB,Arch,URL,URL2\r\nKB5143582,x64,{URL},\r\n");
+    fs::write(&csv, &contents).unwrap();
+    let settings = WsusOptions {
+        oss: true,
+        oss_hash: Sha256::digest(contents.as_bytes()).into(),
+        ..Default::default()
+    };
+    let group = catalog_groups()
+        .into_iter()
+        .find(|g| g.matches(&json!({"ProductType":3,"Build":17763})))
+        .unwrap();
+    let index = group
+        .labels()
+        .iter()
+        .position(|label| label.split_whitespace().next() == Some("KB5143582"))
+        .unwrap();
+    let selection = group.select(&[index]).unwrap();
+
+    // OSS issues only package GETs. Inject just the unsupported option at
+    // the native call site, after normal CSV validation and DNS pinning.
+    let before = pinned_fallbacks();
+    FORCE_UNSUPPORTED_PIN.set(true);
+    let result = selection.download(csv.to_str().unwrap(), settings, |_| {});
+    FORCE_UNSUPPORTED_PIN.set(false);
+    let gets = pinned_fallbacks() - before;
+    assert_eq!(result["State"], "READY", "fallback_gets={gets} {result}");
+    assert!(
+        gets > 0,
+        "the simulated WinHTTP 12009 did not trigger fallback"
+    );
+    assert_eq!(result["Mode"], "MANUAL");
+    assert_eq!(result["Source"], "OSS");
+    assert_eq!(result["Items"].as_array().unwrap().len(), 1);
+    let row = &result["Items"][0];
+    assert_eq!(row["State"], "VERIFIED");
+    assert_eq!(row["Product"], "Server");
+    assert_eq!(row["Build"], 17763);
+    assert_eq!(row["KB"], "KB5143582");
+    assert_eq!(row["UpdateID"], "2d034742-616e-4b29-a796-d9df05571ffc");
+    assert_eq!(row["OSSUrlIndex"], 1);
+    assert_eq!(row["ContentProtocol"], "https");
+    assert_eq!(row["PackageType"], "MSU");
+    assert_eq!(row["PackageSize"], SIZE);
+    assert_eq!(row["SHA256"], SHA256);
+    let file = format!("{SHA256}.msu");
+    assert_eq!(row["File"], file);
+    let path = dir.join(file);
+    assert_eq!(fs::metadata(&path).unwrap().len(), SIZE);
+    fs::remove_file(path).unwrap();
+    println!(
+        "KB5143582 MSU VERIFIED target=Server-17763 source=OSS simulated_12009=true fallback_gets={gets} bytes={SIZE} sha256={SHA256} cache_hit=false"
+    );
+}
 
 const HOST: &str = "mirror.invalid";
 const GET: &str = "/Package.cab?Signature=Fake%2BVal%2Fe+Q%3D";
@@ -76,6 +165,7 @@ fn fixture(
 
 #[test]
 fn pinned_get_resumes_at_the_received_offset_with_original_host_and_escapes() {
+    let before = pinned_fallbacks();
     let mut file = tempfile::tempfile().unwrap();
     let mut servers = Vec::new();
     let mut progress = Recovery::default();
@@ -104,6 +194,7 @@ fn pinned_get_resumes_at_the_received_offset_with_original_host_and_escapes() {
         task.join().unwrap();
     }
     assert_eq!((progress.attempts, progress.ranges), (2, 1));
+    assert_eq!(pinned_fallbacks() - before, 2);
     file.rewind().unwrap();
     let mut body = Vec::new();
     file.read_to_end(&mut body).unwrap();

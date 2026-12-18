@@ -1162,6 +1162,18 @@ fn open_request(
 
 const PIN_OPERATION: &str = "WinHttpSetOption(RESOLUTION_HOSTNAME)";
 
+// The transfer runs synchronously on its caller's thread. Keep a count
+// only, so diagnostics can take a per-job delta without retaining endpoints.
+#[cfg(any(feature = "desktop", test))]
+thread_local! {
+    static PINNED_FALLBACKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn pinned_fallbacks() -> u32 {
+    PINNED_FALLBACKS.get()
+}
+
 fn fallback_on_unsupported_pin(
     error: TransportError,
     fallback: impl FnOnce() -> HttpResult<Prepared>,
@@ -1169,7 +1181,11 @@ fn fallback_on_unsupported_pin(
     // Only this pre-send failure denotes an unavailable API. Never replay
     // requests, retry TLS failures or discard a policy error.
     match error {
-        TransportError(PIN_OPERATION, ERROR_WINHTTP_INVALID_OPTION) => fallback(),
+        TransportError(PIN_OPERATION, ERROR_WINHTTP_INVALID_OPTION) => {
+            #[cfg(any(feature = "desktop", test))]
+            PINNED_FALLBACKS.set(pinned_fallbacks().saturating_add(1));
+            fallback()
+        }
         other => Err(other),
     }
 }
@@ -1284,6 +1300,10 @@ fn winhttp_request(
         }
         if !pinned_ip.is_empty() {
             // This handle must never be sent if the IP pin fails.
+            #[cfg(test)]
+            if pinned_tests::FORCE_UNSUPPORTED_PIN.get() {
+                return Err(TransportError(PIN_OPERATION, ERROR_WINHTTP_INVALID_OPTION));
+            }
             let ip: Vec<_> = pinned_ip.encode_utf16().chain([0]).collect();
             if WinHttpSetOption(
                 request.0,
