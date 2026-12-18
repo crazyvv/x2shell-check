@@ -1293,6 +1293,16 @@ function Test-BilingualReport($Report, [string]$Folder) {
     catch { throw 'Unable to parse report CSV' }
     Assert-Test ($csv.EN_Risk -eq $en.Risk -and $csv.EN_Advice -eq $en.Advice) 'English CSV agrees with JSON'
     $html=[IO.File]::ReadAllText((Join-Path $Folder 'report.html'))
+    Assert-Test ($Report.InstallationPlan.Steps -is [array] -and
+        [string]$csv.EN_InstallationOrder -ceq [string]$en.InstallationOrder -and
+        [string]$csv.安装顺序与重启 -ceq [string]$Report.Summary.安装顺序与重启) 'local installation sequence agrees across CSV and JSON'
+    $order=0
+    foreach ($step in $Report.InstallationPlan.Steps) {
+        $order++
+        Assert-Test ($step.Order -eq $order -and $step.RebootAfter -and $step.RebootZh -and $step.RebootEn -and
+            $html.Contains([Net.WebUtility]::HtmlEncode($step.RebootZh)) -and
+            $html.Contains([Net.WebUtility]::HtmlEncode($step.RebootEn))) 'numbered HTML installation steps include bilingual reboot instructions'
+    }
     Assert-Test ($html.Contains('Defender 服务 / Defender service') -and $html.Contains('Defender 配置 / Defender settings')) 'bilingual Defender headings'
     foreach ($key in 'DefenderService','DefenderLive') {
         $code=$Report.$key

@@ -227,6 +227,15 @@ const PATCH_BUTTON: usize = 50;
 const PATCH_LABEL: usize = 60;
 const PATCH_COPY: usize = 70;
 const PATCH_HEIGHT: i32 = 36;
+const BODY_TOP: i32 = 55;
+const BODY_HEIGHT: i32 = 298;
+
+// The scrollable plan comes first. Reserve fixed rows below it only for
+// actionable KB records, irrespective of the number of installation steps.
+fn patch_layout(rows: usize) -> (i32, i32) {
+    let height = BODY_HEIGHT - rows.min(PATCH_ROWS) as i32 * PATCH_HEIGHT;
+    (height, BODY_TOP + height + 3)
+}
 
 fn windows_lines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -328,7 +337,7 @@ impl State {
                         "点击“已下载”打开补丁目录。复制安装命令前会重新校验补丁。",
                         "Select Downloaded to open the package folder. Copying a command verifies the package again.",
                     );
-                    format!("{help}\n\n{plan}")
+                    format!("{plan}\n\n{help}")
                 } else {
                     plan
                 }
@@ -589,8 +598,8 @@ pub(super) fn launch() -> Result<i32> {
                     w!("EDIT"),
                     WS_EX_CLIENTEDGE,
                     WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
-                    55,
-                    298,
+                    BODY_TOP,
+                    BODY_HEIGHT,
                 ),
                 FIRST_TAB_ID..=LAST_TAB_ID => {
                     (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44)
@@ -718,8 +727,8 @@ pub(super) fn launch() -> Result<i32> {
         let cancel = control(31, "取消下载 / Cancel transfer", 405, 199)?;
         let refresh_download = |state: &State, url: &str| {
             let rows = state.patch_rows();
-            let offset = rows.len().min(PATCH_ROWS) as i32 * PATCH_HEIGHT;
-            MoveWindow(body, px(16), px(55 + offset), px(792), px(298 - offset), 1);
+            let (height, first_row) = patch_layout(rows.len());
+            MoveWindow(body, px(16), px(BODY_TOP), px(792), px(height), 1);
             let l = state.lang;
             for (i, &(label, button, copy)) in patches.iter().enumerate() {
                 let Some(row) = rows.get(i) else {
@@ -752,10 +761,11 @@ pub(super) fn launch() -> Result<i32> {
                     title = format!("{kb}  ←  {actual}   {components}");
                 }
                 // Reserve the full evidence column unless this row has an install command.
-                let y = 55 + i as i32 * PATCH_HEIGHT;
+                let y = first_row + i as i32 * PATCH_HEIGHT;
                 let (x, width) = if downloaded { (306, 194) } else { (572, 236) };
                 MoveWindow(label, px(20), px(y + 6), px(x - 26), px(24), 1);
                 MoveWindow(button, px(x), px(y), px(width), px(32), 1);
+                MoveWindow(copy, px(506), px(y), px(302), px(32), 1);
                 set_text(label, &title);
                 set_text(button, &action.caption(l));
                 set_text(copy, &desk::copy_patch_caption(l));
@@ -1341,6 +1351,47 @@ mod tests {
         );
         assert!(state.actions.commands.is_empty());
         assert!(state.actions.verified.is_empty());
+    }
+
+    #[test]
+    fn installation_plan_scrolls_above_fixed_package_actions() {
+        let steps: Vec<_> = (1..=10)
+            .map(|order| {
+                json!({
+                    "Order":order,"Role":"REBOOT","KB":"",
+                    "ActionZh":format!("复查 {order}"),"ActionEn":format!("Rescan {order}"),
+                    "RebootZh":"按提示重启","RebootEn":"Restart if prompted"
+                })
+            })
+            .collect();
+        let state = State {
+            page: Tab::Updates,
+            scan: Some(Ok(Assessment {
+                code: 2,
+                folder: None,
+                data: json!({"InstallationPlan":{"Steps":steps},"Remediation":[
+                    {"KB":"KB5143582","State":"MISSING","CachedPackage":{"State":"CACHED"}},
+                    {"KB":"KB5137290","State":"MISSING"}
+                ]}),
+            })),
+            ..Default::default()
+        };
+        let page = state.page_text(30, "");
+        assert!(page.starts_with("本机安装顺序 / Installation order"));
+        assert!(page.contains("10. 整机重启 / Restart Windows"));
+        assert!(page.contains("复查 10 / Rescan 10"));
+        assert!(page.contains("Select Downloaded"));
+        assert_eq!(state.patch_rows().len(), 2);
+        assert_eq!(state.patch_rows()[1]["KB"], "KB5137290");
+        for rows in 0..=PATCH_ROWS {
+            let (height, first_row) = patch_layout(rows);
+            assert!(height >= 190);
+            assert!(BODY_TOP + height < first_row);
+            if rows > 0 {
+                // Download/import controls start at y = 356.
+                assert!(first_row + (rows as i32 - 1) * PATCH_HEIGHT + 32 < 356);
+            }
+        }
     }
 
     #[test]

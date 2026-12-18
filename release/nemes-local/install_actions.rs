@@ -192,6 +192,9 @@ After downloading, select Open packages. If the download fails, ask your securit
 
 2   核对目标 / Check the target
 
+手动选包只决定下载哪些文件。请在目标机扫描后，查看“修复方案”中的本机安装顺序和每一步的重启要求。先处理待重启项，核实证据不足的项目。
+Manual selection only chooses files for download. Scan the target device and check Remediation for the installation order and restart requirements at each step. Resolve pending restarts and verify uncertain items first.
+
 核对 Windows 版本、内部版本号、架构、.NET 分支、前置包、微软签名和可信 SHA-256。请先安装必要前置包。不要安装残缺、差分或未验证的文件。
 Verify Windows version, build, architecture, .NET branch, prerequisites, Microsoft signature and trusted SHA-256. Install prerequisites first. Never use partial, delta or unverified files.
 
@@ -220,8 +223,8 @@ For KB5138063, confirm Windows 11 26H1 x64 and .NET 3.5. Verify the hash and Mic
 
 4   安装后复查 / Verify after installation
 
-核对安装结果，安排整机重启后重新扫描。下载成功仅表示补丁文件已备好。
-Check the installation result, schedule a full restart, then scan again. A successful download only means the file is ready."#;
+核对安装结果，按要求重启并重新扫描。下载成功仅表示补丁文件已备好。
+Check the installation result, restart as required, then scan again. A successful download only means the file is ready."#;
 
 const GUIDE_ID: i32 = 501;
 const SMALLER: isize = 113;
@@ -441,6 +444,8 @@ mod tests {
         for word in [
             "Microsoft Update Catalog",
             "PowerShell",
+            "本机安装顺序",
+            "restart requirements at each step",
             "CAB",
             "MSU",
             "/Get-PackageInfo",

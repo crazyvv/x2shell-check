@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.8
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.9
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -31,10 +31,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.8-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.9-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.8-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.9-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -55,7 +55,7 @@ configuration lookup beside the EXE. Use the administrator window to select
 an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
-2.8.8 本机复验 / Verify remediation
+2.8.9 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -164,6 +164,60 @@ It has no leading # and uses DISM for CAB or WUSA for MSU with /NoRestart.
 The EXE command opens the interactive installer without silent or restart options.
 The app never runs the command. Check applicability and install prerequisites first.
 The global Copy commands action still prefixes each line with #.
+
+2.8.9 下载全部缺项与本机安装顺序 / Download missing and installation order
+----------------------------------------------------------------------
+“下载全部缺项”会包含本机确认缺少的必要前置包。扫描后打开“修复方案”，
+或在选包窗口点“下载缺项”。OSS 和 WSUS 都会先处理依赖，跳过已满足项，
+复用已重新核验的本地包。使用 OSS 时请为每个需下载的 KB 单独配置一行。
+必要前置项待重启、未核实、下载或校验失败时，依赖它的包会被阻止（BLOCKED）。
+即使中间包已缓存，也要先解决更早的缺项。
+“下载所选”仅获取勾选项。手动备包时自行勾选前置包，本机计划保持不变。
+
+After a scan, choose Download missing under Remediation or in the picker.
+OSS and WSUS include confirmed missing prerequisites first, skip satisfied
+requirements and reuse local packages after verification. List every required
+download on a separate OSS CSV row. A required prerequisite awaiting reboot,
+unverified or unavailable after transfer or verification blocks dependent
+packages (BLOCKED), even with an intermediate file in the cache.
+Download selected only stages checked files. Select any prerequisites manually.
+Staging for another machine leaves this device’s plan unchanged.
+
+GPUI 和 Win32 均在“修复方案”显示“本机安装顺序”和每步重启要求。
+Rust、PowerShell 离线扫描也可制定计划。控制台、HTML、JSON 的
+InstallationPlan.Steps 和 CSV 末尾的“安装顺序与重启”及 EN_InstallationOrder
+均可查看。请在维护窗口手动操作。工具不会安装补丁或重启。
+
+Both windows show each step and its reboot requirements under Remediation.
+Rust and PowerShell can plan offline. Review the console, HTML, the JSON
+InstallationPlan.Steps or the final two CSV columns listed above. Perform
+manual work in a maintenance window. The tool never installs or reboots.
+
+Server 2019 示例 / Server 2019 example
+17763.107，IIS 适用，SSU 低于 17763.2111，确认缺少以下三包。
+IIS applies, the SSU is below 17763.2111 and all three packages are missing.
+1. KB5005112  先装服务堆栈更新，此包本身无需重启。
+   Install the servicing stack update. No reboot required for this package.
+2. KB5062557  安装此累积更新或适用的后续版本，整机重启并复扫。
+   Install this cumulative update or an applicable later one. Reboot and rescan.
+3. KB5143582  若仍缺少且适用才安装。目标包安装完成后整机重启并复扫。
+   Install only if still missing and applicable. Reboot and rescan after
+   completing the target updates.
+.NET 4.8 的 KB5137289 单独核对，无需为安装 KB5143582 先装它。
+Check KB5137289 for .NET 4.8 separately. It is not required by KB5143582.
+
+Server 2016 的 KB5134638 若仅标为推荐，下载失败不阻断后续包。服务堆栈
+低于必需版本时按必要前置包处理。此包可能要求重启，请按提示操作。
+KB5062560、KB5062557、KB5062572 作为前置累积更新安装后，先整机重启复扫。
+KB5043080 检查点在 Windows 允许时可与后续累积更新合并重启。
+任何一步若 Windows 提示重启，请先重启复扫，再按新计划继续。
+
+On Server 2016, a failed KB5134638 download does not block dependent packages
+when marked Recommended. Below the required SSU floor the package is mandatory.
+It may require a restart. Reboot and rescan after installing prerequisite
+cumulative updates KB5062560, KB5062557 or KB5062572. If Windows permits, a
+single reboot can cover checkpoint KB5043080 and the next cumulative update.
+Whenever Windows prompts for a restart, reboot and rescan before continuing.
 
 扫描后可在“修复方案”中按 KB 下载。
 - 已安装或被替代更新覆盖的 KB 显示“已安装”。重启和补丁生效状态请另行核对。

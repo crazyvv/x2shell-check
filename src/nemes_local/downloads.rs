@@ -466,6 +466,17 @@ pub(crate) fn remediation_input(mut input: Value, index: usize) -> Result<Value>
 
 type Inventory = HashMap<String, &'static str>;
 
+fn required_kbs<'a>(
+    package: &'a Package,
+    required_ssu: Option<&'a str>,
+) -> impl Iterator<Item = &'a str> {
+    package
+        .prerequisites
+        .iter()
+        .map(String::as_str)
+        .chain(required_ssu)
+}
+
 struct Plan<'a> {
     data: &'a Value,
     inventory: Inventory,
@@ -543,6 +554,7 @@ impl Plan<'_> {
         let mut state = self.inventory.get(kb).copied().unwrap_or("REVIEW");
         let mut evidence = kb;
         let mut required_ssu = false;
+        let mut depends_on = Vec::new();
         if let Some(p) = package {
             if depth > 0 && matches!(state, "ABSENT" | "INSTALLED" | "SUPERSEDED") {
                 state = self.prerequisite_state(p, state);
@@ -557,12 +569,15 @@ impl Plan<'_> {
                     }
                 }
             }
+            if state != "INSTALLED" {
+                required_ssu = self.requires_14393_ssu(p);
+                depends_on.extend(required_kbs(p, required_ssu.then_some("KB5134638")));
+            }
             if state == "ABSENT" {
                 state = "BLOCKED";
                 if depth < 8 {
                     // A row shortcut requests the selected KB and its mandatory
                     // dependencies only. The full plan also stages recommendations.
-                    required_ssu = self.requires_14393_ssu(p);
                     if required_ssu {
                         self.visit("KB5134638", depth + 1, false);
                     } else if self.data.get("RequestedKB").is_none() {
@@ -573,17 +588,12 @@ impl Plan<'_> {
                     for dependency in &p.prerequisites {
                         self.visit(dependency, depth + 1, false);
                     }
-                    if p.prerequisites
-                        .iter()
-                        .map(String::as_str)
-                        .chain(required_ssu.then_some("KB5134638"))
-                        .all(|dep| {
-                            self.items.iter().any(|i| {
-                                i["ForKB"] == dep
-                                    && matches!(i["State"].as_str(), Some("PLANNED" | "INSTALLED"))
-                            })
+                    if depends_on.iter().all(|&dep| {
+                        self.items.iter().any(|i| {
+                            i["ForKB"] == dep
+                                && matches!(i["State"].as_str(), Some("PLANNED" | "INSTALLED"))
                         })
-                    {
+                    }) {
                         for item in candidates(self.data, kb) {
                             if !self.needs.contains(&item.digest) {
                                 self.needs.push(item.digest.clone());
@@ -596,7 +606,8 @@ impl Plan<'_> {
         } else if state == "ABSENT" {
             state = "UNSUPPORTED";
         }
-        let mut row = json!({"ForKB":kb,"KB":evidence,"Prerequisite":depth>0,"Recommended":recommended,"State":state,"File":"","SHA256":""});
+        let mut row = json!({"ForKB":kb,"KB":evidence,"Prerequisite":depth>0,"Recommended":recommended,
+            "DependsOn":depends_on,"State":state,"File":"","SHA256":""});
         if required_ssu {
             row["RequiredSSU"] = json!("KB5134638");
         }
@@ -655,11 +666,25 @@ fn result(state: &str, server: &str, items: &[Value], directory: &str) -> Value 
     json!({"State":state,"Server":server,"Items":items,"Directory":directory})
 }
 fn dependencies_met(p: &Package, row: &Value, prior: &[Value]) -> bool {
-    p.prerequisites
-        .iter()
-        .map(String::as_str)
-        .chain(row["RequiredSSU"].as_str())
-        .all(|kb| prior.iter().any(|i| i["ForKB"] == kb && success(i)))
+    required_kbs(p, row["RequiredSSU"].as_str()).all(|kb| {
+        let Some(index) = prior.iter().position(|i| i["ForKB"] == kb) else {
+            return false;
+        };
+        // Installed packages satisfy the requirement by themselves. A cached
+        // or newly verified file still needs its own mandatory chain. The
+        // prefix shrinks on every step, enforcing the planner's ordering.
+        let dependency = &prior[index];
+        match dependency["State"].as_str() {
+            Some("INSTALLED") => true,
+            Some("CACHED" | "VERIFIED") => CATALOG
+                .iter()
+                .find(|child| {
+                    child.kb == kb && child.build == p.build && child.product == p.product
+                })
+                .is_some_and(|child| dependencies_met(child, dependency, &prior[..index])),
+            _ => false,
+        }
+    })
 }
 
 fn success(item: &Value) -> bool {
@@ -1086,6 +1111,17 @@ fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
         items: vec![],
         needs: vec![],
     })
+}
+
+// Local installation guidance needs the same ordered inventory even if no
+// source is configured. Do not touch the package directory or the network.
+#[cfg(any(not(feature = "desktop"), test))]
+pub(super) fn installation_items(data: &Value) -> Vec<Value> {
+    let Ok(mut plan) = inventory(data) else {
+        return Vec::new();
+    };
+    plan.prepare(|_| {});
+    plan.items
 }
 
 #[cfg(any(feature = "desktop", test))]
@@ -2232,6 +2268,112 @@ mod tests {
             assert_eq!(order.items[0]["State"], first);
             assert_eq!(order.items[1]["State"], last);
             assert_eq!(order.items[2]["State"], last);
+        }
+    }
+
+    #[test]
+    fn installation_items_omit_unavailable_inventory_and_keep_only_required_edges() {
+        assert!(installation_items(&json!({})).is_empty());
+        assert!(installation_items(&server(Some(3000))).is_empty());
+
+        let data = json!({"Build":14393,"ProductType":3,"UBR":8246,
+            "Decision":{"Plan":{"MissingKBs":"KB5143581"}}});
+        for (ssu, required) in [(7691, true), (7692, false)] {
+            let mut order = plan(&data);
+            order.ssu = Some(ssu);
+            order.prepare(|_| {});
+            let rows = order.items;
+            assert_eq!(rows[0]["Recommended"], !required);
+            assert_eq!(rows[0]["DependsOn"], json!([]));
+            assert_eq!(rows[1]["State"], "INSTALLED");
+            assert_eq!(rows[1]["DependsOn"], json!([]));
+            let deps = if required {
+                json!(["KB5062560", "KB5134638"])
+            } else {
+                json!(["KB5062560"])
+            };
+            assert_eq!(rows[2]["DependsOn"], deps);
+        }
+    }
+
+    #[test]
+    fn wsus_cached_bridge_still_requires_the_ssu_but_installed_bridge_does_not() {
+        for (ubr, stack, first, expected) in [
+            (107, 2110, "FAILED", vec!["KB5005112", "KB5137289"]),
+            (
+                107,
+                2110,
+                "VERIFIED",
+                vec!["KB5005112", "KB5143582", "KB5137289"],
+            ),
+            (107, 2111, "INSTALLED", vec!["KB5143582", "KB5137289"]),
+            (7558, 7557, "INSTALLED", vec!["KB5143582", "KB5137289"]),
+        ] {
+            let data = json!({"Build":17763,"ProductType":3,"UBR":ubr,
+                "Decision":{"Plan":{"MissingKBs":"KB5143582, KB5137289"}}});
+            let mut order = plan(&data);
+            order.ssu = Some(stack);
+            order.prepare(|_| {});
+            let bridge = order
+                .items
+                .iter_mut()
+                .find(|r| r["ForKB"] == "KB5062557")
+                .unwrap();
+            if ubr < 7558 {
+                assert_eq!(bridge["DependsOn"], json!(["KB5005112"]));
+                // Model a prior cache hit after both prerequisites were planned.
+                bridge["State"] = json!("CACHED");
+            } else {
+                assert_eq!(bridge["State"], "INSTALLED");
+                assert_eq!(bridge["DependsOn"], json!([]));
+                assert!(!order.items.iter().any(|r| r["ForKB"] == "KB5005112"));
+            }
+            let mut requests = Vec::new();
+            let result = stage(
+                ORIGIN,
+                Path::new("Packages"),
+                Order::Missing(order),
+                WsusOptions::default(),
+                |_| {},
+                |ids| {
+                    assert!(!ids.iter().any(|p| p.kb == "KB5062557"));
+                    Ok(advertised(ids, &format!("{ORIGIN}/Content/test.msu")))
+                },
+                |_, p| {
+                    requests.push(p.kb.clone());
+                    if p.kb == "KB5005112" && first == "FAILED" {
+                        ("FAILED", String::new(), String::new(), None, None)
+                    } else {
+                        (
+                            "VERIFIED",
+                            format!("{}.msu", p.sha256),
+                            p.sha256.clone(),
+                            None,
+                            None,
+                        )
+                    }
+                },
+            );
+            assert_eq!(requests, expected);
+            let rows = result["Items"].as_array().unwrap();
+            let target = rows.iter().find(|r| r["ForKB"] == "KB5143582").unwrap();
+            assert_eq!(target["DependsOn"], json!(["KB5062557"]));
+            assert_eq!(
+                target["State"],
+                if first == "FAILED" {
+                    "BLOCKED"
+                } else {
+                    "VERIFIED"
+                }
+            );
+            assert_eq!(
+                result["State"],
+                if first == "FAILED" {
+                    "INCOMPLETE"
+                } else {
+                    "READY"
+                }
+            );
         }
     }
 

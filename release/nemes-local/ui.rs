@@ -1538,7 +1538,7 @@ impl Dashboard {
         if matches!(&self.phase,Phase::Complete(check) if check.download_input()["MissingPlanAvailable"]==true)
         {
             buttons = buttons.child(self.button(
-                tr(self.lang, "下载全部缺失补丁 / Download all missing"),
+                tr(self.lang, "下载全部缺项 / Download missing"),
                 Action::Packages(Job::Missing),
                 cx,
             ));
@@ -2308,6 +2308,27 @@ impl Dashboard {
         timeline
     }
 
+    fn installation_card(order: desk::InstallationOrder) -> Div {
+        // Keep long bilingual instructions in the page's scroll area. The
+        // package table below has separate, independently indexed controls.
+        let mut card = panel().child(bold(order.title, 17., INK).px_4().py_3());
+        for step in order.steps {
+            card = card.child(
+                col()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .px_4()
+                    .py_2()
+                    .gap_1()
+                    .child(bold(step.title, 14., TEAL))
+                    .child(label(step.action, 14., INK))
+                    .child(label(step.reboot, 13., MUTED)),
+            );
+        }
+        card.child(label(order.guide, 13., INK).bg(rgb(ICE)).px_4().py_3())
+    }
+
     fn plan_table(&self, data: &Value, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
         let mut plan = panel().overflow_hidden().child(section_title(
@@ -2708,6 +2729,9 @@ impl Dashboard {
             Tab::Findings => body.child(self.evidence(data)),
             Tab::Updates => {
                 let mut page = body
+                    .when_some(desk::installation_order(data, lang), |page, order| {
+                        page.child(Self::installation_card(order))
+                    })
                     .child(self.plan_table(data, cx))
                     .child(self.package_buttons(cx))
                     .child(self.timeline_card(data));

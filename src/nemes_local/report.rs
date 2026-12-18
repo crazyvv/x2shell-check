@@ -1,4 +1,5 @@
 //! Offline, bilingual reports for the Windows local check.
+use super::installation;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
@@ -620,6 +621,8 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
 }
 
 pub(crate) fn summarize_downloads(data: &mut Value) {
+    data["Summary"]["安装顺序与重启"] = json!(installation::summary(data, false));
+    data["SummaryEn"]["InstallationOrder"] = json!(installation::summary(data, true));
     for ((zh, en), (a, b)) in DOWNLOAD_FIELDS.iter().zip(
         package_values(data, false)
             .into_iter()
@@ -814,6 +817,12 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
             values.push(csv_cell(&data[language][name]));
         }
     }
+    headers.extend([
+        "安装顺序与重启".to_owned(),
+        "EN_InstallationOrder".to_owned(),
+    ]);
+    values.push(csv_cell(&data["Summary"]["安装顺序与重启"]));
+    values.push(csv_cell(&data["SummaryEn"]["InstallationOrder"]));
     csv.write_record(headers)?;
     csv.write_record(values)?;
     csv.flush()?;
@@ -1224,7 +1233,11 @@ fn cell(data: &Value, table: &str, row: &Value, key: &str) -> String {
         (_, "Area" | "Type") | ("Channels", "Name") => labeled(data, "Area", &raw),
         (_, "State") if table == "Disk" || table == "Workers" => labeled(data, "State", &raw),
         (_, "Kind" | "Precision" | "BootRelation" | "CurrentState") => labeled(data, key, &raw),
-        (_, "MetricZh" | "ReasonZh" | "StatusZh" | "StateZh" | "MappingZh" | "AdviceZh") => pair(
+        (
+            _,
+            "MetricZh" | "ReasonZh" | "StatusZh" | "StateZh" | "MappingZh" | "AdviceZh"
+            | "ActionZh" | "RebootZh",
+        ) => pair(
             &raw,
             &text(&row[format!("{}En", key.trim_end_matches("Zh"))]),
         ),
@@ -1619,6 +1632,25 @@ fn review_html(data: &Value) -> String {
             pair(&text(&p["FrameworkZh"]), &text(&p["FrameworkEn"]))
         ));
     }
+    let steps = rows(&data["InstallationPlan"]["Steps"]);
+    if !steps.is_empty() {
+        out.push_str(&table(
+            data,
+            "InstallationPlan",
+            &installation::TITLE.join(" / "),
+            steps,
+            &[
+                ("Order", "步骤", "Step"),
+                ("KB", "补丁", "Update"),
+                ("ActionZh", "操作", "Action"),
+                ("RebootZh", "重启要求", "Reboot requirements"),
+            ],
+        ));
+        out.push_str(&format!(
+            "<p>{}</p>",
+            pair(installation::NOTE[0], installation::NOTE[1])
+        ));
+    }
     if !rows(&data["Remediation"]).is_empty() {
         out.push_str(&table(
             data,
@@ -1940,6 +1972,30 @@ pub(super) fn console(data: &Value) -> String {
         "Defender 历史日志单独检查。 / Defender event history is checked separately.".to_owned(),
     ];
     let mut output = lines.join("\n");
+    let steps = rows(&data["InstallationPlan"]["Steps"]);
+    if !steps.is_empty() {
+        output.push_str(&format!(
+            "\n{} / {}",
+            installation::TITLE[0],
+            installation::TITLE[1]
+        ));
+        for step in steps {
+            output.push_str(&format!(
+                "\n{}. {}  {} {}\n    {} {}",
+                step["Order"],
+                text(&step["KB"]),
+                text(&step["ActionZh"]),
+                text(&step["RebootZh"]),
+                text(&step["ActionEn"]),
+                text(&step["RebootEn"])
+            ));
+        }
+        output.push_str(&format!(
+            "\n{}\n{}",
+            installation::NOTE[0],
+            installation::NOTE[1]
+        ));
+    }
     for r in rows(&data["Remediation"]) {
         output.push_str(&format!(
             "\n{}   {}   {} / {}",
@@ -2739,6 +2795,53 @@ mod tests {
     }
 
     #[test]
+    fn installation_guidance_is_visible_without_a_download_source() -> Result<()> {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/nemes-installation.json"))?;
+        let mut data = fixture[0]["Data"].clone();
+        data["Downloads"] = json!({"State":"OFFLINE","Items":[]});
+        data["InstallationPlan"] = installation::build(&data, rows(&fixture[0]["Items"]));
+        add_summary(&mut data);
+        assert_eq!(data["SummaryEn"]["DownloadState"], "OFFLINE");
+        let page = html(&data);
+        let cli = console(&data);
+        let mut bytes = Vec::new();
+        write_csv(&data, &mut bytes)?;
+        let mut reader = csv::Reader::from_reader(bytes.as_slice());
+        let headers = reader.headers()?;
+        let offset = headers.len() - 3;
+        assert_eq!(headers.get(offset), Some("EN_IISPrerequisites"));
+        assert_eq!(headers.get(offset + 1), Some("安装顺序与重启"));
+        assert_eq!(headers.get(offset + 2), Some("EN_InstallationOrder"));
+        let row: std::collections::HashMap<String, String> =
+            reader.deserialize().next().unwrap()?;
+        for (column, summary, key, action) in [
+            ("安装顺序与重启", "Summary", "安装顺序与重启", "RebootZh"),
+            (
+                "EN_InstallationOrder",
+                "SummaryEn",
+                "InstallationOrder",
+                "RebootEn",
+            ),
+        ] {
+            assert_eq!(data[summary][key], row[column]);
+            let mut pos = 0;
+            for step in rows(&data["InstallationPlan"]["Steps"]) {
+                let kb = text(&step["KB"]);
+                let before = &row[column][pos..];
+                pos += before.find(&kb).expect("expected KB in order") + kb.len();
+                let reboot = text(&step[action]);
+                assert!(
+                    page.contains(&reboot)
+                        && cli.contains(&reboot)
+                        && row[column].contains(&reboot)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn prerequisites_appear_on_the_target_only_and_keep_original_advice() -> Result<()> {
         let mut data = json!({
             "Build":20348,"UBR":3931,"ServicingStackRevision":null,
@@ -3004,7 +3107,8 @@ mod tests {
                 + DOWNLOAD_FIELDS.len()
                 + CHECKS.len() * INCIDENT_FIELDS.len()
                 + 1
-                + CHECKS.len())
+                + CHECKS.len()
+                + 1)
         );
         assert_eq!(row["主机"], "' =1+1");
         assert_eq!(row["EN_Host"], row["主机"]);
