@@ -400,11 +400,19 @@ step 4, Review files and results, and step 6, Manual install.
 
    “应用”仅保存到本次运行。“取消”保留原地址，“清空”删除地址。
    只支持 RFC 1918 私网 IPv4。域名的所有 IPv4 解析结果都须为私网地址。
-   客户端会固定连接 IP。旧版 WinHTTP 若无法固定地址，域名连接会失败。
+   客户端会固定连接 IP。
    Apply saves the address for this session. Cancel keeps the previous address.
    Clear removes it. All IPv4 addresses, including every IPv4 answer for a
    hostname, must be in RFC 1918 private ranges. The client pins an IP address
-   for the connection. Older WinHTTP versions may fail to pin it.
+   for the connection.
+
+   OSS 和 WSUS 使用域名时，如果旧版 WinHTTP 在发送前返回
+   WinHttpSetOption(RESOLUTION_HOSTNAME) 12009，程序会自动直连已核验的 IP。
+   HTTP Host 和 HTTPS 证书验证仍使用原域名。无需改 CSV 或将 HTTPS 改为 HTTP。
+   For OSS and WSUS hostnames, a pre-send WinHTTP error 12009 on
+   RESOLUTION_HOSTNAME switches to the validated IP using a direct socket.
+   The original host name is kept for HTTP Host, TLS SNI and certificate
+   checks. No CSV edits or protocol changes are needed.
 
 2. 连接方式与测试 / Connection options and test
 

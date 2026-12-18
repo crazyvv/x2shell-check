@@ -39,7 +39,7 @@ impl Issue {
     pub(super) fn retain_prefix(self) -> bool {
         self.state == "CANCELLED"
             || self.recoverable_get(true)
-            || matches!(self.native, 12002 | 12029 | 12030 | 12031)
+            || matches!(self.native, 10060 | 10061 | 12002 | 12029 | 12030 | 12031)
             || matches!(
                 (self.code, self.native),
                 ("HTTP_ERROR", 408 | 429 | 500..=599)
@@ -68,7 +68,9 @@ impl Issue {
             | "ResponseEncoding"
             | "ResponseLength"
             | "ContentRange" => ("Response", op),
-            "SizeMismatch" | "EarlyEof" | "WinHttpReadData" | "Deadline" => ("Receive", op),
+            "SizeMismatch" | "EarlyEof" | "WinHttpReadData" | "PinnedRead" | "Deadline" => {
+                ("Receive", op)
+            }
             "WriteBody" => ("Write", op),
             _ => ("Request", op),
         };
@@ -106,7 +108,11 @@ impl Issue {
         }
         matches!(
             self.code,
-            "WinHttpSendRequest" | "WinHttpReceiveResponse" | "WinHttpReadData"
+            "WinHttpSendRequest"
+                | "WinHttpReceiveResponse"
+                | "WinHttpReadData"
+                | "PinnedSend"
+                | "PinnedRead"
         ) && matches!(self.native, 12002 | 12030 | 12031)
     }
 
@@ -116,15 +122,15 @@ impl Issue {
                 "已取消下载。再次下载时会复核已保存的分段。",
                 "Download cancelled. Saved blocks will be rechecked on the next download.",
             ),
-            ("Request" | "Receive", _, 12002) => (
+            ("Request" | "Receive", _, 10060 | 12002) => (
                 "等待文件超时，请检查下载服务和网络。",
                 "The file request timed out. Check the download server and network.",
             ),
-            ("Request", _, 12029..=12031) => (
+            ("Request", "PinnedConnect", _) | ("Request", _, 12029..=12031) => (
                 "无法连接到下载服务或连接已中断，请核对端口和防火墙。",
                 "The file connection failed or was interrupted. Check the port and firewall.",
             ),
-            ("Request", _, 12175) => (
+            ("Request", "PinnedTls", _) | ("Request", _, 12175) => (
                 "内容服务 TLS 协商或证书校验失败，请核对协议、端口和证书。",
                 "Content TLS negotiation or certificate verification failed. Check protocol, port and certificate.",
             ),
@@ -164,7 +170,8 @@ impl Issue {
                 "文件长度与已知大小不符，请核对内容缓存和中断的传输。",
                 "File length differs from the expected size. Check the cache and interrupted transfers.",
             ),
-            ("Receive", "WinHttpReadData", 12030 | 12031) | ("Receive", "EarlyEof", _) => (
+            ("Receive", "WinHttpReadData" | "PinnedRead", 12030 | 12031)
+            | ("Receive", "EarlyEof", _) => (
                 "文件传输连接中断。请核对服务端日志、网关超时和 Range 请求记录。未发布残缺补丁。",
                 "The file connection was interrupted. Check server logs, gateway timeouts and Range requests. No incomplete package was published.",
             ),

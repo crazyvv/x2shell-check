@@ -4,6 +4,10 @@
 
 mod checkpoint;
 mod diagnostic;
+mod pinned;
+mod pinned_stream;
+#[cfg(test)]
+mod pinned_tests;
 mod progress;
 pub(crate) use progress::cancelled;
 #[cfg(feature = "desktop")]
@@ -279,22 +283,23 @@ fn receive_checked(
         let mut target = requested.map_or(size, |part| offset + part.length());
         let mut restarted = false;
         let result = (|| {
-            let prepared = open().map_err(Issue::http)?;
-            send(&prepared, &recovery::headers(requested), &[]).map_err(Issue::http)?;
-            let request = &prepared.request;
-            let segment = response_status(&prepared, false, requested, started).map_err(|err| {
-                *message = super::wsus::server_message(&err).map(str::to_owned);
-                let mut issue = err
-                    .downcast_ref::<TransportError>()
-                    .copied()
-                    .map_or_else(|| Issue::new("Response", "READ_FAILED"), Issue::http);
-                // Only a missing initial GET may trigger a CAB fallback.
-                // Large files already have Range set on that first request.
-                if offset > 0 && issue.state == "MISSING" {
-                    issue.state = FAILED;
-                }
-                issue
-            })?;
+            let mut prepared = open().map_err(Issue::http)?;
+            send(&mut prepared, &recovery::headers(requested), &[]).map_err(Issue::http)?;
+            let segment =
+                response_status(&mut prepared, false, requested, started).map_err(|err| {
+                    *message = super::wsus::server_message(&err).map(str::to_owned);
+                    let mut issue = err
+                        .downcast_ref::<TransportError>()
+                        .copied()
+                        .map_or_else(|| Issue::new("Response", "READ_FAILED"), Issue::http);
+                    // Only a missing initial GET may trigger a CAB fallback.
+                    // Large files already have Range set on that first request.
+                    if offset > 0 && issue.state == "MISSING" {
+                        issue.state = FAILED;
+                    }
+                    issue
+                })?;
+            let request = &mut prepared.request;
             let kind = Response::Package(segment.map_or(size, Segment::length));
             let length = response_length(request, kind, segment).map_err(Issue::http)?;
             if segment.is_none() {
@@ -1089,11 +1094,29 @@ impl Drop for Http {
 
 // Fields drop in order, child request before the connection and session.
 struct Prepared {
+    request: Request,
+    sensitive_query: bool,
+}
+
+enum Request {
+    Native(NativeRequest),
+    Pinned(Box<pinned::Request>),
+}
+
+struct NativeRequest {
     request: Http,
     _connection: Http,
     _session: Http,
     tls_watch: Option<TlsWatch>,
-    sensitive_query: bool,
+}
+
+impl Request {
+    fn set_read_timeout(&self, ms: u32) -> HttpResult<()> {
+        match self {
+            Self::Native(native) => native.request.option(WINHTTP_OPTION_RECEIVE_TIMEOUT, ms),
+            Self::Pinned(socket) => socket.set_read_timeout(ms),
+        }
+    }
 }
 
 // Explicitly scoped to a single WinHTTP request. In particular this does
@@ -1123,6 +1146,54 @@ fn prepare(
 
 // Both prepare (SOAP) and fetch_file (GET) validate the pinned host first.
 fn open_request(
+    host: &str,
+    port: u16,
+    path: &str,
+    pinned_ip: &str,
+    soap: bool,
+    security: TransportSecurity,
+) -> HttpResult<Prepared> {
+    winhttp_request(host, port, path, pinned_ip, soap, security).or_else(|error| {
+        fallback_on_unsupported_pin(error, || {
+            fallback_request(host, port, path, pinned_ip, soap, security)
+        })
+    })
+}
+
+const PIN_OPERATION: &str = "WinHttpSetOption(RESOLUTION_HOSTNAME)";
+
+fn fallback_on_unsupported_pin(
+    error: TransportError,
+    fallback: impl FnOnce() -> HttpResult<Prepared>,
+) -> HttpResult<Prepared> {
+    // Only this pre-send failure denotes an unavailable API. Never replay
+    // requests, retry TLS failures or discard a policy error.
+    match error {
+        TransportError(PIN_OPERATION, ERROR_WINHTTP_INVALID_OPTION) => fallback(),
+        other => Err(other),
+    }
+}
+
+fn fallback_request(
+    host: &str,
+    port: u16,
+    path: &str,
+    pinned_ip: &str,
+    soap: bool,
+    security: TransportSecurity,
+) -> HttpResult<Prepared> {
+    let ip = pinned_ip
+        .parse()
+        .map_err(|_| TransportError("AddressPolicy", 0))?;
+    Ok(Prepared {
+        request: Request::Pinned(Box::new(pinned::Request::new(
+            host, port, path, ip, soap, security,
+        ))),
+        sensitive_query: !soap && path.contains('?'),
+    })
+}
+
+fn winhttp_request(
     host: &str,
     port: u16,
     path: &str,
@@ -1212,8 +1283,7 @@ fn open_request(
             request.option(WINHTTP_OPTION_SECURITY_FLAGS, flags)?;
         }
         if !pinned_ip.is_empty() {
-            // Preserve the original TLS/Host name. On older WinHTTP versions
-            // this option fails and we close WITHOUT sending or trying DNS.
+            // This handle must never be sent if the IP pin fails.
             let ip: Vec<_> = pinned_ip.encode_utf16().chain([0]).collect();
             if WinHttpSetOption(
                 request.0,
@@ -1222,7 +1292,7 @@ fn open_request(
                 size_of_val(ip.as_slice()) as u32,
             ) == 0
             {
-                return Err(last_error("WinHttpSetOption(RESOLUTION_HOSTNAME)"));
+                return Err(last_error(PIN_OPERATION));
             }
         }
         // Diagnostics are optional and do not change transport policy.
@@ -1237,16 +1307,22 @@ fn open_request(
             watch
         });
         Ok(Prepared {
-            request,
-            _connection: connection,
-            _session: session,
-            tls_watch,
+            request: Request::Native(NativeRequest {
+                request,
+                _connection: connection,
+                _session: session,
+                tls_watch,
+            }),
             sensitive_query,
         })
     }
 }
 
-fn header(request: &Http, query: u32, index: &mut u32) -> HttpResult<Option<String>> {
+fn header(request: &Request, query: u32, index: &mut u32) -> HttpResult<Option<String>> {
+    let request = match request {
+        Request::Pinned(socket) => return socket.header(query, index),
+        Request::Native(native) => &native.request,
+    };
     // No raw header block or cookies are ever queried. Status text and
     // Content-Type may be longer than the numeric and framing fields.
     let mut value = [0u16; 512];
@@ -1329,15 +1405,19 @@ pub(super) fn post(
     let headers =
         soap_headers(path, soap_action).map_err(|_| TransportError("RequestPolicy", 0))?;
     let started = Instant::now();
-    let prepared = prepare(host, port, path, pinned_ip, true, security)?;
-    send(&prepared, &headers, xml)?;
-    response_status(&prepared, true, None, started)?;
+    let mut prepared = prepare(host, port, path, pinned_ip, true, security)?;
+    send(&mut prepared, &headers, xml)?;
+    response_status(&mut prepared, true, None, started)?;
     let mut output = Vec::new();
-    receive_body(&prepared.request, Response::Soap, &mut output, started)?;
+    receive_body(&mut prepared.request, Response::Soap, &mut output, started)?;
     Ok(output)
 }
 
-fn send(prepared: &Prepared, headers: &[u16], body: &[u8]) -> HttpResult<()> {
+fn send(prepared: &mut Prepared, headers: &[u16], body: &[u8]) -> HttpResult<()> {
+    let native = match &mut prepared.request {
+        Request::Pinned(socket) => return socket.send(headers, body),
+        Request::Native(native) => native,
+    };
     let length = headers.len() as u32;
     let size = body.len() as u32;
     let body = if body.is_empty() {
@@ -1345,8 +1425,8 @@ fn send(prepared: &Prepared, headers: &[u16], body: &[u8]) -> HttpResult<()> {
     } else {
         body.as_ptr().cast()
     };
-    let request = &prepared.request;
-    let watch = prepared.tls_watch.as_ref();
+    let request = &native.request;
+    let watch = native.tls_watch.as_ref();
     let context = watch.map_or(0, |watch| watch.0);
     // SAFETY: the request, headers (code units) and body (bytes) remain live
     // until WinHttpReceiveResponse completes. All operations are synchronous.
@@ -1384,7 +1464,7 @@ enum Response {
 impl Response {
     fn length(self, cl: Option<&str>, transfer: Option<&str>) -> Outcome<Option<u64>> {
         if let Some(encoding) = transfer {
-            // WinHTTP returns decoded bytes. Keep the catalog length as an
+            // Both transports return decoded bytes. Keep the catalog length as an
             // exact hard limit even for chunked transfers. Never accept a
             // second length field, another encoding or an unbounded body.
             if cl.is_some() || !encoding.eq_ignore_ascii_case("chunked") {
@@ -1424,7 +1504,7 @@ impl Response {
     }
 }
 
-fn single_header(request: &Http, query: u32) -> HttpResult<Option<String>> {
+fn single_header(request: &Request, query: u32) -> HttpResult<Option<String>> {
     let mut index = 0;
     let value = header(request, query, &mut index)?;
     if value.is_some() && header(request, query, &mut index)?.is_some() {
@@ -1436,12 +1516,12 @@ fn single_header(request: &Http, query: u32) -> HttpResult<Option<String>> {
 // A 206 is a success only for an explicit single-range GET. The matching
 // Content-Range is checked before any body bytes are accepted.
 fn response_status(
-    prepared: &Prepared,
+    prepared: &mut Prepared,
     soap: bool,
     requested: Option<Segment>,
     started: Instant,
 ) -> anyhow::Result<Option<Segment>> {
-    let request = &prepared.request;
+    let request = &mut prepared.request;
     let status = header(request, WINHTTP_QUERY_STATUS_CODE, &mut 0)?
         .ok_or(TransportError("MissingStatus", 0))?;
     if status == "206" && requested.is_some() {
@@ -1486,7 +1566,7 @@ fn response_status(
                 .is_ok_and(|n| (1..=32768).contains(&n));
         let read = if soap && code == 500 {
             Some(receive_body(request, Response::Soap, &mut body, started))
-        } else if short_text && request.option(WINHTTP_OPTION_RECEIVE_TIMEOUT, 1500).is_ok() {
+        } else if short_text && request.set_read_timeout(1500).is_ok() {
             // Optional context must never delay a known HTTP error for the
             // full download timeout. The connection will not be reused.
             Some(receive_body(
@@ -1509,7 +1589,7 @@ fn response_status(
 }
 
 fn receive_body(
-    request: &Http,
+    request: &mut Request,
     kind: Response,
     output: &mut impl Write,
     started: Instant,
@@ -1524,7 +1604,7 @@ fn receive_body(
 }
 
 fn response_length(
-    request: &Http,
+    request: &mut Request,
     kind: Response,
     segment: Option<Segment>,
 ) -> HttpResult<Option<u64>> {
@@ -1566,7 +1646,7 @@ fn framing_error(state: &'static str) -> TransportError {
 }
 
 fn read_data(
-    request: &Http,
+    request: &mut Request,
     kind: Response,
     length: Option<u64>,
     output: &mut impl Write,
@@ -1575,25 +1655,31 @@ fn read_data(
     let mut remaining = length.unwrap_or(MAX_SOAP);
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let mut count = 0;
         if matches!(kind, Response::Package(_)) {
             *deadline += progress::ready().ok_or(TransportError("Cancelled", 0))?;
         }
         if Instant::now() >= *deadline {
             return Err(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT));
         }
-        // SAFETY: each read is synchronous and bounded by the live buffer.
-        if unsafe {
-            WinHttpReadData(
-                request.0,
-                buf.as_mut_ptr().cast(),
-                buf.len() as u32,
-                &mut count,
-            )
-        } == 0
-        {
-            return Err(last_error("WinHttpReadData"));
-        }
+        let count = match request {
+            Request::Pinned(socket) => socket.read(&mut buf, remaining, *deadline)?,
+            Request::Native(native) => {
+                let mut count = 0;
+                // SAFETY: each read is synchronous and bounded by the live buffer.
+                if unsafe {
+                    WinHttpReadData(
+                        native.request.0,
+                        buf.as_mut_ptr().cast(),
+                        buf.len() as u32,
+                        &mut count,
+                    )
+                } == 0
+                {
+                    return Err(last_error("WinHttpReadData"));
+                }
+                count as usize
+            }
+        };
         if Instant::now() >= *deadline {
             return Err(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT));
         }
@@ -1607,14 +1693,14 @@ fn read_data(
                 _ => Ok(()),
             };
         }
-        remaining = remaining.checked_sub(u64::from(count)).ok_or_else(|| {
+        remaining = remaining.checked_sub(count as u64).ok_or_else(|| {
             framing_error(if length.is_none() {
                 "SOAP_SIZE_LIMIT"
             } else {
                 kind.mismatch()
             })
         })?;
-        output.write_all(&buf[..count as usize]).map_err(|e| {
+        output.write_all(&buf[..count]).map_err(|e| {
             TransportError("WriteBody", e.raw_os_error().unwrap_or_default() as u32)
         })?;
     }
@@ -2054,7 +2140,16 @@ mod tests {
                 expected.size,
                 &mut None,
                 &mut Recovery::default(),
-                || open_request("127.0.0.1", port, TARGET, "", false, mode(false, false)),
+                || {
+                    fallback_request(
+                        "mirror.invalid",
+                        port,
+                        TARGET,
+                        "127.0.0.1",
+                        false,
+                        mode(false, false),
+                    )
+                },
             )?;
             assert!(fs::read_dir(&dir).unwrap().all(|entry| {
                 entry
@@ -2508,12 +2603,16 @@ mod tests {
         assert_eq!(certificate_exceptions(&mode(true, true)), Some(0x3300));
         assert_eq!(certificate_exceptions(&mode(false, true)), None);
         assert_eq!(certificate_exceptions(&mode(false, false)), None);
-        let supports_pin = super::super::reg_string(
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            "CurrentBuildNumber",
-        )
-        .and_then(|s| s.parse::<u32>().ok())
-        .is_some_and(|build| build >= 19043);
+        for error in [
+            TransportError("WinHttpSendRequest", 12009),
+            TransportError(PIN_OPERATION, 12175),
+            TransportError(PIN_OPERATION, 5),
+        ] {
+            let result = fallback_on_unsupported_pin(error, || panic!("unexpected fallback"));
+            assert!(
+                matches!(result, Err(TransportError(op, code)) if (op,code)==(error.0,error.1))
+            );
+        }
         for (soap, path) in [
             (
                 false,
@@ -2525,19 +2624,20 @@ mod tests {
                 let port = if https { 8531 } else { 8530 };
                 let prepared =
                     prepare("10.1.2.3", port, path, "", soap, mode(https, skip)).unwrap();
-                assert_eq!(prepared.tls_watch.is_some(), https);
+                let Request::Native(native) = prepared.request else {
+                    panic!("IP literal must use WinHTTP")
+                };
+                assert_eq!(native.tls_watch.is_some(), https);
                 assert!(prepare("127.0.0.1", port, path, "", soap, mode(https, skip)).is_err());
-                if supports_pin {
-                    prepare(
-                        "updates.example.test",
-                        port,
-                        path,
-                        "10.1.2.3",
-                        soap,
-                        mode(https, skip),
-                    )
-                    .unwrap();
-                }
+                prepare(
+                    "updates.example.test",
+                    port,
+                    path,
+                    "10.1.2.3",
+                    soap,
+                    mode(https, skip),
+                )
+                .unwrap();
             }
         }
     }

@@ -21,6 +21,7 @@ on:
       - 'tests/check-nemesiis.ps1'
       - 'tests/nemes-*.json'
       - 'tests/nemes-*.ps1'
+      - 'tests/nemes-pinned-tls.py'
       - 'tests/windows-nemesiis.ps1'
       - '.github/workflows/nemesiis-windows.yml'
 
@@ -54,6 +55,8 @@ jobs:
           cargo build --locked --bin x2shell-check || exit /b 1
           cargo test --locked --bin x2shell-check nemes_local || exit /b 1
           move "%RUNNER_TEMP%\standalone.ps1" scripts\check-nemesiis.ps1 || exit /b 1
+      - name: Test pinned TLS using an ephemeral loopback certificate
+        run: python -I tests/nemes-pinned-tls.py
       - name: Verify Microsoft CAB, EXE and cache with PowerShell and Rust
         if: github.event_name == 'workflow_dispatch' && inputs.test_cab && github.ref == 'refs/heads/main' && runner.environment == 'github-hosted'
         shell: powershell

@@ -622,9 +622,16 @@ fn can_switch(state: &str, detail: &Value) -> bool {
             | "ResponseLength" | "ContentRange",
         ) => true,
         ("Response", "HTTP_ERROR") => (300..=599).contains(&native),
-        ("Request", "WinHttpConnect" | "WinHttpSendRequest" | "WinHttpReceiveResponse")
+        (
+            "Request",
+            "WinHttpConnect"
+            | "WinHttpSendRequest"
+            | "WinHttpReceiveResponse"
+            | "PinnedConnect"
+            | "PinnedSend",
+        )
         | ("Response", "WinHttpQueryHeaders")
-        | ("Receive", "WinHttpReadData") => {
+        | ("Receive", "WinHttpReadData" | "PinnedRead") => {
             matches!(
                 native,
                 // WinHTTP and Winsock timeout, resolution, connection and
@@ -1393,6 +1400,8 @@ mod tests {
             Ok(failure("FAILED", "Response", "ContentRange", 0)),
             Ok(failure("FAILED", "Receive", "WinHttpReadData", 12030)),
             Ok(failure("FAILED", "Receive", "WinHttpReadData", 10054)),
+            Ok(failure("FAILED", "Request", "PinnedConnect", 10061)),
+            Ok(failure("FAILED", "Receive", "PinnedRead", 12030)),
             Ok(failure("FAILED", "Receive", "EarlyEof", 0)),
         ] {
             let mut calls = 0;
@@ -1436,6 +1445,8 @@ mod tests {
             Ok(failure("FAILED", "Request", "URL_POLICY", 0)),
             Ok(failure("FAILED", "Request", "WinHttpSendRequest", 12175)),
             Ok(failure("FAILED", "Request", "TLS_INVALID_CA", 12175)),
+            Ok(failure("FAILED", "Request", "PinnedTls", 12175)),
+            Ok(failure("FAILED", "Request", "PinnedTls", 10060)),
             Ok(failure("HASH_ERROR", "Verify", "HASH_MISMATCH", 0)),
             Ok(failure("HASH_ERROR", "Receive", "SizeMismatch", 0)),
             Ok(failure("SIGNATURE_ERROR", "Verify", "MICROSOFT_ROOT", 0)),

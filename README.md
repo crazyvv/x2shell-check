@@ -750,6 +750,10 @@ Installation may interrupt services. Use an approved maintenance window. Stop if
 
 **When all or part of a download fails, the desktop app scrolls to the error.** Check the affected KB and status, then any prerequisites. After a scan and export, review `KB`, `ForKB` and `State` in `Downloads.Items[]` in `result.json`. `INCOMPLETE` means at least one item is unavailable. For `BLOCKED` check the prerequisite failure first.
 
+**域名下载在 0 B 报 `WinHttpSetOption(RESOLUTION_HOSTNAME) 12009`。** [微软文档](https://learn.microsoft.com/windows/win32/winhttp/option-flags#winhttp_option_resolution_hostname)列出该选项从 Windows 10 21H1 开始支持。v2.8.7 起，独立版在发送前遇到此错误会自动直连已核验的 IPv4，保留原域名、端口、HTTPS 校验和签名查询参数。OSS 和 WSUS 均适用。无需改 CSV、关闭证书校验或切换更新源。PowerShell 已使用固定 IP 直连。
+
+**WinHTTP error 12009 at 0 B.** For OSS and WSUS hostnames, version 2.8.7 handles the unsupported `RESOLUTION_HOSTNAME` option before sending the request. The native client connects to the validated IPv4 address and preserves the HTTP host, TLS server name, certificate policy and signed URL. PowerShell already connects to the pinned address.
+
 **读到一半报 `WinHttpReadData 12030`。** 例如，KB5137299 的 CAB 已收到 `31911097 / 106487352 B`，说明客户端已开始读取文件。按[微软对错误 12030 的说明](https://learn.microsoft.com/en-us/windows/win32/winhttp/error-messages#ERROR_WINHTTP_CONNECTION_ERROR)，连接可能被重置或终止，也可能存在 SSL 协议兼容问题。仅凭错误码无法定位断开位置。请按时间对照 IIS 内容请求、代理与防火墙日志，检查每次是否在相近字节数或耗时处中断，以及是否允许 `Range` 和 `206` 响应。
 
 **`WinHttpReadData 12030` partway through a download.** In the KB5137299 example, `31911097 / 106487352 B` shows the client had started reading the CAB. [Microsoft lists connection reset, termination or SSL protocol incompatibility for 12030](https://learn.microsoft.com/en-us/windows/win32/winhttp/error-messages#ERROR_WINHTTP_CONNECTION_ERROR). The code alone cannot identify which device interrupted the transfer. Compare IIS content requests, proxy and firewall logs for the same period. Check for recurring byte counts or elapsed times and whether `Range` requests and `206` responses pass through.

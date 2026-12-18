@@ -409,6 +409,10 @@ Select **Open packages** beside **Download patches** to view `Packages` next to 
 
 If some or all downloads fail, the window scrolls to the error. Start with the affected KB and status. For `WSUS_ERROR` review the query stage and error code. For `INCOMPLETE` inspect each failed item and prerequisite. For `BLOCKED` resolve the unmet prerequisite first. Avoid packages marked `HASH_ERROR` or `SIGNATURE_ERROR` because integrity or signature checks failed.
 
+**域名下载在 0 B 报 `WinHttpSetOption(RESOLUTION_HOSTNAME) 12009`。** [微软文档](https://learn.microsoft.com/windows/win32/winhttp/option-flags#winhttp_option_resolution_hostname)列出该选项从 Windows 10 21H1 开始支持。v2.8.7 起，独立版在发送前遇到此错误会自动直连已核验的 IPv4，保留原域名、端口、HTTPS 校验和签名查询参数。OSS 和 WSUS 均适用。无需改 CSV、关闭证书校验或切换更新源。PowerShell 已使用固定 IP 直连。
+
+**WinHTTP error 12009 at 0 B.** For OSS and WSUS hostnames, version 2.8.7 handles the unsupported `RESOLUTION_HOSTNAME` option before sending the request. The native client connects to the validated IPv4 address and preserves the HTTP host, TLS server name, certificate policy and signed URL. PowerShell already connects to the pinned address.
+
 **示例 · `WinHttpReadData 12030`。** KB5137299 的 `31911097 / 106487352 B` 表明已读取部分 CAB。连接可能重置或终止，错误码无法确定断开位置。对照同一时段的 IIS、代理和防火墙日志，查看是否反复在相近字节数或耗时处断开。失败诊断中的 `GetAttempts` 为文件 GET 总次数，`RangeRequests` 为其中的范围请求次数。详见[复核示例](REVIEW.md#wsus-12030)。
 
 **Example · `WinHttpReadData 12030`.** For KB5137299, `31911097 / 106487352 B` shows part of the CAB arrived. The connection may have reset or closed. The code cannot identify where. Compare IIS, proxy and firewall logs for repeated interruptions after similar byte counts or elapsed times. In failure diagnostics, `GetAttempts` counts file GETs and `RangeRequests` counts the range requests among them. [Review the example](REVIEW.md#wsus-12030).
