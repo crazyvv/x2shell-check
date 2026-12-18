@@ -1087,7 +1087,12 @@ mod tests {
         assert_eq!(row["OSSAttempts"][0]["NativeCode"], 403);
         assert_eq!(row["OSSAttempts"][1]["Stage"], "Verify");
         assert_eq!(row["State"], "HASH_ERROR");
-        assert!(row.get("File").is_none());
+        // The shared download plan initializes both output fields to empty strings.
+        assert_eq!(row["File"], "");
+        assert_eq!(row["SHA256"], "");
+        assert!(row.get("InstallCommand").is_none());
+        assert!(row.get("PrecheckCommand").is_none());
+        assert_eq!(result["State"], "INCOMPLETE");
     }
 
     #[test]
