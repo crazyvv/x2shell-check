@@ -421,6 +421,34 @@ fn list(value: &Value) -> Vec<&str> {
         .collect()
 }
 
+// The remediation rows are emitted in the order of the deduplicated KBs
+// in Decision.Plan. Narrow a private copy; never change the scan or turn
+// an installed or uncertain KB into a manual catalog request.
+#[cfg(feature = "desktop")]
+pub(crate) fn remediation_input(mut input: Value, index: usize) -> Result<Value> {
+    const ERR: &str = "该补丁不是已确认的缺项，请重新扫描。 / This update is not a confirmed missing package. Rescan this device.";
+    let plan = &input["Decision"]["Plan"];
+    let ids = list(&plan["KBs"]);
+    let Some(&kb) = ids.get(index) else {
+        anyhow::bail!(ERR)
+    };
+    ensure!(
+        input["Elevated"] == true
+            && list(&plan["MissingKBs"]).contains(&kb)
+            && !list(&plan["UnverifiedKBs"]).contains(&kb)
+            && !list(&plan["CoveredKBs"]).contains(&kb),
+        ERR
+    );
+    let requested = json!(kb);
+    input["Decision"]["Plan"]["MissingKBs"] = requested.clone();
+    input["Decision"]["Plan"]["MissingCount"] = json!(1);
+    input["RequestedKB"] = requested;
+    // A previous batch may already be staged. This explicit request still
+    // refreshes the installed inventory and checks cached files before I/O.
+    input["MissingPlanAvailable"] = json!(true);
+    Ok(input)
+}
+
 type Inventory = HashMap<String, &'static str>;
 
 struct Plan<'a> {
@@ -472,8 +500,12 @@ impl Plan<'_> {
             if state == "ABSENT" {
                 state = "BLOCKED";
                 if depth < 8 {
-                    for dependency in &p.recommended {
-                        self.visit(dependency, depth + 1, true);
+                    // A row shortcut requests the selected KB and its mandatory
+                    // dependencies only. The full plan also stages recommendations.
+                    if self.data.get("RequestedKB").is_none() {
+                        for dependency in &p.recommended {
+                            self.visit(dependency, depth + 1, true);
+                        }
                     }
                     for dependency in &p.prerequisites {
                         self.visit(dependency, depth + 1, false);
@@ -1305,6 +1337,63 @@ mod tests {
             ssu: None,
             items: vec![],
             needs: vec![],
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn remediation_shortcut_narrows_a_copy_and_reuses_the_dependency_planner() {
+        let mut data = server(Some(5800));
+        data["Elevated"] = json!(true);
+        data["Decision"]["Plan"] = json!({
+            "KBs":"KB5137287, KB5143584","MissingKBs":"KB5137287, KB5143584","MissingCount":2
+        });
+        for (index, id, other) in [(0, "KB5137287", "KB5143584"), (1, "KB5143584", "KB5137287")] {
+            let focused = remediation_input(data.clone(), index).unwrap();
+            assert_eq!(focused["RequestedKB"], id);
+            assert_eq!(focused["Decision"]["Plan"]["MissingKBs"], id);
+            let preview = plan(&focused).preview(|_| {});
+            let rows = preview["Items"].as_array().unwrap();
+            assert!(
+                rows.iter()
+                    .any(|r| r["ForKB"] == id && r["State"] == "PLANNED")
+            );
+            assert!(!rows.iter().any(|r| r["ForKB"] == other));
+        }
+        assert_eq!(data["Decision"]["Plan"]["MissingCount"], 2);
+        assert!(remediation_input(data.clone(), 2).is_err());
+        for field in ["CoveredKBs", "UnverifiedKBs"] {
+            let mut conflict = data.clone();
+            conflict["Decision"]["Plan"][field] = json!("KB5143584");
+            assert!(remediation_input(conflict, 1).is_err());
+        }
+        data["Decision"]["Plan"]["MissingKBs"] = json!("KB5143584");
+        assert!(remediation_input(data.clone(), 0).is_err());
+        data["Elevated"] = json!(false);
+        assert!(remediation_input(data, 1).is_err());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn row_includes_an_ssu_only_when_required_by_a_missing_rollup() {
+        for (ubr, required) in [(8245, true), (8246, false)] {
+            let data = json!({"Elevated":true,"Build":14393,"ProductType":3,"UBR":ubr,
+                "Decision":{"Plan":{"KBs":"KB5137295, KB5143581","MissingKBs":"KB5143581"}}});
+            let focused = remediation_input(data, 1).unwrap();
+            let mut order = plan(&focused);
+            order.ssu = Some(9772);
+            order.prepare(|_| {});
+            let targets = order
+                .items
+                .iter()
+                .filter(|r| r["State"] == "PLANNED")
+                .map(|r| r["ForKB"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            if required {
+                assert_eq!(targets, ["KB5134638", "KB5062560", "KB5143581"]);
+            } else {
+                assert_eq!(targets, ["KB5143581"]);
+            }
         }
     }
 

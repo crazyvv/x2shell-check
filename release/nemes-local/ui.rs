@@ -19,8 +19,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DEEP_WINDOW: &str =
-    "请在管理员窗口查看深度检查。 / Follow the deep scan in the administrator window.";
 const IMPORT_HELP: &str = "选择本地 CAB、MSU 或文件夹，检查文件摘要及微软签名。请先扫描本机，再核对适用性。\n\
     Select a local CAB, MSU or folder to verify digests and Microsoft signatures. Scan this device first to check applicability.";
 pub(super) fn scan_help(lang: Lang) -> &'static str {
@@ -97,6 +95,7 @@ pub(super) const TABS: [(Tab, &str, &str); 6] = [
 enum Job {
     Download,
     Missing,
+    Remediation(usize),
     ImportFile,
     ImportFolder,
 }
@@ -115,6 +114,7 @@ enum Action {
     Lookback(u32),
     Wsus,
     Packages(Job),
+    PatchStatus(usize),
     Pause,
     Cancel,
     Manual,
@@ -859,6 +859,7 @@ impl Dashboard {
         // Opening the window must not collect evidence or create a report.
         window.focus(&focus, cx);
         window.set_window_title(&Phase::Idle.title());
+        let (wsus_url, wsus_options, notice) = crate::address::initial_downloads();
         let mut view = Self {
             phase: Phase::Idle,
             tab: Tab::Overview,
@@ -866,14 +867,14 @@ impl Dashboard {
             elevated: desk::elevated(),
             job: Job::Download,
             days: Options::default().days,
-            wsus_url: String::new(),
-            wsus_options: WsusOptions::default(),
+            wsus_url,
+            wsus_options,
             in_dialog: false,
             downloading: false,
             download_result: None,
             started: Instant::now(),
             seconds: 0,
-            notice: String::new(),
+            notice,
             focus,
             scroll: ScrollHandle::new(),
         };
@@ -989,6 +990,7 @@ impl Dashboard {
             let choice = match job {
                 Job::Download => crate::choose_download(input, &mut url, &mut settings),
                 Job::Missing => crate::choose_missing(input, &mut url, &mut settings),
+                Job::Remediation(index) => crate::choose_remediation(input, index, &mut url, &mut settings),
                 Job::ImportFile | Job::ImportFolder => crate::choose_offline(input, job == Job::ImportFolder),
             };
             let Ok(Some(updates)) = this.update_in(cx, |this, window, cx| {
@@ -1074,7 +1076,7 @@ impl Dashboard {
         }
         self.notice.clear();
         match action {
-            Action::Pause | Action::Cancel => return,
+            Action::Pause | Action::Cancel | Action::PatchStatus(_) => return,
             Action::Language => {
                 self.lang = self.lang.next();
                 window.focus(&self.focus, cx);
@@ -1127,11 +1129,13 @@ impl Dashboard {
                     let result = desk::deep_scan(days);
                     let _ = this.update(cx, |view, cx| {
                         view.in_dialog = false;
-                        view.notice = match result {
-                            Ok(()) => tr(view.lang, DEEP_WINDOW).to_owned(),
-                            Err(e) => format!("{e:#}"),
-                        };
-                        cx.notify();
+                        match result {
+                            Ok(()) => cx.quit(),
+                            Err(e) => {
+                                view.notice = format!("{e:#}");
+                                cx.notify();
+                            }
+                        }
                     });
                 })
                 .detach();
@@ -1255,11 +1259,14 @@ impl Dashboard {
         let start = matches!(action, Action::Scan) && matches!(self.phase, Phase::Idle);
         let primary = matches!(
             action,
-            Action::Scan | Action::Open(false) | Action::Packages(Job::Missing)
+            Action::Scan
+                | Action::Open(false)
+                | Action::Packages(Job::Missing | Job::Remediation(_))
         );
         let selected = matches!(action, Action::View(tab) if self.tab == tab)
             || matches!(action, Action::Lookback(days) if self.days == days);
         let enabled = match action {
+            Action::PatchStatus(_) => false,
             Action::Pause | Action::Cancel => {
                 self.downloading
                     && !self.in_dialog
@@ -1292,7 +1299,13 @@ impl Dashboard {
             Action::Compare => "compare".into(),
             Action::Pause => "pause".into(),
             Action::Cancel => "cancel".into(),
-            Action::Packages(job) => ("packages-job", job as u32).into(),
+            Action::Packages(Job::Download) => "package-download".into(),
+            Action::Packages(Job::Missing) => "package-missing".into(),
+            Action::Packages(Job::ImportFile) => "import-file".into(),
+            Action::Packages(Job::ImportFolder) => "import-folder".into(),
+            Action::Packages(Job::Remediation(index)) | Action::PatchStatus(index) => {
+                ("remediation", index).into()
+            }
             Action::Days => "days".into(),
             Action::Wsus => "wsus".into(),
             Action::Manual => "manual-install".into(),
@@ -2169,7 +2182,7 @@ impl Dashboard {
         timeline
     }
 
-    fn plan_table(&self, data: &Value) -> Div {
+    fn plan_table(&self, data: &Value, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
         let mut plan = panel().overflow_hidden().child(section_title(
             lang,
@@ -2186,37 +2199,56 @@ impl Dashboard {
             );
         }
         if list(&data["Remediation"]).next().is_some() {
-            plan = plan.child(table(
-                [
-                    "补丁 / Update",
-                    "覆盖组件 / Components",
-                    "安装记录 / Detected KB",
-                    "状态 / Status",
-                ]
-                .map(|t| tr(lang, t).to_owned()),
-                MUTED,
-                true,
-            ));
-            for update in list(&data["Remediation"]) {
+            let width = px(if lang == Lang::Both { 206. } else { 140. });
+            plan = plan.child(
+                table(
+                    [
+                        "补丁 / Update",
+                        "覆盖组件 / Components",
+                        "安装记录 / Detected KB",
+                        "状态 / Status",
+                    ]
+                    .map(|t| tr(lang, t).to_owned()),
+                    MUTED,
+                    true,
+                )
+                .child(
+                    bold(tr(lang, "操作 / Action"), 13., MUTED)
+                        .w(width)
+                        .flex_shrink_0()
+                        .text_center(),
+                ),
+            );
+            for (index, update) in list(&data["Remediation"]).enumerate() {
                 let mut id = text(&update["KB"]);
                 if let Some(kb) = update["Includes"].as_str().filter(|s| !s.is_empty()) {
                     id.push_str(&format!("\n{} {kb}", tr(lang, "包含 / Includes")));
                 }
-                let tone = match update["State"].as_str() {
-                    Some("MISSING") => RED,
-                    Some("REGISTERED") => INK,
-                    _ => OCHRE,
+                let status = desk::patch_action(update);
+                let (tone, action) = match status {
+                    desk::PatchAction::Download => (RED, Action::Packages(Job::Remediation(index))),
+                    desk::PatchAction::Installed => (INK, Action::PatchStatus(index)),
+                    desk::PatchAction::Review => (OCHRE, Action::PatchStatus(index)),
                 };
-                plan = plan.child(table(
-                    [
-                        id,
-                        text(&update["Components"]),
-                        text(&update["EvidenceKB"]),
-                        field(lang, update, "Status"),
-                    ],
-                    tone,
-                    false,
-                ));
+                let caption = status.caption(lang);
+                plan = plan.child(
+                    table(
+                        [
+                            id,
+                            text(&update["Components"]),
+                            text(&update["EvidenceKB"]),
+                            field(lang, update, "Status"),
+                        ],
+                        tone,
+                        false,
+                    )
+                    .child(
+                        self.button(caption.clone(), action, cx)
+                            .aria_label(format!("{caption} {}", text(&update["KB"])))
+                            .w(width)
+                            .flex_shrink_0(),
+                    ),
+                );
             }
         }
         plan.child(label(tr(lang, PATCH_GUIDE), 13., MUTED).p_4())
@@ -2499,7 +2531,7 @@ impl Dashboard {
             Tab::Findings => body.child(self.evidence(data)),
             Tab::Updates => {
                 let mut page = body
-                    .child(self.plan_table(data))
+                    .child(self.plan_table(data, cx))
                     .child(self.package_buttons(cx))
                     .child(self.timeline_card(data));
                 // The latest action can describe different packages. Never show

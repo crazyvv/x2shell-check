@@ -200,6 +200,11 @@ struct State {
 
 const FIRST_TAB_ID: usize = 33;
 const LAST_TAB_ID: usize = FIRST_TAB_ID + TABS.len() - 1;
+// The local plan has at most one update per Framework branch and one for IIS.
+const PATCH_ROWS: usize = 3;
+const PATCH_BUTTON: usize = 50;
+const PATCH_LABEL: usize = 60;
+const PATCH_HEIGHT: i32 = 36;
 
 fn windows_lines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -277,6 +282,15 @@ impl State {
 
     fn assessment(&self) -> Option<&Assessment> {
         self.scan.as_ref()?.as_ref().ok()
+    }
+
+    fn patch_rows(&self) -> &[serde_json::Value] {
+        if self.page != Tab::Updates || self.worker.is_some() {
+            return &[];
+        }
+        self.assessment()
+            .and_then(|check| check.data["Remediation"].as_array())
+            .map_or(&[], Vec::as_slice)
     }
 
     fn download_status(&self, url: &str) -> (bool, &'static str) {
@@ -497,6 +511,20 @@ pub(super) fn launch() -> Result<i32> {
                     (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44)
                 }
                 32 => (w!("BUTTON"), 0, WS_TABSTOP, 6, 44),
+                id if (PATCH_BUTTON..PATCH_BUTTON + PATCH_ROWS).contains(&id) => (
+                    w!("BUTTON"),
+                    0,
+                    WS_TABSTOP | WS_DISABLED,
+                    55 + (id - PATCH_BUTTON) as i32 * PATCH_HEIGHT,
+                    32,
+                ),
+                id if (PATCH_LABEL..PATCH_LABEL + PATCH_ROWS).contains(&id) => (
+                    w!("STATIC"),
+                    0,
+                    0,
+                    61 + (id - PATCH_LABEL) as i32 * PATCH_HEIGHT,
+                    24,
+                ),
                 26..=29 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 356, 41),
                 30..=31 => (w!("BUTTON"), 0, WS_TABSTOP, 400, 34),
                 16 | 19 | 20 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
@@ -547,6 +575,13 @@ pub(super) fn launch() -> Result<i32> {
             Ok(child)
         };
         let body = control(10, "", 16, 792)?;
+        let mut patches = Vec::with_capacity(PATCH_ROWS);
+        for i in 0..PATCH_ROWS {
+            patches.push((
+                control(PATCH_LABEL + i, "", 20, 546)?,
+                control(PATCH_BUTTON + i, "", 572, 236)?,
+            ));
+        }
         let mut days = Options::default().days;
         let days_label = |n: u32| format!("回溯 / Days {n}");
         let scan = control(13, "开始扫描 / Start scan", 16, 169)?;
@@ -554,9 +589,9 @@ pub(super) fn launch() -> Result<i32> {
         let report = control(11, REPORT_BUTTON, 313, 312)?;
         let folder = control(12, "目录 / Folder", 630, 99)?;
         let exit = control(14, "退出 / Exit", 734, 74)?;
-        let mut wsus_url = String::new();
+        let (mut wsus_url, settings, notice) = crate::address::initial_downloads();
         let wsus = control(16, WSUS_BUTTON, 16, 215)?;
-        let source_label = control(17, &source_status(&wsus_url, false), 236, 127)?;
+        let source_label = control(17, &source_status(&wsus_url, settings.oss), 236, 127)?;
         let download = control(19, DOWNLOAD_BUTTON, 368, 204)?;
         let packages = control(20, crate::ui::PACKAGES_BUTTON, 577, 231)?;
         let source_note = control(18, "", 16, 792)?;
@@ -582,6 +617,36 @@ pub(super) fn launch() -> Result<i32> {
         let pause = control(30, "暂停 / Pause", 261, 245)?;
         let cancel = control(31, "取消下载 / Cancel transfer", 511, 297)?;
         let refresh_download = |state: &State, url: &str| {
+            let rows = state.patch_rows();
+            let offset = rows.len().min(PATCH_ROWS) as i32 * PATCH_HEIGHT;
+            MoveWindow(body, px(16), px(55 + offset), px(792), px(298 - offset), 1);
+            let l = state.lang;
+            for (i, &(label, button)) in patches.iter().enumerate() {
+                let Some(row) = rows.get(i) else {
+                    EnableWindow(button, 0);
+                    ShowWindow(button, SW_HIDE);
+                    ShowWindow(label, SW_HIDE);
+                    continue;
+                };
+                let kb = row["KB"].as_str().unwrap_or("—");
+                let components = row["Components"].as_str().unwrap_or_default();
+                let mut title = format!("{kb}    {components}");
+                if let Some(actual) = row["EvidenceKB"]
+                    .as_str()
+                    .filter(|k| !k.is_empty() && *k != kb)
+                {
+                    title.push_str(&format!(
+                        "    {} {actual}",
+                        l.pair("安装记录", "Detected KB")
+                    ));
+                }
+                set_text(label, &title);
+                let action = desk::patch_action(row);
+                set_text(button, &action.caption(l));
+                EnableWindow(button, (action == desk::PatchAction::Download) as i32);
+                ShowWindow(label, SW_SHOWNA);
+                ShowWindow(button, SW_SHOWNA);
+            }
             let transferring = matches!(state.worker, Some(Worker::Downloading(_)));
             for b in [pause, cancel] {
                 ShowWindow(b, if transferring { SW_SHOWNA } else { SW_HIDE });
@@ -608,6 +673,9 @@ pub(super) fn launch() -> Result<i32> {
         };
         let lock_controls = || {
             SetFocus(body);
+            for &(_, button) in &patches {
+                EnableWindow(button, 0);
+            }
             for &tab in &tabs {
                 EnableWindow(tab, 0);
             }
@@ -729,12 +797,20 @@ pub(super) fn launch() -> Result<i32> {
                 ),
             )
         };
-        let mut state = State::default();
+        let mut state = State {
+            settings,
+            ..Default::default()
+        };
         let deep_request = desk::requested_deep_days();
         if let Some(n) = deep_request {
             days = n;
         }
-        show_result(&state, &wsus_url, days, String::new());
+        let message = if notice.is_empty() {
+            notice
+        } else {
+            format!("{notice}\n\n")
+        };
+        show_result(&state, &wsus_url, days, message);
         ShowWindow(hwnd, SW_SHOW);
         SetFocus(scan);
         if deep_request.is_some() {
@@ -837,6 +913,16 @@ pub(super) fn launch() -> Result<i32> {
                     // Without an assessment there is no security verdict, even after a successful download.
                     return Ok(state.assessment().map_or(3, |check| check.code));
                 }
+                // A queued click can outlive a tab switch or rescan. Validate against
+                // the currently displayed plan before asking for a package source.
+                let patch = patches
+                    .iter()
+                    .position(|&(_, button)| button == source)
+                    .filter(|&i| {
+                        state.patch_rows().get(i).is_some_and(|row| {
+                            desk::patch_action(row) == desk::PatchAction::Download
+                        })
+                    });
                 if let Some(i) = tabs.iter().position(|&b| b == source) {
                     state.page = TABS[i].0;
                     show_result(&state, &wsus_url, days, String::new());
@@ -899,13 +985,22 @@ pub(super) fn launch() -> Result<i32> {
                         set_text(source_note, &format!("{err:#}"));
                     }
                     SetFocus(manual);
-                } else if [download, local_file, local_dir, missing].contains(&source) {
+                } else if patch.is_some()
+                    || [download, local_file, local_dir, missing].contains(&source)
+                {
                     lock_controls();
                     let started = if SetTimer(hwnd, 1, 120, None) == 0 {
                         Err(io::Error::last_os_error().into())
                     } else {
                         let input = state.assessment().map(Assessment::download_input);
-                        if source == download {
+                        if let Some(index) = patch {
+                            crate::choose_remediation(
+                                input,
+                                index,
+                                &mut wsus_url,
+                                &mut state.settings,
+                            )
+                        } else if source == download {
                             crate::choose_download(input, &mut wsus_url, &mut state.settings)
                         } else if source == missing {
                             crate::choose_missing(input, &mut wsus_url, &mut state.settings)
@@ -936,10 +1031,8 @@ pub(super) fn launch() -> Result<i32> {
                     }
                 } else if source == scan && !desk::elevated() {
                     match desk::deep_scan(days) {
-                        Ok(()) => set_text(
-                            source_note,
-                            "已打开管理员检查窗口 / Opened a separate administrator window",
-                        ),
+                        // Drop the original window only after Windows starts the elevated scan.
+                        Ok(()) => return Ok(crate::exit_code()),
                         Err(e) => set_text(source_note, &format!("{e:#}")),
                     }
                 } else if source == scan {
@@ -1002,6 +1095,33 @@ pub(super) fn launch() -> Result<i32> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_an_idle_remediation_page_offers_per_kb_actions() {
+        let mut state = State {
+            page: Tab::Updates,
+            ..Default::default()
+        };
+        assert!(state.patch_rows().is_empty());
+        state.scan = Some(Ok(Assessment {
+            code: 2,
+            folder: None,
+            data: json!({"Remediation":[
+                {"KB":"KB5137297","State":"MISSING"},
+                {"KB":"KB5138063","State":"REGISTERED","EvidenceKB":"KB5138063"},
+                {"KB":"KB5143578","State":"REVIEW"}
+            ]}),
+        }));
+        assert_eq!(state.patch_rows().len(), PATCH_ROWS);
+        assert_eq!(state.patch_rows()[1]["KB"], "KB5138063");
+        state.page = Tab::Overview;
+        assert!(state.patch_rows().is_empty());
+        state.page = Tab::Updates;
+        state.worker = Some(Worker::Downloading(std::sync::mpsc::channel().1));
+        assert!(state.patch_rows().is_empty());
+        state.worker = Some(Worker::Scanning(std::sync::mpsc::channel().1));
+        assert!(state.patch_rows().is_empty());
+    }
 
     #[test]
     fn catalog_is_available_without_an_address_or_a_missing_update() {

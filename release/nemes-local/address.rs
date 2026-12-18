@@ -1,6 +1,7 @@
 //! Download settings shared by the hardware and software renderers.
 #[path = "oss_form.rs"]
 mod oss_form;
+pub(super) use oss_form::initial_downloads;
 #[path = "registration_form.rs"]
 mod registration_form;
 

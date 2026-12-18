@@ -139,6 +139,17 @@ fn choose_download(
     start_download(request, wsus_url, options).map(Some)
 }
 
+fn choose_remediation(
+    input: Option<serde_json::Value>,
+    index: usize,
+    url: &mut String,
+    settings: &mut WsusOptions,
+) -> Result<Option<Receiver<DownloadUpdate>>> {
+    let input = input.context("没有扫描结果 / Scan unavailable")?;
+    let target = nemes_local::remediation_input(input, index)?;
+    choose_missing(Some(target), url, settings)
+}
+
 fn choose_missing(
     input: Option<serde_json::Value>,
     url: &mut String,
@@ -177,7 +188,7 @@ enum DownloadUpdate {
     Finished(Result<serde_json::Value>),
 }
 
-// Only the two Download buttons reach this worker. Never give a scan a server URL.
+// Only explicit download actions reach this worker. Never give a scan a server URL.
 fn start_download(
     request: DownloadRequest,
     wsus_url: &str,
@@ -209,7 +220,12 @@ fn start_download(
                 };
                 match request {
                     DownloadRequest::Missing(input) => {
-                        nemes_local::download_packages(&input, &origin, settings, progress)
+                        let mut result =
+                            nemes_local::download_packages(&input, &origin, settings, progress);
+                        if let Some(kb) = input.get("RequestedKB") {
+                            result["RequestedKB"] = kb.clone();
+                        }
+                        result
                     }
                     DownloadRequest::Manual(selection) => {
                         selection.download(&origin, settings, progress)
