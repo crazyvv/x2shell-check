@@ -71,8 +71,15 @@ pub fn elevated() -> bool {
 
 pub fn deep_scan(days: u32) -> Result<()> {
     ensure!(matches!(days, 7 | 14 | 30 | 90), "Invalid lookback");
-    let exe = nemes_local::safe_path(&std::env::current_exe()?, false)?;
-    let path = exe.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let image = nemes_local::elevation::current_image().context(
+        "请将程序移至本地非同步的普通目录后重试。 / Move the app to a regular, unsynced local folder and retry.",
+    )?;
+    let path = image
+        .path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
     // Only a fixed numeric lookback is carried across the privilege boundary.
     let args = format!("--desktop-deep={days}")
         .encode_utf16()
@@ -289,6 +296,8 @@ pub enum PatchAction {
     Download,
     Downloaded,
     Installed,
+    Satisfied,
+    Pending,
     Review,
 }
 
@@ -298,6 +307,8 @@ impl PatchAction {
             Self::Download => lang.pair("下载补丁", "Download patch"),
             Self::Downloaded => lang.pair("已下载", "Downloaded"),
             Self::Installed => lang.pair("已安装", "Installed"),
+            Self::Satisfied => lang.pair("已满足", "Satisfied"),
+            Self::Pending => lang.pair("待重启", "Pending restart"),
             Self::Review => lang.pair("待核实", "Needs review"),
         }
     }
@@ -320,7 +331,11 @@ pub fn patch_action(row: &Value) -> PatchAction {
                 PatchAction::Download
             }
         }
+        // A newer servicing stack or build can meet a prerequisite without
+        // registering the exact KB. Only the engine can establish that.
+        Some("REGISTERED") if row["Prerequisite"] == true => PatchAction::Satisfied,
         Some("REGISTERED") if evidence => PatchAction::Installed,
+        Some("PENDING") => PatchAction::Pending,
         _ => PatchAction::Review,
     }
 }
@@ -544,15 +559,15 @@ pub fn remediation(data: &Value, l: Lang) -> String {
             "Applicability is incomplete. Review environment evidence first.",
         ))
     }
-    if plan["Count"] == 0 {
+    if plan["Count"] == 0 && list(&data["Remediation"]).next().is_none() {
         s.push(l.pair("无适用补丁", "No applicable updates"))
     }
     for r in list(&data["Remediation"]) {
-        let includes = if r["Includes"] == "" {
-            String::new()
-        } else {
-            format!("  ({} {})", l.pair("包含", "includes"), val(&r["Includes"]))
-        };
+        let includes = r["Includes"]
+            .as_str()
+            .filter(|kb| !kb.is_empty())
+            .map(|kb| format!("  ({} {kb})", l.pair("包含", "includes")))
+            .unwrap_or_default();
         s.push(format!(
             "{}{}    {}    {}   {}",
             val(&r["KB"]),
@@ -711,6 +726,28 @@ mod tests {
             Some("NEEDS_SSU")
         );
         assert_eq!(readiness_for(&data, &Value::from("KB5137295")), None);
+    }
+
+    #[test]
+    fn prerequisite_actions_use_engine_state_even_with_cached_files() {
+        use PatchAction::*;
+        use serde_json::json;
+        let mut row = json!({"KB":"KB5005112","Components":"SSU","Prerequisite":true,
+            "State":"MISSING","EvidenceKB":null});
+        assert_eq!(patch_action(&row), Download);
+        row["CachedPackage"] = json!({"State":"CACHED"});
+        for (state, expected) in [
+            ("MISSING", Downloaded),
+            ("REGISTERED", Satisfied),
+            ("PENDING", Pending),
+            ("REVIEW", Review),
+        ] {
+            row["State"] = json!(state);
+            assert_eq!(patch_action(&row), expected);
+        }
+        assert_eq!(Satisfied.caption(Lang::Both), "已满足 / Satisfied");
+        assert_eq!(Pending.caption(Lang::En), "Pending restart");
+        assert_eq!(Pending.caption(Lang::Zh), "待重启");
     }
 
     #[test]

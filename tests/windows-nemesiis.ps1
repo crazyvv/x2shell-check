@@ -645,7 +645,7 @@ public static class NemesWindow {
     }
     // Only click the navigation tabs. Wait for the asynchronous tab change and row layout.
     public static bool SelectPatchTab(IntPtr hwnd, uint pid, bool show, int count) {
-        if (count < 0 || count > 3 || !Click(hwnd, pid, show ? 36 : 33)) return false;
+        if (count < 0 || !Click(hwnd, pid, show ? 36 : 33)) return false;
         for (int attempt=0; attempt<60; attempt++) {
             System.Threading.Thread.Sleep(50);
             if (Button(hwnd, pid, 36, !show) == IntPtr.Zero || Button(hwnd, pid, 33, show) == IntPtr.Zero) continue;
@@ -661,13 +661,36 @@ public static class NemesWindow {
         }
         return false;
     }
-    public static bool CheckPatchRow(IntPtr hwnd, uint pid, int index, string kb, string components, string evidence, string state, bool cached) {
+    public static bool CheckPatchRow(IntPtr hwnd, uint pid, int index, int count, string kb, string components, string evidence, string state, bool cached, bool prerequisite, bool recommended) {
+        int start = index - index % 3;
+        int end = Math.Min(start + 3, count);
+        if (start > 0 && start == index && !Click(hwnd, pid, 82)) return false;
+        if (count > 3) {
+            string caption = "补丁 / Updates   " + (start+1) + "–" + end + " / " + count;
+            IntPtr page = GetDlgItem(hwnd, 81);
+            if (!OwnedBy(page, pid) || !IsWindowVisible(page)) return false;
+            for (int attempt=0; attempt<60; attempt++) {
+                if (ReadText(page, 128) == caption && ReadText(GetDlgItem(hwnd, 60+index%3), 512).StartsWith(kb, StringComparison.Ordinal) &&
+                    Button(hwnd, pid, 80, start>0) != IntPtr.Zero && Button(hwnd, pid, 82, end<count) != IntPtr.Zero) break;
+                if (attempt==59) return false;
+                System.Threading.Thread.Sleep(50);
+            }
+            for (int slot=end-start; slot<3; slot++) {
+                if (IsWindowVisible(GetDlgItem(hwnd,60+slot)) || IsWindowVisible(GetDlgItem(hwnd,50+slot)) ||
+                    IsWindowVisible(GetDlgItem(hwnd,70+slot)) || IsWindowEnabled(GetDlgItem(hwnd,50+slot)) ||
+                    IsWindowEnabled(GetDlgItem(hwnd,70+slot))) return false;
+            }
+        }
+        index %= 3;
         string title = ReadText(GetDlgItem(hwnd, 60+index), 512);
         bool hasEvidence = !String.IsNullOrWhiteSpace(evidence);
         bool missing = state == "MISSING" && !hasEvidence;
+        if (prerequisite && !title.Contains(recommended ? "建议 / Recommended" : "必需 / Required")) return false;
         bool installed = state == "REGISTERED" && hasEvidence;
         bool downloaded = missing && cached;
         string expected = downloaded ? "已下载 / Downloaded" : missing ? "下载补丁 / Download patch" :
+            state == "PENDING" ? "待重启 / Pending restart" :
+            prerequisite && state == "REGISTERED" ? "已满足 / Satisfied" :
             installed ? "已安装 / Installed" : "待核实 / Needs review";
         IntPtr copy = GetDlgItem(hwnd, 70+index);
         if (!OwnedBy(copy, pid) || IsWindowVisible(copy) != downloaded || IsWindowEnabled(copy) != downloaded ||
@@ -868,7 +891,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
             $row=$rows[$i]
             $cached=$row.PSObject.Properties['CachedPackage'] -and $row.CachedPackage -and
                 $row.CachedPackage.PSObject.Properties['State'] -and $row.CachedPackage.State -cin 'CACHED','VERIFIED'
-            Assert-Test ([NemesWindow]::CheckPatchRow($Window,$App.Id,$i,$row.KB,[string]$row.Components,[string]$row.EvidenceKB,$row.State,$cached)) "Remediation row $i matches the KB, components, evidence, download and copy actions"
+            Assert-Test ([NemesWindow]::CheckPatchRow($Window,$App.Id,$i,$rows.Count,$row.KB,[string]$row.Components,[string]$row.EvidenceKB,$row.State,$cached,[bool]$row.Prerequisite,[bool]$row.Recommended)) "Remediation row $i matches the KB, components, evidence, download and copy actions"
         }
         Assert-Test ([NemesWindow]::SelectPatchTab($Window,$App.Id,$false,0)) 'returning to Overview hides and disables all per-KB actions'
         Write-Host "PASS  Win32 remediation actions match scan / 修复方案逐项核对通过，未触发下载  rows=$($rows.Count)"

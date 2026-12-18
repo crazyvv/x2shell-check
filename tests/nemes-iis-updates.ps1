@@ -290,10 +290,12 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     $registered=Read-TestUpdates @() 3932 20348 3 -NoFramework
     Assert-OsUpdate ((Get-IisDecision $registered).InstallReadiness -eq 'PREREQS_MET') '20348 Server minimums met'
     $registered.Decision=Get-Decision $registered
-    $registered.InstallationPlan=Get-NemesInstallationPlan -Data $registered -Items @(
+    $items=@(
         @{KB='KB5062572';ForKB='KB5062572';State='INSTALLED';Prerequisite=$true},
         @{KB='KB5143584';ForKB='KB5143584';State='VERIFIED';DependsOn=@('KB5062572')}
     )
+    $registered.Remediation=@(Get-NemesRemediation -Data $registered -Items $items)
+    $registered.InstallationPlan=Get-NemesInstallationPlan -Data $registered -Items $items
     $registered.Summary=New-Summary $registered
     Add-ReportLanguages $registered
     $html=New-ReportHtml $registered
@@ -302,6 +304,11 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     Assert-OsUpdate ($tail -ceq 'EN_HostLinks,框架前置条件,IIS前置条件,EN_FrameworkPrerequisites,EN_IISPrerequisites,安装顺序与重启,EN_InstallationOrder' -and
         $html.Contains('安装前置条件 / Installation prerequisites') -and $html.Contains($csv.IIS前置条件) -and
         $html.Contains($csv.EN_IISPrerequisites)) 'bilingual HTML and append-only CSV headers'
+    $bridge=$registered.Remediation[0]
+    Assert-OsUpdate ($registered.Remediation.Count -eq 2 -and $bridge.KB -eq 'KB5062572' -and
+        $bridge.Prerequisite -and !$bridge.Recommended -and !$bridge.EvidenceKB -and $bridge.State -eq 'REGISTERED' -and
+        $html.Contains('必需前置 已满足') -and $html.Contains('Required prerequisite Satisfied') -and
+        $csv.EN_MissingKBs -eq 'KB5143584' -and $csv.EN_MissingCount -eq '1') 'satisfied LCU is visible without claiming an exact KB registration or changing target counts'
     $instruction=$registered.InstallationPlan.Steps[0]
     Assert-OsUpdate ($instruction.Order -eq 1 -and !$instruction.DependsOn.Count -and
         $csv.安装顺序与重启 -ceq "1. KB5143584 $($instruction.ActionZh) $($instruction.RebootZh)" -and

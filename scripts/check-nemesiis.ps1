@@ -994,7 +994,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.9'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.8.10'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null; ServicingStackRevision = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -8652,6 +8652,12 @@ $NemesInstallationText=@{
     WIN10=@('如尚未安装 KB5003173 或后续累积更新，先核对 KB5005260 或更新的 SSU。','If KB5003173 or a later cumulative update is absent, check for KB5005260 or a newer SSU first.')
 }
 
+# Transport failures do not change local installation evidence. Keep the same
+# allow-list for the installation sequence and the remediation rows.
+$NemesUnavailableFileStates=@('ACCESS_DENIED','NO_LOCATION','MISSING','CANCELLED','HASH_ERROR','SIGNATURE_ERROR',
+    'FAILED','WSUS_ERROR','HTTP_CONTENT_DISABLED','SOURCE_REJECTED')
+$NemesMissingPackageStates=@('PLANNED','QUERY_ONLY','OFFERED','AVAILABLE','VERIFIED','CACHED')+$NemesUnavailableFileStates
+
 function Get-NemesInstallationItems($Data) {
     # An attempted transfer already has an ordered, refreshed inventory. Use
     # it, including failures. Without a source, only preview local evidence.
@@ -8715,7 +8721,7 @@ function Get-NemesInstallationPlan($Data,[object[]]$Items) {
         $role=if (!$item.Prerequisite) { 'TARGET' } elseif ($item.Recommended) { 'RECOMMENDED' } else { 'REQUIRED' }
         $state=if ($item.State) { [string]$item.State } else { 'REVIEW' }
         $prefix=if ($state -in 'CACHED','VERIFIED') { 'FILE_READY' }
-            elseif ($state -in 'ACCESS_DENIED','NO_LOCATION','MISSING','CANCELLED','HASH_ERROR','SIGNATURE_ERROR','FAILED','WSUS_ERROR','HTTP_CONTENT_DISABLED','SOURCE_REJECTED') { 'FILE_UNAVAILABLE' }
+            elseif ($state -in $NemesUnavailableFileStates) { 'FILE_UNAVAILABLE' }
         $reboot='IF_PROMPTED'
         $message=$null
         $note=$null
@@ -8726,7 +8732,7 @@ function Get-NemesInstallationPlan($Data,[object[]]$Items) {
             $action='BLOCKED'
             $reboot='REVIEW'
             $message='NOT_READY'
-        } elseif (!$prefix -and $state -notin 'PLANNED','QUERY_ONLY','OFFERED','AVAILABLE') {
+        } elseif ($state -notin $NemesMissingPackageStates) {
             $role='REVIEW'
             $action=if ($item.Prerequisite) { 'REVIEW_DEP' } else { 'REVIEW' }
             $reboot='REVIEW'
@@ -8784,7 +8790,31 @@ function Format-NemesInstallationOrder($Plan,[switch]$English) {
     $lines -join ' | '
 }
 
-function Get-NemesRemediation($Data) {
+function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
+    # Preserve the planner's prerequisite order without changing CVE counts.
+    # Version coverage can satisfy a prerequisite without an exact KB registration.
+    $seen=@{}
+    foreach ($item in $Items) {
+        $kb=$item.ForKB
+        if (!$item.Prerequisite -or !$kb -or $seen[$kb]) { continue }
+        $seen[$kb]=$true
+        $component=if ($kb -in 'KB5005112','KB5134638') { 'SSU' }
+            elseif ($kb -eq 'KB5043080') { 'Checkpoint' }
+            else { 'LCU' }
+        $recommended=[bool]$item.Recommended
+        $roleZh,$roleEn=if ($recommended) { '建议前置','Recommended prerequisite' }
+            else { '必需前置','Required prerequisite' }
+        $state,$zh,$en=if ($item.State -eq 'INSTALLED') { 'REGISTERED','已满足','Satisfied' }
+            elseif ($item.State -eq 'PENDING') { 'PENDING','待重启','Pending restart' }
+            elseif ($item.State -eq 'BLOCKED') { 'MISSING','需补装，先处理上游前置条件','Missing. Resolve earlier prerequisites first' }
+            elseif ($item.State -in $NemesMissingPackageStates) {
+                if ($recommended) { 'MISSING','未安装，可选','Not installed (optional)' }
+                else { 'MISSING','需补装','Missing' }
+            }
+            else { 'REVIEW','待核实','Review' }
+        [ordered]@{ KB=$kb; Components=$component; State=$state; StatusZh="$roleZh $zh"; StatusEn="$roleEn $en"
+            EvidenceKB=$null; Includes=''; Prerequisite=$true; Recommended=$recommended }
+    }
     $plan=$Data.Decision.Plan
     $net=$Data.Decision.Framework.ApplicableKBs -split ',\s*'
     foreach ($kb in ($plan.KBs -split ',\s*')) {
@@ -8807,7 +8837,8 @@ function Get-NemesRemediation($Data) {
         }
         $row=@($Data.Updates)+@($Data.IISUpdates) | Where-Object { $_.Found -and $_.KB -eq $kb } | Select-Object -First 1
         [ordered]@{ KB=$kb; Components=$parts -join ' + '; State=$state; StatusZh=$zh; StatusEn=$en
-            EvidenceKB=$row.EvidenceKB; Includes=if ($merged) { 'KB5134786' } else { '' } }
+            EvidenceKB=$row.EvidenceKB; Includes=if ($merged) { 'KB5134786' } else { '' }
+            Prerequisite=$false; Recommended=$false }
     }
 }
 
@@ -9328,7 +9359,6 @@ function Invoke-NemesIISCheck {
     $r.FinishedUtc=[datetime]::UtcNow.ToString('o')
     if ($r._TraceIndex.Limited) { Add-Gap TraceScope '单类证据超过 2048 条，计数保留，部分时序无法关联' }
     $r.Decision=Get-Decision $r
-    $r.Remediation=@(Get-NemesRemediation $r)
     if ($CompareReport) { $r.Comparison=Read-NemesComparison $r $CompareReport }
     $r.Remove('_TraceIndex')
     Write-Host "[4/4] 补丁清单与可选下载 / Package plan and optional downloads"
@@ -9338,7 +9368,9 @@ function Invoke-NemesIISCheck {
         $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -OssCsv $OssCsv -QueryOnly:$WsusQueryOnly -AllowCab:$AllowWsusCab -AllowRegistration:$AllowWsusRegistration -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
     }
     Add-NemesPackageCommands $r.Downloads
-    $r.InstallationPlan=Get-NemesInstallationPlan -Data $r -Items @(Get-NemesInstallationItems $r)
+    $items=@(Get-NemesInstallationItems $r)
+    $r.Remediation=@(Get-NemesRemediation -Data $r -Items $items)
+    $r.InstallationPlan=Get-NemesInstallationPlan -Data $r -Items $items
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
     $zh=$r.Summary

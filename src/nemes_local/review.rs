@@ -99,9 +99,79 @@ pub(super) fn add_remediation(data: &mut Value) {
             .flat_map(|k| data[*k].as_array().into_iter().flatten())
             .find(|u| u["KB"] == kb && u["Found"] == true)
             .and_then(|u| u["EvidenceKB"].as_str());
-        lines.push(json!({"KB":kb,"Components":parts.join(" + "),"State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":if merged {"KB5134786"} else {""}}));
+        lines.push(json!({"KB":kb,"Prerequisite":false,"Recommended":false,"Components":parts.join(" + "),"State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":if merged {"KB5134786"} else {""}}));
     }
     data["Remediation"] = json!(lines);
+}
+
+fn prerequisite(item: &Value, kb: &str) -> Value {
+    let component = match kb {
+        "KB5005112" | "KB5134638" => "SSU",
+        "KB5043080" => "Checkpoint",
+        _ => "LCU",
+    };
+    let recommended = item["Recommended"] == true;
+    let (role, english) = if recommended {
+        ("建议前置", "Recommended prerequisite")
+    } else {
+        ("必需前置", "Required prerequisite")
+    };
+    let (state, zh, en) = match item["State"].as_str() {
+        Some("INSTALLED") => ("REGISTERED", "已满足", "Satisfied"),
+        Some("PENDING") => ("PENDING", "待重启", "Pending restart"),
+        Some("BLOCKED") => (
+            "MISSING",
+            "需补装，先处理上游前置条件",
+            "Missing. Resolve earlier prerequisites first",
+        ),
+        s if super::installation::staging(s) => {
+            if recommended {
+                ("MISSING", "未安装，可选", "Not installed (optional)")
+            } else {
+                ("MISSING", "需补装", "Missing")
+            }
+        }
+        _ => ("REVIEW", "待核实", "Review"),
+    };
+    // A newer active version may satisfy an SSU/LCU without an exact KB registration.
+    json!({"KB":kb, "Components":component, "Prerequisite":true, "Recommended":recommended,
+        "State":state, "EvidenceKB":null, "Includes":"",
+        "StatusZh":format!("{role} {zh}"), "StatusEn":format!("{english} {en}")})
+}
+
+// Keep prerequisite actions separate from the CVE target count. A focused
+// download only refreshes its own chain, including already satisfied rows.
+pub(super) fn update_prerequisites(data: &mut Value, items: &[Value], single: bool) {
+    let Some(rows) = data["Remediation"].as_array_mut() else {
+        return;
+    };
+    let mut previous = rows
+        .extract_if(.., |r| r["Prerequisite"] == true)
+        .collect::<Vec<_>>();
+    let mut updated = Vec::new();
+    for item in items.iter().filter(|i| i["Prerequisite"] == true) {
+        let Some(kb) = item["ForKB"].as_str().filter(|kb| !kb.is_empty()) else {
+            continue;
+        };
+        if updated.iter().any(|r: &Value| r["KB"] == kb) {
+            continue;
+        }
+        let mut row = prerequisite(item, kb);
+        if let Some(pos) = previous.iter().position(|r| r["KB"] == kb) {
+            let old = previous.remove(pos);
+            if single {
+                updated.extend(previous.drain(..pos));
+            }
+            if row["State"] == "MISSING" && old["CachedPackage"].is_object() {
+                row["CachedPackage"] = old["CachedPackage"].clone();
+            }
+        }
+        updated.push(row);
+    }
+    if single {
+        updated.extend(previous);
+    }
+    rows.splice(..0, updated);
 }
 
 pub(crate) fn compare_report(data: &Value, path: &Path) -> Result<Value> {
@@ -260,6 +330,45 @@ mod tests {
             "Missing. Install SSU first"
         );
     }
+    #[test]
+    fn prerequisite_actions_follow_inventory_and_keep_independent_cached_rows() {
+        let mut d = example();
+        add_remediation(&mut d);
+        let targets = d["Remediation"].clone();
+        let plan = d["Decision"]["Plan"].clone();
+        let ssu =
+            json!({"ForKB":"KB5134638","Prerequisite":true,"Recommended":true,"State":"CACHED"});
+        let mut lcu = json!({"ForKB":"KB5062560","Prerequisite":true,"State":"PLANNED"});
+        update_prerequisites(&mut d, &[ssu.clone(), lcu.clone(), ssu], false);
+        assert_eq!(
+            d["Remediation"][0]["StatusEn"],
+            "Recommended prerequisite Not installed (optional)"
+        );
+        assert_eq!(d["Remediation"][1]["StatusZh"], "必需前置 需补装");
+        d["Remediation"][0]["CachedPackage"] = json!({"State":"CACHED"});
+        for (item, state) in [
+            ("FAILED", "MISSING"),
+            ("PENDING", "PENDING"),
+            ("REVIEW", "REVIEW"),
+            ("UNSUPPORTED", "REVIEW"),
+            ("INSTALLED", "REGISTERED"),
+        ] {
+            lcu["State"] = json!(item);
+            update_prerequisites(&mut d, std::slice::from_ref(&lcu), true);
+            assert_eq!(d["Remediation"][1]["State"], state);
+            assert!(d["Remediation"][1]["EvidenceKB"].is_null());
+            assert_eq!(d["Remediation"][0]["CachedPackage"]["State"], "CACHED");
+            assert_eq!(
+                &d["Remediation"].as_array().unwrap()[2..],
+                targets.as_array().unwrap()
+            );
+        }
+        update_prerequisites(&mut d, &[lcu], false);
+        assert_eq!(d["Remediation"][0]["Components"], "LCU");
+        assert_eq!(d["Remediation"].as_array().unwrap().len(), 3);
+        assert_eq!(d["Decision"]["Plan"], plan);
+    }
+
     #[test]
     fn previous_report_is_scoped_and_untrusted() {
         let d = example();

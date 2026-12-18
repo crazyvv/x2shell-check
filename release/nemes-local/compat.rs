@@ -24,7 +24,7 @@ use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::*,
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, SystemServices::SS_CENTER},
         UI::{
             Controls::{EM_SCROLLCARET, EM_SETSEL},
             Input::KeyboardAndMouse::*,
@@ -212,6 +212,7 @@ fn patch_click(index: usize, action: desk::PatchAction, copy: bool) -> Option<Pa
 struct State {
     lang: Lang,
     page: Tab,
+    patch_page: usize,
     latest: String,
     settings: crate::nemes_local::WsusOptions,
     scan: Option<Result<Assessment>>,
@@ -221,20 +222,42 @@ struct State {
 
 const FIRST_TAB_ID: usize = 33;
 const LAST_TAB_ID: usize = FIRST_TAB_ID + TABS.len() - 1;
-// The local plan has at most one update per Framework branch and one for IIS.
-const PATCH_ROWS: usize = 3;
+// Page the actions independently of the scrollable installation instructions.
+const PATCH_PAGE_SIZE: usize = 3;
 const PATCH_BUTTON: usize = 50;
 const PATCH_LABEL: usize = 60;
 const PATCH_COPY: usize = 70;
+const PATCH_PREV: usize = 80;
+const PATCH_RANGE: usize = 81;
+const PATCH_NEXT: usize = 82;
 const PATCH_HEIGHT: i32 = 36;
 const BODY_TOP: i32 = 55;
 const BODY_HEIGHT: i32 = 298;
+const PATCH_PAGER_Y: i32 = BODY_TOP + BODY_HEIGHT - (PATCH_PAGE_SIZE as i32 + 1) * PATCH_HEIGHT + 3;
 
-// The scrollable plan comes first. Reserve fixed rows below it only for
-// actionable KB records, irrespective of the number of installation steps.
+// Keep the controls at the same coordinates even on a partially filled page.
 fn patch_layout(rows: usize) -> (i32, i32) {
-    let height = BODY_HEIGHT - rows.min(PATCH_ROWS) as i32 * PATCH_HEIGHT;
-    (height, BODY_TOP + height + 3)
+    let height = BODY_HEIGHT - rows.min(PATCH_PAGE_SIZE) as i32 * PATCH_HEIGHT;
+    let pager = if rows > PATCH_PAGE_SIZE {
+        PATCH_HEIGHT
+    } else {
+        0
+    };
+    (height - pager, BODY_TOP + height + 3)
+}
+
+// Keep the role visible beside the action even when the full plan is scrolled.
+fn patch_components(row: &serde_json::Value, lang: Lang) -> String {
+    let components = row["Components"].as_str().unwrap_or_default();
+    if row["Prerequisite"] != true {
+        return components.into();
+    }
+    let role = if row["Recommended"] == true {
+        lang.pair("建议", "Recommended")
+    } else {
+        lang.pair("必需", "Required")
+    };
+    format!("{components}   {role}")
 }
 
 fn windows_lines(s: &str) -> String {
@@ -359,6 +382,29 @@ impl State {
         self.assessment()
             .and_then(|check| check.data["Remediation"].as_array())
             .map_or(&[], Vec::as_slice)
+    }
+
+    fn patch_range(&self) -> std::ops::Range<usize> {
+        let total = self.patch_rows().len();
+        let page = self
+            .patch_page
+            .min(total.saturating_sub(1) / PATCH_PAGE_SIZE);
+        let start = page * PATCH_PAGE_SIZE;
+        start..total.min(start + PATCH_PAGE_SIZE)
+    }
+
+    fn change_patch_page(&mut self, forward: bool) {
+        let range = self.patch_range();
+        if forward && range.end < self.patch_rows().len() {
+            self.patch_page = range.end / PATCH_PAGE_SIZE;
+        } else if !forward && range.start > 0 {
+            self.patch_page = range.start / PATCH_PAGE_SIZE - 1;
+        }
+    }
+
+    fn patch_command(&self, slot: usize, copy: bool) -> Option<PatchClick> {
+        let index = self.patch_range().nth(slot)?;
+        patch_click(index, desk::patch_action(&self.patch_rows()[index]), copy)
     }
 
     // Only the UI thread can update the plan and access the clipboard.
@@ -605,21 +651,25 @@ pub(super) fn launch() -> Result<i32> {
                     (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44)
                 }
                 32 => (w!("BUTTON"), 0, WS_TABSTOP, 6, 44),
-                id if (PATCH_BUTTON..PATCH_BUTTON + PATCH_ROWS).contains(&id) => (
+                PATCH_PREV | PATCH_NEXT => {
+                    (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, PATCH_PAGER_Y, 32)
+                }
+                PATCH_RANGE => (w!("STATIC"), 0, SS_CENTER, PATCH_PAGER_Y + 6, 24),
+                id if (PATCH_BUTTON..PATCH_BUTTON + PATCH_PAGE_SIZE).contains(&id) => (
                     w!("BUTTON"),
                     0,
                     WS_TABSTOP | WS_DISABLED,
                     55 + (id - PATCH_BUTTON) as i32 * PATCH_HEIGHT,
                     32,
                 ),
-                id if (PATCH_LABEL..PATCH_LABEL + PATCH_ROWS).contains(&id) => (
+                id if (PATCH_LABEL..PATCH_LABEL + PATCH_PAGE_SIZE).contains(&id) => (
                     w!("STATIC"),
                     0,
                     0,
                     61 + (id - PATCH_LABEL) as i32 * PATCH_HEIGHT,
                     24,
                 ),
-                id if (PATCH_COPY..PATCH_COPY + PATCH_ROWS).contains(&id) => (
+                id if (PATCH_COPY..PATCH_COPY + PATCH_PAGE_SIZE).contains(&id) => (
                     w!("BUTTON"),
                     0,
                     WS_TABSTOP | WS_DISABLED,
@@ -682,8 +732,11 @@ pub(super) fn launch() -> Result<i32> {
             Ok(child)
         };
         let body = control(10, "", 16, 792)?;
-        let mut patches = Vec::with_capacity(PATCH_ROWS);
-        for i in 0..PATCH_ROWS {
+        let previous = control(PATCH_PREV, "", 16, 194)?;
+        let page_range = control(PATCH_RANGE, "", 214, 396)?;
+        let next = control(PATCH_NEXT, "", 614, 194)?;
+        let mut patches = Vec::with_capacity(PATCH_PAGE_SIZE);
+        for i in 0..PATCH_PAGE_SIZE {
             patches.push((
                 control(PATCH_LABEL + i, "", 20, 546)?,
                 control(PATCH_BUTTON + i, "", 572, 236)?,
@@ -730,8 +783,29 @@ pub(super) fn launch() -> Result<i32> {
             let (height, first_row) = patch_layout(rows.len());
             MoveWindow(body, px(16), px(BODY_TOP), px(792), px(height), 1);
             let l = state.lang;
+            let range = state.patch_range();
+            let paged = rows.len() > PATCH_PAGE_SIZE;
+            if paged {
+                set_text(previous, &l.pair("上一页", "Previous"));
+                set_text(next, &l.pair("下一页", "Next"));
+                set_text(
+                    page_range,
+                    &format!(
+                        "{}   {}–{} / {}",
+                        l.pair("补丁", "Updates"),
+                        range.start + 1,
+                        range.end,
+                        rows.len(),
+                    ),
+                );
+            }
+            EnableWindow(previous, (range.start > 0) as i32);
+            EnableWindow(next, (range.end < rows.len()) as i32);
+            for control in [previous, page_range, next] {
+                ShowWindow(control, if paged { SW_SHOWNA } else { SW_HIDE });
+            }
             for (i, &(label, button, copy)) in patches.iter().enumerate() {
-                let Some(row) = rows.get(i) else {
+                let Some(index) = range.clone().nth(i) else {
                     EnableWindow(button, 0);
                     EnableWindow(copy, 0);
                     ShowWindow(button, SW_HIDE);
@@ -739,8 +813,9 @@ pub(super) fn launch() -> Result<i32> {
                     ShowWindow(label, SW_HIDE);
                     continue;
                 };
+                let row = &rows[index];
                 let kb = row["KB"].as_str().unwrap_or("—");
-                let components = row["Components"].as_str().unwrap_or_default();
+                let components = patch_components(row, l);
                 let mut title = format!("{kb}    {components}");
                 if let Some(actual) = row["EvidenceKB"]
                     .as_str()
@@ -762,14 +837,14 @@ pub(super) fn launch() -> Result<i32> {
                 }
                 // Reserve the full evidence column unless this row has an install command.
                 let y = first_row + i as i32 * PATCH_HEIGHT;
-                let (x, width) = if downloaded { (306, 194) } else { (572, 236) };
+                let (x, width) = if downloaded { (350, 175) } else { (572, 236) };
                 MoveWindow(label, px(20), px(y + 6), px(x - 26), px(24), 1);
                 MoveWindow(button, px(x), px(y), px(width), px(32), 1);
-                MoveWindow(copy, px(506), px(y), px(302), px(32), 1);
+                MoveWindow(copy, px(531), px(y), px(277), px(32), 1);
                 set_text(label, &title);
                 set_text(button, &action.caption(l));
                 set_text(copy, &desk::copy_patch_caption(l));
-                EnableWindow(button, patch_click(i, action, false).is_some() as i32);
+                EnableWindow(button, patch_click(index, action, false).is_some() as i32);
                 EnableWindow(copy, downloaded as i32);
                 ShowWindow(copy, if downloaded { SW_SHOWNA } else { SW_HIDE });
                 ShowWindow(label, SW_SHOWNA);
@@ -810,6 +885,8 @@ pub(super) fn launch() -> Result<i32> {
             }
             for button in [
                 lang_button,
+                previous,
+                next,
                 local_dir,
                 local_file,
                 compare,
@@ -1064,11 +1141,7 @@ pub(super) fn launch() -> Result<i32> {
                         if button != source && copy != source {
                             return None;
                         }
-                        patch_click(
-                            i,
-                            desk::patch_action(state.patch_rows().get(i)?),
-                            source == copy,
-                        )
+                        state.patch_command(i, source == copy)
                     });
                 if let Some(PatchClick::Open(index)) = patch {
                     let notice = state.patch_notice(index, None);
@@ -1102,8 +1175,15 @@ pub(super) fn launch() -> Result<i32> {
                             }
                         }
                     }
+                } else if source == previous || source == next {
+                    state.change_patch_page(source == next);
+                    refresh_download(&state, &wsus_url);
+                    if IsWindowEnabled(source) == 0 {
+                        SetFocus(if source == previous { next } else { previous });
+                    }
                 } else if let Some(i) = tabs.iter().position(|&b| b == source) {
                     state.page = TABS[i].0;
+                    state.patch_page = 0;
                     show_result(&state, &wsus_url, days, String::new());
                     SetFocus(body);
                 } else if source == lang_button {
@@ -1317,7 +1397,7 @@ mod tests {
         assert_eq!(patch_click(2, Downloaded, false), Some(PatchClick::Open(2)));
         assert_eq!(patch_click(2, Downloaded, true), Some(PatchClick::Copy(2)));
         assert_eq!(patch_click(0, Download, true), None);
-        for action in [Installed, Review] {
+        for action in [Installed, Satisfied, Pending, Review] {
             assert_eq!(patch_click(0, action, false), None);
             assert_eq!(patch_click(0, action, true), None);
         }
@@ -1383,15 +1463,79 @@ mod tests {
         assert!(page.contains("Select Downloaded"));
         assert_eq!(state.patch_rows().len(), 2);
         assert_eq!(state.patch_rows()[1]["KB"], "KB5137290");
-        for rows in 0..=PATCH_ROWS {
+        for rows in 0..=PATCH_PAGE_SIZE * 3 {
             let (height, first_row) = patch_layout(rows);
-            assert!(height >= 190);
+            if rows > PATCH_PAGE_SIZE {
+                assert!(height >= 150);
+                assert!(BODY_TOP + height < PATCH_PAGER_Y);
+                assert!(PATCH_PAGER_Y + 32 < first_row);
+            } else {
+                assert!(height >= 190);
+            }
             assert!(BODY_TOP + height < first_row);
             if rows > 0 {
                 // Download/import controls start at y = 356.
-                assert!(first_row + (rows as i32 - 1) * PATCH_HEIGHT + 32 < 356);
+                let last_slot = rows.min(PATCH_PAGE_SIZE) - 1;
+                assert!(first_row + last_slot as i32 * PATCH_HEIGHT + 32 < 356);
             }
         }
+    }
+
+    #[test]
+    fn paged_actions_keep_real_indices_for_prerequisites_and_targets() {
+        let mut state = State {
+            page: Tab::Updates,
+            scan: Some(Ok(Assessment {
+                code: 2,
+                folder: None,
+                data: json!({"Remediation":[
+                    {"KB":"A","Components":"SSU","Prerequisite":true,"State":"REGISTERED"},
+                    {"KB":"B","Components":"LCU","Prerequisite":true,"State":"PENDING"},
+                    {"KB":"C","Components":"LCU","Prerequisite":true,"State":"REVIEW"},
+                    {"KB":"D","Components":"SSU","Prerequisite":true,"Recommended":true,
+                     "State":"MISSING","CachedPackage":{"State":"CACHED"}},
+                    {"KB":"E","State":"MISSING"},
+                    {"KB":"F","State":"MISSING","CachedPackage":{"State":"VERIFIED"}},
+                    {"KB":"G","State":"MISSING"}
+                ]}),
+            })),
+            ..Default::default()
+        };
+        state.change_patch_page(false);
+        assert_eq!(state.patch_range(), 0..3);
+        assert_eq!(
+            patch_components(&state.patch_rows()[0], Lang::Both),
+            "SSU   必需 / Required"
+        );
+        for slot in 0..3 {
+            assert_eq!(state.patch_command(slot, false), None);
+            assert_eq!(state.patch_command(slot, true), None);
+        }
+        state.change_patch_page(true);
+        assert_eq!(state.patch_range(), 3..6);
+        assert_eq!(
+            patch_components(&state.patch_rows()[3], Lang::Zh),
+            "SSU   建议"
+        );
+        assert_eq!(
+            patch_components(&state.patch_rows()[3], Lang::En),
+            "SSU   Recommended"
+        );
+        assert_eq!(state.patch_command(0, false), Some(PatchClick::Open(3)));
+        assert_eq!(state.patch_command(0, true), Some(PatchClick::Copy(3)));
+        assert_eq!(state.patch_command(1, false), Some(PatchClick::Download(4)));
+        assert_eq!(state.patch_command(2, true), Some(PatchClick::Copy(5)));
+        assert_eq!(state.patch_command(3, false), None);
+        state.change_patch_page(true);
+        state.change_patch_page(true);
+        assert_eq!(state.patch_range(), 6..7);
+        assert_eq!(state.patch_command(0, false), Some(PatchClick::Download(6)));
+        assert_eq!(state.patch_command(1, false), None);
+        state.change_patch_page(false);
+        assert_eq!(state.patch_range(), 3..6);
+        state.page = Tab::Overview;
+        assert_eq!(state.patch_range(), 0..0);
+        assert_eq!(state.patch_command(0, true), None);
     }
 
     #[test]
@@ -1410,7 +1554,7 @@ mod tests {
                 {"KB":"KB5143578","State":"REVIEW"}
             ]}),
         }));
-        assert_eq!(state.patch_rows().len(), PATCH_ROWS);
+        assert_eq!(state.patch_rows().len(), PATCH_PAGE_SIZE);
         assert_eq!(state.patch_rows()[1]["KB"], "KB5138063");
         state.page = Tab::Overview;
         assert!(state.patch_rows().is_empty());

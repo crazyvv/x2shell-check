@@ -230,8 +230,18 @@ function Test-WsusPlan([string]$Expected,[string]$States,[int]$Requests=0,[strin
         $scenario.SSU=$case[2]
         $machine=$scenario.Data
         $machine.Downloads=@{State='OFFLINE';Items=@()}
+        $machine.Decision.Plan.KBs=$machine.Decision.Plan.MissingKBs
         $items=@(Get-NemesInstallationItems $machine)
         $plan=Get-NemesInstallationPlan -Data $machine -Items $items
+        $rows=@(Get-NemesRemediation -Data $machine -Items $items)
+        $required=@($items | Where-Object Prerequisite)
+        $targets=@(Split-NemesKBs $machine.Decision.Plan.MissingKBs)
+        Assert-WsusPlan (($rows.KB -join ',') -ceq ((@($required.ForKB)+$targets) -join ',') -and
+            $rows.Count -eq $required.Count+$targets.Count -and !$rows[-1].Prerequisite -and !$rows[-1].Recommended) "prerequisites precede targets $case"
+        foreach ($row in $rows | Where-Object Prerequisite) {
+            $component=if ($row.KB -in 'KB5005112','KB5134638') { 'SSU' } elseif ($row.KB -eq 'KB5043080') { 'Checkpoint' } else { 'LCU' }
+            Assert-WsusPlan ($row.Components -ceq $component -and !$row.EvidenceKB -and !$row.Includes) "remediation component $($row.KB)"
+        }
         Assert-WsusPlan (($plan.Steps.KB -join ',') -ceq $case[5] -and
             ($plan.Steps[-1].DependsOn -join ',') -ceq $case[6] -and !$scenario.Dns -and !$scenario.Requests -and
             !$machine.Downloads.Items.Count -and $machine.Decision.Plan.MissingKBs -ceq $case[4]) "offline plan for $case"
@@ -241,6 +251,28 @@ function Test-WsusPlan([string]$Expected,[string]$States,[int]$Requests=0,[strin
         if ($case[0] -in 26100,26300) {
             Assert-WsusPlan (($plan.Steps[-1].ActionEn -match '26100\.9971') -eq ($case[3] -eq 1)) 'Windows 11 SSU note excludes Server 2025'
         }
+    }
+    foreach ($case in @(
+        @('PLANNED',$false,'MISSING','必需前置 需补装','Required prerequisite Missing'),
+        @('CACHED',$false,'MISSING','必需前置 需补装','Required prerequisite Missing'),
+        @('VERIFIED',$true,'MISSING','建议前置 未安装，可选','Recommended prerequisite Not installed (optional)'),
+        @('HASH_ERROR',$true,'MISSING','建议前置 未安装，可选','Recommended prerequisite Not installed (optional)'),
+        @('INSTALLED',$false,'REGISTERED','必需前置 已满足','Required prerequisite Satisfied'),
+        @('PENDING',$true,'PENDING','建议前置 待重启','Recommended prerequisite Pending restart'),
+        @('REVIEW',$false,'REVIEW','必需前置 待核实','Required prerequisite Review'),
+        @('UNSUPPORTED',$false,'REVIEW','必需前置 待核实','Required prerequisite Review'),
+        @('UNKNOWN',$false,'REVIEW','必需前置 待核实','Required prerequisite Review'),
+        @('BLOCKED',$false,'MISSING','必需前置 需补装，先处理上游前置条件','Required prerequisite Missing. Resolve earlier prerequisites first')
+    )) {
+        $dep=@{ForKB='KB5134638';KB='KB5134638';Prerequisite=$true;Recommended=$case[1];State=$case[0]}
+        $target=@{ForKB='KB5143581';KB='KB5143581';Prerequisite=$false;State='PLANNED'}
+        $data=@{Build=14393;Net35=$true;Decision=@{Framework=@{ApplicableKBs='KB5134786'};IIS=@{ApplicableKBs='KB5143581'}
+            Plan=@{KBs='KB5143581';MissingKBs='KB5143581';MissingCount=1}};Downloads=@{Items=@($target,$dep,$dep)}}
+        $rows=@(Get-NemesRemediation $data)
+        Assert-WsusPlan ($rows.Count -eq 2 -and $rows[0].KB -eq 'KB5134638' -and $rows[0].Prerequisite -and
+            $rows[0].Recommended -eq $case[1] -and $rows[0].State -ceq $case[2] -and $rows[0].StatusZh -ceq $case[3] -and
+            $rows[0].StatusEn -ceq $case[4] -and !$rows[1].Prerequisite -and $rows[1].Includes -eq 'KB5134786' -and
+            $data.Decision.Plan.MissingCount -eq 1 -and $data.Decision.Plan.MissingKBs -ceq 'KB5143581') "distinct prerequisite and merged baseline $case"
     }
     Start-WsusPlan 17763 107 'KB5143582'
     $scenario.InventoryError=$true

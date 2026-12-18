@@ -436,27 +436,77 @@ fn list(value: &Value) -> Vec<&str> {
         .collect()
 }
 
-// The remediation rows are emitted in the order of the deduplicated KBs
-// in Decision.Plan. Narrow a private copy; never change the scan or turn
-// an installed or uncertain KB into a manual catalog request.
+// A prerequisite is not itself a CVE target. Only allow rows linked to a
+// missing target on this product/build. Recheck dynamic requirements in the
+// download worker, where the current installed servicing stack is available.
+#[cfg(any(feature = "desktop", test))]
+fn missing_row<'a>(data: &Value, row: &'a Value) -> Option<&'a str> {
+    fn supports(data: &Value, target: &str, kb: &str, recommended: bool, depth: usize) -> bool {
+        if depth >= 8 {
+            return false;
+        }
+        find(data, target).is_some_and(|p| {
+            // A recommendation may become mandatory on an older stack.
+            p.recommended.iter().any(|dep| dep == kb)
+                || p.prerequisites.iter().any(|dep| {
+                    (!recommended && dep == kb) || supports(data, dep, kb, recommended, depth + 1)
+                })
+        })
+    }
+    let kb = row["KB"].as_str()?;
+    let plan = &data["Decision"]["Plan"];
+    let missing = list(&plan["MissingKBs"]);
+    let targets = list(&plan["KBs"]);
+    let uncertain = list(&plan["UnverifiedKBs"]);
+    let covered = list(&plan["CoveredKBs"]);
+    let confirmed = |id: &str| !uncertain.contains(&id) && !covered.contains(&id);
+    if row["State"] != "MISSING" || !confirmed(kb) {
+        return None;
+    }
+    let recommended = row["Recommended"] == true;
+    let eligible = if row["Prerequisite"] == true {
+        !targets.contains(&kb)
+            && !missing.contains(&kb)
+            && missing.iter().any(|target| {
+                targets.contains(target)
+                    && confirmed(target)
+                    && supports(data, target, kb, recommended, 0)
+            })
+    } else {
+        !recommended
+            && missing.contains(&kb)
+            && (plan.get("KBs").is_none() || targets.contains(&kb))
+    };
+    eligible.then_some(kb)
+}
+
+// Use the displayed row's identity. Only older snapshots without Remediation
+// are indexed by Decision.Plan.KBs, which never includes prerequisites.
 #[cfg(feature = "desktop")]
 pub(crate) fn remediation_input(mut input: Value, index: usize) -> Result<Value> {
+    use anyhow::Context;
     const ERR: &str = "该补丁不是已确认的缺项，请重新扫描。 / This update is not a confirmed missing package. Rescan this device.";
-    let plan = &input["Decision"]["Plan"];
-    let ids = list(&plan["KBs"]);
-    let Some(&kb) = ids.get(index) else {
-        anyhow::bail!(ERR)
+    ensure!(input["Elevated"] == true, ERR);
+    let legacy;
+    let row = if let Some(rows) = input.get("Remediation") {
+        rows.get(index).context(ERR)?
+    } else {
+        let ids = list(&input["Decision"]["Plan"]["KBs"]);
+        let kb = ids.get(index).context(ERR)?;
+        legacy = json!({"KB":kb, "State":"MISSING"});
+        &legacy
     };
-    ensure!(
-        input["Elevated"] == true
-            && list(&plan["MissingKBs"]).contains(&kb)
-            && !list(&plan["UnverifiedKBs"]).contains(&kb)
-            && !list(&plan["CoveredKBs"]).contains(&kb),
-        ERR
-    );
-    let requested = json!(kb);
-    input["Decision"]["Plan"]["MissingKBs"] = requested.clone();
-    input["Decision"]["Plan"]["MissingCount"] = json!(1);
+    let requested = json!(missing_row(&input, row).context(ERR)?);
+    if row["Prerequisite"] == true {
+        // Retain the original targets so a newly installed target or bridge
+        // can make the selected prerequisite unnecessary before any GET.
+        let recommended = row["Recommended"] == true;
+        input["RequestedPrerequisite"] = json!(true);
+        input["RequestedRecommended"] = json!(recommended);
+    } else {
+        input["Decision"]["Plan"]["MissingKBs"] = requested.clone();
+        input["Decision"]["Plan"]["MissingCount"] = json!(1);
+    }
     input["RequestedKB"] = requested;
     // A previous batch may already be staged. This explicit request still
     // refreshes the installed inventory and checks cached files before I/O.
@@ -576,13 +626,17 @@ impl Plan<'_> {
             if state == "ABSENT" {
                 state = "BLOCKED";
                 if depth < 8 {
-                    // A row shortcut requests the selected KB and its mandatory
-                    // dependencies only. The full plan also stages recommendations.
+                    // A shortcut skips recommendations unless that recommendation
+                    // is itself the selected prerequisite.
                     if required_ssu {
                         self.visit("KB5134638", depth + 1, false);
-                    } else if self.data.get("RequestedKB").is_none() {
+                    } else {
                         for dependency in &p.recommended {
-                            self.visit(dependency, depth + 1, true);
+                            if self.data.get("RequestedKB").is_none()
+                                || self.data["RequestedKB"] == *dependency
+                            {
+                                self.visit(dependency, depth + 1, true);
+                            }
                         }
                     }
                     for dependency in &p.prerequisites {
@@ -618,12 +672,42 @@ impl Plan<'_> {
         for target in &missing {
             self.visit(target, 0, false)
         }
+        let selected = if self.data["RequestedPrerequisite"] == true {
+            let kb = self.data["RequestedKB"].as_str().unwrap_or_default();
+            let recommended = self.data["RequestedRecommended"] == true;
+            let current = self
+                .items
+                .iter()
+                .find(|item| item["ForKB"] == kb && item["Prerequisite"] == true)
+                .map(|row| (row["State"] == "PLANNED", row["Recommended"] == true));
+            // The target may have been serviced after the scan. Only a
+            // prerequisite still present in the fresh graph can be staged.
+            // Start at depth one so version evidence remains authoritative.
+            self.items.clear();
+            self.needs.clear();
+            match current {
+                Some((planned, optional)) if !planned || optional == recommended => {
+                    self.visit(kb, 1, optional);
+                }
+                _ => self
+                    .items
+                    .push(json!({"ForKB":kb, "KB":kb, "State":"REVIEW",
+                    "Prerequisite":true, "Recommended":recommended, "DependsOn":[],
+                    "File":"", "SHA256":""})),
+            }
+            Some(kb)
+        } else {
+            None
+        };
         let deps = self
             .items
             .iter()
             .filter(|i| i["Prerequisite"] == true && i["State"] != "INSTALLED")
             .filter_map(|i| {
                 let kb = i["KB"].as_str()?;
+                if selected == Some(kb) {
+                    return None;
+                }
                 Some(if i["Recommended"] == true {
                     format!("{kb} (推荐 / Recommended)")
                 } else {
@@ -632,9 +716,12 @@ impl Plan<'_> {
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let title = selected.map_or_else(
+            || format!("需补装 / Missing KBs  {}", missing.join(", ")),
+            |kb| format!("所选前置包 / Selected prerequisite  {kb}"),
+        );
         announce(format!(
-            "需补装 / Missing KBs  {}\n前置包 / Prerequisites  {}",
-            missing.join(", "),
+            "{title}\n前置包 / Prerequisites  {}",
             if deps.is_empty() { "—" } else { &deps }
         ));
     }
@@ -1085,6 +1172,20 @@ fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
     {
         return Err("REVIEW");
     }
+    // Prerequisite coverage depends on the running OS revision as well as
+    // the refreshed CBS/SSU evidence. Do not use a pre-servicing snapshot.
+    #[cfg(windows)]
+    if data["RequestedPrerequisite"] == true {
+        const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let build = super::reg_string(NT, "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok());
+        let ubr = super::reg_dword(NT, "UBR");
+        if !build
+            .zip(ubr)
+            .is_some_and(|(build, ubr)| data["Build"] == build && data["UBR"] == ubr)
+        {
+            return Err("REVIEW");
+        }
+    }
     let mut keys: Vec<_> = CATALOG
         .iter()
         .filter(|p| p.build == data["Build"].as_u64().unwrap_or_default())
@@ -1500,6 +1601,137 @@ mod tests {
         assert!(remediation_input(data.clone(), 0).is_err());
         data["Elevated"] = json!(false);
         assert!(remediation_input(data, 1).is_err());
+    }
+
+    #[cfg(feature = "desktop")]
+    fn remediation_2019() -> Value {
+        json!({"Elevated":true,"Build":17763,"ProductType":3,"UBR":107,
+        "Decision":{"Plan":{"KBs":"KB5137289, KB5143582","MissingKBs":"KB5137289, KB5143582"}},
+        "Remediation":[
+            {"KB":"KB5005112","State":"MISSING","Prerequisite":true,"Recommended":false},
+            {"KB":"KB5062557","State":"MISSING","Prerequisite":true,"Recommended":false},
+            {"KB":"KB5137289","State":"MISSING"},
+            {"KB":"KB5143582","State":"MISSING"}
+        ]})
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn displayed_row_selects_only_that_package_and_its_mandatory_ancestors() {
+        for (index, expected) in [
+            (0, vec!["KB5005112"]),
+            (1, vec!["KB5005112", "KB5062557"]),
+            (2, vec!["KB5137289"]),
+            (3, vec!["KB5005112", "KB5062557", "KB5143582"]),
+        ] {
+            let focused = remediation_input(remediation_2019(), index).unwrap();
+            assert_eq!(focused["RequestedKB"], *expected.last().unwrap());
+            let mut order = plan(&focused);
+            order.ssu = Some(2110);
+            let mut requests = Vec::new();
+            let result = stage(
+                ORIGIN,
+                Path::new("Packages"),
+                Order::Missing(order),
+                WsusOptions::default(),
+                |_| {},
+                |ids| {
+                    assert_eq!(
+                        ids.iter().map(|p| p.kb.as_str()).collect::<Vec<_>>(),
+                        expected
+                    );
+                    Ok(advertised(ids, &format!("{ORIGIN}/Content/test.msu")))
+                },
+                |_, p| {
+                    requests.push(p.kb.clone());
+                    (
+                        "VERIFIED",
+                        format!("{}.msu", p.sha256),
+                        p.sha256.clone(),
+                        None,
+                        None,
+                    )
+                },
+            );
+            assert_eq!(requests, expected);
+            let selected = result["Items"].as_array().unwrap().last().unwrap();
+            assert_eq!(selected["Prerequisite"], index < 2);
+            assert_eq!(selected["Recommended"], false);
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn single_prerequisite_rechecks_the_target_bridge_and_stack_before_lookup() {
+        for (index, kb, status, ssu, expected) in [
+            (0, "KB5005112", "ABSENT", Some(2111), "INSTALLED"),
+            (0, "KB5005112", "PENDING", Some(2110), "PENDING"),
+            (0, "KB5005112", "ABSENT", None, "REVIEW"),
+            (0, "KB5062557", "PENDING", Some(2110), "REVIEW"),
+            (1, "KB5005112", "PENDING", Some(2110), "BLOCKED"),
+            (1, "KB5062557", "REVIEW", Some(2110), "REVIEW"),
+            (1, "KB5143582", "INSTALLED", Some(2110), "REVIEW"),
+            (1, "KB5143582", "PENDING", Some(2110), "REVIEW"),
+        ] {
+            let focused = remediation_input(remediation_2019(), index).unwrap();
+            let mut order = plan(&focused);
+            order.ssu = ssu;
+            order.inventory.insert(kb.into(), status);
+            let result = stage(
+                ORIGIN,
+                Path::new("Packages"),
+                Order::Missing(order),
+                WsusOptions::default(),
+                |_| {},
+                |_| panic!("unexpected WSUS query"),
+                |_, _| panic!("unexpected GET"),
+            );
+            let row = result["Items"].as_array().unwrap().last().unwrap();
+            assert_eq!(row["ForKB"], focused["RequestedKB"]);
+            assert_eq!(row["State"], expected);
+            assert_eq!(row["Prerequisite"], true);
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn recommended_stack_can_be_selected_separately_without_pulling_the_target() {
+        let data = json!({"Elevated":true,"Build":14393,"ProductType":3,"UBR":8246,
+            "Decision":{"Plan":{"KBs":"KB5143581","MissingKBs":"KB5143581"}},
+            "Remediation":[{"KB":"KB5134638","State":"MISSING","Prerequisite":true,"Recommended":true},
+                {"KB":"KB5143581","State":"MISSING"}]});
+        let focused = remediation_input(data, 0).unwrap();
+        for (ssu, state) in [(9772, "PLANNED"), (9773, "INSTALLED"), (7691, "REVIEW")] {
+            let mut order = plan(&focused);
+            order.ssu = Some(ssu);
+            let prepared = prepare_order(Order::Missing(order), |_| {});
+            assert_eq!(prepared.items.len(), 1);
+            let row = &prepared.items[0];
+            assert_eq!(row["ForKB"], "KB5134638");
+            assert_eq!(row["Prerequisite"], true);
+            assert_eq!(row["Recommended"], true);
+            assert_eq!(row["State"], state);
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn prerequisite_shortcut_rejects_uncertain_unrelated_and_stale_rows() {
+        for state in ["REGISTERED", "REVIEW", "PENDING", "BLOCKED"] {
+            let mut data = remediation_2019();
+            data["Remediation"][0]["State"] = json!(state);
+            assert!(remediation_input(data, 0).is_err());
+        }
+        for kb in ["KB5134638", "KB5137289", "KB5143582", "KB5062572"] {
+            let mut data = remediation_2019();
+            data["Remediation"][0]["KB"] = json!(kb);
+            assert!(remediation_input(data, 0).is_err());
+        }
+        let mut data = remediation_2019();
+        data["Decision"]["Plan"]["MissingKBs"] = json!("KB5137289");
+        assert!(remediation_input(data.clone(), 0).is_err());
+        data["Remediation"] = json!([]);
+        assert!(remediation_input(data, 0).is_err());
     }
 
     #[cfg(feature = "desktop")]

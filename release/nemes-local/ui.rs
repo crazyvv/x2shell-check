@@ -2260,6 +2260,24 @@ fn section_title(lang: Lang, title: &str) -> Div {
     bold(tr(lang, title), 17., INK).px_4().py_3()
 }
 
+fn patch_status(data: &Value, update: &Value, lang: Lang) -> String {
+    if update["Prerequisite"] != true
+        && let Some(readiness) = desk::readiness_for(data, &update["KB"])
+    {
+        return match readiness {
+            "SSU_RECOMMENDED" => lang.pair("建议更新服务堆栈", "SSU recommended"),
+            "NEEDS_LCU" => lang.pair("先补累积更新", "LCU needed first"),
+            "NEEDS_SSU" => lang.pair("先更新服务堆栈", "SSU needed first"),
+            "PREREQS_MET" => lang.pair(
+                "前置版本达标，核对适用性",
+                "Version checks passed. Check applicability",
+            ),
+            _ => lang.pair("核对前置条件", "Check prerequisites"),
+        };
+    }
+    field(lang, update, "Status")
+}
+
 fn table<const N: usize>(cells: [String; N], tone: u32, header: bool) -> Div {
     let mut line = row()
         .items_start()
@@ -2338,7 +2356,7 @@ impl Dashboard {
         let count = &data["Decision"]["Plan"]["Count"];
         if count.is_null() {
             plan = plan.child(label(tr(lang, UNKNOWN_SCOPE), 14., OCHRE).px_4().pb_3());
-        } else if count == 0 {
+        } else if count == 0 && list(&data["Remediation"]).next().is_none() {
             plan = plan.child(
                 label(tr(lang, "无适用补丁 / No applicable updates"), 14., INK)
                     .px_4()
@@ -2350,7 +2368,11 @@ impl Dashboard {
             plan = plan.child(label(note.clone(), 14., OCHRE).px_4().pb_3());
         }
         if list(&data["Remediation"]).next().is_some() {
-            let width = px(if lang == Lang::Both { 206. } else { 140. });
+            let width = px(match lang {
+                Lang::Both => 248.,
+                Lang::En => 166.,
+                Lang::Zh => 132.,
+            });
             if list(&data["Remediation"])
                 .any(|row| desk::patch_action(row) == desk::PatchAction::Downloaded)
             {
@@ -2362,13 +2384,8 @@ impl Dashboard {
             }
             plan = plan.child(
                 table(
-                    [
-                        "补丁 / Update",
-                        "覆盖组件 / Components",
-                        "安装记录 / Detected KB",
-                        "状态 / Status",
-                    ]
-                    .map(|t| tr(lang, t).to_owned()),
+                    ["补丁与组件 / Update and components", "状态 / Status"]
+                        .map(|t| tr(lang, t).to_owned()),
                     MUTED,
                     true,
                 )
@@ -2381,8 +2398,12 @@ impl Dashboard {
             );
             for (index, update) in list(&data["Remediation"]).enumerate() {
                 let mut id = text(&update["KB"]);
+                id.push_str(&format!("\n{}", text(&update["Components"])));
                 if let Some(kb) = update["Includes"].as_str().filter(|s| !s.is_empty()) {
                     id.push_str(&format!("\n{} {kb}", tr(lang, "包含 / Includes")));
+                }
+                if let Some(kb) = update["EvidenceKB"].as_str().filter(|s| !s.is_empty()) {
+                    id.push_str(&format!("\n{} {kb}", tr(lang, "安装记录 / Detected KB")));
                 }
                 let status = desk::patch_action(update);
                 if status == desk::PatchAction::Downloaded
@@ -2398,8 +2419,12 @@ impl Dashboard {
                 let (tone, action) = match status {
                     desk::PatchAction::Download => (RED, Action::Packages(Job::Remediation(index))),
                     desk::PatchAction::Downloaded => (RED, Action::OpenPatch(index)),
-                    desk::PatchAction::Installed => (INK, Action::PatchStatus(index)),
-                    desk::PatchAction::Review => (OCHRE, Action::PatchStatus(index)),
+                    desk::PatchAction::Installed | desk::PatchAction::Satisfied => {
+                        (INK, Action::PatchStatus(index))
+                    }
+                    desk::PatchAction::Pending | desk::PatchAction::Review => {
+                        (OCHRE, Action::PatchStatus(index))
+                    }
                 };
                 let caption = status.caption(lang);
                 let mut button = |caption: String, action| {
@@ -2420,32 +2445,7 @@ impl Dashboard {
                     ));
                 }
                 plan = plan.child(
-                    table(
-                        [
-                            id,
-                            text(&update["Components"]),
-                            text(&update["EvidenceKB"]),
-                            if let Some(readiness) = desk::readiness_for(data, &update["KB"]) {
-                                match readiness {
-                                    "SSU_RECOMMENDED" => {
-                                        lang.pair("建议更新服务堆栈", "SSU recommended")
-                                    }
-                                    "NEEDS_LCU" => lang.pair("先补累积更新", "LCU needed first"),
-                                    "NEEDS_SSU" => lang.pair("先更新服务堆栈", "SSU needed first"),
-                                    "PREREQS_MET" => lang.pair(
-                                        "前置版本达标，核对适用性",
-                                        "Version checks passed. Check applicability",
-                                    ),
-                                    _ => lang.pair("核对前置条件", "Check prerequisites"),
-                                }
-                            } else {
-                                field(lang, update, "Status")
-                            },
-                        ],
-                        tone,
-                        false,
-                    )
-                    .child(buttons),
+                    table([id, patch_status(data, update, lang)], tone, false).child(buttons),
                 );
             }
         }
@@ -2941,6 +2941,19 @@ impl Render for Dashboard {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn prerequisite_rows_keep_their_own_role_and_status() {
+        let data = json!({"Build":17763, "Decision":{"IIS":{"InstallReadiness":"NEEDS_SSU"}}});
+        let prerequisite = json!({"KB":"KB5005112","Prerequisite":true,
+            "StatusZh":"必需前置 需补装","StatusEn":"Required prerequisite Missing"});
+        assert_eq!(
+            patch_status(&data, &prerequisite, Lang::Both),
+            "必需前置 需补装 / Required prerequisite Missing"
+        );
+        let target = json!({"KB":"KB5143582","Prerequisite":false,"StatusEn":"Missing"});
+        assert_eq!(patch_status(&data, &target, Lang::En), "SSU needed first");
+    }
+
     #[test]
     fn shared_idle_instructions_explain_the_full_scan_and_elevation() {
         let zh = scan_help(Lang::Zh);

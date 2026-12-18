@@ -108,7 +108,7 @@ impl PreparedOrder {
 
 #[cfg(any(feature = "desktop", test))]
 mod desktop {
-    use super::super::candidates;
+    use super::super::{candidates, missing_row};
     use super::*;
     use anyhow::{Context, Result, ensure};
 
@@ -138,12 +138,12 @@ mod desktop {
         };
         for index in 0..rows.len() {
             let row = &data["Remediation"][index];
-            let Some(kb) = row["KB"].as_str() else {
+            let Some(kb) = missing_row(data, row) else {
+                if let Some(fields) = data["Remediation"][index].as_object_mut() {
+                    fields.remove("CachedPackage");
+                }
                 continue;
             };
-            if row["State"] != "MISSING" {
-                continue;
-            }
             let items = data["Downloads"]["Items"].as_array().into_iter().flatten();
             let package = items.clone().find_map(|item| matching(data, kb, item));
             if let Some(p) = package {
@@ -178,12 +178,7 @@ mod desktop {
     impl CachedPatch {
         pub(crate) fn for_row(data: &Value, index: usize) -> Result<Self> {
             let row = &data["Remediation"][index];
-            let kb = row["KB"].as_str().context(GONE)?;
-            ensure!(
-                row["State"] == "MISSING"
-                    && super::super::list(&data["Decision"]["Plan"]["MissingKBs"]).contains(&kb),
-                GONE
-            );
+            let kb = missing_row(data, row).context(GONE)?;
             Ok(Self(
                 matching(data, kb, &row["CachedPackage"]).context(GONE)?,
             ))
@@ -263,6 +258,40 @@ mod tests {
         link_cached(&mut data);
         assert!(CachedPatch::for_row(&data, 0).is_err());
         assert!(CachedPatch::for_row(&data, 1).is_ok());
+    }
+
+    #[test]
+    fn prerequisite_cache_links_only_to_a_current_missing_dependency() {
+        let dir = tempfile::tempdir().unwrap();
+        for (build, target, kb, recommended) in [
+            (17763, "KB5143582", "KB5005112", false),
+            (17763, "KB5143582", "KB5062557", false),
+            (14393, "KB5143581", "KB5134638", true),
+        ] {
+            let mut data = json!({"Build":build,"ProductType":3,"Elevated":true,
+                "Decision":{"Plan":{"KBs":target,"MissingKBs":target}},
+                "Remediation":[{"KB":kb,"State":"MISSING","Prerequisite":true,"Recommended":recommended},
+                    {"KB":target,"State":"MISSING"}]});
+            let mut item = json!({});
+            record(&mut item, find(&data, kb).unwrap(), dir.path());
+            data["Downloads"] = json!({"RequestedKB":kb,"Items":[item]});
+            link_cached(&mut data);
+            let patch = CachedPatch::for_row(&data, 0).unwrap();
+            assert!(patch.install_command(dir.path()).is_err()); // Metadata alone cannot authorize use.
+            assert!(CachedPatch::for_row(&data, 1).is_err());
+            assert_eq!(data["Remediation"][0]["CachedPackage"]["KB"], kb);
+            assert_eq!(data["Remediation"][0]["Recommended"], recommended);
+            assert_eq!(data["Decision"]["Plan"]["MissingKBs"], target);
+            let mut pending = data.clone();
+            pending["Remediation"][0]["State"] = json!("PENDING");
+            assert!(CachedPatch::for_row(&pending, 0).is_err());
+            link_cached(&mut pending);
+            assert!(pending["Remediation"][0]["CachedPackage"].is_null());
+            data["Decision"]["Plan"]["MissingKBs"] = json!("");
+            assert!(CachedPatch::for_row(&data, 0).is_err());
+            link_cached(&mut data);
+            assert!(data["Remediation"][0]["CachedPackage"].is_null());
+        }
     }
 
     #[test]

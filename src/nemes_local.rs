@@ -2,6 +2,8 @@
 mod decision;
 mod downloads;
 pub(crate) use downloads::verify_offline;
+#[cfg(feature = "desktop")]
+pub(super) mod elevation;
 mod events;
 mod files;
 mod host;
@@ -192,6 +194,12 @@ impl Assessment {
         for key in ["Host", "Elevated", "Build", "ProductType", "UBR"] {
             input[key] = self.data[key].clone();
         }
+        if let Some(rows) = self.data["Remediation"].as_array() {
+            input["Remediation"] = Value::Array(rows.iter().map(|r| json!({
+                "KB":r["KB"], "State":r["State"], "Prerequisite":r["Prerequisite"] == true,
+                "Recommended":r["Recommended"] == true
+            })).collect());
+        }
         input
     }
 
@@ -368,6 +376,23 @@ fn local_path(value: &str) -> Result<PathBuf, String> {
 }
 
 pub(super) fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
+    let mut missing = false;
+    check_local_path(path, |current| {
+        if !missing {
+            match fs::symlink_metadata(current) {
+                Ok(info) => ensure!(
+                    info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                    "跳过重解析点 / Reparse point rejected"
+                ),
+                Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => missing = true,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    })
+}
+
+fn check_local_path(path: &Path, mut inspect: impl FnMut(&Path) -> Result<()>) -> Result<PathBuf> {
     let letter = drive(path).context("需要本机绝对路径 / Expected a local drive path")?;
     let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
     // SAFETY: root is a NUL-terminated drive root, valid for the entire call.
@@ -376,7 +401,6 @@ pub(super) fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
         "需要本机固定盘 / Expected a fixed drive"
     );
     let mut current = PathBuf::new();
-    let mut missing = false;
     for part in path.components() {
         current.push(part);
         match part {
@@ -406,16 +430,7 @@ pub(super) fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
                 );
             }
         }
-        if !missing {
-            match fs::symlink_metadata(&current) {
-                Ok(info) => ensure!(
-                    info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-                    "跳过重解析点 / Reparse point rejected"
-                ),
-                Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => missing = true,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        inspect(&current)?;
     }
     Ok(current)
 }
@@ -619,7 +634,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.9","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.10","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -981,6 +996,7 @@ pub(super) fn assess(
     } else {
         items
     };
+    review::update_prerequisites(&mut data, items, false);
     data["InstallationPlan"] = installation::build(&data, items);
     data["Downloads"] = packages;
     #[cfg(feature = "desktop")]
@@ -1237,6 +1253,38 @@ mod tests {
         fs::write(&file, b"keep")?;
         assert!(ensure_packages_directory(&file).is_err());
         assert_eq!(fs::read(file)?, b"keep");
+        Ok(())
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn desktop_actions_select_the_displayed_prerequisite_or_target() -> Result<()> {
+        let mut check = Assessment {
+            code: 1,
+            folder: None,
+            data: json!({"Elevated":true, "Build":17763, "ProductType":3, "UBR":107,
+                "Decision":{"Plan":{"KBs":"KB5137289, KB5143582",
+                    "MissingKBs":"KB5137289, KB5143582","MissingCount":2}}}),
+        };
+        review::add_remediation(&mut check.data);
+        let items = json!([
+            {"KB":"KB5137289","ForKB":"KB5137289","State":"PLANNED"},
+            {"KB":"KB5005112","ForKB":"KB5005112","State":"PLANNED","Prerequisite":true},
+            {"KB":"KB5062557","ForKB":"KB5062557","State":"PLANNED","Prerequisite":true,"DependsOn":["KB5005112"]},
+            {"KB":"KB5143582","ForKB":"KB5143582","State":"PLANNED","DependsOn":["KB5062557"]}
+        ]);
+        installation::refresh(&mut check.data, &json!({"Items":items}));
+        let expected = ["KB5005112", "KB5062557", "KB5137289", "KB5143582"];
+        for (index, kb) in expected.iter().enumerate() {
+            let input = check.download_input();
+            let row = &input["Remediation"][index];
+            assert_eq!(row.as_object().unwrap().len(), 4);
+            assert_eq!(row["KB"], *kb);
+            let selected = remediation_input(input, index)?;
+            assert_eq!(selected["RequestedKB"], *kb);
+            assert_eq!(selected["RequestedPrerequisite"] == true, index < 2);
+        }
+        assert_eq!(check.data["Decision"]["Plan"]["MissingCount"], 2);
         Ok(())
     }
 
