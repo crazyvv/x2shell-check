@@ -223,14 +223,17 @@ mod tests {
             .lines()
             .next()
             .unwrap();
-        assert_eq!(header, "KB,URL,URL2,Build,Product");
+        assert_eq!(header, "KB,URL,URL2");
         let mut controls = Vec::new();
         items(|_, id, [_, top, _, height], style, caption| {
             controls.push(id);
             assert!(top + height <= 297); // The shared footer starts here.
             match id {
                 GUIDE => {
-                    assert!(caption.contains(header) && caption.contains("URL1"));
+                    assert!(caption.split_whitespace().any(|part| part == header));
+                    assert!(
+                        caption.contains("KB,URL,URL2,Build,Product") && caption.contains("URL1")
+                    );
                     assert!(caption.contains("可留空") && caption.contains("optional"));
                 }
                 NOTICE => {

@@ -317,6 +317,7 @@ public static class NemesWindow {
                 ReadText(GetDlgItem(dialog, 123), 1024) == path && Button(dialog, pid, 1, valid) != IntPtr.Zero &&
                 ReadText(GetDlgItem(dialog, 122), 512).Contains("KB,URL") &&
                 (!valid || (summary.Contains("Client 14393") && summary.Contains("Server 14393") && summary.Contains("KB5134638 MSU") &&
+                    summary.Contains("KB9900001") && !summary.Contains("unrelated.example.test") &&
                     summary.Contains("KB5137299") && summary.Contains("oss.example.test") && summary.Contains("mirror.example.test") && !summary.Contains("/patches/") && !summary.Contains("sensitiveValue"))) &&
                 !IsWindowVisible(GetDlgItem(dialog, 104)) && !IsWindowVisible(GetDlgItem(dialog, 105)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 107)) && !IsWindowVisible(GetDlgItem(dialog, 109)) &&
@@ -350,7 +351,7 @@ public static class NemesWindow {
             !EditAddress(dialog, pid, 104, "wsus.example.test") || !Click(dialog, pid, 120) ||
             !OssPage(dialog, pid, "", false) || !EditAddress(dialog, pid, 123, csv) ||
             !OssPage(dialog, pid, csv, false)) return false;
-        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL,URL2\r\nkb5134638,https://oss.example.test/patches/KB5134638.msu,\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
+        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL,URL2\r\nKB9900001,https://unrelated.example.test/other.msu,\r\nkb5134638,https://oss.example.test/patches/KB5134638.msu,\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
         using (var file = System.IO.File.Open(csv, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)) {
             file.Write(bytes, 0, bytes.Length);
         }
