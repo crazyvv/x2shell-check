@@ -155,6 +155,30 @@ fn step(item: &Value, role: &str, action: Text, reboot_after: &str, reboot: Text
     result
 }
 
+pub(super) fn staging(state: Option<&str>) -> bool {
+    matches!(
+        state,
+        Some(
+            "PLANNED"
+                | "OFFERED"
+                | "AVAILABLE"
+                | "QUERY_ONLY"
+                | "CACHED"
+                | "VERIFIED"
+                | "ACCESS_DENIED"
+                | "NO_LOCATION"
+                | "MISSING"
+                | "CANCELLED"
+                | "HASH_ERROR"
+                | "SIGNATURE_ERROR"
+                | "FAILED"
+                | "WSUS_ERROR"
+                | "HTTP_CONTENT_DISABLED"
+                | "SOURCE_REJECTED",
+        )
+    )
+}
+
 // The planner appends prerequisites before each target. Preserve that order
 // inside the prerequisite group, so unrelated .NET targets don't split a chain.
 fn install_step(item: &Value) -> Value {
@@ -168,24 +192,7 @@ fn install_step(item: &Value) -> Value {
     };
     match item["State"].as_str() {
         Some("BLOCKED") => return step(item, role, BLOCKED, "REVIEW", NOT_READY),
-        Some(
-            "PLANNED"
-            | "OFFERED"
-            | "AVAILABLE"
-            | "QUERY_ONLY"
-            | "CACHED"
-            | "VERIFIED"
-            | "ACCESS_DENIED"
-            | "NO_LOCATION"
-            | "MISSING"
-            | "CANCELLED"
-            | "HASH_ERROR"
-            | "SIGNATURE_ERROR"
-            | "FAILED"
-            | "WSUS_ERROR"
-            | "HTTP_CONTENT_DISABLED"
-            | "SOURCE_REJECTED",
-        ) => {}
+        state if staging(state) => {}
         _ => {
             return step(
                 item,
@@ -361,7 +368,9 @@ pub(super) fn refresh(data: &mut Value, outcome: &Value) {
     if incoming.is_empty() || (outcome["Mode"] == "MANUAL" && outcome["Source"] != "Local") {
         return;
     }
-    if !outcome["RequestedKB"].is_string() {
+    let single = outcome["RequestedKB"].is_string();
+    super::review::update_prerequisites(data, incoming, single);
+    if !single {
         data["InstallationPlan"] = build(data, incoming);
         return;
     }
@@ -478,7 +487,9 @@ mod tests {
         assert_eq!(steps[1]["KB"], "KB5137289");
         assert_eq!(steps[2]["State"], "VERIFIED");
         assert!(summary(&data, false).contains(FILE_READY[0]));
-        invalidate_file(&mut data, 1);
+        assert_eq!(data["Remediation"][0]["KB"], "KB5062557");
+        assert_eq!(data["Remediation"][2]["KB"], "KB5143582");
+        invalidate_file(&mut data, 2);
         assert!(!summary(&data, false).contains(FILE_READY[0]));
         assert_eq!(
             data["Decision"]["Plan"]["MissingKBs"],

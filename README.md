@@ -317,11 +317,17 @@ For both CVEs, these four releases lack verified applicable KBs and fixed-versio
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.8.9 本机复验 / Verify remediation
+### 2.8.10 本机复验 / Verify remediation
 
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
 The app opens with your current permissions. Select Start scan or press Enter in the ready window to run a deep scan. Windows prompts for elevation when needed. If you cancel or the elevated process fails to start, the original window stays open. Once the elevated process starts, the original window closes automatically and the administrator window runs the scan for the selected period.
+
+**点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start**
+
+从目录联接启动独立版时，2.8.10 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
+
+When launched through a directory junction, the standalone app first tries to verify the actual local image path of the running `IIS-check.exe` and uses the verified path to request UAC elevation. If verification fails, extract the release again into a regular, unsynced folder on a fixed local drive with no junctions or symbolic links in the path, then retry. This change applies only to elevation. Existing path checks for scanning, configuration files, packages and reports remain in place.
 
 提权时只传递回溯天数。管理员进程会重新读取 `IIS-check.exe` 同目录的 OSS 配置。如需手动选择外部 CSV 或设置 WSUS，请在管理员窗口中操作。
 
@@ -381,20 +387,28 @@ Assess KB5137289 for .NET Framework 4.8 independently. It is not a prerequisite 
 
 **桌面版按 KB 下载 / Download by KB in the desktop app**
 
-扫描后打开 **修复方案**，按每个 KB 的状态操作。下载后请按手动安装指引处理，程序不会自动安装。
+扫描后打开 **修复方案**。每个相关前置 KB 单独列在目标补丁之前，标明**必需**或**建议**。Win32 窗口每页最多显示 3 行，超过 3 行可翻页查看。已满足的前置条件无需重复安装。先核对每一行的状态，再按**本机安装顺序**操作。程序不会自动安装或重启。
 
-After scanning, open **Remediation** and check each KB. Follow the manual installation instructions after downloading. The app never installs updates automatically.
+After scanning, open **Remediation**. Each relevant prerequisite has its own row before the target updates, labeled **Required** or **Recommended**. Win32 shows up to three rows per page. Use the page controls to see additional rows. Skip satisfied prerequisites and follow **Installation order for this device**. The tool never installs updates or reboots automatically.
 
-| KB 状态 / Status | 按钮和操作 | Button and action |
+**例 / Example**　Server 2019 缺少 KB5005112、KB5062557 和 KB5143582 时，点击 **KB5062557** 行的 **下载补丁** 会先取必要的 KB5005112，再取 KB5062557。此操作不会下载依赖它的 KB5143582。只需 KB5005112 时，点击它自己的下载按钮。
+
+On Server 2019 with all three packages missing, the **KB5062557** row retrieves its required KB5005112 first, then KB5062557. This action excludes the dependent KB5143582. To retrieve only KB5005112, use its own row.
+
+| 安装状态 / State | 按钮和操作 | Button and action |
 | --- | --- | --- |
-| 已安装或已被替代更新覆盖 / Installed or covered by a superseding update | 显示 **已安装**。请另行核对重启和补丁生效状态。 | Shows **Installed**. Check reboot status and whether the update has taken effect separately. |
-| 安装状态未核实 / Installation unverified | 该行不提供快捷下载。先核对安装证据。 | No download shortcut is available for this row. Review the installation evidence first. |
-| 已下载、尚未安装 / Downloaded, awaiting installation | 点击 **已下载** 打开程序旁的 `Packages` 目录。右侧 **复制安装命令** 会在后台复核本地包，成功后只复制该 KB 的命令。 | Click **Downloaded** to open `Packages` beside the EXE. **Copy install command** on the right rechecks the local file in the background and copies only this KB’s command on success. |
-| 确认缺失且未下载 / Missing and not downloaded | 点击该行的下载按钮，只下载该 KB 及其所需的前置包。尚未配置来源时，先选择 OSS 或 WSUS。 | Use the download button on that row to retrieve only that KB and its required prerequisites. If no source is configured, select OSS or WSUS first. |
+| `MISSING` 缺少 / Missing | 该行可单独下载此 KB 和它所需的前置包。已下载时，点击 **已下载** 打开 `Packages`，点击 **复制安装命令** 复核并复制该 KB 的命令。 | Download this KB and its required prerequisites from its row. For a verified local file, **Downloaded** opens `Packages`. **Copy install command** rechecks the file and copies this KB’s command. |
+| `REGISTERED` 已满足或已登记 / Satisfied or registered | 较新的 Windows 或 SSU 版本也可满足前置条件，无需补装原 KB。已安装的目标包另查重启及生效状态。 | A newer Windows build or SSU can satisfy a prerequisite. Skip the older KB. Check reboot and activation separately for installed or superseded targets. |
+| `REVIEW` 待核实 / Review | 先核实版本及安装证据。此行不提供快捷下载。 | Verify version and installation evidence first. No download shortcut is offered. |
+| `PENDING` 待重启 / Restart pending | 先整机重启并复扫，再按新计划继续。 | Reboot Windows and rescan before following the refreshed plan. |
 
-桌面版启动时不自动扫描。重新打开后点击 **开始扫描**，程序在制定本机补丁计划时只读检查 `Packages`。只有匹配本机系统和内置目录、通过校验的完整包才会被识别，避免重复下载。**已安装** 优先于 **已下载**。
+**报告字段 / Report fields**　Rust 和 PowerShell 的 HTML 报告也逐行列出前置包。在 `result.json` 的 `Remediation` 数组中，按 `KB` 识别补丁。前置行的 `Prerequisite=true`，其中 `Recommended=true` 表示建议项。原有的 `Components`、`StatusZh`、`StatusEn`、`EvidenceKB` 和 `Includes` 字段保留。`State` 表示本机安装状态。文件已下载或暂时因更早的前置项受阻时，未安装项仍可显示为 `MISSING`。汇总修复目标和数量时仍使用 `Decision.Plan`，前置包不计入目标数。
 
-The desktop app waits for **Start scan** on each launch. When preparing the local patch plan, it checks `Packages` in read-only mode. To avoid duplicate downloads, it recognizes verified full packages matching this system and the built-in catalog. **Installed** takes priority over **Downloaded**.
+Rust and PowerShell also list prerequisites individually in HTML. In the JSON `Remediation` array, identify each row by `KB`. Prerequisite rows have `Prerequisite=true`, with `Recommended=true` for optional recommendations. Existing component, status text, evidence and coverage fields remain available. `State` describes installation status. A package can remain `MISSING` when its file is cached or a required earlier step blocks the download. Continue to use `Decision.Plan` for the target list and counts, which exclude prerequisites.
+
+桌面版启动时不自动扫描。重新打开后点击 **开始扫描**，程序在制定本机补丁计划时只读检查 `Packages`。只有匹配本机系统和内置目录、通过校验的完整包才会被识别，避免重复下载。前置包和目标包都会重新核验。**已安装** 优先于 **已下载**。
+
+The desktop app waits for **Start scan** on each launch. When preparing the local patch plan, it checks `Packages` in read-only mode. To avoid duplicate downloads, it recognizes verified full packages matching this system and the built-in catalog. This recheck covers both prerequisites and target packages. **Installed** takes priority over **Downloaded**.
 
 **复制安装命令** 生成单行 PowerShell 命令，行首没有 `#`。CAB 使用 DISM，MSU 使用 WUSA，两者均含 `/NoRestart`。EXE 命令打开交互式安装向导，不附加静默安装或重启参数。程序只复制命令，不执行。请先核实适用性并安装必要的前置包。全局 **复制命令** 仍提供每行以 `#` 开头的多行指引。
 
@@ -890,9 +904,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.9 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.8.10 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.9 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.8.10 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -1014,9 +1028,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 **Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
 
-2.8.9 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.8.10 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.8.9 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.8.10 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

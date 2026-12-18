@@ -2,9 +2,9 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.8.9 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.8.10 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.8.9 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.8.10 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -14,7 +14,7 @@ The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LA
 
 The 2.8.8 standalone build removes static Windows ICU imports. Startup and downloads still require verification on an actual Server 2016 host.
 
-### 2.8.9 本机复验 / Verify remediation
+### 2.8.10 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -27,6 +27,12 @@ When IIS components are present without the web role, W3SVC or workers, the IIS 
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
 The app opens with your current permissions. Select Start scan or press Enter in the ready window to run a deep scan. Windows prompts for elevation when needed. If you cancel or the elevated process fails to start, the original window stays open. Once the elevated process starts, the original window closes automatically and the administrator window runs the scan for the selected period.
+
+**点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start**
+
+从目录联接启动独立版时，2.8.10 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
+
+When launched through a directory junction, the standalone app first tries to verify the actual local image path of the running `IIS-check.exe` and uses the verified path to request UAC elevation. If verification fails, extract the release again into a regular, unsynced folder on a fixed local drive with no junctions or symbolic links in the path, then retry. This change applies only to elevation. Existing path checks for scanning, configuration files, packages and reports remain in place.
 
 提权时只传递回溯天数。管理员进程会重新读取 `IIS-check.exe` 同目录的 OSS 配置。如需手动选择外部 CSV 或设置 WSUS，请在管理员窗口中操作。
 
@@ -68,20 +74,28 @@ Open **Remediation** in either GPUI or Win32 to see each step and its reboot req
 
 **桌面版按 KB 下载 / Download by KB in the desktop app**
 
-扫描后打开 **修复方案**，按每个 KB 的状态操作。下载后请按手动安装指引处理，程序不会自动安装。
+扫描后打开 **修复方案**。每个相关前置 KB 单独列在目标补丁之前，标明**必需**或**建议**。Win32 窗口每页最多显示 3 行，超过 3 行可翻页查看。已满足的前置条件无需重复安装。先核对每一行的状态，再按**本机安装顺序**操作。程序不会自动安装或重启。
 
-After scanning, open **Remediation** and check each KB. Follow the manual installation instructions after downloading. The app never installs updates automatically.
+After scanning, open **Remediation**. Each relevant prerequisite has its own row before the target updates, labeled **Required** or **Recommended**. Win32 shows up to three rows per page. Use the page controls to see additional rows. Skip satisfied prerequisites and follow **Installation order for this device**. The tool never installs updates or reboots automatically.
 
-| KB 状态 / Status | 按钮和操作 | Button and action |
+**例 / Example**　Server 2019 缺少 KB5005112、KB5062557 和 KB5143582 时，点击 **KB5062557** 行的 **下载补丁** 会先取必要的 KB5005112，再取 KB5062557。此操作不会下载依赖它的 KB5143582。只需 KB5005112 时，点击它自己的下载按钮。
+
+On Server 2019 with all three packages missing, the **KB5062557** row retrieves its required KB5005112 first, then KB5062557. This action excludes the dependent KB5143582. To retrieve only KB5005112, use its own row.
+
+| 安装状态 / State | 按钮和操作 | Button and action |
 | --- | --- | --- |
-| 已安装或已被替代更新覆盖 / Installed or covered by a superseding update | 显示 **已安装**。请另行核对重启和补丁生效状态。 | Shows **Installed**. Check reboot status and whether the update has taken effect separately. |
-| 安装状态未核实 / Installation unverified | 该行不提供快捷下载。先核对安装证据。 | No download shortcut is available for this row. Review the installation evidence first. |
-| 已下载、尚未安装 / Downloaded, awaiting installation | 点击 **已下载** 打开程序旁的 `Packages` 目录。右侧 **复制安装命令** 会在后台复核本地包，成功后只复制该 KB 的命令。 | Click **Downloaded** to open `Packages` beside the EXE. **Copy install command** on the right rechecks the local file in the background and copies only this KB’s command on success. |
-| 确认缺失且未下载 / Missing and not downloaded | 点击该行的下载按钮，只下载该 KB 及其所需的前置包。尚未配置来源时，先选择 OSS 或 WSUS。 | Use the download button on that row to retrieve only that KB and its required prerequisites. If no source is configured, select OSS or WSUS first. |
+| `MISSING` 缺少 / Missing | 该行可单独下载此 KB 和它所需的前置包。已下载时，点击 **已下载** 打开 `Packages`，点击 **复制安装命令** 复核并复制该 KB 的命令。 | Download this KB and its required prerequisites from its row. For a verified local file, **Downloaded** opens `Packages`. **Copy install command** rechecks the file and copies this KB’s command. |
+| `REGISTERED` 已满足或已登记 / Satisfied or registered | 较新的 Windows 或 SSU 版本也可满足前置条件，无需补装原 KB。已安装的目标包另查重启及生效状态。 | A newer Windows build or SSU can satisfy a prerequisite. Skip the older KB. Check reboot and activation separately for installed or superseded targets. |
+| `REVIEW` 待核实 / Review | 先核实版本及安装证据。此行不提供快捷下载。 | Verify version and installation evidence first. No download shortcut is offered. |
+| `PENDING` 待重启 / Restart pending | 先整机重启并复扫，再按新计划继续。 | Reboot Windows and rescan before following the refreshed plan. |
 
-桌面版启动时不自动扫描。重新打开后点击 **开始扫描**，程序在制定本机补丁计划时只读检查 `Packages`。只有匹配本机系统和内置目录、通过校验的完整包才会被识别，避免重复下载。**已安装** 优先于 **已下载**。
+**报告字段 / Report fields**　Rust 和 PowerShell 的 HTML 报告也逐行列出前置包。在 `result.json` 的 `Remediation` 数组中，按 `KB` 识别补丁。前置行的 `Prerequisite=true`，其中 `Recommended=true` 表示建议项。原有的 `Components`、`StatusZh`、`StatusEn`、`EvidenceKB` 和 `Includes` 字段保留。`State` 表示本机安装状态。文件已下载或暂时因更早的前置项受阻时，未安装项仍可显示为 `MISSING`。汇总修复目标和数量时仍使用 `Decision.Plan`，前置包不计入目标数。
 
-The desktop app waits for **Start scan** on each launch. When preparing the local patch plan, it checks `Packages` in read-only mode. To avoid duplicate downloads, it recognizes verified full packages matching this system and the built-in catalog. **Installed** takes priority over **Downloaded**.
+Rust and PowerShell also list prerequisites individually in HTML. In the JSON `Remediation` array, identify each row by `KB`. Prerequisite rows have `Prerequisite=true`, with `Recommended=true` for optional recommendations. Existing component, status text, evidence and coverage fields remain available. `State` describes installation status. A package can remain `MISSING` when its file is cached or a required earlier step blocks the download. Continue to use `Decision.Plan` for the target list and counts, which exclude prerequisites.
+
+桌面版启动时不自动扫描。重新打开后点击 **开始扫描**，程序在制定本机补丁计划时只读检查 `Packages`。只有匹配本机系统和内置目录、通过校验的完整包才会被识别，避免重复下载。前置包和目标包都会重新核验。**已安装** 优先于 **已下载**。
+
+The desktop app waits for **Start scan** on each launch. When preparing the local patch plan, it checks `Packages` in read-only mode. To avoid duplicate downloads, it recognizes verified full packages matching this system and the built-in catalog. This recheck covers both prerequisites and target packages. **Installed** takes priority over **Downloaded**.
 
 **复制安装命令** 生成单行 PowerShell 命令，行首没有 `#`。CAB 使用 DISM，MSU 使用 WUSA，均含 `/NoRestart`。EXE 命令仅包含调用符和核验后的路径，手动运行时会打开安装向导。程序只复制，不执行。请先核实适用性并安装必要的前置包。全局 **复制命令** 仍提供每行以 `#` 开头的多行指引。
 
@@ -104,9 +118,9 @@ The screenshots below show an earlier bilingual layout. Use the six tabs in this
 
 ## 开始扫描 / Start scan
 
-解压 `nemes-local-v2.8.9-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
+解压 `nemes-local-v2.8.10-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
 
-Extract `nemes-local-v2.8.9-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
+Extract `nemes-local-v2.8.10-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
 
 窗口以当前权限打开，等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
 
@@ -526,9 +540,9 @@ If you need the KB5137299 MSU and WSUS does not provide it, use an approved inte
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.8.9 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.8.10 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.8.9 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.8.10 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

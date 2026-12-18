@@ -4,6 +4,24 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.10 前置包操作和提权 / Prerequisite actions and elevation
+
+以下是复核步骤。请分别在 GPUI 和 Win32 验证按钮操作，另对照 Rust 和 PowerShell 的 JSON 与 HTML。实际目录联接和同步环境仍需在目标系统上验证。
+
+Run these acceptance checks in GPUI and Win32. Compare JSON and HTML from both Rust and PowerShell. Validate actual junction and synchronization behavior on each target system.
+
+| 用例 / Case | 预期结果 | Expected result |
+| --- | --- | --- |
+| 前置行 / Prerequisite rows | `Remediation` 中每个前置 KB 单独出现在目标之前。核对 `KB`、`Prerequisite`、`Recommended` 和原有 `Components`、`StatusZh`、`StatusEn`、`EvidenceKB`、`Includes`。 | Check required and recommended rows in the array and HTML. Verify the listed fields and ensure `Decision.Plan` still counts only targets. |
+| 本机状态 / Host status | 分别模拟 `MISSING`、`REGISTERED`、`REVIEW` 和 `PENDING`。前置条件已满足、待核实或待重启时不重复下载。 | Check missing, satisfied, unverified and pending-reboot states. A verified download alone must leave the installation state unchanged. |
+| 单项下载 / Per-row download | 在 Server 2019 的三包缺失样例中，点击 KB5062557，应按需取 KB5005112 和 KB5062557，不应请求 KB5143582。 | Check both OSS and WSUS. Selecting a prerequisite includes only that KB and any missing prerequisites it requires. |
+| 缓存与命令 / Cache and commands | 重开程序、重新扫描。核对有效前置包可打开目录、复制单项命令。文件被修改或移除后，复核失败不得复制新命令。 | Relaunch and rescan. Verify that a validated prerequisite opens its folder and supports per-KB command copying. Reject changed or missing files. |
+| Win32 分页 / Pagination | 用四行以上的清单翻页，检查每页最多三行。核对下载、打开目录和复制命令都对应当前页选中的 KB。 | Use at least four rows. Check the three-row page limit and verify that every action uses the selected KB on the current page. |
+
+从未提权窗口点击“开始扫描”。分别用普通本机目录、经目录联接启动但实际映像可核实的路径，以及无法安全核实的路径复核 UAC。只允许通过已核实的本机程序路径请求提权。不能安全启动时确认原窗口保留，提示移到未同步、无联接的本机普通目录。另测扫描范围、CSV、补丁目录和报告另存路径，确认原有重解析点限制不变。
+
+Select **Start scan** without prior elevation. Test a normal local folder, a junction with a verifiable local image and an unverifiable path. Request elevation only with a verified local executable path. If a safe launch is impossible, check that the original window stays open and the guidance recommends an unsynced local folder without junctions. Retest reparse point restrictions for scans, CSV files, packages and report exports.
+
 ## 2.8.9 下载依赖和安装顺序 / Dependencies and installation order
 
 以下为验收用例。可用模拟清单和本地测试源比对 Rust 与 PowerShell。无需执行安装或重启，结果只反映计划和备包逻辑。
