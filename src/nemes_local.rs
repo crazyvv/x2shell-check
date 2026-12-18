@@ -22,8 +22,8 @@ mod wsus;
 
 #[cfg(feature = "desktop")]
 pub(super) use downloads::{
-    Selection, WsusOptions, catalog_groups, manual_package_path, oss_config_summary, oss_labels,
-    remediation_input, run as download_packages, test_wsus_connection, wsus_origin,
+    CachedPatch, Selection, WsusOptions, catalog_groups, manual_package_path, oss_config_summary,
+    oss_labels, remediation_input, run as download_packages, test_wsus_connection, wsus_origin,
 };
 
 #[cfg(feature = "desktop")]
@@ -199,10 +199,67 @@ impl Assessment {
         if downloads["Mode"] == "MANUAL" || downloads["RequestedKB"].is_string() {
             downloads["MissingPlanAvailable"] = json!(self.can_download_missing());
         }
+        // A package could have been moved or truncated since the last
+        // action. Keep filesystem reads on the UI thread limited to metadata.
+        if let Some(rows) = self.data["Remediation"].as_array() {
+            let dir = existing_packages().ok();
+            let stale: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| {
+                    if row["CachedPackage"].is_null() {
+                        return None;
+                    }
+                    let valid = dir.as_ref().is_some_and(|path| {
+                        CachedPatch::for_row(&self.data, i)
+                            .and_then(|patch| patch.check_path(path))
+                            .is_ok()
+                    });
+                    (!valid).then_some(i)
+                })
+                .collect();
+            for index in stale {
+                self.forget_cached(index);
+            }
+        }
         self.data["Downloads"] = downloads;
+        downloads::link_cached(&mut self.data);
         report::summarize_downloads(&mut self.data);
         // An earlier export is a snapshot. Do not mutate it or silently
         // reopen it as if it contained the new package results.
+        self.folder = None;
+    }
+
+    // The old export is a snapshot. Neither an invalid file nor a stale
+    // clipboard action may change the scanner's installation verdict.
+    pub(super) fn forget_cached(&mut self, index: usize) {
+        let Some(row) = self.data["Remediation"].get_mut(index) else {
+            return;
+        };
+        let Some(cached) = row.as_object_mut().and_then(|r| r.remove("CachedPackage")) else {
+            return;
+        };
+        let prior = &mut self.data["Downloads"];
+        let mut changed = false;
+        if let Some(items) = prior["Items"].as_array_mut() {
+            for item in items {
+                if item["File"] == cached["File"] && item["File"].is_string() {
+                    item["State"] = json!("PLANNED");
+                    item["File"] = json!("");
+                    item["SHA256"] = json!("");
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("InstallCommand");
+                        obj.remove("PrecheckCommand");
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            prior["State"] = json!("INCOMPLETE");
+            prior["MissingPlanAvailable"] = json!(true);
+            report::summarize_downloads(&mut self.data);
+        }
         self.folder = None;
     }
 
@@ -316,6 +373,11 @@ pub(super) fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
 }
 
 #[cfg(feature = "desktop")]
+pub(super) fn existing_packages() -> Result<PathBuf> {
+    safe_path(&package_inventory::folder()?, false)
+}
+
+#[cfg(feature = "desktop")]
 pub(super) fn packages_directory() -> Result<PathBuf> {
     ensure_packages_directory(&package_inventory::folder()?)
 }
@@ -401,7 +463,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.4","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.5","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -749,6 +811,8 @@ pub(super) fn assess(
         )
     };
     data["Downloads"] = packages;
+    #[cfg(feature = "desktop")]
+    downloads::link_cached(&mut data);
     report::add_summary(&mut data);
     let code = data["Decision"]["ExitCode"]
         .as_i64()

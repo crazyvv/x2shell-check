@@ -143,7 +143,7 @@ pub(crate) fn copy(kind: CopyKind, text: &str) -> &'static str {
     }
 }
 
-fn write_clipboard(text: &str) -> bool {
+pub(crate) fn write_clipboard(text: &str) -> bool {
     const CF_UNICODETEXT: u32 = 13;
     let utf16: Vec<_> = text.encode_utf16().chain([0]).collect();
     // SAFETY: Win32 takes ownership of the moveable buffer on success only.

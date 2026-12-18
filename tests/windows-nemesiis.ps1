@@ -154,7 +154,8 @@ public static class NemesWindow {
     private const string WsusOrigin = "https://wsus.example.test:8443";
     private static bool Click(IntPtr hwnd, uint expectedPid, int id) {
         // Never open Explorer, change the clipboard, contact WSUS or confirm a transfer.
-        if ((id == 20 || id == 22 || id == 23) || (id >= 50 && id <= 52) || id == 107 || id == 202 || id == 203 ||
+        if ((id == 20 || id == 22 || id == 23) || (id >= 50 && id <= 52) || (id >= 70 && id <= 72) ||
+            id == 107 || id == 202 || id == 203 ||
             (id == 1 && ReadText(hwnd, 128) != SettingsDialog && ReadText(hwnd, 128) != ManualDialog)) return false;
         IntPtr button = Button(hwnd, expectedPid, id, true);
         return button != IntPtr.Zero && PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
@@ -581,21 +582,27 @@ public static class NemesWindow {
             if (Button(hwnd, pid, 36, !show) == IntPtr.Zero || Button(hwnd, pid, 33, show) == IntPtr.Zero) continue;
             bool ready = true;
             for (int i=0; i<3; i++) {
-                IntPtr label = GetDlgItem(hwnd, 60+i), button = GetDlgItem(hwnd, 50+i);
+                IntPtr label = GetDlgItem(hwnd, 60+i), button = GetDlgItem(hwnd, 50+i), copy = GetDlgItem(hwnd, 70+i);
                 bool visible = show && i < count;
-                if (!OwnedBy(label, pid) || !OwnedBy(button, pid) || IsWindowVisible(label) != visible ||
-                    IsWindowVisible(button) != visible || (!visible && IsWindowEnabled(button))) ready = false;
+                if (!OwnedBy(label, pid) || !OwnedBy(button, pid) || !OwnedBy(copy, pid) ||
+                    IsWindowVisible(label) != visible || IsWindowVisible(button) != visible ||
+                    (!visible && (IsWindowEnabled(button) || IsWindowVisible(copy) || IsWindowEnabled(copy)))) ready = false;
             }
             if (ready) return true;
         }
         return false;
     }
-    public static bool CheckPatchRow(IntPtr hwnd, uint pid, int index, string kb, string components, string evidence, string state) {
+    public static bool CheckPatchRow(IntPtr hwnd, uint pid, int index, string kb, string components, string evidence, string state, bool cached) {
         string title = ReadText(GetDlgItem(hwnd, 60+index), 512);
         bool hasEvidence = !String.IsNullOrWhiteSpace(evidence);
         bool missing = state == "MISSING" && !hasEvidence;
         bool installed = state == "REGISTERED" && hasEvidence;
-        string expected = missing ? "下载补丁 / Download patch" : installed ? "已安装 / Installed" : "待核实 / Needs review";
+        bool downloaded = missing && cached;
+        string expected = downloaded ? "已下载 / Downloaded" : missing ? "下载补丁 / Download patch" :
+            installed ? "已安装 / Installed" : "待核实 / Needs review";
+        IntPtr copy = GetDlgItem(hwnd, 70+index);
+        if (!OwnedBy(copy, pid) || IsWindowVisible(copy) != downloaded || IsWindowEnabled(copy) != downloaded ||
+            (downloaded && ReadText(copy, 128) != "复制安装命令 / Copy install command")) return false;
         IntPtr button = Button(hwnd, pid, 50+index, missing);
         return !String.IsNullOrEmpty(kb) && title.StartsWith(kb, StringComparison.Ordinal) &&
             title.Contains(components) && (!hasEvidence || title.Contains(evidence)) &&
@@ -789,7 +796,9 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
         Assert-Test ($null -ne $rows -and [NemesWindow]::SelectPatchTab($Window,$App.Id,$true,$rows.Count)) 'Remediation shows only the rows present in the exported scan'
         for ($i=0; $i -lt $rows.Count; $i++) {
             $row=$rows[$i]
-            Assert-Test ([NemesWindow]::CheckPatchRow($Window,$App.Id,$i,$row.KB,[string]$row.Components,[string]$row.EvidenceKB,$row.State)) "Remediation row $i matches the KB, components, evidence, action and enabled state"
+            $cached=$row.PSObject.Properties['CachedPackage'] -and $row.CachedPackage -and
+                $row.CachedPackage.PSObject.Properties['State'] -and $row.CachedPackage.State -cin 'CACHED','VERIFIED'
+            Assert-Test ([NemesWindow]::CheckPatchRow($Window,$App.Id,$i,$row.KB,[string]$row.Components,[string]$row.EvidenceKB,$row.State,$cached)) "Remediation row $i matches the KB, components, evidence, download and copy actions"
         }
         Assert-Test ([NemesWindow]::SelectPatchTab($Window,$App.Id,$false,0)) 'returning to Overview hides and disables all per-KB actions'
         Write-Host "PASS  Win32 remediation actions match scan / 修复方案逐项核对通过，未触发下载  rows=$($rows.Count)"

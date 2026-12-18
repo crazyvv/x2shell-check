@@ -281,6 +281,7 @@ pub fn environment(data: &Value, l: Lang) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PatchAction {
     Download,
+    Downloaded,
     Installed,
     Review,
 }
@@ -289,6 +290,7 @@ impl PatchAction {
     pub fn caption(self, lang: Lang) -> String {
         match self {
             Self::Download => lang.pair("下载补丁", "Download patch"),
+            Self::Downloaded => lang.pair("已下载", "Downloaded"),
             Self::Installed => lang.pair("已安装", "Installed"),
             Self::Review => lang.pair("待核实", "Needs review"),
         }
@@ -302,10 +304,105 @@ pub fn patch_action(row: &Value) -> PatchAction {
         .as_str()
         .is_some_and(|kb| !kb.trim().is_empty());
     match row["State"].as_str() {
-        Some("MISSING") if !evidence => PatchAction::Download,
+        Some("MISSING") if !evidence => {
+            if matches!(
+                row["CachedPackage"]["State"].as_str(),
+                Some("VERIFIED" | "CACHED")
+            ) {
+                PatchAction::Downloaded
+            } else {
+                PatchAction::Download
+            }
+        }
         Some("REGISTERED") if evidence => PatchAction::Installed,
         _ => PatchAction::Review,
     }
+}
+
+pub fn copy_patch_caption(lang: Lang) -> String {
+    lang.pair("复制安装命令", "Copy install command")
+}
+
+fn unavailable(check: &mut nemes_local::Assessment, index: usize, lang: Lang) -> String {
+    check.forget_cached(index);
+    lang.pair(
+        "无法核验本地补丁。请检查文件并重新扫描。",
+        "Could not verify the local package. Check the file and rescan.",
+    )
+}
+
+fn cached_patch(check: &nemes_local::Assessment, index: usize) -> Result<nemes_local::CachedPatch> {
+    ensure!(
+        patch_action(&check.data["Remediation"][index]) == PatchAction::Downloaded,
+        "没有可用的已下载补丁 / No downloaded package available"
+    );
+    nemes_local::CachedPatch::for_row(&check.data, index)
+}
+
+pub fn open_downloaded(check: &mut nemes_local::Assessment, index: usize, lang: Lang) -> String {
+    // Opening a folder needs no second multi-GB hash pass. Never create an
+    // empty directory when the user has removed the cache.
+    let Ok(dir) = nemes_local::existing_packages().and_then(|dir| {
+        cached_patch(check, index)?.check_path(&dir)?;
+        Ok(dir)
+    }) else {
+        return unavailable(check, index, lang);
+    };
+    match crate::open_report(&dir, true) {
+        Ok(()) => lang.pair("已打开补丁目录", "Opened the packages folder"),
+        Err(_) => lang.pair("无法打开补丁目录", "Could not open the packages folder"),
+    }
+}
+
+pub fn start_patch_copy(
+    check: &nemes_local::Assessment,
+    index: usize,
+) -> Result<std::sync::mpsc::Receiver<Result<String>>> {
+    let patch = cached_patch(check, index)?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // Only the current built-in catalog entry crosses the worker boundary.
+    std::thread::Builder::new()
+        .name("verify-package".into())
+        .spawn(move || {
+            let command =
+                nemes_local::existing_packages().and_then(|dir| patch.install_command(&dir));
+            let _ = sender.send(command);
+        })?;
+    Ok(receiver)
+}
+
+pub fn finish_patch_copy(
+    check: &mut nemes_local::Assessment,
+    index: usize,
+    result: Result<String>,
+    lang: Lang,
+) -> String {
+    if cached_patch(check, index)
+        .and_then(|p| p.check_path(&nemes_local::existing_packages()?))
+        .is_err()
+    {
+        return unavailable(check, index, lang);
+    }
+    let command = match result {
+        Ok(command) => command,
+        Err(e) if nemes_local::CachedPatch::invalid_content(&e) => {
+            return unavailable(check, index, lang);
+        }
+        Err(e) => return format!("{}  {e}", lang.pair("未复制命令。", "Command not copied.")),
+    };
+    if command.is_empty() || command.contains(['\r', '\n', '\0']) {
+        return unavailable(check, index, lang);
+    }
+    if !crate::ui::install_actions::write_clipboard(&command) {
+        return lang.pair(
+            "剪贴板不可用，请重试。",
+            "Clipboard unavailable. Try again.",
+        );
+    }
+    lang.pair(
+        "已复制 PowerShell 安装命令，尚未执行。请先确认适用性和前置包。",
+        "PowerShell install command copied, not run. Check applicability and prerequisites first.",
+    )
 }
 
 pub fn remediation(data: &Value, l: Lang) -> String {
@@ -402,6 +499,14 @@ mod tests {
             assert_eq!(patch_action(&row), expected);
         }
         assert_eq!(Installed.caption(Lang::Both), "已安装 / Installed");
+        let mut row = json!({"State":"MISSING","CachedPackage":{"State":"CACHED"}});
+        assert_eq!(patch_action(&row), Downloaded);
+        assert_eq!(Downloaded.caption(Lang::Both), "已下载 / Downloaded");
+        row["State"] = json!("REGISTERED");
+        row["EvidenceKB"] = json!("KB5143899");
+        assert_eq!(patch_action(&row), Installed);
+        row["State"] = json!("REVIEW");
+        assert_eq!(patch_action(&row), Review);
     }
 
     #[test]

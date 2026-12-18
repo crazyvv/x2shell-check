@@ -292,6 +292,60 @@ mod tests {
                     .contains("/NoRestart")
             );
         }
+        // Simulate a fresh launch with only the on-disk package and a new
+        // host assessment. No earlier result.json or download state survives.
+        use super::super::{
+            Order, Plan, WsusOptions,
+            cache::{CachedPatch, link_cached},
+            stage,
+        };
+        let plan = || Plan {
+            data: &data,
+            inventory: [("KB5137299".to_owned(), "ABSENT")].into(),
+            ssu: None,
+            items: vec![],
+            needs: vec![],
+        };
+        let mut fresh = data.clone();
+        fresh["Remediation"] = json!([{"KB":"KB5137299","State":"MISSING"}]);
+        fresh["Downloads"] = plan().preview(Some(&dir), |_| {});
+        link_cached(&mut fresh);
+        assert_eq!(fresh["Downloads"]["State"], "READY");
+        assert_eq!(fresh["Remediation"][0]["State"], "MISSING");
+        let patch = CachedPatch::for_row(&fresh, 0)?;
+        let command = patch.install_command(&dir)?;
+        assert!(command.contains("dism.exe") && command.contains("/NoRestart"));
+        assert!(command.contains(fresh["Downloads"]["Items"][0]["File"].as_str().unwrap()));
+        assert!(!command.contains(['\r', '\n']) && !command.starts_with('#'));
+        let outcome = stage(
+            "https://wsus.example.test:8531",
+            &dir,
+            Order::Missing(plan()),
+            WsusOptions::default(),
+            |_| {},
+            |_| panic!("cache hit queried WSUS"),
+            |_, _| panic!("cache hit downloaded again"),
+        );
+        assert_eq!(outcome["Items"][0]["State"], "CACHED");
+        assert_eq!(outcome["Directory"], dir.to_str().unwrap());
+        // A byte changed between scan and copy must suppress the command,
+        // even with the same name, size and extension.
+        let file = dir.join(outcome["Items"][0]["File"].as_str().unwrap());
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new().write(true).open(&file)?,
+            b"X",
+        )?;
+        let error = patch.install_command(&dir).unwrap_err();
+        assert!(CachedPatch::invalid_content(&error));
+        fresh["Downloads"] = plan().preview(Some(&dir), |_| {});
+        assert_eq!(fresh["Downloads"]["State"], "PLANNED");
+        link_cached(&mut fresh);
+        assert!(fresh["Remediation"][0]["CachedPackage"].is_null());
+        std::fs::remove_file(file)?;
+        assert!(patch.check_path(&dir).is_err());
+        println!(
+            "Restart cache verified, one CAB command rebuilt, no WSUS request, modified and deleted files rejected."
+        );
         Ok(())
     }
 
