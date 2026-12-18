@@ -43,6 +43,13 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
             en[b].as_str().unwrap_or("—")
         )
     };
+    let verdict = pair("等级", "Risk");
+    // Keep both translations of longer conclusions above the host and CVE details.
+    let verdict = if verdict.chars().count() > 40 {
+        verdict.replacen(" / ", "\r\n", 1)
+    } else {
+        verdict
+    };
     let state = |field: &str| {
         let d = &check.data["Decision"];
         format!(
@@ -132,7 +139,7 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
          Defender 配置 / Defender settings    {}\r\n\
          Defender 历史日志单独检查。 / Defender event history is checked separately.\r\n\r\n\
          报告目录 / Report folder\r\n{}",
-        pair("等级", "Risk"),
+        verdict,
         check.code,
         en["Host"].as_str().unwrap_or("—"),
         pair("Web服务安装", "WebServiceInstalled"),
@@ -211,11 +218,16 @@ impl State {
             );
         }
         let Some(check) = self.assessment() else {
-            return format!("IIS-check   v{}   ·   CVE-2026-142748   ·   CVE-2026-105519\n\n{}   {days}\n\n{}\n\n{}",
+            return format!(
+                "IIS-check   v{}   ·   CVE-2026-142748   ·   CVE-2026-105519\n\n{}   {days}\n\n{}\n\n{}",
                 env!("CARGO_PKG_VERSION"),
-                l.pair("回溯天数","Lookback days"),
-                l.pair("快速检查核对组件和补丁。管理员深度检查还会排查入侵线索。","Quick scan checks components and updates. Administrator deep scan also reviews signs of intrusion."),
-                l.pair("按 Enter 开始检查。仅按 F8 或点击生成报告时保存结果。","Press Enter to start. Only F8 or the export button saves results."));
+                l.pair("回溯天数", "Lookback days"),
+                crate::ui::scan_help(l),
+                l.pair(
+                    "按 Enter 开始检查。仅按 F8 或点击生成报告时保存结果。",
+                    "Press Enter to start. Only F8 or the export button saves results."
+                )
+            );
         };
         let d = &check.data;
         match self.page {
@@ -485,7 +497,7 @@ pub(super) fn launch() -> Result<i32> {
                     (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44)
                 }
                 32 => (w!("BUTTON"), 0, WS_TABSTOP, 6, 44),
-                24..=29 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 356, 41),
+                26..=29 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 356, 41),
                 30..=31 => (w!("BUTTON"), 0, WS_TABSTOP, 400, 34),
                 16 | 19 | 20 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
                 21..=23 => (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, 400, 34),
@@ -563,12 +575,10 @@ pub(super) fn launch() -> Result<i32> {
                 tab_pitch - 4,
             )?);
         }
-        let quick = control(24, "", 16, 115)?;
-        let deep = control(25, "", 134, 144)?;
-        let local_file = control(26, "", 281, 116)?;
-        let local_dir = control(27, "", 400, 126)?;
-        let compare = control(28, "", 529, 121)?;
-        let missing = control(29, "", 653, 155)?;
+        let local_file = control(26, "", 16, 183)?;
+        let local_dir = control(27, "", 204, 183)?;
+        let compare = control(28, "", 392, 183)?;
+        let missing = control(29, "", 580, 228)?;
         let pause = control(30, "暂停 / Pause", 261, 245)?;
         let cancel = control(31, "取消下载 / Cancel transfer", 511, 297)?;
         let refresh_download = |state: &State, url: &str| {
@@ -603,8 +613,6 @@ pub(super) fn launch() -> Result<i32> {
             }
             for button in [
                 lang_button,
-                quick,
-                deep,
                 local_dir,
                 local_file,
                 compare,
@@ -642,8 +650,6 @@ pub(super) fn launch() -> Result<i32> {
                 wsus,
                 packages,
                 exit,
-                quick,
-                deep,
                 local_file,
                 local_dir,
                 lang_button,
@@ -660,8 +666,6 @@ pub(super) fn launch() -> Result<i32> {
                 set_text(button, &l.pair(zh, en).replace(" / ", "\r\n"));
             }
             for (b, zh, en) in [
-                (quick, "快速检查", "Quick scan"),
-                (deep, "管理员深度检查", "Admin deep scan"),
                 (local_file, "本地验包", "Verify file"),
                 (local_dir, "验包目录", "Verify folder"),
                 (compare, "对比旧报告", "Compare"),
@@ -707,9 +711,6 @@ pub(super) fn launch() -> Result<i32> {
                 && let Some(check) = state.assessment()
                 && l == Lang::Both
             {
-                if check.data["CheckMode"] == "QUICK" {
-                    notice.push_str("快速检查未排查入侵 / Quick mode omits intrusion checks.\r\n")
-                }
                 notice.push_str(&summary(check, notice.is_empty()));
                 notice.push_str(&format!("\n{}", desk::remediation(&check.data, l)));
             } else {
@@ -737,7 +738,7 @@ pub(super) fn launch() -> Result<i32> {
         ShowWindow(hwnd, SW_SHOW);
         SetFocus(scan);
         if deep_request.is_some() {
-            PostMessageW(hwnd, ACTION, 0, deep as LPARAM);
+            PostMessageW(hwnd, ACTION, 0, scan as LPARAM);
         }
         let mut msg = MSG::default();
         loop {
@@ -933,7 +934,7 @@ pub(super) fn launch() -> Result<i32> {
                             show_result(&state, &wsus_url, days, notice);
                         }
                     }
-                } else if source == deep && !desk::elevated() {
+                } else if source == scan && !desk::elevated() {
                     match desk::deep_scan(days) {
                         Ok(()) => set_text(
                             source_note,
@@ -941,7 +942,7 @@ pub(super) fn launch() -> Result<i32> {
                         ),
                         Err(e) => set_text(source_note, &format!("{e:#}")),
                     }
-                } else if [quick, scan, deep].contains(&source) {
+                } else if source == scan {
                     state.page = Tab::Overview;
                     state.latest.clear();
                     set_text(hwnd, "NemesIIS Local | Scanning");
@@ -953,11 +954,7 @@ pub(super) fn launch() -> Result<i32> {
                     }
                     state.scan = None;
                     state.actions = Actions::default();
-                    state.worker = Some(Worker::Scanning(if source == quick {
-                        crate::start_quick(days)
-                    } else {
-                        start_check(days)
-                    }));
+                    state.worker = Some(Worker::Scanning(start_check(days)));
                     refresh_download(&state, &wsus_url);
                 } else if (source == folder || source == report)
                     && let Some(Ok(check)) = &mut state.scan
@@ -1175,6 +1172,24 @@ mod tests {
             state.assessment().unwrap().data["Decision"]["RiskEn"],
             "Pass"
         );
+    }
+
+    #[test]
+    fn verified_patches_and_pending_investigation_share_the_first_screen() {
+        let report = Assessment {
+            code: 2,
+            folder: None,
+            data: json!({
+                "Summary":{"等级":"补丁修复完成，入侵线索待核实"},
+                "SummaryEn":{"Risk":"Patching complete, intrusion indicators need review"}
+            }),
+        };
+        let display = summary(&report, false);
+        let header = display.split_once("主机 / Host").unwrap().0;
+        assert!(header.contains(
+            "补丁修复完成，入侵线索待核实\r\nPatching complete, intrusion indicators need review"
+        ));
+        assert!(header.contains("退出码 / Exit code    2"));
     }
 
     #[test]

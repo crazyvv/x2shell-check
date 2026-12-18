@@ -301,9 +301,9 @@ If Defender detects a threat, stop execution and distribution. Preserve quaranti
 
 **The public EXE lacks an Authenticode signature.** If SmartScreen flags the app, stop and ask your security team to verify its origin and compare SHA-256 against a trusted reference. A matching hash cannot establish publisher identity. Keep existing protections enabled.
 
-下载 [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `IIS-check.exe`**，选择回溯天数（7、14、30 或 90 天，默认 30 天），然后选择**快速检查**或**管理员深度检查**。独立版仅提供图形界面，扫描全程离线，无需 PowerShell。
+下载 [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `IIS-check.exe`**，选择回溯天数（7、14、30 或 90 天，默认 30 天），点击**开始扫描**或按 Enter。独立版仅提供图形界面，扫描全程离线，无需 PowerShell。
 
-Download the Windows x64 ZIP from [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local). Extract it to a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe`**, choose 7, 14, 30 or 90 days (default 30), then select **Quick scan** or **Admin deep scan**. The standalone GUI scans offline without PowerShell.
+Download the Windows x64 ZIP from [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local). Extract it to a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe`**, choose 7, 14, 30 or 90 days (default 30), then select **Start scan** or press Enter. The standalone GUI scans offline without PowerShell.
 
 ### 系统要求与补丁范围 / System requirements and patch coverage
 
@@ -317,11 +317,15 @@ For both CVEs, these four releases lack verified applicable KBs and fixed-versio
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.8.2 本机复验 / Verify remediation
+### 2.8.3 本机复验 / Verify remediation
 
-程序以当前用户身份打开。**快速检查**核对系统、IIS、.NET 和更新，跳过入侵排查。**管理员深度检查**还会核对应用映射、进程、日志、持久化和近期文件。需要提权时，Windows 会请求确认，随后打开单独的管理员窗口，仅传递回溯天数。权限不足时，缺失的证据会标为待核实。
+程序以当前用户的权限打开，等待你开始扫描。点击“开始扫描”或在就绪窗口按 Enter，即可运行深度扫描。需要管理员权限时，Windows 会请求确认。确认后在单独的管理员窗口中扫描，仅传递回溯天数。取消授权不会启动扫描。
 
-The app opens with your current permissions. **Quick scan** checks Windows, IIS, .NET and updates. It skips intrusion checks. **Admin deep scan** also examines application mappings, processes, logs, persistence and recent files. If elevation is needed, Windows prompts for consent and opens a separate administrator window. Only the lookback period carries over. Missing evidence due to limited permissions remains unverified.
+The app opens with your current permissions and waits. Select Start scan or press Enter in the ready window to run a deep scan. If Windows prompts for elevation, approve the request to start scanning in a separate administrator window. Only the lookback period carries over. Canceling the prompt leaves the scan idle.
+
+图形版、命令行和 PowerShell 脚本均执行深度扫描，核对系统、IIS、.NET 和适用更新，并排查应用映射、进程、日志、持久化和近期文件。请用管理员权限运行命令行或脚本。
+
+The GUI, CLI and PowerShell script all run a deep scan. They check Windows, IIS, .NET and applicable updates and inspect application mappings, processes, logs, persistence and recent files. Run the CLI or script as administrator.
 
 主窗口有六个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
 
@@ -338,10 +342,10 @@ The main window has six tabs. Changes to **Days** take effect on the next scan.
 The main window supports Chinese, English and bilingual views. Reports stay bilingual. These independent examples apply to the script and the full CLI.
 
 ```powershell
-.\check-nemesiis.ps1 -Quick
+.\check-nemesiis.ps1
 .\check-nemesiis.ps1 -CompareReport 'C:\Audit\previous\result.json'
 .\check-nemesiis.ps1 -LocalPackagePath 'C:\Audit\incoming'
-.\x2shell-check.exe nemes-local --quick
+.\x2shell-check.exe nemes-local
 .\x2shell-check.exe nemes-local --compare-report 'C:\Audit\previous\result.json'
 .\x2shell-check.exe nemes-local --local-package-path 'C:\Audit\incoming'
 ```
@@ -414,7 +418,7 @@ Open **Download settings**, select **OSS** to load a local CSV or **WSUS** to en
 
 | 需求 / Goal | 操作 | Steps |
 | --- | --- | --- |
-| 本机缺项 / Missing on this host | **管理员深度检查 → 下载补丁 → 下载缺项**。按系统和已安装组件复核缺失 KB，跳过已覆盖项，按需获取前置包。 | **Admin deep scan → Download patches → Download missing**. The app rechecks applicable KBs for this OS and its components, skips covered updates and includes required prerequisites. |
+| 本机缺项 / Missing on this host | **开始扫描 → 下载补丁 → 下载缺项**。按系统和已安装组件复核缺失 KB，跳过已覆盖项，按需获取前置包。 | **Start scan → Download patches → Download missing**. The app rechecks applicable KBs for this OS and its components, skips covered updates and includes required prerequisites. |
 | 手动备包 / Manual selection | 图形版空闲时随时可点 **下载补丁**。选目标系统和 KB，必要前置包也要勾选，再点 **下载所选**。 | When the GUI is idle, select **Download patches**, choose a target and check each KB and prerequisite. Select **Download selected**. |
 
 ##### OSS
@@ -743,9 +747,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.2 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.8.3 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.2 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.8.3 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -855,9 +859,13 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 #### 如何判读 / Read the results
 
-2.8.2 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+**补丁修复完成，入侵线索待核实**（退出码 `2`）表示适用补丁与必要的整机重启均已核实，仍需复核可疑活动或补齐审计证据。请先保全日志和主机证据。仅因入侵排查未完成，无需重复安装补丁或重启。命中关联入侵线索或已知恶意文件哈希时，仍优先显示**紧急**（退出码 `5`）。
 
-In 2.8.2 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+**Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
+
+2.8.3 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+
+In 2.8.3 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
@@ -974,7 +982,8 @@ Check each applicable update against current registration. A historical success 
 | 1 | 高危 / High | IIS Web 服务已安装，存在低版本组件或系统。核对并修复。Verify and update outdated components or Windows on the IIS host. |
 | 6 | 警告 / Warning | 无 W3SVC，.NET 组件低于基线。核对其他宿主。Check other hosts of the outdated ASP.NET runtime. |
 | 4 | 较高 / Elevated | 核对重启顺序或旧版模块加载。Check reboot order or an older module still loaded. |
-| 2 | 待核实 / Needs review | 核对适用范围、采集缺口与告警。Review scope, gaps and findings against EDR, WAF and deployment records. |
+| 2 | 补丁修复完成，入侵线索待核实 / Patching complete, intrusion indicators need review | 核对日志、终端告警和变更记录。Review logs, endpoint alerts and change records. |
+| 2 | 待核实 / Needs review | 核实适用范围、安装及重启证据，按提示补证。Check applicability, installation and reboot evidence. Follow the guidance for any missing evidence. |
 | 0 | 通过 / Pass | 未安装 IIS Web 服务，.NET 已达标或不适用，未见需复核线索。Windows IIS absent, .NET verified or inapplicable and no alerts. |
 | 0 | 已修复 / Patched | IIS 主机适用更新及审计证据符合要求，范围内未见异常。Applicable updates and required audit checks verified on the IIS host. Review external history separately. |
 | 3 | 运行失败 / Incomplete | 核对 Windows 环境、程序位数、目录和权限。Check Windows, architecture, folder and access rights. |

@@ -23,12 +23,15 @@ const DEEP_WINDOW: &str =
     "请在管理员窗口查看深度检查。 / Follow the deep scan in the administrator window.";
 const IMPORT_HELP: &str = "选择本地 CAB、MSU 或文件夹，检查文件摘要及微软签名。请先扫描本机，再核对适用性。\n\
     Select a local CAB, MSU or folder to verify digests and Microsoft signatures. Scan this device first to check applicability.";
-const SCAN_HELP: &str = "快速检查核对 IIS、.NET 和补丁。管理员深度检查还会排查请求、进程和文件。检查全程离线，按需导出。\n\
-    Quick scan checks IIS, .NET and updates. Admin deep scan also reviews requests, processes and files. Scans stay offline. Export on demand.";
+pub(super) fn scan_help(lang: Lang) -> &'static str {
+    tr(
+        lang,
+        "深度扫描核对 IIS、.NET 和补丁，并排查请求、进程和文件。需要管理员权限，全程离线，按需导出。\n\
+        A deep scan checks IIS, .NET, updates, requests, processes and files. Administrator access is required. Scans stay offline. Export on demand.",
+    )
+}
 const STAGING_HELP: &str = "无需扫描即可备包。通过「下载配置」设置 WSUS、OSS 或选择本地文件。\n\
     Stage packages without a scan. Use Downloads for WSUS, OSS or local files.";
-const QUICK_SCOPE: &str = "快速检查未排查入侵。请选择管理员深度检查，采集历史请求、进程和文件证据。\n\
-    Quick scan skips intrusion checks. Select Admin deep scan to review requests, processes and files.";
 const ATTRIBUTION_NOTE: &str = "两项可能共享证据。可疑请求本身无法确认利用成功。\n\
     Evidence may overlap. A suspicious request alone cannot establish exploitation.";
 const FINDING_LIMIT: &str = "优先展示紧急线索，最多 20 条。 / Up to 20 findings, urgent items first. See the full report for details.";
@@ -46,8 +49,8 @@ const COMPARISON_NOTE: &str = "按主机名匹配。请核实基线、时段和�
     Matched by host name. Verify baseline, dates and scope. Fewer findings do not prove eradication.";
 const COMPARE_HELP: &str = "选择同一台主机之前导出的 result.json。对比不会改变当前检测结论。\n\
     Select a prior result.json for this host. The comparison does not change the current verdict.";
-const SCAN_FIRST: &str = "请先检查本机。需要完整的历史事件和文件证据时，请选择管理员深度检查。\n\
-    Scan this device first. Select Admin deep scan for event and file evidence.";
+const SCAN_FIRST: &str = "请点击“开始扫描”检查本机，完成后可在此查看结果。\n\
+    Select Start scan to check this device. Review results here when the scan finishes.";
 const CHECK_ACCESS: &str = "请检查管理员权限和系统访问权限。\n\
     Check administrator access and system permissions.";
 
@@ -117,8 +120,7 @@ enum Action {
     Manual,
     CopyPackage(CopyKind),
     OpenPackages,
-    Quick,
-    Deep,
+    Scan,
     Compare,
     Open(bool),
     Copy,
@@ -389,7 +391,6 @@ pub(super) struct Dashboard {
     tab: Tab,
     lang: Lang,
     elevated: bool,
-    deep: bool,
     job: Job,
     days: u32,
     wsus_url: String,
@@ -653,7 +654,7 @@ impl CveView<'_> {
         )
     }
 
-    fn column(&self, quick: bool) -> Div {
+    fn column(&self) -> Div {
         let tone = status_tone(&self.assessment["PatchState"]);
         col()
             .flex_1()
@@ -673,7 +674,7 @@ impl CveView<'_> {
                 15.,
                 status_tone(&self.assessment["IncidentState"]),
             ))
-            .when(!quick, |v| v.child(label(self.requests(), 13., INK)))
+            .child(label(self.requests(), 13., INK))
             .child(label(
                 format!("{}    {}", tr(self.lang, "审计 / Audit"), self.coverage()),
                 13.,
@@ -863,7 +864,6 @@ impl Dashboard {
             tab: Tab::Overview,
             lang: Lang::Both,
             elevated: desk::elevated(),
-            deep: false,
             job: Job::Download,
             days: Options::default().days,
             wsus_url: String::new(),
@@ -881,28 +881,23 @@ impl Dashboard {
             && let Some(days) = desk::requested_deep_days()
         {
             view.days = days;
-            view.begin(true, window, cx);
+            view.begin(window, cx);
         }
         view
     }
 
-    fn begin(&mut self, deep: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.scroll.set_offset(Default::default());
         self.started = Instant::now();
         self.seconds = 0;
         self.phase = Phase::Running(0);
-        self.deep = deep;
         self.download_result = None;
         self.tab = Tab::Overview;
         self.notice.clear();
         EXIT.store(3, Ordering::Relaxed);
         window.set_window_title(&self.phase.title());
-        let updates = if deep {
-            start_check(self.days)
-        } else {
-            crate::start_quick(self.days)
-        };
+        let updates = start_check(self.days);
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1124,9 +1119,8 @@ impl Dashboard {
                 })
                 .detach();
             }
-            Action::Quick => self.begin(false, window, cx),
-            Action::Deep if self.elevated => self.begin(true, window, cx),
-            Action::Deep => {
+            Action::Scan if self.elevated => self.begin(window, cx),
+            Action::Scan => {
                 self.in_dialog = true;
                 let days = self.days;
                 cx.spawn(async move |this, cx| {
@@ -1258,14 +1252,11 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let name = name.into();
-        let start =
-            matches!(action, Action::Quick | Action::Deep) && matches!(self.phase, Phase::Idle);
-        let primary = match action {
-            Action::Deep => self.elevated,
-            Action::Quick => !self.elevated,
-            Action::Open(false) | Action::Packages(Job::Missing) => true,
-            _ => false,
-        };
+        let start = matches!(action, Action::Scan) && matches!(self.phase, Phase::Idle);
+        let primary = matches!(
+            action,
+            Action::Scan | Action::Open(false) | Action::Packages(Job::Missing)
+        );
         let selected = matches!(action, Action::View(tab) if self.tab == tab)
             || matches!(action, Action::Lookback(days) if self.days == days);
         let enabled = match action {
@@ -1297,8 +1288,7 @@ impl Dashboard {
             Action::Lookback(days) => ("lookback", days).into(),
             Action::View(tab) => ("nav", tab as u32).into(),
             Action::Language => "language".into(),
-            Action::Deep => "deep".into(),
-            Action::Quick => "quick".into(),
+            Action::Scan => "scan".into(),
             Action::Compare => "compare".into(),
             Action::Pause => "pause".into(),
             Action::Cancel => "cancel".into(),
@@ -1394,16 +1384,14 @@ impl Dashboard {
         nav
     }
 
-    fn scans(&self, cx: &mut Context<Self>) -> Div {
-        row()
-            .gap_2()
-            .flex_wrap()
-            .child(self.button(tr(self.lang, "快速检查 / Quick scan"), Action::Quick, cx))
-            .child(self.button(
-                tr(self.lang, "管理员深度检查 / Admin deep scan"),
-                Action::Deep,
-                cx,
-            ))
+    fn scan_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = match self.phase {
+            Phase::Idle => "开始扫描 / Start scan",
+            Phase::Running(_) => "扫描中 / Scanning",
+            Phase::Complete(_) => "重新扫描 / Rescan",
+            Phase::Failed(_) => "重试 / Retry",
+        };
+        self.button(tr(self.lang, label), Action::Scan, cx).px_4()
     }
 
     fn package_buttons(&self, cx: &mut Context<Self>) -> Div {
@@ -1545,21 +1533,21 @@ impl Dashboard {
                             .child(bold(tr(lang, "就绪 / Ready"), 13., TEAL)),
                     ),
             )
-            .child(label(tr(lang, SCAN_HELP), 14., INK))
+            .child(label(scan_help(lang), 14., INK))
             .child(bold(
                 tr(lang, "日志与文件回溯范围 / Log and file lookback"),
                 13.,
                 MUTED,
             ))
             .child(choices)
-            .child(self.scans(cx))
+            .child(self.scan_button(cx))
             .child(label(
                 tr(
                     lang,
                     if self.elevated {
                         "按 Enter 开始深度检查。 / Press Enter for an administrator scan."
                     } else {
-                        "按 Enter 开始快速检查。 / Press Enter for a quick scan."
+                        "按 Enter 开始扫描，Windows 将请求管理员授权。 / Press Enter to start. Windows will request administrator approval."
                     },
                 ),
                 13.,
@@ -1711,8 +1699,7 @@ impl Dashboard {
                     TEAL,
                 )),
         );
-        let stages: &[u8] = if self.deep { &[1, 2, 3, 4] } else { &[1, 2, 4] };
-        for (index, &stage) in stages.iter().enumerate() {
+        for stage in 1..=4 {
             let active = stage == current;
             let done = stage < current;
             list = list.child(
@@ -1732,21 +1719,14 @@ impl Dashboard {
                                 if done {
                                     "✓".into()
                                 } else {
-                                    (index + 1).to_string()
+                                    stage.to_string()
                                 },
                                 14.,
                                 if active || done { PAPER } else { MUTED },
                             )),
                     )
                     .child(label(
-                        tr(
-                            self.lang,
-                            if !self.deep && stage == 2 {
-                                "IIS 与适用更新 / IIS and applicable updates"
-                            } else {
-                                stage_name(stage)
-                            },
-                        ),
+                        tr(self.lang, stage_name(stage)),
                         15.,
                         if active { TEAL } else { INK },
                     )),
@@ -1775,32 +1755,28 @@ impl Dashboard {
             .overflow_hidden()
             .child(
                 row()
-                    .items_stretch()
+                    .gap_3()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(label(tr(lang, "综合结论 / Overall"), 13., MUTED).flex_shrink_0())
                     .child(
                         col()
-                            .w(px(162.))
-                            .p_3()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .child(label(tr(lang, "综合结论 / Overall"), 13., MUTED))
+                            .flex_1()
+                            .min_w_0()
                             .when(lang != Lang::En, |v| {
-                                v.child(bold(text(&decision["Risk"]), 27., tone))
+                                v.child(bold(text(&decision["Risk"]), 22., tone))
                             })
                             .when(lang != Lang::Zh, |v| {
-                                v.child(bold(text(&decision["RiskEn"]), 17., tone))
-                            })
-                            .when(data["CheckMode"] == "QUICK", |v| {
-                                let text = tr(
-                                    lang,
-                                    "快速检查未排查入侵。\nIntrusion checks skipped in quick mode.",
-                                );
-                                v.child(label(text, 13., OCHRE))
+                                v.child(bold(text(&decision["RiskEn"]), 16., tone))
                             }),
-                    )
-                    .children(
-                        cve_views(data)
-                            .map(|view| view.localized(lang).column(data["CheckMode"] == "QUICK")),
                     ),
+            )
+            .child(
+                row()
+                    .items_stretch()
+                    .children(cve_views(data).map(|view| view.localized(lang).column())),
             )
             .child(
                 metric_row()
@@ -1858,10 +1834,6 @@ impl Dashboard {
         let lang = self.lang;
         let metric = |title: &str, value: String, tone| metric(tr(lang, title), value, tone);
         let mut cards = panel().overflow_hidden();
-        if self.tab == Tab::Findings && data["CheckMode"] == "QUICK" {
-            cards = cards.child(bold(tr(lang, QUICK_SCOPE), 15., OCHRE).p_4());
-            return self.gaps(cards, data);
-        }
         if self.tab == Tab::Findings {
             cards = cards.child(item(
                 tr(lang, "需复核线索 / Findings"),
@@ -1943,15 +1915,7 @@ impl Dashboard {
                     ))
                     .child(metric(
                         "Defender 历史日志 / Defender event history",
-                        tr(
-                            lang,
-                            if data["CheckMode"] == "QUICK" {
-                                "已跳过 / Skipped"
-                            } else {
-                                "单独检查 / Checked separately"
-                            },
-                        )
-                        .to_owned(),
+                        tr(lang, "单独检查 / Checked separately").to_owned(),
                         INK,
                     )),
             );
@@ -2505,18 +2469,7 @@ impl Dashboard {
             Tab::Overview => {
                 let header = row()
                     .gap_3()
-                    .child(bold(
-                        tr(
-                            lang,
-                            if data["CheckMode"] == "QUICK" {
-                                "快速检查 / Quick scan"
-                            } else {
-                                "深度检查 / Deep scan"
-                            },
-                        ),
-                        14.,
-                        TEAL,
-                    ))
+                    .child(bold(tr(lang, "深度检查 / Deep scan"), 14., TEAL))
                     .child(
                         bold(text(&data["Host"]), 16., INK)
                             .truncate()
@@ -2634,7 +2587,7 @@ impl Render for Dashboard {
                     Action::Days,
                     cx,
                 ))
-                .child(self.scans(cx))
+                .child(self.scan_button(cx))
                 .child(div().flex_1());
             if matches!(self.phase, Phase::Complete(_)) {
                 footer = footer.child(self.button(
@@ -2694,15 +2647,7 @@ impl Render for Dashboard {
                             && !event.is_held
                             && event.keystroke.modifiers == Default::default() =>
                     {
-                        this.act(
-                            if this.elevated {
-                                Action::Deep
-                            } else {
-                                Action::Quick
-                            },
-                            window,
-                            cx,
-                        );
+                        this.act(Action::Scan, window, cx);
                         cx.stop_propagation();
                         return;
                     }
@@ -2750,6 +2695,17 @@ impl Render for Dashboard {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn shared_idle_instructions_explain_the_full_scan_and_elevation() {
+        let zh = scan_help(Lang::Zh);
+        let en = scan_help(Lang::En);
+        assert!(zh.contains("管理员权限") && zh.contains("请求、进程和文件"));
+        assert!(
+            en.contains("Administrator access") && en.contains("requests, processes and files")
+        );
+        assert_eq!(scan_help(Lang::Both), format!("{zh}\n{en}"));
+    }
+
     #[test]
     fn desktop_tabs_preserve_navigation_order_in_both_renderers() {
         assert_eq!(

@@ -4,6 +4,15 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.3 深度扫描与综合结论 / Deep scan and overall verdict
+
+- 普通账号打开桌面程序时应等待操作。分别点击“开始扫描”和按 Enter，确认均在需要时请求提权。取消授权应保持待命。确认授权后，在管理员窗口核对回溯天数和深度检查结果。
+  Open the desktop app as a standard user. Confirm it waits for input. Test both Start scan and Enter. Each should prompt for elevation when needed. Cancel to confirm the app stays idle, then approve and verify the lookback and deep scan results in the administrator window.
+- 在图形版、Rust 命令行和 PowerShell 中对照首屏、退出码及导出报告。适用补丁及必要的重启已核实，但仍需复核线索时，应显示“补丁修复完成，入侵线索待核实”（退出码 `2`）。未能核实重启时不能显示修复完成。已知恶意文件哈希或关联入侵线索优先判为紧急（退出码 `5`）。
+  Compare the initial results, exit codes and reports from the GUI, Rust CLI and PowerShell. With all applicable updates and required reboots verified, unresolved indicators should yield “Patching complete, intrusion indicators need review” (exit code `2`). Missing reboot evidence must prevent that verdict. A known malicious hash or correlated indicators take priority as Critical (exit code `5`).
+- 无 IIS Web 服务、.NET 已核实或不适用且无可疑线索时，只有历史审计缺口应为通过（退出码 `0`）。
+  With no IIS web service, .NET verified or inapplicable and no suspicious indicators, historical audit gaps alone should allow Pass (exit code `0`).
+
 ## 2.8.2 交付检查 / Package checks
 
 - 在 GPUI 和 Win32 窗口核对六个标签、语言切换、扫描和按需导出。核对程序、随附说明、CSV 示例和独立脚本不含项目仓库链接。
@@ -21,8 +30,8 @@ Patch compliance, signs of compromise and attribution are separate questions. Ve
 
 ## 2.8.0 验证范围 / Verification scope
 
-1. 用普通账号启动，取消管理员检查后仍可快速检查。确认未读取深度日志，权限不足保留未知。以管理员权限运行深度检查，核对站点、CLR、处理程序映射和事件来源。
-   Open as a standard user. Cancel elevation and verify that quick scan remains available. Confirm skipped channels and unknown results. Check site, CLR, handler and event evidence in an elevated scan.
+1. 以管理员权限核对站点、CLR、处理程序映射和事件来源。权限不足时确认缺失证据仍标为未知。
+   Verify site, CLR, handler and event evidence as administrator. Confirm that inaccessible evidence remains unknown.
 2. 分别选择旧报告、其他主机的报告、更新的报告和无效文件，仅接受先前同主机的双漏洞快照。检查报告转义和未导出时的磁盘状态。
    Test older, foreign, newer and malformed snapshots. Accept only an earlier dual-CVE report for the same host name. Confirm output escaping and no automatic GUI export.
 3. 隔离网络后校验本地文件和目录。下载中断后重新启动，验证续传、篡改检测、整包签名和前置包。不得启动安装或改写系统更新策略。

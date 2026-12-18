@@ -122,6 +122,10 @@ public static class NemesWindow {
         return SendMessageTimeout(control, WM_GETTEXT, new IntPtr(text.Capacity), text,
             SMTO_ABORTIFHUNG, 1000, out result) == IntPtr.Zero ? "" : text.ToString();
     }
+    public static bool HasSingleStartButton(IntPtr hwnd, uint expectedPid) {
+        return Button(hwnd, expectedPid, 13, true) != IntPtr.Zero &&
+            GetDlgItem(hwnd, 24) == IntPtr.Zero && GetDlgItem(hwnd, 25) == IntPtr.Zero;
+    }
     public static bool CheckDaysButton(IntPtr hwnd, uint expectedPid, bool click, string caption) {
         IntPtr button = Button(hwnd, expectedPid, 15, true);
         if (button == IntPtr.Zero) return false;
@@ -762,6 +766,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                     }
                     $compat=($class.ToString() -ceq 'NemesIISLocalCompat')
                     if ($compat) {
+                        Assert-Test ([NemesWindow]::HasSingleStartButton($window,$App.Id)) 'Win32 has a single enabled Start scan button'
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'Win32 report button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'Win32 download button is enabled before scanning or entering an address'
@@ -1265,26 +1270,8 @@ function Test-DefenderReport($Report, $Service) {
     Write-Host "PASS  Defender service unchanged / 服务状态未改变  service=$expected live=$($Report.DefenderLive)"
 }
 
-function Test-QuickComparison($Entry,$PriorPath) {
-    $destination=Join-Path $scratch "quick-$Entry"
-    if ($Entry -eq 'PS1') {
-        $program=Join-Path $PSHOME 'powershell.exe'
-        $cmd='-NoProfile -NonInteractive -File "{0}" -Quick -CompareReport "{1}" -OutputDirectory "{2}"' -f $scanner,$PriorPath,$destination
-    } else {
-        $program=$exe
-        $cmd='nemes-local --quick --compare-report "{0}" --output-directory "{1}"' -f $PriorPath,$destination
-    }
-    $run=Start-Process -FilePath $program -WorkingDirectory $working -ArgumentList $cmd -PassThru -Wait -NoNewWindow -RedirectStandardOutput "$destination.out" -RedirectStandardError "$destination.err"
-    Assert-Test ($run.ExitCode -in 0,1,2,4,5,6) "$Entry quick scan and comparison completed (exit $($run.ExitCode))"
-    $dir=Get-NewReportFolder $destination @()
-    $quick=Get-Content -Raw -LiteralPath (Join-Path $dir 'result.json') -Encoding UTF8 | ConvertFrom-Json
-    Assert-Test ($quick.CheckMode -ceq 'QUICK' -and $quick.ScannedFiles -eq 0 -and !$quick.Logs.Count -and !$quick.Workers.Count) "$Entry quick scope"
-    Assert-Test ($quick.Comparison.Rows.Count -ge 15 -and $quick.Decision.CoverageState -ceq 'LIMITED') "$Entry comparison rows with limited coverage"
-    Assert-Test ($quick.HostProfile.State -and $quick.HostProfile.ReasonEn -and $quick.HostProfile.ReasonZh) "$Entry bilingual system profile"
-    Assert-Test ((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $dir 'report.html')) -match 'Before and after') "$Entry comparison in report"
-    Write-Host "PASS  $Entry quick scan and same-host report comparison / 快速检查与旧报告对比"
-}
-
+# Reuse the pre-IIS report for the next deep scan on the same VM.
+$priorReports=@{}
 function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     # Keep reports and console diagnostics private. Emit only fixed assertions and aggregate measurements.
     # 主机明细和标准输出仅留在虚拟机临时目录，日志只记录断言与统计结果。
@@ -1311,6 +1298,11 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
             $argsText+=' -Days 1 -MaxEvents 2000 -MaxFiles 20000 -MaxFindings 2000 -MaxLogMB 8 -TimeLimitSeconds 150'
             if ($Scenario -eq 'page-compiled') { $argsText+=' -WebRoot "{0}" -LogPath "{1}"' -f $extraWeb,$extraLogs }
         }
+    }
+    $compare=$Scenario -eq 'logging-disabled' -and !$gui
+    if ($compare) {
+        $flag=if ($Entry -eq 'EXE') { '--compare-report' } else { '-CompareReport' }
+        $argsText+=' {0} "{1}"' -f $flag,$priorReports[$Entry]
     }
     $prior=@()
     if ($dest -eq $exeFolder) { $prior=@([IO.Directory]::GetDirectories($dest,'NemesIIS-*')) }
@@ -1401,7 +1393,15 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     Assert-Test ($report.Decision.ExitCode -eq $run.ExitCode) 'report and process exit code agree'
     Test-BilingualReport $report $folder
-    if ($Scenario -eq 'absent' -and !$gui) { Test-QuickComparison $Entry $jsonPath }
+    Assert-Test ($report.CheckMode -ceq 'DEEP' -and $report.Channels.Name -contains 'Security4688') "$Entry deep scan includes process audit collection"
+    if ($Scenario -eq 'absent' -and !$gui) { $priorReports[$Entry]=$jsonPath }
+    if ($compare) {
+        $mode=@($report.Comparison.Rows | Where-Object MetricEn -eq 'Scan mode')
+        Assert-Test ($report.Comparison.Rows.Count -ge 15 -and $mode.Count -eq 1 -and $mode[0].Before -ceq 'DEEP' -and $mode[0].After -ceq 'DEEP') "$Entry deep scan comparison"
+        Assert-Test ($report.HostProfile.State -and $report.HostProfile.ReasonEn -and $report.HostProfile.ReasonZh) "$Entry bilingual system profile"
+        Assert-Test ((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $folder 'report.html')) -match 'Before and after') "$Entry comparison in report"
+        Write-Host "PASS  $Entry deep scan and same-host report comparison / 深度检查与同主机旧报告对比"
+    }
     if ($Scenario -eq 'absent' -and $Entry -eq 'PS1') { Test-PatchedReplay $jsonPath }
     if ($Scenario -eq 'absent' -and $Entry -eq 'EXE') {
         # This replay runs inside the Rust test harness only, never the distributed binary.

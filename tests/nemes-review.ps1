@@ -28,6 +28,6 @@
         Assert-Result $ok $true "reject prior report $reason"
     }
     $h=[Text.StringBuilder]::new()
-    Add-NemesReviewHtml $h @{Comparison=$diff; Remediation=$plan; CheckMode='QUICK'; HostProfile=@{ReasonZh='<bad>'; ReasonEn='x&y'}}
-    Assert-Result ($h.ToString() -match 'Quick mode omits intrusion checks' -and $h.ToString() -match 'Before and after' -and !$h.ToString().Contains('<bad>')) $true 'review HTML escaping and coverage'
+    Add-NemesReviewHtml $h @{Comparison=$diff; Remediation=$plan; HostProfile=@{ReasonZh='<bad>'; ReasonEn='x&y'}}
+    Assert-Result ($h.ToString().Contains('x&amp;y') -and $h.ToString() -match 'Before and after' -and !$h.ToString().Contains('<bad>')) $true 'review HTML escaping and comparison'
 }

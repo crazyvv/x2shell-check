@@ -23,6 +23,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $dir 'web.config'),$prop.Value)
     }
     $r=New-Check
+    if ($r.CheckMode -cne 'DEEP') { throw 'Expected a deep scan' }
     $r.W3SVC='Running'
     Get-IisDependencies ([xml]$fixture.host)
     if ($r.Applications.Count -ne $fixture.rows.Count) { throw 'missing applications' }
@@ -38,12 +39,5 @@ try {
     $r.W3SVC='Stopped'
     Get-IisDependencies ([xml]$fixture.host)
     if ($r.Applications[0].State -ne 'SERVICE_STOPPED' -or $r.Applications[0].CLR -ne 'v2.0') { throw 'stopped service hides evidence' }
-    $r=New-Check
-    $r.CheckMode='QUICK'
-    $r.W3SVC='Running'
-    function Get-IisPoolWorkers { throw 'quick check queried live workers' }
-    function Get-IisAppMapping { throw 'quick check read application web.config' }
-    Get-IisDependencies ([xml]$fixture.host)
-    if ($r.Applications[0].CLR -ne 'v2.0' -or $r.Applications[0].Mapping -ne 'UNKNOWN') { throw 'quick mode coverage' }
     Write-Output 'Application pool and classic ASP.NET mapping tests passed.'
 } finally { [IO.Directory]::Delete($temp,$true) }

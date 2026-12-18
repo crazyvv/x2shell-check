@@ -79,9 +79,6 @@ pub(super) struct Options {
     /// 回溯天数 / Lookback in days (1–365)
     #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().days, value_parser = clap::value_parser!(u32).range(1..=365)))]
     pub(super) days: u32,
-    /// 快速检查仅采集组件和补丁，不检查入侵 / Quick component and patch check without intrusion analysis
-    #[cfg_attr(not(feature = "desktop"), arg(long))]
-    pub(super) quick: bool,
     /// 与同一主机的旧 result.json 比较 / Compare an older result.json from this host
     #[cfg(not(feature = "desktop"))]
     #[arg(long)]
@@ -141,7 +138,6 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             days: 30,
-            quick: false,
             #[cfg(not(feature = "desktop"))]
             compare_report: None,
             #[cfg(not(feature = "desktop"))]
@@ -405,7 +401,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.2","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.3","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -415,6 +411,7 @@ impl Scan {
             "Counts":{"Request":0,"Process":0,"WebShell":0,"File":0,"Persistence":0,"Account":0,"Defender":0,"Incident":0,"MaliciousFile":0,"Inventory":0},
             "Limits":{"LogMBPerType":options.max_log_mb,"DirectoryEntries":options.max_files,"EventsPerChannel":options.max_events,"Findings":options.max_findings,"Seconds":options.time_limit_seconds,"FileReadMB":128}
         });
+        data["CheckMode"] = json!("DEEP");
         data["CVEs"] = json!(["CVE-2026-142748", "CVE-2026-105519"]);
         data["W3CState"] = json!("UNKNOWN");
         data["W3CEnabled"] = Value::Null;
@@ -625,32 +622,15 @@ impl Scan {
     }
 
     fn collect(&mut self, progress: &mut impl FnMut(u8)) {
-        self.data["CheckMode"] = json!(if self.options.quick { "QUICK" } else { "DEEP" });
         progress(1);
         self.data["DefenderService"] = json!(persistence::defender_service());
         let events = events::collect(self);
         let host = host::inventory(self);
         progress(2);
         iis::collect(self);
-        if !self.options.quick {
-            process::collect(self, &events);
-        }
+        process::collect(self, &events);
         host::collect_updates(self, &events, host);
         drop(events);
-        if self.options.quick {
-            // Unexamined channels must not appear as negative findings.
-            for area in ["Security", "Worker", "IISLog", "File", "Tasks"] {
-                self.gap_en(
-                    area,
-                    "快速检查未采集此项，需管理员深度检查",
-                    "Not collected in quick mode. Run an administrator deep scan.",
-                );
-            }
-            self.data["FinishedUtc"] = json!(Utc::now());
-            self.traces.sort();
-            self.data["Decision"] = decision::evaluate(&self.data, &self.traces);
-            return;
-        }
         if !self.expired() {
             persistence::collect(self)
         } else {
@@ -845,6 +825,7 @@ mod tests {
     #[cfg(not(feature = "desktop"))]
     #[test]
     fn rejects_remote_inputs_and_invalid_limits() {
+        assert!(crate::Cli::try_parse_from(["x2shell-check", "nemes-local", "--quick"]).is_err());
         for args in [
             ["--web-root", r"\\server\share"],
             ["--local-package-path", r"\\server\packages"],

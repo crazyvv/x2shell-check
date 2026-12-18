@@ -196,9 +196,6 @@ pub fn overview(data: &Value, l: Lang) -> String {
         l.pair(&val(&d["Risk"]), &val(&d["RiskEn"])),
         val(&data["Host"])
     )];
-    if data["CheckMode"] == "QUICK" {
-        s.push(l.pair("快速检查仅核实环境和补丁。请运行管理员深度检查以排查入侵。","Quick mode checks components and patches only. Run a deep scan for intrusion evidence."))
-    }
     for k in ["Framework", "IIS"] {
         let c = &d[k];
         s.push(format!(

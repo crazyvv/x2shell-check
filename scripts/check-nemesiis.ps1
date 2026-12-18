@@ -73,11 +73,8 @@
   单凭这些标志无法确认本次补丁仍需重启。
 
   Exit codes / 退出码
-  0 Pass（通过）/ Patched（已修复）   1 High（高危）   2 Review（待核实）   3 Failed（运行失败）
+  0 Pass（通过）/ Patched（已修复）   1 High（高危）   2 Review（补丁或入侵线索待核实）   3 Failed（运行失败）
   4 Elevated（较高）   5 Critical（紧急）   6 Warning（警告）
-.PARAMETER Quick
-  快速检查环境和更新，跳过入侵排查。完整检查请以管理员身份运行并省略此开关。
-  Inspect components and updates only. Omit this switch and run as administrator for a deep scan.
 .PARAMETER CompareReport
   与本机之前生成的 result.json 比较。仅供复验，不改变检测结论。
   Absolute path to an earlier local result.json. Comparison never changes the assessment.
@@ -238,7 +235,6 @@
 param(
     [ValidateRange(1,365)][int]$Days = 30,
     [string]$OutputDirectory,
-    [switch]$Quick,
     [string]$CompareReport,
     [string[]]$WebRoot = @(),
     [string[]]$LogPath = @(),
@@ -433,7 +429,6 @@ $NemesLabelsZh = [ordered]@{
 # Translate only known messages. Never rewrite a site name, host, path or certificate subject.
 # 仅翻译工具生成的文案，站点名、主机名、路径和证书主体保留原文。
 $NemesEnglish = @{
-    '快速检查未采集此项，需管理员深度检查' = 'Not collected in quick mode. Run an administrator deep scan.'
     '子进程映像位于 ProgramData，文件名与已知活动相符，需核对签名与哈希' = 'The child image in ProgramData has a name used in a known campaign. Verify its signature and hash.'
     '同一 IIS 工作进程编译或加载动态程序集后 10 秒内启动可疑子进程，仅供关联复核' = 'The same IIS worker launched a suspicious child within 10 seconds of compilation or a dynamic assembly load. Corroboration required.'
     'IIS 工作进程崩溃记录，需对照请求时序' = 'IIS worker crash recorded. Compare with the request timeline.'
@@ -576,7 +571,6 @@ $NemesEnglish = @{
     '核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。' = 'Check the Windows update for IIS or its replacement, OS build and UBR. Verify a subsequent reboot for regular updates.'
     '.NET 和 IIS 均低于修复基线。按各自适用的 KB 完成更新后，整机重启并复查。' = 'Both .NET and IIS are below their fixes. Apply the applicable KBs, reboot the host and check again.'
     '.NET 更新已生效，IIS 更新仍需核实。请核对 Windows 补丁、系统版本和重启证据。' = 'The .NET update is effective. Check the Windows update for IIS, OS version and reboot evidence.'
-    '.NET 和 IIS 更新均已核实，仍有审计缺口或线索。请保全日志并逐项复核。' = 'Both .NET and IIS updates are verified. Preserve logs and review the remaining audit gaps or findings.'
     '.NET 和 IIS 两项修复均已核实。保留报告，另行核对历史审计覆盖。' = 'Both .NET and IIS fixes are verified. Keep the report and check historical audit coverage separately.'
     '.NET 和 IIS 均需核实。请按两项结果分别核对组件、更新和整机重启证据。' = 'Both .NET and IIS need verification. Check the components, updates and reboot evidence for each result.'
     'Defender 历史通道不存在或为空' = 'The Defender event log is absent or empty.'
@@ -671,6 +665,10 @@ $NemesEnglish = @{
     '较高' = 'Elevated'
     '警告' = 'Warning'
     '待核实' = 'Needs review'
+    '补丁修复完成，入侵线索待核实' = 'Patching complete, intrusion indicators need review'
+    '适用补丁和重启要求均已核实。入侵排查存在采集缺口，请用集中日志或终端记录补证。' = 'All applicable updates and reboot requirements are verified. Use central logs or endpoint records to fill the gaps in the intrusion assessment.'
+    '适用补丁和重启要求均已核实。请保全日志和主机证据，逐项复核可疑线索。' = 'All applicable updates and reboot requirements are verified. Preserve logs and host evidence and review each indicator.'
+    '适用补丁和重启要求均已核实。工作进程加载版本仍待确认，请核对模块加载记录，保全日志并复核入侵线索。' = 'All applicable updates and reboot requirements are verified. The version loaded by the worker is still unknown. Check module load records, preserve logs and review the indicators.'
     '已修复' = 'Patched'
     '通过' = 'Pass'
     '本机整改通过。未安装 IIS Web 服务器和 W3SVC，适用的 .NET 更新、组件版本和补丁后整机重启均已核实。历史审计覆盖单独列示。' = 'Local remediation passed. IIS Web Server and W3SVC are absent. Applicable .NET updates, component versions and a subsequent reboot are verified. Historical audit coverage is shown separately.'
@@ -970,12 +968,12 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.8.3'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
-        Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
+        CheckMode = 'DEEP'; Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
         IIS = '未知'; W3SVC = '未知'; AspNet = '未知'; Net35 = $false; Net4 = ''; Release = 0
         FrameworkInstalled = $null; Net4Installed = $null; Net35Known = $null
         IISInstalled = $null; WebServiceInstalled = $null; WebRoleInstalled = $null; WebServerFeatureInstalled = $null; IISEvidence = @()
@@ -1723,9 +1721,21 @@ function Get-Decision($Data) {
             $rank='待核实'; $code=2; $action='IIS Web 角色与 W3SVC 证据不一致。请核对角色和服务状态，仍须检查适用的 Windows 安全更新。'
         } elseif ($code -eq 0 -and $os -eq 'PATCHED' -and !$noFramework) {
             $action='.NET 和 IIS 两项修复均已核实。保留报告，另行核对历史审计覆盖。'
-        } elseif ($code -eq 2 -and $patch -eq 'PATCHED' -and $iis.Restart -eq 'NOT_REQUIRED' -and $signals) {
-            $action='.NET 和 IIS 更新均已核实，仍有审计缺口或线索。请保全日志并逐项复核。'
         }
+    }
+    # Only the reason for review changes. Keep exit code 2 and any urgent verdict.
+    # 仅在所有适用修复已核实时区分入侵复核，保留退出码及更高优先级的结论。
+    $patched=($Data.WebServiceInstalled -eq $true -and $os -eq 'PATCHED' -and
+        ($noFramework -or $patch -eq 'PATCHED') -and $Data.WebServerFeatureInstalled -ne $false) -or
+        ($Data.WebServiceInstalled -eq $false -and $patch -eq 'PATCHED' -and $os -eq 'NOT_APPLICABLE')
+    $incidentReview=$incident -in 'REVIEW','ATTEMPT' -or
+        ($incident -eq 'INCOMPLETE' -and @($Data.Gaps.Keys -notlike 'Worker | *').Count)
+    if ($code -eq 2 -and $patched -and $incidentReview) {
+        $rank='补丁修复完成，入侵线索待核实'
+        $action=if ($runtime -eq 'UNKNOWN') { '适用补丁和重启要求均已核实。工作进程加载版本仍待确认，请核对模块加载记录，保全日志并复核入侵线索。' }
+            elseif ($incident -eq 'INCOMPLETE') { '适用补丁和重启要求均已核实。入侵排查存在采集缺口，请用集中日志或终端记录补证。' }
+            elseif ((!$noFramework -and $Data.Restart -eq 'VERIFIED') -or $iis.Restart -eq 'VERIFIED') { '补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。' }
+            else { '适用补丁和重启要求均已核实。请保全日志和主机证据，逐项复核可疑线索。' }
     }
     if ($signals -and $code -ne 5 -and ((!$noFramework -and $patch -ne 'PATCHED') -or $null -eq $Data.WebServiceInstalled -or ($Data.WebServiceInstalled -and $os -ne 'PATCHED'))) {
         $action+=" 另有 $signals 条线索需复核，请先保全日志和主机证据。"
@@ -6023,7 +6033,7 @@ function Get-IisAppMapping($Site,$App,$Pool,$Budget) {
 }
 
 function Get-IisDependencies($Xml) {
-    $workers=if ($r.CheckMode -eq 'QUICK') { @{} } else { Get-IisPoolWorkers }
+    $workers=Get-IisPoolWorkers
     $pools=$Xml.SelectSingleNode('/configuration/system.applicationHost/applicationPools')
     $budget=@{Remaining=16MB}
     foreach ($site in $Xml.SelectNodes('/configuration/system.applicationHost/sites/site')) {
@@ -6033,7 +6043,7 @@ function Get-IisDependencies($Xml) {
                 return
             }
             $pool=Get-IisPool $pools $site $app
-            $mapped=if ($r.CheckMode -ne 'QUICK') { Get-IisAppMapping $site $app $pool $budget }
+            $mapped=Get-IisAppMapping $site $app $pool $budget
             $pids=@()
             if ($workers.ContainsKey($pool.Name)) { $pids=$workers[$pool.Name] }
             $state=if ($pids.Count) { 'WORKER','观察到工作进程','Worker observed' }
@@ -6112,7 +6122,7 @@ function Get-IisEvidence {
     $w3cCount=0; $etwOnly=0; $otherFormat=$false; $unknown=$null
     foreach ($site in $xml.SelectNodes('/configuration/system.applicationHost/sites/site')) {
         foreach ($vdir in $site.SelectNodes('application/virtualDirectory')) {
-            if ($r.CheckMode -ne 'QUICK') { Add-Root $webDirs $vdir.physicalPath 'Web' }
+            Add-Root $webDirs $vdir.physicalPath 'Web'
         }
         $opts=@{directory='%SystemDrive%\inetpub\logs\LogFiles';enabled='true';logFormat='W3C';logTargetW3C='File'}
         foreach ($node in $sites.SelectSingleNode('siteDefaults/logFile'),$site.SelectSingleNode('logFile')) {
@@ -6139,7 +6149,7 @@ function Get-IisEvidence {
         if ($mode -eq '已关闭') { Add-Gap IISLog '站点日志已关闭'; continue }
         if ($mode -notin 'W3C','W3C (File + ETW)') { $otherFormat=$true; Add-Gap IISLog '站点使用非 W3C 格式'; continue }
         if ($site.id -notmatch '^\d+$') { Add-Gap IISLog '站点缺少有效 ID'; continue }
-        if ($r.CheckMode -ne 'QUICK') { Add-Root $logDirs "$($opts.directory)\W3SVC$($site.id)" 'IISLog' }
+        Add-Root $logDirs "$($opts.directory)\W3SVC$($site.id)" 'IISLog'
     }
     $logging=if ($centralMode -eq 'CentralW3C') { 'ENABLED',$true,'集中模式 CentralW3C' }
         elseif ($centralMode -eq 'CentralBinary') { 'NON_W3C',$false,'集中模式 CentralBinary' }
@@ -6157,7 +6167,6 @@ function Get-IisEvidence {
     $r.W3CState=$logging[0]; $r.W3CEnabled=$logging[1]; $r.W3CLogging=$logging[2]
     if (!$r.Sites.Count) { Add-Gap IIS '没有可核对的站点配置' }
     Get-IisDependencies $xml
-    if ($r.CheckMode -eq 'QUICK') { return }
     foreach ($m in $xml.SelectNodes('/configuration/system.webServer/globalModules/add')) {
         try {
             $modulePath=Resolve-LocalPath ([Environment]::ExpandEnvironmentVariables($m.image))
@@ -8267,9 +8276,6 @@ function Read-NemesComparison($Data,[string]$Path) {
 }
 
 function Add-NemesReviewHtml($Builder,$Data) {
-    if ($Data.CheckMode -eq 'QUICK') {
-        [void]$Builder.Append('<p class="note">快速检查未排查入侵。请用管理员权限深度检查。<span lang="en">Quick mode omits intrusion checks. Run a deep scan as administrator.</span></p>')
-    }
     $p=$Data.HostProfile
     if ($p) {
         [void]$Builder.Append("<h2>版本识别依据 / System identification</h2><p>$(Format-Pair $p.ReasonZh $p.ReasonEn)</p><p>$(Format-Pair $p.FrameworkZh $p.FrameworkEn)</p>")
@@ -8347,7 +8353,7 @@ small,dt,.muted{font-size:13px;color:var(--muted)}span[lang=en]{display:block;fo
 .results>*,.checks>div,dl>div{min-width:0;background:white;padding:13px 18px}
 .results strong,.checks strong{display:block;margin-top:5px;font-size:16px;line-height:1.35}
 .results .grade{border-left:5px solid var(--risk);padding-left:15px}
-.grade strong{color:var(--risk);font-size:26px}.grade span[lang=en]{display:inline;color:inherit;margin-left:10px;font-weight:600}
+.grade strong{color:var(--risk);font-size:24px;text-wrap:balance}.grade span[lang=en]{font-size:16px;color:inherit;margin-top:5px;font-weight:600;text-wrap:balance}
 code{font-family:Consolas,monospace;font-size:12px;color:#426071;display:block;margin-top:4px}
 .results .metric{font-size:28px;font-variant-numeric:tabular-nums;color:var(--teal)}
 .results a{text-decoration:none}.results a:hover,.results a:focus-visible{background:#edf8f7;text-decoration:underline}
@@ -8386,7 +8392,7 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
   body{padding:8px;font-size:13px}header{margin-bottom:8px;gap:2px}h1{font-size:15px}h1 b{font-size:18px;margin-right:8px}
   small,dt,.bar,.action b{font-size:12px}.bar,.action{padding:8px 10px}.action{font-size:14px}
   .bar strong{font-size:15px}.results,.checks{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .results strong,.checks strong{font-size:14px;margin-top:2px}.grade strong{font-size:20px}.grade span[lang=en]{margin-left:6px}
+  .results strong,.checks strong{font-size:14px;margin-top:2px}.grade strong{font-size:20px}.grade span[lang=en]{font-size:14px}
   .results>*,.results .grade,.checks>div{padding:7px 9px}.checks>div:before{display:none}
   .grade,.results .counts{grid-column:1/-1}.results .counts{grid-template-columns:1fr 1fr}.counts a{padding:6px 8px}
   .grade strong,.grade code{display:inline;margin-left:8px}
@@ -8666,7 +8672,6 @@ function Invoke-NemesIISCheck {
     $ErrorActionPreference='Stop'
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $r=New-Check
-    $r.CheckMode=if ($Quick) { 'QUICK' } else { 'DEEP' }
     $r._TraceIndex=New-TraceIndex
     $since=[datetimeoffset]::Parse($r.SinceUtc).UtcDateTime
     $until=[datetimeoffset]::Parse($r.StartUtc).UtcDateTime
@@ -8678,55 +8683,46 @@ function Invoke-NemesIISCheck {
     Invoke-Collection Host { Get-HostEvidence }
     Invoke-Collection DLL { Get-DiskEvidence }
     Invoke-Collection IIS { Get-IisEvidence }
-    if (!$Quick) {
-        foreach ($extra in $WebRoot) { Add-Root $webDirs $extra Web }
-        foreach ($extra in $LogPath) { Add-Root $logDirs $extra IISLog }
-        if (!$webDirs.Count -and $r.IISInstalled -ne $false) { Add-Root $webDirs "$env:SystemDrive\inetpub\wwwroot" Web }
-        if (!$logDirs.Count -and $r.W3CLogging -eq '未知') { Add-Root $logDirs "$env:SystemDrive\inetpub\logs\LogFiles" IISLog }
-        $httpRoot="$env:windir\System32\LogFiles"
-        try {
-            $http=Read-Registry 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
-            if ($http.ErrorLoggingDir) { $httpRoot=$http.ErrorLoggingDir }
-            if ($null -ne $http.EnableErrorLogging -and !$http.EnableErrorLogging) { Add-Gap HTTPERR 'HTTP 错误日志已关闭' }
-        } catch { Add-Gap HTTPERR '无法读取自定义日志路径配置' }
-        Add-Root $logDirs "$httpRoot\HTTPERR" HTTPERR
-        Add-Root $otherDirs "$env:windir\Temp" Temp
-        Add-Root $otherDirs $env:ProgramData ProgramData
-        Add-Root $otherDirs $env:PUBLIC Public
-    }
+    foreach ($extra in $WebRoot) { Add-Root $webDirs $extra Web }
+    foreach ($extra in $LogPath) { Add-Root $logDirs $extra IISLog }
+    if (!$webDirs.Count -and $r.IISInstalled -ne $false) { Add-Root $webDirs "$env:SystemDrive\inetpub\wwwroot" Web }
+    if (!$logDirs.Count -and $r.W3CLogging -eq '未知') { Add-Root $logDirs "$env:SystemDrive\inetpub\logs\LogFiles" IISLog }
+    $httpRoot="$env:windir\System32\LogFiles"
+    try {
+        $http=Read-Registry 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
+        if ($http.ErrorLoggingDir) { $httpRoot=$http.ErrorLoggingDir }
+        if ($null -ne $http.EnableErrorLogging -and !$http.EnableErrorLogging) { Add-Gap HTTPERR 'HTTP 错误日志已关闭' }
+    } catch { Add-Gap HTTPERR '无法读取自定义日志路径配置' }
+    Add-Root $logDirs "$httpRoot\HTTPERR" HTTPERR
+    Add-Root $otherDirs "$env:windir\Temp" Temp
+    Add-Root $otherDirs $env:ProgramData ProgramData
+    Add-Root $otherDirs $env:PUBLIC Public
     $r.WebRoots=@($webDirs.Keys)
     $r.OtherRoots=@($otherDirs.Keys)
 
     Write-Host "[2/4] Checking workers, applicable updates and $Days day(s) of audit history / 正在检查工作进程、适用补丁和近 $Days 天的审计事件"
-    if ($Quick) {
-        Write-Host '快速检查跳过入侵排查 / Quick mode skips intrusion checks'
-        Invoke-Collection Defender { $r.DefenderService=Get-DefenderServiceState }
-        foreach ($area in 'Security','Worker','IISLog','File','Tasks') { Add-Gap $area '快速检查未采集此项，需管理员深度检查' }
-        Invoke-Collection Update { Get-UpdateEvidence }
-    } else {
-        $sysmon='Microsoft-Windows-Sysmon/Operational'
-        Invoke-Collection Sysmon1 { Get-AuditChannel Sysmon1 $sysmon @(1) }
-        Invoke-Collection Sysmon7 { Get-AuditChannel Sysmon7 $sysmon @(7) }
-        Invoke-Collection Worker { Get-LiveProcesses }
-        Invoke-Collection Update { Get-UpdateEvidence }
-        Invoke-Collection Sysmon7 { Find-Correlations }
-        Invoke-Collection Account { Get-AuditChannel Account Security @(4720,4728,4732,4756,4698,4702,1102) }
-        Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
-        Invoke-Collection Defender { $r.DefenderService=Get-DefenderServiceState }
-        Invoke-Collection Defender { Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117,1118,1119,5007) }
-        Invoke-Collection ASPNET1309 { Get-AuditChannel ASPNET1309 Application @(1309) }
-        Invoke-Collection CrashScope { Get-AuditChannel IISFault Application @(1000,1001) }
-        Invoke-Collection CrashScope { Get-AuditChannel WAS System @(5002,5009,5011) }
-        Invoke-Collection NetworkScope { Get-AuditChannel Sysmon3 $sysmon @(3) }
-        Invoke-Collection NetworkScope { Get-AuditChannel Sysmon22 $sysmon @(22) }
-        Invoke-Collection NetworkScope { Get-AuditChannel Security5156 Security @(5156) }
-        Invoke-Collection Tasks { Get-OtherEvidence }
-        Write-Host "[3/4] Checking request logs, site folders and recent file changes / 正在检查请求日志、网站目录和近期文件变更"
-        Invoke-Collection IISLog { Get-LogEvidence }
-        Invoke-Collection File { Get-FileScan }
-        if ($r.FileCoverage.MissingQueryField -gt 0) { Add-Gap QueryScope 'W3C 未记录查询字段，部分请求特征无法核实' }
-        if ($r.FileCoverage.ExcludedBySize -gt 0) { Add-Gap HashScope '部分近期程序超过 8 MiB，未核对其哈希' }
-    }
+    $sysmon='Microsoft-Windows-Sysmon/Operational'
+    Invoke-Collection Sysmon1 { Get-AuditChannel Sysmon1 $sysmon @(1) }
+    Invoke-Collection Sysmon7 { Get-AuditChannel Sysmon7 $sysmon @(7) }
+    Invoke-Collection Worker { Get-LiveProcesses }
+    Invoke-Collection Update { Get-UpdateEvidence }
+    Invoke-Collection Sysmon7 { Find-Correlations }
+    Invoke-Collection Account { Get-AuditChannel Account Security @(4720,4728,4732,4756,4698,4702,1102) }
+    Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
+    Invoke-Collection Defender { $r.DefenderService=Get-DefenderServiceState }
+    Invoke-Collection Defender { Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117,1118,1119,5007) }
+    Invoke-Collection ASPNET1309 { Get-AuditChannel ASPNET1309 Application @(1309) }
+    Invoke-Collection CrashScope { Get-AuditChannel IISFault Application @(1000,1001) }
+    Invoke-Collection CrashScope { Get-AuditChannel WAS System @(5002,5009,5011) }
+    Invoke-Collection NetworkScope { Get-AuditChannel Sysmon3 $sysmon @(3) }
+    Invoke-Collection NetworkScope { Get-AuditChannel Sysmon22 $sysmon @(22) }
+    Invoke-Collection NetworkScope { Get-AuditChannel Security5156 Security @(5156) }
+    Invoke-Collection Tasks { Get-OtherEvidence }
+    Write-Host "[3/4] Checking request logs, site folders and recent file changes / 正在检查请求日志、网站目录和近期文件变更"
+    Invoke-Collection IISLog { Get-LogEvidence }
+    Invoke-Collection File { Get-FileScan }
+    if ($r.FileCoverage.MissingQueryField -gt 0) { Add-Gap QueryScope 'W3C 未记录查询字段，部分请求特征无法核实' }
+    if ($r.FileCoverage.ExcludedBySize -gt 0) { Add-Gap HashScope '部分近期程序超过 8 MiB，未核对其哈希' }
     $r.FinishedUtc=[datetime]::UtcNow.ToString('o')
     if ($r._TraceIndex.Limited) { Add-Gap TraceScope '单类证据超过 2048 条，计数保留，部分时序无法关联' }
     $r.Decision=Get-Decision $r

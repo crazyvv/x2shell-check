@@ -25,6 +25,8 @@ $manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../release/nemes-lo
 $version=[regex]::Match($manifest,'(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
 Assert-Result (New-Check).ToolVersion $version 'PowerShell report version matches the standalone package'
 
+Assert-Result ((Get-Command $checkPath).Parameters.ContainsKey('Quick')) $false 'only deep scans are available'
+Assert-Result (New-Check).CheckMode 'DEEP' 'deep scan is the only mode'
 $usage=& $checkPath -Help | Out-String -Width 180
 Assert-Result ($usage -match 'Lookback days / 回溯') $true 'help includes parallel parameter notes'
 Assert-Result ($usage -match 'Exit codes / 退出码') $true 'help includes exit codes'
@@ -1223,6 +1225,13 @@ try {
         $r.Pending=@('CBS','WU')
         $r.Disk.Add([pscustomobject]@{CLR='4';State='FIXED'})
         $r.Disk.Add([pscustomobject]@{CLR='2';State=if ($case.clr2) { $case.clr2 } else { 'FIXED' }})
+        if ($case.noFramework) {
+            $r.FrameworkInstalled=$r.Net35=$r.Net4Installed=$false
+            $r.Net35Known=$true
+            $r.Baseline=$null; $r.Disk.Clear(); $r.Updates=@(); $r.Restart='NOT_APPLICABLE'
+        }
+        if ($case.iisRebootUnknown) { $r.IISRestart='UNKNOWN' }
+        if ($case.featureConflict) { $r.WebServerFeatureInstalled=$false }
         if ($case.gap) { Add-Gap $case.gap 'test' }
         if ($case.worker) { $r.Workers.Add([pscustomobject]@{State=$case.worker}) }
         if ($case.finding) { $r.Counts[$case.finding]=1 }
@@ -1231,6 +1240,19 @@ try {
         $d=Get-Decision $r
         foreach ($test in $case.want.PSObject.Properties) {
             Assert-Result $d.($test.Name) $test.Value "$($case.name) $($test.Name)"
+        }
+        if ($case.want.RiskEn) {
+            Assert-Result ($d.AdviceEn -match '^[\x20-\x7e]+$') $true "$($case.name) bilingual advice"
+            Assert-Result ($d.Advice -match '安排整机重启|补装|再次安装') $false "$($case.name) no repeated remediation"
+        }
+        if ($case.name -eq 'only requests') {
+            $r.Decision=$d; $r.Summary=New-Summary $r
+            Add-ReportLanguages $r
+            $csv=ConvertTo-SafeCsv $r.Summary $r.SummaryEn | ConvertFrom-Csv
+            Assert-Result $csv.等级 $case.want.Risk 'CSV preserves both outcomes'
+            Assert-Result $csv.EN_Risk $case.want.RiskEn 'CSV preserves English review outcome'
+            $page=New-ReportHtml $r
+            Assert-Result ($page.Contains($case.want.Risk) -and $page.Contains($case.want.RiskEn)) $true 'HTML preserves both outcomes'
         }
         foreach ($key in 'PatchState','RuntimeState','ComponentState','IncidentState','CoverageState') {
             Assert-Result ($d.("${key}Zh") -match '[\u4e00-\u9fff]') $true "$key Chinese"

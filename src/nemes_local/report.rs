@@ -1546,9 +1546,6 @@ fn check_details(data: &Value) -> String {
 
 fn review_html(data: &Value) -> String {
     let mut out = String::new();
-    if data["CheckMode"] == "QUICK" {
-        out.push_str("<p class='note'>快速检查未排查入侵。请用管理员权限深度检查。<span lang='en'>Quick mode omits intrusion checks. Run a deep scan as administrator.</span></p>");
-    }
     let p = &data["HostProfile"];
     if p.is_object() {
         out.push_str(&format!(
@@ -1878,9 +1875,6 @@ pub(super) fn console(data: &Value) -> String {
         "Defender 历史日志单独检查。 / Defender event history is checked separately.".to_owned(),
     ];
     let mut output = lines.join("\n");
-    if data["CheckMode"] == "QUICK" {
-        output.push_str("\n快速检查未排查入侵 / Quick mode omits intrusion checks.");
-    }
     for r in rows(&data["Remediation"]) {
         output.push_str(&format!(
             "\n{}   {}   {} / {}",

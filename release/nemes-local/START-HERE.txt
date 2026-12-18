@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.2
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.3
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -30,22 +30,25 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.2-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.3-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.2-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.3-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
 双击 IIS-check.exe，选择回溯天数（7、14、30 或 90 天，默认 30 天）。
-点击“快速检查”或“管理员深度检查”。按 Enter 时，普通权限启动快速检查，已提权时启动深度检查。
-程序等待操作后才开始检查。扫描全程离线，无需 PowerShell 或配置文件。
+程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。
+需要提权时，Windows 会请求确认。确认后在单独的管理员窗口中扫描，仅传递回溯天数。
+取消授权不会启动扫描。扫描全程离线，无需 PowerShell 或配置文件。
 Double-click IIS-check.exe and choose 7, 14, 30 or 90 days (default 30).
-Select Quick scan or Admin deep scan. Pressing Enter starts a quick scan with
-standard permissions or a deep scan when elevated. The app waits for input.
-Scans run offline without PowerShell or a configuration file.
+The app opens with your current permissions and waits. Select Start scan or press
+Enter in the ready window to run a deep scan. If Windows prompts for elevation,
+approve the request to start scanning in a separate administrator window. Only
+the lookback period carries over. Canceling the prompt leaves the scan idle.
+The scan runs offline without PowerShell or a configuration file.
 
-2.8.2 本机复验 / Verify remediation
+2.8.3 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -55,9 +58,18 @@ W3C is a logging format. The checker reads site settings, inherited defaults and
 
 When IIS components are present without the web role, W3SVC or workers, the IIS result reads “Not affected”. If the OS is below baseline and the update is missing, the recommendation to update does not change the required KBs or the overall rating. Stopping a service or disabling W3C logging does not qualify.
 
-程序以当前用户身份打开。快速检查核对系统、IIS、.NET 和更新，跳过入侵排查。管理员深度检查还会核对应用映射、进程、日志、持久化和近期文件。需要提权时，Windows 会请求确认，随后打开单独的管理员窗口，仅传递回溯天数。权限不足时，缺失的证据会标为待核实。
+图形版和 PowerShell 脚本均执行深度扫描，核对系统、IIS、.NET 和适用更新，
+并排查应用映射、进程、日志、持久化和近期文件。
+The GUI and PowerShell script both run a deep scan. They check Windows, IIS, .NET
+and applicable updates and inspect application mappings, processes, logs,
+persistence and recent files.
 
-The app opens with your current permissions. Quick scan checks Windows, IIS, .NET and updates. It skips intrusion checks. Admin deep scan also examines application mappings, processes, logs, persistence and recent files. If elevation is needed, Windows prompts for consent and opens a separate administrator window. Only the lookback period carries over. Missing evidence due to limited permissions remains unverified.
+补丁和必要的整机重启都已核实，但仍有可疑活动或审计证据需要复核时，
+综合结论为“补丁修复完成，入侵线索待核实”。请保全日志及主机证据，再按第 3 节处置。
+When all applicable updates and required reboots are verified but suspicious
+activity or audit gaps still need investigation, the verdict reads
+“Patching complete, intrusion indicators need review”. Preserve logs and host
+evidence and follow the guidance in section 3.
 
 主窗口有六个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
 
@@ -73,18 +85,21 @@ The main window has six tabs. Changes to Days take effect on the next scan.
 主窗口可切换中文、英文和双语。报告始终双语。
 The main window supports Chinese, English and bilingual views. Reports stay bilingual.
 
-以下示例仅适用于单独分发的 PowerShell 脚本，每行可单独运行。
-The following examples use the separately distributed PowerShell script. Run each command independently.
+以下示例适用于单独分发的脚本。请以管理员身份打开 64 位 Windows PowerShell 5.1
+或 Windows 上的 PowerShell 7，在脚本目录下逐行选用。
+For the separate script, open 64-bit Windows PowerShell 5.1 or PowerShell 7
+on Windows as administrator. Run individual commands from the script folder.
 
-.\check-nemesiis.ps1 -Quick
+.\check-nemesiis.ps1
 .\check-nemesiis.ps1 -CompareReport 'C:\Audit\previous\result.json'
 .\check-nemesiis.ps1 -LocalPackagePath 'C:\Audit\incoming'
 
-检查期间可最小化窗口。扫描完成后，结果仅在内存中显示。需要保留结果时，按第 2 节导出。
+图形版扫描期间可最小化窗口。结果仅保存在内存中，按第 2 节导出后才写入磁盘。脚本自动导出报告。
 图形版和 PowerShell 脚本均不会调用安装程序或重启主机。
 程序不会修改 IIS、重启服务或上传结果。未下载或下载失败时也可点击“手动安装”查看指引。
-You can minimize the window during the scan. Results stay in memory until you
-export them as described in section 2. The GUI and PowerShell script
+You can minimize the desktop app during a scan. Its results stay in memory until
+you export them as described in section 2. The script automatically saves reports.
+The GUI and PowerShell script
 never launch installers or reboot the host. They leave IIS and services unchanged
 and do not upload results. Select Manual install for guidance at any time,
 including before downloading or after a failure.
@@ -103,17 +118,17 @@ The new setting applies to your next scan.
 需要带桌面的 Windows x64。程序先检查 DXGI 硬件适配器与 Direct3D 11 功能。
 硬件不可用、仅有软件或远程适配器、无法确认时直接使用 Win32 原生窗口。
 GPUI 初始化失败时也会尝试该窗口。点击“回溯”切换 7、14、30、90 天，默认 30 天。
-选择检查方式或按 Enter 开始。原生窗口显示摘要，详细证据可按需生成报告查看。
+点击“开始扫描”或按 Enter。原生窗口显示摘要，详细证据可按需生成报告查看。
 Use a Windows x64 desktop session. The app checks for a usable hardware adapter and
 Direct3D 11 support before starting GPUI. Software or remote adapters, missing or
 uncertain hardware support and startup errors lead to the native Win32 window.
-Select Days to cycle through 7, 14, 30 or 90 days (default 30). Choose a scan mode
+Select Days to cycle through 7, 14, 30 or 90 days (default 30). Select Start scan
 or press Enter. Review the summary and generate a report for full evidence.
 
 GPUI 的 Windows 库包含一个使用 PowerShell 的应用重启函数。自查程序不调用该函数。
-重新检查在同一进程内执行。请在桌面会话中使用，勿部署为后台服务。
+在管理员窗口中重新扫描时，程序沿用当前进程。请在桌面会话中使用，勿部署为后台服务。
 The GPUI Windows library includes a PowerShell-based application restart helper.
-The checker never calls it. Rescan runs inside the existing process.
+The checker never calls it. Rescanning in the administrator window uses the same process.
 Use a desktop session and do not deploy this app as a background service.
 
 下载配置与手动安装 / Download settings and manual installation
@@ -944,8 +959,16 @@ folder and write permissions.
 1  高危    已安装 IIS Web 服务，检出旧组件或旧系统版本。按第 5 节核对更新。
    High  Outdated .NET or Windows version on the IIS host. Verify updates in section 5.
 
-2  待核实  适用范围不明、证据不足或有线索。按报告指引补证，并复核变更记录。
-   Review  Check application scope, fill evidence gaps and compare findings with change records.
+2  补丁修复完成，入侵线索待核实
+   已核实适用更新和必要的重启。请复核可疑活动或补齐审计证据。
+   仅因入侵排查未完成，无需重复安装补丁或重启。紧急线索优先，见退出码 5。
+   Patching complete, intrusion indicators need review
+   All applicable updates and required reboots are verified. Investigate suspicious
+   activity or missing audit evidence. This alone does not require another update
+   or reboot. Critical findings take priority as described under exit code 5.
+
+2  待核实  按提示核对适用范围、更新记录、组件版本和重启证据。
+   Needs review  Check applicability, update records, component versions and reboot evidence.
 
 3  未完成  扫描前关闭窗口或运行失败。核对平台、目录和权限后重试。
    Incomplete  Closed before scanning or failed. Check platform, paths and permissions before retrying.
@@ -1335,14 +1358,14 @@ assess MachineKey exposure and rotation.
 
 检查运行时依赖 / Check runtime dependencies
 按站点和应用核对应用池名称、CLR、位数及经典 ASP.NET 处理程序映射。采集最多 512 个应用。
-快速检查只列应用和应用池配置。深度检查核对工作进程与显式本地应用根目录的 web.config，每次读取上限 1 MiB，共计 16 MiB。
+扫描还会核对工作进程与显式本地应用根目录的 web.config，每次读取上限 1 MiB，共计 16 MiB。
 外部配置、继承信息不全、文件超限或不可读时，映射状态可能为 UNKNOWN。
 WORKER 表示检查时观察到该池的工作进程。工作进程可按需启动，也可能由多个应用共用。
 服务停止或未见活动进程均不能排除依赖。确认服务、计划任务及其他应用对 CLR 2 的依赖，
 完成迁移测试后再决定是否保留 .NET 3.5。工具不会停用组件或更改配置。
 Review pools, CLR versions, bitness and classic ASP.NET handler mappings by
-site and application. The inventory covers up to 512 applications. Quick mode
-lists app and pool settings only. Deep mode checks worker activity and
+site and application. The inventory covers up to 512 applications.
+The scan also checks worker activity and
 web.config in explicitly configured local application roots with a 1 MiB limit
 per read and 16 MiB in total. External references, incomplete inheritance,
 oversized files or access restrictions may leave mappings UNKNOWN.

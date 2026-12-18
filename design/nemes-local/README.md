@@ -2,15 +2,15 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.8.2 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.8.3 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.8.2 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.8.3 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
 The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LAB-01 data. The current version adds a second CVE, separates **Download settings** and **Download patches**, and changes the report button. The native Win32 window has a different layout.
 
-### 2.8.2 本机复验 / Verify remediation
+### 2.8.3 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -20,9 +20,21 @@ W3C is a logging format. The checker reads site settings, inherited defaults and
 
 When IIS components are present without the web role, W3SVC or workers, the IIS result reads “Not affected”. If the OS is below baseline and the update is missing, the recommendation to update does not change the required KBs or the overall rating. Stopping a service or disabling W3C logging does not qualify.
 
-独立版以当前用户身份打开。在“综合概览”选择**快速检查**，核对主机、IIS、.NET 和更新。**管理员深度检查**还会查应用映射、工作进程、日志、持久化和近期文件。需要提权时，Windows 会请求确认，再打开单独的管理员窗口。仅传递回溯天数。普通权限下缺失的证据不会判为通过。
+程序以当前用户的权限打开，等待你开始扫描。点击“开始扫描”或在就绪窗口按 Enter，即可运行深度扫描。需要管理员权限时，Windows 会请求确认。确认后在单独的管理员窗口中扫描，仅传递回溯天数。取消授权不会启动扫描。
 
-The desktop app opens with the current token. **Quick scan** covers inventory and servicing. **Admin deep scan** adds application mappings, workers, history, persistence and file checks. If elevation is needed, Windows asks for consent and opens a separate window. Only the lookback is passed. Insufficient access cannot establish a pass.
+The app opens with your current permissions and waits. Select Start scan or press Enter in the ready window to run a deep scan. If Windows prompts for elevation, approve the request to start scanning in a separate administrator window. Only the lookback period carries over. Canceling the prompt leaves the scan idle.
+
+图形版、命令行和 PowerShell 脚本均执行深度扫描，核对系统、IIS、.NET 和适用更新，并排查应用映射、进程、日志、持久化和近期文件。请用管理员权限运行命令行或脚本。
+
+The GUI, CLI and PowerShell script all run a deep scan. They check Windows, IIS, .NET and applicable updates and inspect application mappings, processes, logs, persistence and recent files. Run the CLI or script as administrator.
+
+**补丁修复完成，入侵线索待核实**（退出码 `2`）表示适用补丁与必要的整机重启均已核实，仍需复核可疑活动或补齐审计证据。请先保全日志和主机证据。仅因入侵排查未完成，无需重复安装补丁或重启。命中关联入侵线索或已知恶意文件哈希时，仍优先显示**紧急**（退出码 `5`）。
+
+**Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
+
+已确认没有 IIS Web 服务、.NET 已达标或不适用且无待复核线索时，仅有历史审计缺口仍可判为**通过**（退出码 `0`）。报告会单列缺口。
+
+If the IIS web service is absent, .NET is verified or inapplicable and there are no findings to review, historical audit gaps alone still allow **Pass** (exit code `0`). The report lists those gaps separately.
 
 - **环境检测 / Environment**　核对系统识别依据、两个注册表视图、各站点与应用池依赖。Check build evidence, both registry views and site-to-pool dependencies.
 - **入侵排查 / Investigation**　分别查看主机风险与漏洞归因。Verify the affected host and the suspected entry point separately.
@@ -34,10 +46,10 @@ The desktop app opens with the current token. **Quick scan** covers inventory an
 The main window supports Chinese, English and bilingual views. Reports stay bilingual. These independent examples apply to the script and the full CLI.
 
 ```powershell
-.\check-nemesiis.ps1 -Quick
+.\check-nemesiis.ps1
 .\check-nemesiis.ps1 -CompareReport 'C:\Audit\previous\result.json'
 .\check-nemesiis.ps1 -LocalPackagePath 'C:\Audit\incoming'
-.\x2shell-check.exe nemes-local --quick
+.\x2shell-check.exe nemes-local
 .\x2shell-check.exe nemes-local --compare-report 'C:\Audit\previous\result.json'
 .\x2shell-check.exe nemes-local --local-package-path 'C:\Audit\incoming'
 ```
@@ -47,9 +59,9 @@ The screenshots below show an earlier bilingual layout. Use the six tabs in this
 
 ## 开始扫描 / Start scan
 
-解压 `nemes-local-v2.8.2-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
+解压 `nemes-local-v2.8.3-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
 
-Extract `nemes-local-v2.8.2-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
+Extract `nemes-local-v2.8.3-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
 
 窗口以当前权限打开，等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
 
@@ -342,9 +354,9 @@ If you need the KB5137299 MSU and WSUS does not provide it, use an approved inte
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.8.2 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.8.3 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.8.2 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.8.3 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 
@@ -388,7 +400,7 @@ The default lookback is 30 days. During a scan, the window shows the current sta
 
 To keep the current results, select **Generate and view report** or press **F8** on the results screen. This creates a new folder beside the EXE, writes `result.json`, `summary.csv` and `report.html`, then opens the HTML report. After export, use **Folder** or **Copy path**. If the results are unchanged, repeating the action reopens the report. Export again after a download to save the updated results in a new folder. The earlier report stays intact.
 
-点击 **回溯 / Days** 在 7、14、30、90 天之间循环切换。点击 **重新检查 / Rescan** 才会应用新天数。向下滚动查看详细记录，也可用 Tab、Shift+Tab、Enter、Page Up、Page Down、Home 和 End。
+点击 **回溯 / Days** 在 7、14、30、90 天之间循环切换。点击 **重新扫描 / Rescan** 才会应用新天数。向下滚动查看详细记录，也可用 Tab、Shift+Tab、Enter、Page Up、Page Down、Home 和 End。
 
 Cycle through **Days** to select 7, 14, 30 or 90 days. **Rescan** applies the selection. Scroll for details or use Tab, Shift+Tab, Enter, Page Up, Page Down, Home and End.
 
