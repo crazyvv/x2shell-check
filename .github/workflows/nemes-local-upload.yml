@@ -16,11 +16,6 @@ on:
         type: string
         required: true
 
-      legacy_sha256:
-        description: Expected legacy ZIP SHA-256 from the same successful build
-        type: string
-        required: true
-
 permissions:
   actions: read
   contents: write
@@ -36,18 +31,17 @@ jobs:
       RUN_ID: ${{ inputs.run_id }}
       TAG: ${{ inputs.tag }}
       DIGEST: ${{ inputs.sha256 }}
-      LEGACY_DIGEST: ${{ inputs.legacy_sha256 }}
     steps:
       - name: Require a successful main build and an existing local-only draft
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^nemes-local-v[0-9]+\.[0-9]+\.[0-9]+$ && "$DIGEST" =~ ^[a-f0-9]{64}$ && "$LEGACY_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^nemes-local-v[0-9]+\.[0-9]+\.[0-9]+$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
           gh api "repos/$GH_REPO/actions/runs/$RUN_ID" | jq -e '
             .path == ".github/workflows/nemes-local-package.yml" and .head_branch == "main" and
             .event == "push" and .conclusion == "success"'
-          gh release view "$TAG" --json tagName,isDraft,body | jq -e --arg t "$TAG" --arg d "$DIGEST" --arg legacy "$LEGACY_DIGEST" '
-            .tagName == $t and .isDraft and (.body | contains($d) and contains($legacy))'
+          gh release view "$TAG" --json tagName,isDraft,body | jq -e --arg t "$TAG" --arg d "$DIGEST" '
+            .tagName == $t and .isDraft and (.body | contains($d))'
       - name: Verify package, attach missing files and compare downloaded bytes
         shell: bash
         run: |
@@ -57,20 +51,14 @@ jobs:
           cd dist
           printf '%s  %s\n' "$DIGEST" "$archive" > ../expected
           # A separate script asset must match the tested source on main.
-          legacy="$TAG-windows-legacy.zip"
-          printf '%s  %s\n' "$LEGACY_DIGEST" "$legacy" >> ../expected
-          unzip -Z1 "$legacy" | LC_ALL=C sort | diff -u <(printf '%s\n' IIS-check.exe IIS-check.exe.config START-HERE.txt) -
-          files=("$archive" "$legacy" SHA256SUMS)
-          test -f check-nemesiis.ps1
-          if [[ -f check-nemesiis.ps1 ]]; then
-            commit=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .head_sha)
-            [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
-            gh api "repos/$GH_REPO/contents/scripts/check-nemesiis.ps1?ref=$commit" --jq .content | base64 -d > ../tested.ps1
-            cmp check-nemesiis.ps1 ../tested.ps1
-            # Git Bash on Windows emits the GNU binary marker for the script.
-            sha256sum --binary check-nemesiis.ps1 >> ../expected
-            files+=(check-nemesiis.ps1)
-          fi
+          files=("$archive" check-nemesiis.ps1 SHA256SUMS)
+          find . -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | diff -u <(printf '%s\n' "${files[@]}" | sort) -
+          commit=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .head_sha)
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GH_REPO/contents/scripts/check-nemesiis.ps1?ref=$commit" --jq .content | base64 -d > ../tested.ps1
+          cmp check-nemesiis.ps1 ../tested.ps1
+          # Git Bash on Windows emits the GNU binary marker for the script.
+          sha256sum --binary check-nemesiis.ps1 >> ../expected
           tr -d '\r' < SHA256SUMS | cmp - ../expected
           sha256sum --check ../expected
           unzip -Z1 "$archive" | LC_ALL=C sort | diff -u <(printf '%s\n' IIS-check.exe NOTICES.txt START-HERE.txt oss-packages.example.csv) -

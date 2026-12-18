@@ -4,6 +4,13 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.2 交付检查 / Package checks
+
+- 在 GPUI 和 Win32 窗口核对六个标签、语言切换、扫描和按需导出。核对程序、随附说明、CSV 示例和独立脚本不含项目仓库链接。
+  Check the six tabs, language selection, scanning and on-demand export in GPUI and Win32. Verify that the executable, guides, CSV example and standalone script contain no project repository links.
+- 对比上一版 EXE 和 ZIP 的字节数。只构建 Windows x64 图形版和独立 PowerShell 脚本。Server 2008、2012 及其 R2 版本缺少已核实的修复基线，不能据此判为安全。
+  Compare the EXE and ZIP byte counts with the previous version. Ship only the Windows x64 GUI and standalone PowerShell script. A missing baseline for Server 2008, 2012 or their R2 releases cannot establish safety.
+
 ## 2.8.1 新增复核 / Additional checks
 
 - 在一次性托管机上用 Defender 扫描 ZIP、独立脚本和解压后的 EXE。核对引擎版本、定义日期、实时防护状态、处置事件及扫描前后摘要。按需扫描不能排除其他终端的实时或行为告警。

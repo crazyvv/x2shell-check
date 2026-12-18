@@ -71,21 +71,20 @@ function Wait-DefenderReady {
     throw 'UNAVAILABLE  Defender did not report an active engine and recent security intelligence. No release files were copied or scanned.'
 }
 
-$legacy=$null
 if ($CandidateDirectory) {
-    $files=@(Get-ChildItem -LiteralPath $CandidateDirectory -File)
+    $files=@(Get-ChildItem -LiteralPath $CandidateDirectory -Force)
     if ($files.Name -cnotcontains 'check-nemesiis.ps1') { throw 'Missing candidate script.' }
-    $modern=@($files | Where-Object Name -like 'nemes-local-v*-windows-x86_64.zip')
-    $older=@($files | Where-Object Name -like 'nemes-local-v*-windows-legacy.zip')
-    if ($modern.Count -ne 1 -or $older.Count -ne 1 -or
-        $modern[0].Name -cnotmatch '^nemes-local-v([0-9]+\.[0-9]+\.[0-9]+)-windows-x86_64\.zip$') {
-        throw 'Expected exactly one modern and one legacy release ZIP.'
+    if ($files | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) {
+        throw 'Only regular release files are allowed in the candidate directory.'
+    }
+    $archives=@($files | Where-Object { $_.Name -cnotin 'check-nemesiis.ps1','SHA256SUMS' })
+    if ($archives.Count -ne 1 -or
+        $archives[0].Name -cnotmatch '\Anemes-local-v([0-9]+\.[0-9]+\.[0-9]+)-windows-x86_64\.zip\z') {
+        throw 'Expected one Windows x86_64 release ZIP, check-nemesiis.ps1 and optionally SHA256SUMS.'
     }
     $version=$Matches[1]
-    $name=$modern[0].Name
-    $legacy=$older[0].Name
-    if ($legacy -cne "nemes-local-v$version-windows-legacy.zip") { throw 'Release ZIP versions disagree.' }
-    $expected=@{$name='';$legacy='';'check-nemesiis.ps1'=''}
+    $name=$archives[0].Name
+    $expected=@{$name='';'check-nemesiis.ps1'=''}
     $exeHash=''
 } else {
     # Pinned to the independent packaging run 50204990075 at main 5556640.
@@ -109,10 +108,9 @@ catch {
     $before=0
 }
 $hashes=@{}
-function Confirm-File([string]$Path,[string]$Expected,[string]$Label) {
+function Confirm-File([string]$Path,[string]$Expected) {
     $digest=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-    if (!$Label) { $Label=[IO.Path]::GetFileName($Path) }
-    Write-Host "$Label SHA256 $digest"
+    Write-Host "$([IO.Path]::GetFileName($Path)) SHA256 $digest"
     if ($Expected -and $digest -cne $Expected) { throw 'Release digest mismatch.' }
     $hashes[$Path]=$digest
 }
@@ -127,19 +125,14 @@ try {
         }
         Confirm-File $path $expected[$file]
     }
-    $unpacked=Join-Path $root 'modern'
+    $unpacked=Join-Path $root 'unpacked'
     Expand-Archive -LiteralPath (Join-Path $root $name) -DestinationPath $unpacked
     Confirm-File (Join-Path $unpacked 'IIS-check.exe') $exeHash
-    if ($legacy) {
+    if ($CandidateDirectory) {
         $script=Get-Content -LiteralPath (Join-Path $root 'check-nemesiis.ps1') -Raw -Encoding UTF8
         if ($script -cnotmatch "(?m)^\s*ToolVersion\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'" -or $Matches[1] -cne $version) {
-            throw 'Script version does not match the candidate ZIPs.'
+            throw 'Script version does not match the candidate ZIP.'
         }
-        $legacyDir=Join-Path $root 'legacy'
-        Expand-Archive -LiteralPath (Join-Path $root $legacy) -DestinationPath $legacyDir
-        Confirm-File (Join-Path $legacyDir 'IIS-check.exe') '' 'Legacy EXE'
-        Confirm-File (Join-Path $legacyDir 'IIS-check.exe.config') '' 'Legacy config'
-        Confirm-File (Join-Path $legacyDir 'START-HERE.txt') '' 'Legacy guide'
     }
     Assert-RunningDefender
     $output=& $scanner -Scan -ScanType 3 -File $root
@@ -168,8 +161,7 @@ try {
         $threat=($data | Where-Object Name -eq 'Threat Name').'#text'
         $paths=($data | Where-Object Name -eq 'Path').'#text'
         $matched=@($expected.Keys | Where-Object { [string]$paths -like "*$_*" })
-        if ([string]$paths -like '*\legacy\IIS-check.exe*') { $matched+='Legacy EXE' }
-        elseif ([string]$paths -like '*IIS-check.exe*') { $matched+='IIS-check.exe' }
+        if ([string]$paths -like '*IIS-check.exe*') { $matched+='IIS-check.exe' }
         Write-Host "Defender EventID=$($alert.Id) Threat=$threat ReleaseFiles=$($matched -join ',')"
     }
     if ($alerts.Count) { throw 'ALERT  Defender alert during verification. Review the isolated runner results.' }
