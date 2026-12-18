@@ -1,0 +1,14 @@
+[
+  {"xml":"<sites><site id='1'/></sites>", "state":"ENABLED", "enabled":true, "sites":[true]},
+  {"xml":"<sites><siteDefaults><logFile enabled='false'/></siteDefaults><site id='1'/><site id='2'><logFile enabled='true'/></site></sites>", "state":"MIXED", "enabled":true, "sites":[false,true]},
+  {"xml":"<sites><site id='1'><logFile enabled='false'/></site></sites>", "state":"DISABLED", "enabled":false, "sites":[false]},
+  {"xml":"<sites><site id='1'><logFile logFormat='NCSA'/></site></sites>", "state":"NON_W3C", "enabled":false, "sites":[false]},
+  {"xml":"<sites><site id='1'><logFile logTargetW3C='ETW'/></site></sites>", "state":"ENABLED", "enabled":true, "sites":[true]},
+  {"xml":"<log centralLogFileMode='CentralW3C'/><sites><site id='1'/></sites>", "state":"ENABLED", "enabled":true, "sites":[true]},
+  {"xml":"<log centralLogFileMode='2'><centralW3CLogFile enabled='0'/></log><sites><site id='1'/></sites>", "state":"DISABLED", "enabled":false, "sites":[false]},
+  {"xml":"<log centralLogFileMode='CentralBinary'/><sites><site id='1'/></sites>", "state":"NON_W3C", "enabled":false, "sites":[false]},
+  {"xml":"<sites><site id='1'><logFile enabled='bad'/></site></sites>", "state":"UNKNOWN", "enabled":null, "sites":[null]},
+  {"xml":"<log configSource='external.config'/><sites><site id='1'/></sites>", "state":"UNKNOWN", "enabled":null, "sites":[null]},
+  {"xml":"<sites configSource='external.config'/>", "state":"UNKNOWN", "enabled":null, "sites":[]},
+  {"xml":"<sites/>", "state":"NO_SITES", "enabled":null, "sites":[]}
+]

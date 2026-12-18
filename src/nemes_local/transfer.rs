@@ -1570,6 +1570,9 @@ fn read_data(
 }
 
 #[cfg(test)]
+pub(super) use tests::oss_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1630,6 +1633,46 @@ mod tests {
             serve(stream);
         });
         (port, worker)
+    }
+
+    // Exercise the real HTTP and file-verification paths without allowing
+    // production OSS URLs to resolve to loopback or using an external service.
+    pub(crate) fn oss_fixture(target: &'static str, status: u16) -> FetchResult {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Packages");
+        let (port, server) = serve_object(target, None, move |mut stream| {
+            write!(
+                stream,
+                "HTTP/1.1 {status} Echo-FIRST\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbad!"
+            )
+            .unwrap();
+        });
+        let expected = Expected {
+            sha1: "",
+            sha256: &"0".repeat(64),
+            size: 4,
+        };
+        let name = expected.filename(true).unwrap();
+        let mut message = None;
+        let err = acquire(&dir, &name, expected, |file| {
+            receive_package(
+                file,
+                expected.size,
+                &mut message,
+                &mut Recovery::default(),
+                || open_request("127.0.0.1", port, target, "", false, mode(false, false)),
+            )
+        })
+        .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        (
+            err.state,
+            String::new(),
+            String::new(),
+            message,
+            Some(err.detail(expected.size)),
+        )
     }
 
     fn loopback(port: u16) -> HttpResult<Prepared> {

@@ -218,6 +218,13 @@ pub fn overview(data: &Value, l: Lang) -> String {
     ] {
         s.push(format!("{}    {}", l.pair(zh, en), val(&d["Plan"][key])));
     }
+    s.push(format!(
+        "W3C   {}",
+        l.pair(
+            &val(&data["W3CLogging"]),
+            &val(&data["SummaryEn"]["W3CLogging"])
+        )
+    ));
     s.push(l.field(d, "CoverageState"));
     s.extend(list(&data["PatchTimeline"]).map(|row| l.field(row, "Reason")));
     s.join("\n")

@@ -4,6 +4,14 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.1 新增复核 / Additional checks
+
+- 在一次性托管机上用 Defender 扫描 ZIP、独立脚本和解压后的 EXE。核对引擎版本、定义日期、实时防护状态、处置事件及扫描前后摘要。按需扫描不能排除其他终端的实时或行为告警。
+  The isolated runner checks the ZIP, script and extracted EXE with Defender. Inspect engine and signature versions, real-time status, detections and before/after hashes. A file scan cannot clear real-time or behavioral alerts on other endpoints.
+- 开启站点 W3C 后，在首次请求前确认空目录不影响 IIS 的适用和缺失补丁。Verify the same IIS KBs with logging disabled and enabled before the first request.
+- 先用 HTTP 403 测试备用地址，再以错误摘要测试拒绝入库。Simulate HTTP 403 and verify backup selection. Reject a file with the wrong digest.
+- 用旧构建号验证不匹配新系统 KB。实机兼容性仍需独立验证。Legacy build fixtures check that newer KBs are never selected. They do not establish runtime compatibility.
+
 ## 2.8.0 验证范围 / Verification scope
 
 1. 用普通账号启动，取消管理员检查后仍可快速检查。确认未读取深度日志，权限不足保留未知。以管理员权限运行深度检查，核对站点、CLR、处理程序映射和事件来源。

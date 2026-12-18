@@ -90,6 +90,11 @@ jobs:
           git show HEAD:scripts/check-nemesiis.ps1 > dist/check-nemesiis.ps1
           cd dist
           sha256sum check-nemesiis.ps1 | tee -a SHA256SUMS
+      - name: Scan the ZIP, extracted GUI and script with Microsoft Defender
+        shell: powershell
+        env:
+          NEMESIIS_RUNNER: ${{ runner.environment }}
+        run: .\tests\windows\check-defender.ps1 -CandidateDirectory .\dist
       - uses: actions/upload-artifact@v4
         with:
           name: nemes-local-windows-x86_64

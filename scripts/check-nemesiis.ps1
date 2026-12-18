@@ -130,6 +130,9 @@
   Select a trusted UTF-8 CSV file on a local fixed drive. Do not combine OSS and WSUS options.
   Use the header KB,URL with rows like KB5137299,https://patches.example.test/updates/kb5137299.cab.
   For platform-specific URLs use KB,URL,Build,Product and rows like KB5137299,http://10.0.0.12/net.msu,26300,Client.
+  URL1 is an alias for URL. Add an optional URL2 column immediately after it, e.g. KB,URL1,URL2,Build,Product.
+  Leave URL2 blank or point it to another copy of the same CAB or MSU. The client retries the second URL only for access
+  or transfer failures. It stops on cancellation, local errors, failed certificate checks or package verification failures.
   Leave both platform fields empty for a general mapping. An exact build and product match takes priority.
   Use ASCII letters, digits, periods, underscores and hyphens within each path segment. Protect files with signed URLs.
   HTTP exposes paths, query parameters and file contents. Use verified HTTPS for signed URLs.
@@ -137,6 +140,8 @@
   指定本机固定磁盘上的可信 UTF-8 CSV 文件。请勿与 WSUS 选项同时使用。
   表头为 KB,URL，示例行 KB5137299,https://patches.example.test/updates/kb5137299.cab。
   区分系统时用表头 KB,URL,Build,Product，示例行 KB5137299,http://10.0.0.12/net.msu,26300,Client。服务器填写 Server。
+  URL 也可写作 URL1。可在其后加 URL2 列，例如 KB,URL1,URL2,Build,Product。备用地址可留空，或指向同一个 CAB 或 MSU 的副本。
+  仅在主地址访问失败或传输中断时尝试备用地址。取消、本地错误、证书或补丁核验失败均停止下载。
   最后两列同时留空表示通用地址，优先匹配指定内部版本和产品类型的地址。
   路径各段限用英文字母、数字、点、下划线和连字符。请妥善保管含签名地址的清单。
   HTTP 明文传输路径、查询参数和文件，签名地址建议使用验证证书的 HTTPS。
@@ -787,7 +792,12 @@ $NemesEnglish = @{
     '检出 IIS 配置，安装状态待核实' = 'IIS configuration detected, installation unverified'
     '未检出全局 ASP.NET 注册，需核对应用配置' = 'No global ASP.NET registration detected. Check application settings.'
     '未配置站点' = 'No sites configured'
-    '已关闭或使用其他格式' = 'Disabled or using another format'
+    '非 W3C 格式' = 'Non-W3C format'
+    '站点使用非 W3C 格式' = 'The site uses a format other than W3C.'
+    'IIS 集中日志已关闭' = 'Centralized IIS logging is disabled.'
+    '站点日志已关闭' = 'Logging is disabled for this site.'
+    '无法识别 IIS 日志配置' = 'The IIS logging configuration could not be determined.'
+    'IIS Web 角色与 W3SVC 证据不一致。请核对角色和服务状态，仍须检查适用的 Windows 安全更新。' = 'IIS Web Server role and W3SVC evidence disagree. Verify both and check the applicable Windows security updates.'
     '检出 w3wp.exe，安装状态待核实' = 'w3wp.exe detected, installation unverified'
     '未检出服务但存在工作进程' = 'Worker present, service not detected'
     '采集不全' = 'Incomplete coverage'
@@ -855,7 +865,6 @@ $NemesEnglish = @{
     '仅有 IIS 配置文件，需排除卸载后的残留配置' = 'Only IIS configuration files were found. Check whether they remain from a previous installation.'
     '配置引用外部文件，未展开' = 'External configuration references were not followed.'
     '集中日志模式，需核对额外日志路径' = 'Centralized logging is configured. Check additional log locations.'
-    '站点关闭日志或使用非 W3C 格式' = 'A site has logging disabled or uses a format other than W3C.'
     '站点缺少有效 ID' = 'A site has no valid ID.'
     '没有可核对的站点配置' = 'No site configuration was available for review.'
     '全局模块文件不可读或不在本机' = 'A global module file is unreadable or stored off the host.'
@@ -961,7 +970,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.8.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -969,7 +978,8 @@ function New-Check {
         Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
         IIS = '未知'; W3SVC = '未知'; AspNet = '未知'; Net35 = $false; Net4 = ''; Release = 0
         FrameworkInstalled = $null; Net4Installed = $null; Net35Known = $null
-        IISInstalled = $null; WebServiceInstalled = $null; WebRoleInstalled = $null; IISEvidence = @(); W3CLogging = '未知'
+        IISInstalled = $null; WebServiceInstalled = $null; WebRoleInstalled = $null; WebServerFeatureInstalled = $null; IISEvidence = @()
+        W3CLogging = '未知'; W3CState = 'UNKNOWN'; W3CEnabled = $null
         AspNetFeature = $null; Applications = [Collections.Generic.List[object]]::new()
         Sites = [Collections.Generic.List[object]]::new()
         Modules = [Collections.Generic.List[object]]::new()
@@ -1195,7 +1205,11 @@ function New-PatchDecision($Cve,$State,$Restart,$Advice,$Base,$Updates,$Minimum,
 
 function Get-IisScope($Data) {
     if ($Data.WebServiceInstalled -eq $true) { return 'APPLICABLE' }
-    if ($Data.WebServiceInstalled -eq $false -and $Data.WebRoleInstalled -eq $false -and
+    # A parent role alone can be management tools. Never infer a Web Server from log files.
+    # 父角色可能只包含管理工具。不能凭日志文件判断是否安装了 Web 服务器。
+    if ($Data.IISInstalled -eq $true -and $Data.WebRoleInstalled -eq $true -and
+        ($Data.WebServerFeatureInstalled -eq $true -or $Data.W3CEnabled -eq $true)) { return 'APPLICABLE' }
+    if ($Data.WebServiceInstalled -eq $false -and $Data.WebRoleInstalled -eq $false -and $Data.W3CEnabled -ne $true -and
         $null -ne $Data.IISInstalled -and !$Data.Workers.Count -and
         !($Data.Gaps.Keys -like 'Worker | *') -and $Data.Elevated) { return 'NOT_APPLICABLE' }
     return 'UNKNOWN'
@@ -1649,7 +1663,9 @@ function Get-Decision($Data) {
     } elseif ($Data.WebServiceInstalled -eq $false) {
         # Keep historical coverage gaps visible separately from local remediation.
         # 无 Web 服务器时单独保留历史审计缺口，不影响已核实的本机整改结果。
-        if ($os -ne 'NOT_APPLICABLE') {
+        if ((Get-IisScope $Data) -eq 'APPLICABLE') {
+            $rank='待核实'; $code=2; $action='IIS Web 角色与 W3SVC 证据不一致。请核对角色和服务状态，仍须检查适用的 Windows 安全更新。'
+        } elseif ($os -ne 'NOT_APPLICABLE') {
             $rank='待核实'; $code=2; $action='未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。'
         } elseif ($Data.IISInstalled -eq $true -and ($noFramework -or $patch -eq 'PATCHED')) {
             $rank='通过'; $code=0; $action=$iis.Advice
@@ -1701,6 +1717,8 @@ function Get-Decision($Data) {
             $action=if ($noFramework) { $iis.Advice }
                 elseif ($patch -eq 'PATCHED') { '.NET 更新已生效，IIS 更新仍需核实。请核对 Windows 补丁、系统版本和重启证据。' }
                 else { '.NET 和 IIS 均需核实。请按两项结果分别核对组件、更新和整机重启证据。' }
+        } elseif ($code -eq 0 -and $Data.WebServerFeatureInstalled -eq $false) {
+            $rank='待核实'; $code=2; $action='IIS Web 角色与 W3SVC 证据不一致。请核对角色和服务状态，仍须检查适用的 Windows 安全更新。'
         } elseif ($code -eq 0 -and $os -eq 'PATCHED' -and !$noFramework) {
             $action='.NET 和 IIS 两项修复均已核实。保留报告，另行核对历史审计覆盖。'
         } elseif ($code -eq 2 -and $patch -eq 'PATCHED' -and $iis.Restart -eq 'NOT_REQUIRED' -and $signals) {
@@ -3000,6 +3018,8 @@ function Get-NemesTransferDiagnostic([string]$Stage,[Exception]$Failure,[string]
         }
     }
     $detail=[ordered]@{Stage=$Stage;Code=$code;NativeCode=$native;Message=$message[0];MessageEn=$message[1]}
+    # A confirmed short read may try the configured OSS mirror. A size or digest mismatch may not.
+    if ($truncated) { $detail.Truncated=$true }
     $detail.GetAttempts=[int]$TransferCounts.GetAttempts
     $detail.RangeRequests=[int]$TransferCounts.RangeRequests
     if ($ExpectedBytes -gt 0) { $detail.ExpectedBytes=$ExpectedBytes }
@@ -4251,13 +4271,13 @@ function ConvertFrom-NemesOssUrl([string]$Url) {
 }
 
 function Resolve-NemesOssAddress([string]$Name) {
-    if (!(Test-NemesOssDomain $Name)) { throw 'OSS_DNS' }
+    if (!(Test-NemesOssDomain $Name)) { throw 'OSS_ADDRESS' }
     $query=[Net.Dns]::GetHostAddressesAsync($Name)
     if (!$query.Wait(15000)) { throw 'OSS_DNS' }
     $pin=''
     foreach ($ip in $query.Result) {
         if ($ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { continue }
-        if (!(Test-NemesOssIp $ip.ToString())) { throw 'OSS_DNS' }
+        if (!(Test-NemesOssIp $ip.ToString())) { throw 'OSS_ADDRESS' }
         if (!$pin) { $pin=$ip.ToString() }
     }
     if (!$pin) { throw 'OSS_DNS' }
@@ -4293,18 +4313,29 @@ function Read-NemesOssMap([string]$Path) {
         if (!$line.Trim()) { continue }
         if (!$width) {
             $header=$line.Trim()
-            if ($header -notin 'KB,URL','KB,URL,Build,Product') { throw 'OSS_CONFIG' }
+            if ($header -notmatch '\AKB,URL1?(,URL2)?(,Build,Product)?\z') { throw 'OSS_CONFIG' }
+            $hasBackup=[bool]$Matches[1]
+            $scoped=[bool]$Matches[2]
             $width=$header.Split(',').Count
             continue
         }
-        $fields=@(foreach ($field in ($line -split ',',5)) { $field.Trim() })
+        $fields=@(foreach ($field in ($line -split ',',6)) { $field.Trim() })
+        if ($hasBackup -and !$scoped -and $fields.Count -eq 2) { $fields+='' }
         $entry=ConvertFrom-NemesOssUrl $fields[1]
         if ($map.Count -ge 1024 -or $fields.Count -ne $width -or
             $fields[0] -cnotmatch '\A[Kk][Bb][0-9]{7}\z' -or !$entry) { throw "OSS_ROW_$lineNumber" }
         $key=$fields[0].ToUpperInvariant()
-        if ($width -eq 4 -and ($fields[2] -or $fields[3])) {
-            if ($fields[2] -cnotmatch '\A[1-9][0-9]{3,5}\z' -or $fields[3] -notin 'Client','Server') { throw "OSS_ROW_$lineNumber" }
-            $key+="/$($fields[2])/$($fields[3])"
+        if ($hasBackup -and $fields[2]) {
+            $backup=ConvertFrom-NemesOssUrl $fields[2]
+            if (!$backup -or $entry.Cab -ne $backup.Cab -or
+                ($entry.Endpoint -ceq $backup.Endpoint -and $entry.Url.Substring($entry.Origin.Length) -ceq $backup.Url.Substring($backup.Origin.Length))) {
+                throw "OSS_ROW_$lineNumber"
+            }
+            $entry.Backup=$backup
+        }
+        if ($scoped -and ($fields[-2] -or $fields[-1])) {
+            if ($fields[-2] -cnotmatch '\A[1-9][0-9]{3,5}\z' -or $fields[-1] -notin 'Client','Server') { throw "OSS_ROW_$lineNumber" }
+            $key+="/$($fields[-2])/$($fields[-1])"
         }
         if ($map.ContainsKey($key)) { throw "OSS_ROW_$lineNumber" }
         $map[$key]=$entry
@@ -4314,15 +4345,18 @@ function Read-NemesOssMap([string]$Path) {
 }
 
 function Get-NemesOssDiagnostic([string]$Code,[string]$Reason) {
-    if ($Code -ceq 'OSS_DNS') {
+    if ($Code -ceq 'OSS_ADDRESS') {
+        $zh='OSS 域名解析到受限地址。已停止下载，请核对域名和 DNS 记录。'
+        $en='The OSS domain resolved to a restricted address. Download stopped. Check the name and DNS records.'
+    } elseif ($Code -ceq 'OSS_DNS') {
         $zh='OSS 域名无法解析到允许的 IPv4 地址，请核对域名和 DNS 记录。'
         $en='The OSS domain did not resolve to allowed IPv4 addresses. Check the name and DNS records.'
     } else {
-        $zh='请核对本机 UTF-8 CSV 文件及补丁目录。表头须为 KB,URL 或 KB,URL,Build,Product。'
-        $en='Check the local UTF-8 CSV file and package directory. Use the header KB,URL or KB,URL,Build,Product.'
+        $zh='请核对本机 UTF-8 CSV 文件及补丁目录。表头为 KB,URL，URL 可写作 URL1。可依次追加 URL2 和 Build,Product。'
+        $en='Check the local UTF-8 CSV file and package directory. Start with KB,URL or KB,URL1. Optionally append URL2 and then Build,Product.'
         if ($Reason -cmatch '\AOSS_ROW_([0-9]{1,6})\z') {
-            $zh="第 $($Matches[1]) 行无效或重复。请核对 KB、完整 HTTP(S) 地址及系统版本。"
-            $en="Line $($Matches[1]) is invalid or duplicated. Check the KB, full HTTP(S) URL and target platform."
+            $zh="第 $($Matches[1]) 行无效或重复。请核对 KB、完整 HTTP(S) 地址及系统版本。URL2 可留空，或指向同一格式的另一地址。"
+            $en="Line $($Matches[1]) is invalid or duplicated. Check the KB, full HTTP(S) URLs and target platform. Leave URL2 empty or specify a different URL for the same file type."
         }
     }
     [ordered]@{Stage='OSS';Code=$Code;Summary="OSS · $Code";Message=$zh;MessageEn=$en}
@@ -4348,7 +4382,9 @@ function Set-NemesOssChoice($Step,$Map,[int]$Build,[string]$Product) {
         $row.ContentSHA1=[BitConverter]::ToString([Convert]::FromBase64String($pkg.Digest)).Replace('-','')
         $row.UpdateID=$pkg.UpdateID
         $row.ContentProtocol=$entry.Protocol
-        $row.Metadata=$row.MetadataEn="OSS · $($row.PackageType) $([Math]::Ceiling($pkg.Size/1MB)) MiB · $($entry.Endpoint)"
+        $row.Metadata=$row.MetadataEn="OSS · $($row.PackageType) $([Math]::Ceiling($pkg.Size/1MB)) MiB"
+        Add-Member -InputObject $row -NotePropertyName OSSUrlIndex -NotePropertyValue 0
+        Add-Member -InputObject $row -NotePropertyName OSSAttempts -NotePropertyValue @()
         Add-Member -InputObject $row -NotePropertyName Build -NotePropertyValue $Build
         Add-Member -InputObject $row -NotePropertyName Product -NotePropertyValue $Product
         $step.Package=$pkg
@@ -4532,9 +4568,9 @@ function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
     $ctx
 }
 
-function Get-NemesTransportWarnings($Downloads,[switch]$English) {
+function Get-NemesTransportWarnings($Downloads,[switch]$English,[switch]$HttpBackup) {
     if ($Downloads.Source -eq 'OSS') {
-        if ($Downloads.Items.ContentProtocol -contains 'http') {
+        if ($HttpBackup -or $Downloads.Items.ContentProtocol -contains 'http' -or $Downloads.Items.OSSAttempts.Origin -like 'http://*') {
             if ($English) { 'Warning! HTTP exposes OSS request paths, query parameters and files to interception or tampering. Package verification remains mandatory.' }
             else { '警告！HTTP 明文传输 OSS 请求路径、查询参数和文件，可能被截取或篡改。程序仍会核验补丁。' }
         }
@@ -4587,6 +4623,79 @@ function Set-NemesTransferResult($Row,$Pkg,$Download) {
     }
 }
 
+# Fail over between explicitly configured copies only. Truncation is a transport
+# failure even though the generic transfer result also flags the short size.
+# 只允许切换到清单指定的副本。仅明确的读取中断可作为短包重试，不能绕过完整性检查。
+function Test-NemesOssFallback([string]$State,$Detail) {
+    if ($State -cnotin 'FAILED','MISSING','ACCESS_DENIED') { return $false }
+    if ($Detail.Stage -ceq 'OSS' -and $Detail.Code -ceq 'OSS_DNS') { return $true }
+    if ($Detail.Stage -ceq 'Receive' -and $Detail.Code -ceq 'EARLY_EOF') { return $true }
+    if (!$Detail) { return ($State -cin 'MISSING','ACCESS_DENIED') }
+    if ($Detail.Stage -cnotin 'Request','Response','Receive') { return $false }
+    return ($Detail.Code -cmatch '\A(?:HTTP_(?:[3-5][0-9]{2}|CHUNK|FRAMING|ENCODING)|TIMEOUT|SOCKET)\z')
+}
+
+function Save-NemesOssPackage($Step,$Pins,[string]$Directory) {
+    $row=$Step.Item
+    $pkg=$Step.Package
+    foreach ($entry in $Step.Location,$Step.Location.Backup) {
+        if (!$entry) { break }
+        $row.OSSUrlIndex++
+        $row.ContentProtocol=$entry.Protocol
+        $name=$entry.Name
+        # Resolve a selected name once per run. Do not contact an unused backup.
+        if (!$Pins.ContainsKey($name)) {
+            $pin=@{Address='';Error=''}
+            if (!(Test-NemesOssIp $name)) {
+                try { $pin.Address=Resolve-NemesOssAddress $name }
+                catch { $pin.Error=if ($_.Exception.Message -ceq 'OSS_ADDRESS') { 'OSS_ADDRESS' } else { 'OSS_DNS' } }
+            }
+            $Pins[$name]=$pin
+        }
+        $pin=$Pins[$name]
+        if ($pin.Error) {
+            $detail=Get-NemesOssDiagnostic $pin.Error
+            $download=@{State='FAILED'}
+        } else {
+            Write-Host "下载并校验 / Downloading and verifying    $($row.KB) · URL$($row.OSSUrlIndex) $($entry.Endpoint)"
+            try {
+                $download=Invoke-NemesTransfer $Directory $entry.Url $pkg.SHA256 $pkg.Size $pin.Address $row.ContentSHA1 -Cab:$entry.Cab -Oss
+            } catch {
+                $download=@{State='FAILED';TransferDiagnostic=(Get-NemesTransferDiagnostic Request $_.Exception FAILED $row.PackageSize $null)}
+            }
+            if ($download.ServerMessage -and $download.ServerMessage -cnotmatch '\AHTTP/1\.[01] [1-5][0-9]{2}\z') { $download.ServerMessage='' }
+            $detail=$download.TransferDiagnostic
+            if ($download.State -ceq 'HASH_ERROR' -and $detail.Truncated -and
+                $detail.Stage -ceq 'Receive' -and $detail.Code -ceq 'SIZE_MISMATCH') {
+                $download.State='FAILED'
+                $detail.Code='EARLY_EOF'
+            }
+        }
+        $retry=$row.OSSUrlIndex -eq 1 -and $Step.Location.Backup -and (Test-NemesOssFallback $download.State $detail)
+        if (!$retry) {
+            if ($pin.Error) {
+                $row.State='FAILED'
+                Add-Member -InputObject $row -NotePropertyName Diagnostic -NotePropertyValue $detail
+            } else {
+                Set-NemesTransferResult $row $pkg $download
+                $detail=$row.TransferDiagnostic
+            }
+        }
+        $state=if ($retry) { $download.State } else { $row.State }
+        # Never persist signed paths, query strings, raw exceptions or response bodies.
+        $row.Metadata+=" · URL$($row.OSSUrlIndex) $($entry.Endpoint)"
+        if ($detail.Code) { $row.Metadata+=" · $($detail.Code)" }
+        if ($null -ne $detail.NativeCode) { $row.Metadata+=" ($($detail.NativeCode))" }
+        $row.MetadataEn=$row.Metadata
+        $row.OSSAttempts+=[pscustomobject][ordered]@{
+            Slot=$row.OSSUrlIndex; Origin=$entry.Endpoint; State=$state
+            Stage=$detail.Stage; Code=$detail.Code; NativeCode=$detail.NativeCode
+        }
+        if (!$retry) { break }
+        Write-Host "$($row.KB) · URL1 $state $($detail.Code) · 正在尝试 URL2 / Trying URL2"
+    }
+}
+
 function Save-NemesOssPackages($Context,$Result,[string]$OssCsv,[string]$Directory) {
     $Result.State='READY'
     if ($Context.Needs.Count) {
@@ -4603,7 +4712,20 @@ function Save-NemesOssPackages($Context,$Result,[string]$OssCsv,[string]$Directo
         }
     }
     $pins=@{}
-    $warned=$false
+    $httpBackup=$false
+    # Display a redacted plan before any DNS lookup or download.
+    foreach ($step in $Context.Steps.Values) {
+        $row=$step.Item
+        if ($row.State -ne 'PLANNED') { continue }
+        Set-NemesOssChoice $step $map $Context.Data.Build $product
+        if ($row.State -ne 'PLANNED') { continue }
+        $sources="URL1 $($step.Location.Endpoint)"
+        if ($step.Location.Backup) { $sources+=" · URL2 $($step.Location.Backup.Endpoint)" }
+        Write-Host "下载预览 / Download preview    $($row.KB) · $($row.MetadataEn) · $sources"
+        if ($step.Location.Backup.Protocol -eq 'http') { $httpBackup=$true }
+    }
+    foreach ($warning in (Get-NemesTransportWarnings $Result -HttpBackup:$httpBackup)) { Write-Warning $warning }
+    foreach ($warning in (Get-NemesTransportWarnings $Result -HttpBackup:$httpBackup -English)) { Write-Warning $warning }
     foreach ($step in $Context.Steps.Values) {
         $row=$step.Item
         if ($row.State -ne 'PLANNED') { continue }
@@ -4612,39 +4734,8 @@ function Save-NemesOssPackages($Context,$Result,[string]$OssCsv,[string]$Directo
             if ($Context.Steps[$kb].Item.State -notin 'INSTALLED','CACHED','VERIFIED') { $row.State='BLOCKED'; break }
         }
         if ($row.State -eq 'BLOCKED') { continue }
-        # Pin each selected host once. An unreachable host does not prevent
-        # unrelated packages on another configured host from downloading.
-        Set-NemesOssChoice $step $map $Context.Data.Build $product
-        if ($row.State -ne 'PLANNED') { continue }
-        if (!$warned -and $row.ContentProtocol -eq 'http') {
-            $warned=$true
-            foreach ($warning in (Get-NemesTransportWarnings $Result)) { Write-Warning $warning }
-            foreach ($warning in (Get-NemesTransportWarnings $Result -English)) { Write-Warning $warning }
-        }
-        $entry=$step.Location
-        $name=$entry.Name
-        if (!$pins.ContainsKey($name)) {
-            $pins[$name]=''
-            if (!(Test-NemesOssIp $name)) {
-                try { $pins[$name]=Resolve-NemesOssAddress $name }
-                catch { $pins[$name]=$null }
-            }
-        }
-        if ($null -eq $pins[$name]) {
-            $row.State='FAILED'
-            Add-Member -InputObject $row -NotePropertyName Diagnostic -NotePropertyValue (Get-NemesOssDiagnostic OSS_DNS)
-            continue
-        }
-        $pkg=$step.Package
-        Write-Host "下载并校验 / Downloading and verifying    $($row.KB) · $($row.MetadataEn)"
-        try {
-            $download=Invoke-NemesTransfer $Directory $entry.Url $pkg.SHA256 $pkg.Size $pins[$name] $row.ContentSHA1 -Cab:$entry.Cab -Oss
-            Set-NemesTransferResult $row $pkg $download
-            if ($row.State -in 'VERIFIED','CACHED') { $Result.Directory=$Directory }
-        } catch {
-            $row.State='FAILED'
-            $row.TransferDiagnostic=Get-NemesTransferDiagnostic Request $_.Exception FAILED $row.PackageSize $null
-        }
+        Save-NemesOssPackage $step $pins $Directory
+        if ($row.State -in 'VERIFIED','CACHED') { $Result.Directory=$Directory }
     }
     if (@($Result.Items | Where-Object { $_.State -notin 'VERIFIED','CACHED','INSTALLED' }).Count) { $Result.State='INCOMPLETE' }
 }
@@ -5758,6 +5849,7 @@ function Get-IisInstallation {
             if (!$role -or $role.InstallState -in 2,3) { $r.WebRoleInstalled=$false }
             elseif ($role.InstallState -eq 1) { $r.WebRoleInstalled=$true }
             else { $readOK=$false; Add-Gap IIS '无法读取 Windows 的 IIS 可选功能状态' }
+            if ($role.Name -eq 'IIS-WebServer') { $r.WebServerFeatureInstalled=$r.WebRoleInstalled }
             foreach ($feature in $features) {
                 if ($feature.InstallState -eq 1) { $r.IISEvidence+="Windows 功能 $($feature.Name)" }
             }
@@ -5781,7 +5873,9 @@ function Get-IisLogFormat($Options) {
         '1' { return 'NCSA' }
         '3' { return 'Custom' }
     }
-    if ($format -notin '2','W3C') { return $format }
+    if ($format -in 'IIS','NCSA') { return $format.ToUpperInvariant() }
+    if ($format -eq 'Custom') { return 'Custom' }
+    if ($format -notin '2','W3C') { return '未知' }
     # logTargetW3C is a flag set. Only File (1) and File + ETW (3) produce a log file.
     # 仅文件或文件与 ETW 双目标会产生可供离线检查的文本日志。
     switch -Regex (([string]$Options.logTargetW3C).Trim()) {
@@ -5976,7 +6070,7 @@ function Get-IisEvidence {
     }
     if (!$hasConfig) {
         if ($r.IISInstalled -ne $false) { Add-Gap IIS '未找到 applicationHost.config，无法核对站点' }
-        else { $r.W3CLogging='不适用'; $r.AspNet='未检出 IIS 配置' }
+        else { $r.W3CLogging='不适用'; $r.W3CState='NOT_APPLICABLE'; $r.AspNet='未检出 IIS 配置' }
         return
     }
     $xml = Read-SafeXml $appHost
@@ -5994,15 +6088,26 @@ function Get-IisEvidence {
     $r.AspNet = if ($asp) { '有相关配置' } else { '未检出全局 ASP.NET 注册，需核对应用配置' }
     $sites = $xml.SelectSingleNode('/configuration/system.applicationHost/sites')
     $central = $xml.SelectSingleNode('/configuration/system.applicationHost/log')
+    if ($sites -and $sites.HasAttribute('configSource')) { return }
     $centralMode = ([string]$central.centralLogFileMode).Trim()
-    switch ($centralMode) {
-        '0' { $centralMode=$null }
-        'Site' { $centralMode=$null }
-        '1' { $centralMode='CentralBinary' }
-        '2' { $centralMode='CentralW3C' }
+    if ($central -and $central.HasAttribute('configSource')) { $centralMode='未知' }
+    elseif ($centralMode -in '','0','Site') { $centralMode=$null }
+    elseif ($centralMode -in '1','CentralBinary') { $centralMode='CentralBinary' }
+    elseif ($centralMode -in '2','CentralW3C') { $centralMode='CentralW3C' }
+    else { $centralMode='未知' }
+    if ($centralMode -in 'CentralW3C','CentralBinary') {
+        $childName=if ($centralMode -eq 'CentralW3C') { 'centralW3CLogFile' } else { 'centralBinaryLogFile' }
+        $target=$central.SelectSingleNode($childName)
+        if ($target -and $target.HasAttribute('enabled')) {
+            $enabled=$target.GetAttribute('enabled').Trim()
+            if ($enabled -in 'false','0') { $centralMode='已关闭' }
+            elseif ($enabled -notin 'true','1') { $centralMode='未知' }
+        }
     }
-    if ($centralMode) { Add-Gap IISLog '集中日志模式，需核对额外日志路径' }
-    $w3cCount=0; $etwOnly=$false; $unknownTarget=$false
+    if ($centralMode -eq '未知') { Add-Gap IISLog '无法识别 IIS 日志配置' }
+    elseif ($centralMode -eq '已关闭') { Add-Gap IISLog 'IIS 集中日志已关闭' }
+    elseif ($centralMode) { Add-Gap IISLog '集中日志模式，需核对额外日志路径' }
+    $w3cCount=0; $etwOnly=0; $otherFormat=$false; $unknown=$null
     foreach ($site in $xml.SelectNodes('/configuration/system.applicationHost/sites/site')) {
         foreach ($vdir in $site.SelectNodes('application/virtualDirectory')) {
             if ($r.CheckMode -ne 'QUICK') { Add-Root $webDirs $vdir.physicalPath 'Web' }
@@ -6015,25 +6120,39 @@ function Get-IisEvidence {
             }
         }
         $mode=if ($centralMode) { $centralMode } else { Get-IisLogFormat $opts }
-        $r.Sites.Add([pscustomobject]@{Name=$site.GetAttribute('name'); Id=$site.id; Apps=$site.SelectNodes('application').Count; LogFormat=$mode})
+        # Count configured W3C sites before looking for any log directories.
+        # 先根据有效配置判断 W3C，目录或日志不存在只影响审计覆盖。
+        $active=if ($mode -in 'W3C','W3C (File + ETW)','W3C 仅输出到 ETW','CentralW3C') { $true }
+            elseif ($mode -notin '未知','无法确认 W3C 日志输出目标') { $false }
+        if ($active) { $w3cCount++ }
+        $r.Sites.Add([pscustomobject]@{Name=$site.GetAttribute('name'); Id=$site.id; Apps=$site.SelectNodes('application').Count; LogFormat=$mode;LogFormatEn=(Get-CheckEnglish $mode);W3CEnabled=$active})
         if ($centralMode) { continue }
         if ($mode -eq 'W3C 仅输出到 ETW') {
-            $etwOnly=$true; Add-Gap IISLog 'W3C 仅输出到 ETW，未采集事件跟踪数据'; continue
+            $etwOnly++; Add-Gap IISLog 'W3C 仅输出到 ETW，未采集事件跟踪数据'; continue
         }
         if ($mode -eq '无法确认 W3C 日志输出目标') {
-            $unknownTarget=$true; Add-Gap IISLog $mode; continue
+            $unknown=$mode; Add-Gap IISLog $mode; continue
         }
-        if ($mode -notin 'W3C','W3C (File + ETW)') { Add-Gap IISLog '站点关闭日志或使用非 W3C 格式'; continue }
-        $w3cCount++
+        if ($mode -eq '未知') { $unknown=$mode; Add-Gap IISLog '无法识别 IIS 日志配置'; continue }
+        if ($mode -eq '已关闭') { Add-Gap IISLog '站点日志已关闭'; continue }
+        if ($mode -notin 'W3C','W3C (File + ETW)') { $otherFormat=$true; Add-Gap IISLog '站点使用非 W3C 格式'; continue }
         if ($site.id -notmatch '^\d+$') { Add-Gap IISLog '站点缺少有效 ID'; continue }
         if ($r.CheckMode -ne 'QUICK') { Add-Root $logDirs "$($opts.directory)\W3SVC$($site.id)" 'IISLog' }
     }
-    $r.W3CLogging=if ($centralMode) { "集中模式 $centralMode" }
-        elseif (!$r.Sites.Count) { '未配置站点' }
-        elseif (!$w3cCount -and $unknownTarget) { '无法确认 W3C 日志输出目标' }
-        elseif (!$w3cCount -and $etwOnly) { 'W3C 仅输出到 ETW' }
-        elseif (!$w3cCount) { '已关闭或使用其他格式' }
-        else { "$w3cCount / $($r.Sites.Count) 个站点配置 W3C" }
+    $logging=if ($centralMode -eq 'CentralW3C') { 'ENABLED',$true,'集中模式 CentralW3C' }
+        elseif ($centralMode -eq 'CentralBinary') { 'NON_W3C',$false,'集中模式 CentralBinary' }
+        elseif ($centralMode -eq '已关闭') { 'DISABLED',$false,'已关闭' }
+        elseif ($centralMode) { 'UNKNOWN',$null,'未知' }
+        elseif (!$r.Sites.Count) { 'NO_SITES',$null,'未配置站点' }
+        elseif ($w3cCount) {
+            $state=if ($w3cCount -eq $r.Sites.Count) { 'ENABLED' } else { 'MIXED' }
+            $text=if ($etwOnly -eq $r.Sites.Count) { 'W3C 仅输出到 ETW' } else { "$w3cCount / $($r.Sites.Count) 个站点配置 W3C" }
+            $state,$true,$text
+        }
+        elseif ($unknown) { 'UNKNOWN',$null,$unknown }
+        elseif ($otherFormat) { 'NON_W3C',$false,'非 W3C 格式' }
+        else { 'DISABLED',$false,'已关闭' }
+    $r.W3CState=$logging[0]; $r.W3CEnabled=$logging[1]; $r.W3CLogging=$logging[2]
     if (!$r.Sites.Count) { Add-Gap IIS '没有可核对的站点配置' }
     Get-IisDependencies $xml
     if ($r.CheckMode -eq 'QUICK') { return }
@@ -6731,7 +6850,7 @@ function Get-LiveProcesses {
         if ($r.IISEvidence -notcontains 'w3wp.exe 进程') { $r.IISEvidence+='w3wp.exe 进程' }
         if ($r.IISInstalled -ne $true) {
             $r.IISInstalled=$null; $r.IIS='检出 w3wp.exe，安装状态待核实'
-            if ($r.W3CLogging -eq '不适用') { $r.W3CLogging='未知' }
+            if ($r.W3CLogging -eq '不适用') { $r.W3CLogging='未知'; $r.W3CState='UNKNOWN' }
         }
         if ($r.WebServiceInstalled -eq $false) {
             $r.WebServiceInstalled=$null; $r.W3SVC='未检出服务但存在工作进程'
@@ -7712,6 +7831,12 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
             if ($English) { "Metadata    $($item.MetadataEn)" }
             else { "元数据    $($item.Metadata)" }
         }
+        if ($oss -and $item.OSSUrlIndex -eq 2) {
+            $why=$item.OSSAttempts[0].Code
+            if (!$why) { $why=$item.OSSAttempts[0].State }
+            if ($English) { "URL1 failed ($why). Tried URL2 for the same package." }
+            else { "URL1 失败（$why），已尝试通过 URL2 获取同一补丁。" }
+        }
         if ($item.CabTransferDiagnostic -and ($item.PackageType -eq 'MSU' -or !$item.TransferDiagnostic)) {
             Format-NemesTransferDiagnostic $item.CabTransferDiagnostic CAB -English:$English
         }
@@ -8297,7 +8422,7 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 <div class="action">$packageLines</div>
 <div class="action"><b>处置建议 / Next steps</b>$(Format-Pair $s.建议 $en.Advice)</div>
 <div class="checks">
-<div><small>IIS Web 服务 / IIS web service</small><strong>$(Format-Pair $s.Web服务安装 $en.WebServiceInstalled)</strong><code>W3SVC　$service</code></div>
+<div><small>IIS Web 服务 / IIS web service</small><strong>$(Format-Pair $s.Web服务安装 $en.WebServiceInstalled)</strong><code>W3SVC　$service</code><small>W3C　$(Format-Pair $s.W3C日志配置 $en.W3CLogging)</small></div>
 <div data-state="$(ConvertTo-SafeText $s.组件状态)"><small>磁盘组件 / On-disk component</small><strong>$(Format-Pair $s.组件状态说明 $en.ComponentDescription)</strong><code>System.Web.dll</code></div>
 <div><small>系统版本 / Windows build</small><strong>$(Format-Pair $osVersion $osVersion)</strong><code>Build + UBR</code></div>
 <div data-state="$(ConvertTo-SafeText $s.运行时状态)"><small>加载版本 / Loaded version</small><strong>$(Format-Pair $s.运行时状态说明 $en.RuntimeDescription)</strong></div>
@@ -8494,7 +8619,7 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 <p>CVE-2026-105519 按 Windows IIS 适用性和系统更新基线判定。本机检查不测试表单身份验证、URL 授权或实际可利用性。CVE-2026-142748 的临时缓解措施不能证明 IIS 漏洞已修复。<span lang="en">CVE-2026-105519 is assessed against Windows IIS applicability and the OS update baseline. The check does not test Forms Authentication, URL Authorization or exploitability. Temporary mitigations for CVE-2026-142748 cannot establish whether the IIS fix is in place.</span></p>
 <p>综合等级考虑组件、采集缺口和入侵线索。PATCHED 表示补丁证据达标，不能排除历史入侵。请求命中或单项异常需要结合变更记录、终端和防火墙日志复核。<span lang="en">The overall rating considers component versions, coverage gaps and indicators of compromise. PATCHED confirms patch evidence only. Review request matches and individual findings against change records, endpoint telemetry and firewall logs.</span></p>
 <p>PATCHED_STALE_WORKER 表示磁盘文件达到修复基线，但发现工作进程加载了旧版本。请核对进程号、模块路径和加载记录。<span lang="en">PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker loaded an older version. Verify the process ID, module path and load records.</span></p>
-<p>W3SVC 是 IIS 万维网发布服务。W3C 是日志格式，关闭日志不影响 IIS 安装状态。未安装 W3SVC 时，仍需核对使用 ASP.NET 运行时编译的其他应用。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Disabling logging does not uninstall IIS. Even without W3SVC, check other applications that use ASP.NET runtime compilation.</span></p>
+<p>W3SVC 是 IIS 万维网发布服务，W3C 是日志格式。已安装 IIS Web 服务时，无论是否启用 W3C、有没有生成日志，都要核对并安装缺失的适用安全更新。缺少日志会影响入侵排查，不能证明漏洞不涉及。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Check and install missing security updates for an installed IIS web server even when W3C is disabled or no logs exist. Missing logs limit incident analysis and do not establish that a vulnerability is inapplicable.</span></p>
 <p>普通清单只供核对。嵌入证书主体不能证明签名有效，本工具不验证目录签名。除标明的本地安装日期外，时间均为 UTC。破折号表示未记录或不适用。<span lang="en">Inventory entries are informational. The embedded certificate subject does not establish signature validity. Catalog signatures are not verified. Times are in UTC except where a local installation date is indicated. A dash indicates missing or inapplicable data.</span></p>
 <p>仅供内部使用。报告包含主机名和路径，请限制访问。报告不导出 MachineKey 值、命令行、原始请求或查询参数。<span lang="en">Internal use only. Restrict access to hostnames and paths. The report omits MachineKey values, command lines, raw requests and query parameters.</span></p>
 </div></section></body></html>

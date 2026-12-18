@@ -1,4 +1,4 @@
-//! Explicitly selected local CSV. A row supplies a file URL only. Package
+//! Explicitly selected local CSV. A row supplies one or two file URLs. Package
 //! identity, supersedence, digest and prerequisites remain in the catalog.
 //! Never display a signed query, include it in a report, or send WSUS metadata.
 use super::super::{package_inventory, transfer};
@@ -19,10 +19,9 @@ use std::{
 
 const MAX_BYTES: u64 = 256 * 1024;
 const MAX_ROWS: usize = 1024;
-const BAD_HOST: &str = "请填写 OSS 的 HTTP 或 HTTPS 来源，仅含域名或 IPv4 和端口 / Enter the OSS HTTP or HTTPS origin with a DNS name or IPv4 and optional port.";
 const BAD_FILE: &str =
     "请选择可读的本机 CSV，最大 256 KiB / Select a readable local CSV file up to 256 KiB.";
-const BAD_CSV: &str = "请使用 UTF-8，表头为 KB,URL 或 KB,URL,Build,Product / Use UTF-8 with header KB,URL or KB,URL,Build,Product.";
+const BAD_CSV: &str = "请使用 UTF-8，表头为 KB,URL，可追加 URL2 和 Build,Product，URL 也可写作 URL1 / Use UTF-8 with KB,URL. Optional columns are URL2 and Build,Product. URL1 is an alias for URL.";
 
 fn unicast(ip: Ipv4Addr) -> bool {
     !matches!(
@@ -131,25 +130,52 @@ impl Object {
             .ends_with(".cab");
         Some(Self { url, origin, cab })
     }
+
+    fn same_location(&self, other: &Self) -> bool {
+        // Compare effective ports, while keeping request paths and signatures
+        // byte-for-byte. A signed query can change independently of its host.
+        self.url.starts_with("https://") == other.url.starts_with("https://")
+            && parse_oss_url(&self.url) == parse_oss_url(&other.url)
+    }
 }
 
-fn resolve(host: &str, port: u16) -> Result<String> {
+struct Sources {
+    primary: Object,
+    backup: Option<Object>,
+}
+
+impl Sources {
+    #[cfg(feature = "desktop")]
+    fn origins(&self, compact: bool) -> String {
+        match &self.backup {
+            None => self.primary.origin.clone(),
+            Some(_) if compact => format!("URL1+2 · {}", self.primary.origin),
+            Some(backup) => format!("URL1 {} · URL2 {}", self.primary.origin, backup.origin),
+        }
+    }
+}
+
+fn resolve(host: &str, port: u16) -> Result<String, &'static str> {
     if valid_oss_address(host, "") {
         return Ok(String::new());
     }
-    ensure!(domain(host), BAD_HOST);
+    if !domain(host) {
+        return Err("OSS_ADDRESS");
+    }
     let mut chosen = None;
-    for address in (host, port).to_socket_addrs()? {
+    for address in (host, port).to_socket_addrs().map_err(|_| "OSS_DNS")? {
         if let std::net::IpAddr::V4(ip) = address.ip() {
-            ensure!(unicast(ip), BAD_HOST);
+            if !unicast(ip) {
+                return Err("OSS_ADDRESS");
+            }
             chosen.get_or_insert(ip);
         }
     }
-    Ok(chosen.context(BAD_HOST)?.to_string())
+    chosen.map(|ip| ip.to_string()).ok_or("OSS_DNS")
 }
 
 type Key = (String, Option<(u64, &'static str)>);
-struct Mapping(HashMap<Key, Object>);
+struct Mapping(HashMap<Key, Sources>);
 
 impl Mapping {
     fn read(input: &str, expected: Option<[u8; 32]>) -> Result<(Self, [u8; 32])> {
@@ -214,8 +240,13 @@ impl Mapping {
             .enumerate()
             .filter(|(_, s)| !s.trim().is_empty());
         let header = lines.next().context(BAD_CSV)?.1.trim().to_ascii_lowercase();
-        let scoped = header == "kb,url,build,product";
-        ensure!(scoped || header == "kb,url", BAD_CSV);
+        let scoped = header.ends_with(",build,product");
+        let columns = header.strip_suffix(",build,product").unwrap_or(&header);
+        let with_backup = match columns {
+            "kb,url" | "kb,url1" => false,
+            "kb,url,url2" | "kb,url1,url2" => true,
+            _ => anyhow::bail!(BAD_CSV),
+        };
         let mut map = HashMap::new();
         for (i, line) in lines {
             let n = i + 1;
@@ -231,7 +262,27 @@ impl Mapping {
                     && kb[2..].bytes().all(|c| c.is_ascii_digit()),
                 "第 {n} 行的 KB 无效 / Invalid KB on line {n}."
             );
-            let object=Object::parse(parts.next().unwrap_or_default()).with_context(||format!("第 {n} 行需要完整的 HTTP 或 HTTPS 补丁 URL / Line {n} needs a full HTTP or HTTPS CAB or MSU URL."))?;
+            let parse = |value: &str, slot: usize| {
+                Object::parse(value).with_context(|| format!(
+                    "第 {n} 行的 URL{slot} 需要完整的 HTTP 或 HTTPS 补丁地址 / Line {n} needs a full HTTP or HTTPS CAB or MSU address for URL{slot}."
+                ))
+            };
+            let primary = parse(parts.next().unwrap_or_default(), 1)?;
+            let backup = if with_backup {
+                parts
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| parse(s, 2))
+                    .transpose()?
+            } else {
+                None
+            };
+            if let Some(other) = &backup {
+                ensure!(
+                    primary.cab == other.cab && !primary.same_location(other),
+                    "第 {n} 行的 URL1 和 URL2 须为同一补丁格式的不同地址 / Line {n} requires distinct URLs for the same package format."
+                );
+            }
             let scope = if scoped {
                 let (build, product) = (parts.next(), parts.next());
                 match (build, product) {
@@ -264,7 +315,8 @@ impl Mapping {
                 "第 {n} 行列数不正确 / Wrong column count on line {n}."
             );
             ensure!(
-                map.insert((kb, scope), object).is_none(),
+                map.insert((kb, scope), Sources { primary, backup })
+                    .is_none(),
                 "第 {n} 行重复指定 KB 和目标系统 / Duplicate KB and target on line {n}."
             );
         }
@@ -275,7 +327,7 @@ impl Mapping {
         Ok(Self(map))
     }
 
-    fn object(&self, p: &Package) -> Option<&Object> {
+    fn sources(&self, p: &Package) -> Option<&Sources> {
         let product = if p.product == "Server" {
             "Server"
         } else {
@@ -287,21 +339,21 @@ impl Mapping {
     }
 
     // Candidate priority and supersedence come only from the embedded catalog.
-    fn select(&self, packages: &[&Package]) -> Result<(&Object, Package), &'static str> {
+    fn select(&self, packages: &[&Package]) -> Result<(&Sources, Package), &'static str> {
         let mut status = if packages.is_empty() {
             "UNSUPPORTED"
         } else {
             "NO_LOCATION"
         };
         for &base in packages {
-            let Some(object) = self.object(base) else {
+            let Some(sources) = self.sources(base) else {
                 continue;
             };
-            if !object.cab {
-                return Ok((object, base.clone()));
+            if !sources.primary.cab {
+                return Ok((sources, base.clone()));
             }
             if let Some(cab) = base.payload() {
-                return Ok((object, cab));
+                return Ok((sources, cab));
             }
             status = "UNSUPPORTED";
         }
@@ -319,7 +371,10 @@ pub(crate) fn oss_config_summary(path: &str) -> Result<(String, [u8; 32])> {
             let kind = if p.is_cab() { "CAB" } else { "MSU" };
             matches.push(format!(
                 "{} {} · {} {kind} · {}",
-                p.product, p.build, p.kb, object.origin
+                p.product,
+                p.build,
+                p.kb,
+                object.origins(false)
             ));
         }
     }
@@ -343,6 +398,16 @@ pub(crate) fn oss_labels(
     hash: [u8; 32],
     groups: &[super::CatalogGroup],
 ) -> Result<Vec<Vec<(String, bool)>>> {
+    labels(input, hash, groups, true)
+}
+
+#[cfg(feature = "desktop")]
+fn labels(
+    input: &str,
+    hash: [u8; 32],
+    groups: &[super::CatalogGroup],
+    compact: bool,
+) -> Result<Vec<Vec<(String, bool)>>> {
     let map = Mapping::pinned(input, hash)?;
     Ok(groups
         .iter()
@@ -356,7 +421,7 @@ pub(crate) fn oss_labels(
                             p.kb,
                             if p.is_cab() { "CAB" } else { "MSU" },
                             p.size.div_ceil(1024 * 1024),
-                            object.origin
+                            object.origins(compact)
                         ),
                         true,
                     ),
@@ -376,7 +441,7 @@ pub(crate) fn oss_labels(
 
 #[cfg(feature = "desktop")]
 pub(super) fn query_summary(group: &super::CatalogGroup, input: &str, hash: [u8; 32]) -> String {
-    match oss_labels(input, hash, std::slice::from_ref(group)) {
+    match labels(input, hash, std::slice::from_ref(group), false) {
         Ok(lines) => format!(
             "{} · 本地匹配 / Local matches\r\n{}",
             group.label,
@@ -428,12 +493,13 @@ pub(super) fn transfer_order(
         let Some((host, port)) = endpoint(&object.origin) else {
             return Err("OSS_CONFIG");
         };
-        let Ok(ip) = pins
-            .entry(object.origin.clone())
+        // Resolve lazily. A backup with the same host on another port must
+        // use the same pinned IP. Unused hosts never trigger a DNS request.
+        let ip = pins
+            .entry(host.to_owned())
             .or_insert_with(|| resolve(host, port))
-        else {
-            return Err("OSS_DNS");
-        };
+            .as_ref()
+            .map_err(|code| *code)?;
         Ok(transfer::fetch_oss(
             &dir,
             &object.url,
@@ -443,6 +509,99 @@ pub(super) fn transfer_order(
             ip,
         ))
     })
+}
+
+// Only transport failures qualify. Unknown operations, local I/O, URL policy,
+// TLS, integrity and publisher failures all stop the job for this package.
+fn can_switch(state: &str, detail: &Value) -> bool {
+    if !matches!(state, "FAILED" | "MISSING" | "ACCESS_DENIED") {
+        return false;
+    }
+    let stage = detail["Stage"].as_str().unwrap_or_default();
+    let code = detail["Code"].as_str().unwrap_or_default();
+    let native = detail["NativeCode"].as_u64().unwrap_or_default();
+    match (stage, code) {
+        ("OSS", "OSS_DNS")
+        | ("Receive", "EarlyEof" | "Deadline")
+        | (
+            "Response",
+            "MissingStatus" | "InvalidHeader" | "DuplicateHeader" | "ResponseEncoding"
+            | "ResponseLength" | "ContentRange",
+        ) => true,
+        ("Response", "HTTP_ERROR") => (300..=599).contains(&native),
+        ("Request", "WinHttpConnect" | "WinHttpSendRequest" | "WinHttpReceiveResponse")
+        | ("Response", "WinHttpQueryHeaders")
+        | ("Receive", "WinHttpReadData") => {
+            matches!(
+                native,
+                // WinHTTP and Winsock timeout, resolution, connection and
+                // interrupted response codes. Explicitly exclude TLS errors.
+                10050..=10054 | 10060 | 10061 | 10065 | 12002 | 12007 | 12029..=12032 | 12152 | 12182 | 12183
+            )
+        }
+        _ => false,
+    }
+}
+
+impl Sources {
+    fn download(
+        &self,
+        row: &mut Value,
+        mut metadata: String,
+        mut fetch: impl FnMut(usize, &Object) -> Result<FetchResult, &'static str>,
+    ) -> FetchResult {
+        let mut attempts = Vec::new();
+        for (i, object) in std::iter::once(&self.primary)
+            .chain(&self.backup)
+            .enumerate()
+        {
+            if !transfer::accepting_requests() {
+                break;
+            }
+            let slot = i + 1;
+            let result = fetch(slot, object).unwrap_or_else(|code| {
+                let reason = if code == "OSS_ADDRESS" {
+                    "解析出的地址不符合 OSS 安全策略 / Resolved address blocked by OSS policy."
+                } else {
+                    "请核对 OSS 域名和 IPv4 解析 / Check the OSS host and IPv4 resolution."
+                };
+                (
+                    "FAILED",
+                    String::new(),
+                    String::new(),
+                    None,
+                    Some(error("", code, reason)["Diagnostic"].take()),
+                )
+            });
+            let d = result.4.as_ref().unwrap_or(&Value::Null);
+            let code = d["Code"].as_str().unwrap_or_default();
+            let native = d["NativeCode"].as_u64();
+            attempts.push(json!({"Slot":slot,"Origin":object.origin,"State":result.0,
+                "Stage":d["Stage"],"Code":d["Code"],"NativeCode":native}));
+            row["OSSUrlIndex"] = json!(slot);
+            row["ContentProtocol"] = json!(if object.origin.starts_with("https://") {
+                "https"
+            } else {
+                "http"
+            });
+            metadata.push_str(&format!(" · URL{slot} {}", object.origin));
+            if !code.is_empty() {
+                metadata.push_str(&format!(" · {code}"));
+                if let Some(number) = native {
+                    metadata.push_str(&format!(" ({number})"));
+                }
+            }
+            row["Metadata"] = json!(metadata);
+            row["MetadataEn"] = row["Metadata"].clone();
+            if slot == 1 && self.backup.is_some() && can_switch(result.0, d) {
+                continue;
+            }
+            row["OSSAttempts"] = Value::Array(attempts);
+            return result;
+        }
+        row["OSSAttempts"] = Value::Array(attempts);
+        ("CANCELLED", String::new(), String::new(), None, None)
+    }
 }
 
 fn stage(
@@ -481,7 +640,7 @@ fn stage(
             row["State"] = json!("BLOCKED");
             continue;
         }
-        let (object, p) = match map.select(packages) {
+        let (sources, p) = match map.select(packages) {
             Ok(pair) => pair,
             Err(code) => {
                 row["State"] = json!(code);
@@ -500,10 +659,6 @@ fn stage(
         let kb = &p.kb;
         let kind = if p.is_cab() { "CAB" } else { "MSU" };
         let mib = p.size.div_ceil(1024 * 1024);
-        let origin = &object.origin;
-        announce(format!(
-            "OSS · 正在下载并核验 / Downloading and verifying {kb} {kind} · {mib} MiB"
-        ));
         row["KB"] = json!(kb);
         row["Build"] = json!(p.build);
         row["Product"] = json!(p.product);
@@ -511,33 +666,27 @@ fn stage(
         row["PackageType"] = json!(kind);
         row["PackageSize"] = json!(p.size);
         row["ContentSHA1"] = json!(sha1);
-        row["ContentProtocol"] = json!(if origin.starts_with("https://") {
-            "https"
-        } else {
-            "http"
-        });
         row["LocationSource"] = json!("OSS");
-        row["Metadata"] = json!(format!("OSS · {kind} {mib} MiB · {origin}"));
-        row["MetadataEn"] = row["Metadata"].clone();
-        let (state, file, hash, raw, detail) = match fetch(object, &p, &sha1) {
-            Ok(result) => result,
-            Err(code) => {
-                row["Diagnostic"] = error(
-                    "",
-                    code,
-                    "请核对 OSS 域名和 IPv4 解析 / Check the OSS host and IPv4 resolution.",
-                )["Diagnostic"]
-                    .take();
-                row["State"] = json!("FAILED");
-                continue;
-            }
-        };
+        let (state, file, hash, _, detail) = sources.download(row, format!("OSS · {kind} {mib} MiB"), |slot, object| {
+            announce(format!(
+                "OSS · URL{slot} · 正在下载并核验 / Downloading and verifying {kb} {kind} · {mib} MiB"
+            ));
+            fetch(object, &p, &sha1)
+        });
         row["State"] = json!(state);
-        if let Some(msg) = raw {
-            row["ServerMessage"] = json!(msg)
-        }
         if let Some(d) = detail {
-            row["TransferDiagnostic"] = d
+            // Server-provided text can echo either object's signed query or path.
+            if d["Code"] == "HTTP_ERROR"
+                && let Some(status) = d["NativeCode"].as_u64()
+            {
+                row["ServerMessage"] = json!(format!("HTTP {status}"));
+            }
+            let field = if d["Stage"] == "OSS" {
+                "Diagnostic"
+            } else {
+                "TransferDiagnostic"
+            };
+            row[field] = d;
         }
         if matches!(state, "VERIFIED" | "CACHED") {
             files = true;
@@ -579,7 +728,11 @@ mod tests {
         assert_eq!(map.0.len(), CATALOG.len());
         for p in CATALOG.iter() {
             let (file, chosen) = map.select(&[p]).unwrap();
-            assert_eq!(file.origin, "https://patches.example.com");
+            assert_eq!(file.primary.origin, "https://patches.example.com");
+            assert_eq!(
+                file.backup.as_ref().unwrap().origin,
+                "https://mirror.example.com"
+            );
             assert_eq!(chosen.sha256, p.sha256);
             assert_eq!(chosen.build, p.build);
             assert_eq!(chosen.product, p.product);
@@ -726,6 +879,215 @@ mod tests {
         let map =
             Mapping::parse(&format!("KB,URL\n{},https://oss.example.org/a.cab", p.kb)).unwrap();
         assert!(matches!(map.select(&[p]), Err("UNSUPPORTED")));
+    }
+
+    const CSV: &str = "KB,URL1,URL2,Build,Product\nKB5137299,http://first.example/private.cab?token=FIRST,https://second.example/private.cab?token=SECOND,26300,Client";
+
+    #[test]
+    fn both_urls_follow_the_same_policy_and_neither_can_change_format() {
+        let good = "KB5137299,https://first.example/a.cab";
+        for suffix in ["", ","] {
+            let map = Mapping::parse(&format!("KB,URL,URL2\n{good}{suffix}")).unwrap();
+            assert!(map.0.values().next().unwrap().backup.is_none());
+        }
+        assert!(Mapping::parse(&format!("KB,URL1\n{good}")).is_ok());
+        for bad in [
+            "https://FIRST.example/a.cab",
+            "https://FIRST.example:443/a.cab",
+            "http://127.0.0.1/b.cab",
+            "http://169.254.169.254/b.cab",
+            "https://second.example/b.msu",
+            "https://second.example/b.cab?secret=%0a",
+            "https://attacker:secret@second.example/b.cab",
+            "https://second.example/b.cab,extra",
+        ] {
+            let Err(e) = Mapping::parse(&format!("KB,URL1,URL2\n{good},{bad}")) else {
+                panic!("unexpectedly accepted URL2")
+            };
+            assert!(!e.to_string().contains("secret"));
+        }
+        for header in ["KB,URL2", "KB,URL2,URL1", "KB,URL,URL1", "KB,URL,URL2,URL3"] {
+            assert!(Mapping::parse(&format!("{header}\n{good}")).is_err());
+        }
+        let map = Mapping::parse(&format!(
+            "KB,URL,URL2\n{good},https://first.example/a.cab?token=other"
+        ))
+        .unwrap();
+        assert!(map.0.values().next().unwrap().backup.is_some());
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn preview_exposes_origins_only_and_pins_the_backup_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("chosen.csv");
+        let path = file.to_str().unwrap();
+        std::fs::write(&file, CSV).unwrap();
+        let (summary, hash) = oss_config_summary(path).unwrap();
+        let groups = super::super::catalog_groups();
+        let group = groups.iter().find(|g| g.build == 26300).unwrap();
+        for preview in [summary, query_summary(group, path, hash)] {
+            assert!(preview.contains("URL1 http://first.example"));
+            assert!(preview.contains("URL2 https://second.example"));
+            assert!(!preview.contains("private") && !preview.contains("token"));
+        }
+        let compact = oss_labels(path, hash, std::slice::from_ref(group)).unwrap();
+        assert!(
+            compact[0]
+                .iter()
+                .any(|(s, enabled)| *enabled && s.contains("URL1+2"))
+        );
+        std::fs::write(&file, CSV.replace("SECOND", "changed")).unwrap();
+        assert!(oss_labels(path, hash, &groups).is_err());
+    }
+
+    fn staged(
+        mut fetch: impl FnMut(&Object, &Package, &str) -> Result<FetchResult, &'static str>,
+    ) -> Value {
+        let data =
+            json!({"Build":26300,"ProductType":1,"Decision":{"Plan":{"MissingKBs":"KB5137299"}}});
+        let map = Mapping::parse(CSV).unwrap();
+        let result = stage(
+            "map.csv",
+            Path::new("."),
+            &map,
+            prepared(&data, "ABSENT"),
+            |m| assert!(!m.contains("private") && !m.contains("token")),
+            |object, p, sha1| {
+                assert_eq!(
+                    p.sha256,
+                    find(&data, "KB5137299").unwrap().payload().unwrap().sha256
+                );
+                assert_eq!(p.size, 106487352);
+                assert_eq!(sha1, "3713B1ADD8E422F548A8AD47E75862B49760C06A");
+                fetch(object, p, sha1)
+            },
+        );
+        let text = result.to_string();
+        for private in ["private.cab", "token=", "FIRST", "SECOND"] {
+            assert!(!text.contains(private));
+        }
+        result
+    }
+
+    fn failure(state: &'static str, stage: &str, code: &str, native: u32) -> FetchResult {
+        (
+            state,
+            String::new(),
+            String::new(),
+            Some("private.cab?token=FIRST".to_owned()),
+            Some(json!({"Stage":stage,"Code":code,"NativeCode":native})),
+        )
+    }
+
+    #[test]
+    fn try_the_configured_backup_once_for_transport_failures_without_exposing_urls() {
+        for problem in [
+            Err("OSS_DNS"),
+            Ok(failure("FAILED", "Request", "WinHttpSendRequest", 12002)),
+            Ok(failure("ACCESS_DENIED", "Response", "HTTP_ERROR", 403)),
+            Ok(failure("MISSING", "Response", "HTTP_ERROR", 404)),
+            Ok(failure("FAILED", "Response", "HTTP_ERROR", 503)),
+            Ok(failure("FAILED", "Response", "HTTP_ERROR", 416)),
+            Ok(failure("FAILED", "Response", "ContentRange", 0)),
+            Ok(failure("FAILED", "Receive", "WinHttpReadData", 12030)),
+            Ok(failure("FAILED", "Receive", "WinHttpReadData", 10054)),
+            Ok(failure("FAILED", "Receive", "EarlyEof", 0)),
+        ] {
+            let mut calls = 0;
+            let result = staged(|object, p, _| {
+                calls += 1;
+                if calls == 1 {
+                    assert!(object.url.ends_with("token=FIRST"));
+                    problem.clone()
+                } else {
+                    assert!(object.url.ends_with("token=SECOND"));
+                    Ok((
+                        "VERIFIED",
+                        format!("{}.cab", p.sha256),
+                        p.sha256.clone(),
+                        None,
+                        None,
+                    ))
+                }
+            });
+            assert_eq!(calls, 2);
+            assert_eq!(result["State"], "READY");
+            let row = &result["Items"][0];
+            assert_eq!(row["OSSUrlIndex"], 2);
+            assert_eq!(row["ContentProtocol"], "https");
+            assert_eq!(row["OSSAttempts"][1]["State"], "VERIFIED");
+            assert_eq!(row["OSSAttempts"][0]["Slot"], 1);
+            let code = row["OSSAttempts"][0]["Code"].as_str().unwrap();
+            assert!(row["MetadataEn"].as_str().unwrap().contains(code));
+            assert!(row.get("ServerMessage").is_none());
+            assert!(row.get("TransferDiagnostic").is_none());
+            assert!(row.get("Diagnostic").is_none());
+        }
+    }
+
+    #[test]
+    fn local_policy_trust_cancellation_and_cache_outcomes_are_final() {
+        for problem in [
+            Err("OSS_ADDRESS"),
+            Ok(("CACHED", "a.cab".to_owned(), "123".to_owned(), None, None)),
+            Ok(failure("CANCELLED", "Receive", "CANCELLED", 0)),
+            Ok(failure("FAILED", "Request", "URL_POLICY", 0)),
+            Ok(failure("FAILED", "Request", "WinHttpSendRequest", 12175)),
+            Ok(failure("FAILED", "Request", "TLS_INVALID_CA", 12175)),
+            Ok(failure("HASH_ERROR", "Verify", "HASH_MISMATCH", 0)),
+            Ok(failure("HASH_ERROR", "Receive", "SizeMismatch", 0)),
+            Ok(failure("SIGNATURE_ERROR", "Verify", "MICROSOFT_ROOT", 0)),
+            Ok(failure("FAILED", "Write", "WriteBody", 112)),
+            Ok(failure("FAILED", "Cache", "OPEN_CACHE", 5)),
+            Ok(failure("FAILED", "Unknown", "Unknown", 0)),
+        ] {
+            let result = staged(|object, _, _| {
+                assert!(object.url.ends_with("token=FIRST"));
+                problem.clone()
+            });
+            let row = &result["Items"][0];
+            assert_eq!(row["OSSUrlIndex"], 1);
+            assert_eq!(row["OSSAttempts"].as_array().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn final_error_is_from_url2_and_the_url1_reason_survives() {
+        let result = staged(|object, _, _| {
+            if object.url.ends_with("token=FIRST") {
+                Err("OSS_DNS")
+            } else {
+                Ok(failure("ACCESS_DENIED", "Response", "HTTP_ERROR", 403))
+            }
+        });
+        let row = &result["Items"][0];
+        assert_eq!(result["State"], "INCOMPLETE");
+        assert_eq!(row["OSSAttempts"][0]["Code"], "OSS_DNS");
+        assert_eq!(row["OSSAttempts"][1]["NativeCode"], 403);
+        assert_eq!(row["TransferDiagnostic"]["NativeCode"], 403);
+        assert_eq!(row["ServerMessage"], "HTTP 403");
+        assert_eq!(row["State"], "ACCESS_DENIED");
+        assert!(row.get("Diagnostic").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn winhttp_primary_403_reaches_backup_but_bad_bytes_never_publish() {
+        let result = staged(|object, _, _| {
+            let (target, status) = if object.url.ends_with("token=FIRST") {
+                ("/private.cab?token=FIRST", 403)
+            } else {
+                ("/private.cab?token=SECOND", 200)
+            };
+            assert!(object.url.ends_with(target));
+            Ok(transfer::oss_fixture(target, status))
+        });
+        let row = &result["Items"][0];
+        assert_eq!(row["OSSAttempts"][0]["NativeCode"], 403);
+        assert_eq!(row["OSSAttempts"][1]["Stage"], "Verify");
+        assert_eq!(row["State"], "HASH_ERROR");
+        assert!(row.get("File").is_none());
     }
 
     #[test]

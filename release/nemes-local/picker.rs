@@ -45,7 +45,7 @@ const POLL: usize = 1;
 const SMALLER_DIALOG: isize = 206;
 const MIN_FONT: u16 = 6;
 const QUERY_TEXT: &str = "实时查询 WSUS / Query WSUS";
-const OSS_PREVIEW: &str = "已按所选系统匹配 CSV。点击“核对清单”查看来源，不会联网。\r\nCSV matched to the selected system. Review sources offline.";
+const OSS_PREVIEW: &str = "已按所选系统匹配 CSV。点击“核对清单”查看主备地址的主机名。\r\nSelect Review CSV to check primary and backup hosts for this system.";
 const NOT_QUERIED: &str = "尚未查询。点击“实时查询 WSUS”查看所选系统各 KB 的可用性。\r\nNot queried. Select Query WSUS to check every KB for this target.";
 const QUERY_FAILED: &str = "查询线程不可用，请重试。 / Query unavailable. Please retry.";
 const FIRST: i32 = 210;
@@ -246,7 +246,7 @@ fn template(plan: Option<&str>, font_size: u16, oss: bool) -> Vec<u32> {
         [10, top + 126, 384, 39],
         0,
         if oss {
-            "OSS 按完整 URL 下载。请核对来源。未配置的 KB 不会回退到 WSUS。\r\nCheck the sources. Unmapped files are skipped. No WSUS fallback.\r\n安装说明 / See Manual install for instructions."
+            "先用主地址，网络故障时可改用备用地址。不会回退到 WSUS。\r\nURL2 can take over on network errors. No WSUS fallback.\r\n安装说明 / See Manual install for instructions."
         } else {
             "优先下载完整 CAB，仅有 MSU 时下载 MSU。安装步骤请点“手动安装”。\r\nThe app prefers a full CAB. If unavailable, it downloads a matching MSU.\r\nDownloads never install updates. See Manual install for steps."
         },

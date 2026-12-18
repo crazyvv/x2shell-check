@@ -293,19 +293,35 @@ x2shell-check collect > host-report.json
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
+Defender 发现威胁时，请停止运行和分发，保留隔离，核对保护历史记录中的威胁名称、受影响文件和处置状态。如程序已运行，请按组织应急流程隔离主机并交安全团队复核。不要添加排除项或还原可疑文件。文件摘要匹配或其他主机扫描无告警都不能排除风险。
+
+If Defender detects a threat, stop execution and distribution. Preserve quarantine and record the threat name, affected files and action status from Protection History. If the file ran, isolate the host under your incident response procedure and contact your security team. Do not restore the file or add exclusions. A matching digest or a negative scan elsewhere cannot rule out risk.
+
 **当前公开版 EXE 没有 Authenticode 签名。** 若 SmartScreen 提示无法识别的应用，请暂停运行，核对发布来源和可信渠道取得的 SHA-256，交安全团队复核。哈希一致无法证明发布者身份。请保留现有安全策略。
 
 **The public EXE lacks an Authenticode signature.** If SmartScreen flags the app, stop and ask your security team to verify its origin and compare SHA-256 against a trusted reference. A matching hash cannot establish publisher identity. Keep existing protections enabled.
 
-下载 [NemesIIS Local v2.8.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.8.0) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `IIS-check.exe`**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。完整版命令行仍使用 `x2shell-check.exe`。
+下载 [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) 的 Windows x64 ZIP，解压到网站目录以外、可写且限制访问的本机固定盘目录。**双击 `IIS-check.exe`**。窗口就绪后选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。默认 30 天，扫描前不采集证据、不生成报告。独立版仅提供图形界面，原生 Rust 扫描全程离线，无需 PowerShell。完整版命令行仍使用 `x2shell-check.exe`。
 
-Download the Windows x64 ZIP from [NemesIIS Local v2.8.0](https://github.com/crazyvv/x2shell-check/releases/tag/nemes-local-v2.8.0). Extract it into a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe`**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell. The full CLI still uses `x2shell-check.exe`.
+Download the Windows x64 ZIP from [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local). Extract it into a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe`**. Choose 7, 14, 30 or 90 days and select **Start scan**. The default is 30 days. The app waits for input before collecting evidence or writing reports. This standalone GUI has no command-line interface. The Rust scan runs entirely offline and requires no PowerShell. The full CLI still uses `x2shell-check.exe`.
 
 扫描完成后，首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象，分列 IIS Web 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。可通过七个标签查看证据、处置和复验结果。点击回溯按钮切换 7、14、30 或 90 天，再点“重新检查”应用。
 
 After the scan, the overview shows the overall verdict and next steps, with separate remediation and exploitation indicators for each CVE. Separate fields cover the IIS web service, on-disk components, reboot, loaded versions, incident assessment and coverage. Use the seven tabs to investigate findings, review actions and compare reports. Cycle through Days and press Rescan to apply a 7, 14, 30 or 90-day window.
 
-### 2.8.0 本机复验 / Verify remediation
+### 旧版服务器 / Older Windows Server releases
+
+Windows x64 桌面版在启动时就需要 Server 2016 才提供的系统函数。Server 2008、2008 R2、2012 和 2012 R2 无法运行当前 EXE，Win32 无 GPU 模式也受此限制。Server 2016 还需核对系统 ICU 依赖。桌面版的实机验证范围为 Server 2022 和 2025。
+
+The Windows x64 app imports system functions introduced in Server 2016 before choosing a renderer. Server 2008, 2008 R2, 2012 and 2012 R2 cannot launch this EXE, including the Win32 interface. Server 2016 also needs its ICU dependency checked. The desktop test environments use Server 2022 and 2025.
+
+脚本要求 64 位 Windows PowerShell 5.1。Server 2008 非 R2 不支持。2008 R2 SP1、2012 和 2012 R2 需要 WMF 5.1 和相应的 .NET Framework，且只适合在测试环境尝试有限采集。2008 R2 上可能缺少计划任务命令。上述老系统没有已核实的补丁基线，不会套用其他系统的 KB。“待核实”不能作为修复证明。
+
+The script requires 64-bit Windows PowerShell 5.1. Server 2008 without R2 is unsupported. On 2008 R2 SP1, 2012 and 2012 R2, test limited collection in a lab with WMF 5.1 and its .NET prerequisites. Scheduled task cmdlets may be unavailable on 2008 R2. These releases have no verified update baseline. The tool does not borrow KBs from newer systems. A review verdict cannot verify remediation.
+
+[Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [WMF 5.1](https://www.microsoft.com/download/details.aspx?id=54616) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-)
+
+### 2.8.1 本机复验 / Verify remediation
 
 独立版以当前用户身份打开。在“综合概览”选择**快速检查**，核对主机、IIS、.NET 和更新。**管理员深度检查**还会查应用映射、工作进程、日志、持久化和近期文件。需要提权时，Windows 会请求确认，再打开单独的管理员窗口。仅传递回溯天数。普通权限下缺失的证据不会判为通过。
 
@@ -342,7 +358,7 @@ To keep the results, select **Generate and view report** or press **F8** on the 
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).
 
-[下载配置 / Download settings](#下载配置--download-settings) · [OSS](#oss) · [WSUS](#内网下载--wsus-downloads) · [补丁安装 / Install packages](#补丁安装--install-packages) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.8.0 变更 / Review and changes](design/nemes-local/REVIEW.md)
+[下载配置 / Download settings](#下载配置--download-settings) · [OSS](#oss) · [WSUS](#内网下载--wsus-downloads) · [补丁安装 / Install packages](#补丁安装--install-packages) · [本机补丁清单 / Host update plan](#本机补丁清单--host-update-plan) · [最少补丁对照 / Minimum update table](#两个漏洞最少需要安装哪些补丁--minimum-updates-for-both-cves) · [截图示例 / Screenshots](design/nemes-local/README.md) · [版本复核及 2.8.1 变更 / Review and changes](design/nemes-local/REVIEW.md)
 
 **完整版中的本机自查 / Local check in the full edition**
 
@@ -415,31 +431,35 @@ Open **Download settings**, select **OSS** to load a local CSV or **WSUS** to en
 2. In **Download settings → OSS**, click **Choose CSV** or paste the file path and click **Load**. Check the hosts and KB mappings in the preview and select **Apply**. The URLs supply hosts and ports. The app checks the loaded file's digest. Reload and reapply after editing the file or renewing signed URLs.
 3. After scanning, select **Download patches → Download missing**. Use **Review CSV** in the picker to check matches offline. The download retrieves the objects and verifies size, digests and Microsoft signatures. Verified files go into `Packages` beside the executable or script.
 
-简单映射用两列。前置包也需各自的地址。以下为示例地址，使用前请替换。
+A 列填写 KB，B 列填写完整主地址，C 列为可选备用地址。两条链接必须指向同一个完整 CAB 或 MSU。没有备用地址可将 C 列留空，或整表省略 URL2。URL 可写作 URL1。请替换示例域名，前置包单独列出。
 
-Use two columns for simple mappings. Include prerequisites individually. Replace the following example URLs with actual addresses.
+Column A contains the KB, B the full primary URL and C an optional backup URL for the same full CAB or MSU. Leave C empty or omit URL2 entirely. URL1 is accepted as an alias for URL. Replace the sample hosts and list prerequisites separately.
 
 ```csv
-KB,URL
-KB5137299,http://patches.corp.example/updates/KB5137299.cab
-KB5137287,https://storage.corp.example:8443/updates/KB5137287.msu
+KB,URL,URL2
+KB5137299,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
+KB5137287,https://patches.corp.example/updates/KB5137287.msu,
 ```
 
-需要按系统区分路径时，改用四列表头。下例适用于 Windows Server 2022，`KB5062572` 是 `KB5143584` 的前置包，仅在本机需要时下载。
+主地址无法解析、超时、访问被拒绝、文件不存在或传输中断且恢复失败时，客户端尝试一次备用来源。成功后不再访问其他来源。取消任务、证书或来源策略错误、本地文件错误、摘要或微软签名校验失败时停止，不换源。报告列出尝试顺序与脱敏后的主机，不显示签名查询串。
 
-Use a four-column header to distinguish target systems. In this Windows Server 2022 example, `KB5062572` is a prerequisite for `KB5143584` and downloads only if needed on this host.
+If the primary host cannot be resolved or reached, returns an HTTP error, or the transfer cannot recover, the client tries the backup once. A successful download ends the search. Cancellation, TLS or source policy errors, local file errors, and digest or Microsoft signature failures stop the transfer without switching. Reports show the attempted hosts and their order without signed query strings.
+
+按系统区分文件时，在 C 列之后增加 Build 和 Product。原来的两列和四列表头仍然有效。
+
+Use Build and Product after C for platform-specific rows. The original two- and four-column headers remain valid.
 
 ```csv
-KB,URL,Build,Product
-KB5137287,https://patches.corp.example/server/20348/KB5137287.msu,20348,Server
-KB5062572,https://patches.corp.example/server/20348/KB5062572.msu,20348,Server
-KB5143584,https://patches.corp.example/server/20348/KB5143584.cab,20348,Server
+KB,URL,URL2,Build,Product
+KB5137287,https://patches.corp.example/server/20348/KB5137287.msu,,20348,Server
+KB5062572,https://patches.corp.example/server/20348/KB5062572.msu,,20348,Server
+KB5143584,https://patches.corp.example/server/20348/KB5143584.cab,https://mirror.corp.example/KB5143584.cab,20348,Server
 ```
 
 | 项目 / Field | 填写规则 | Rules |
 | --- | --- | --- |
 | `KB` | `KB` 加 7 位数字。同一范围内每个 KB 只能出现一次。 | Use `KB` and seven digits. Each KB must be unique in its scope. |
-| `URL` | 每行可指定不同的 HTTP 或 HTTPS 主机和端口。主机使用完整域名或 IPv4。完整 URL 最长 2,048 个 ASCII 字符，不含用户信息或片段。 | Each row may use a different HTTP or HTTPS host and port. Use an FQDN or IPv4. Limit the full URL to 2,048 ASCII characters. Exclude user info and fragments. |
+| `URL`, `URL2` | 每行可指定不同的 HTTP 或 HTTPS 主机和端口。主机使用完整域名或 IPv4。完整 URL 最长 2,048 个 ASCII 字符，不含用户信息或片段。 | Each row may use a different HTTP or HTTPS host and port. Use an FQDN or IPv4. Limit the full URL to 2,048 ASCII characters. Exclude user info and fragments. |
 | 路径 / Path | 最长 1,600 个字符，指向完整 `.cab` 或 `.msu`。每段仅用英文字母、数字、`.`、`_` 和 `-`。不允许空段、单独的 `.` 或 `..`。 | Use up to 1,600 characters pointing to a full `.cab` or `.msu`. Each segment allows letters, digits, `.`, `_` and `-`. Exclude empty segments and standalone `.` or `..`. |
 | 查询串 / Query | 可附带签名参数。仅用英文字母、数字、`-._~=&+/:` 和有效的 `%HH` 编码。禁用控制字符。 | Optional signed queries allow ASCII letters, digits, `-._~=&+/:` and valid `%HH` escapes. Control characters are excluded. |
 | `Build,Product` | 同时填写 4 至 6 位 Windows 内部版本号及 `Server` 或 `Client`，或同时留空。精确匹配优先于通用行。 | Supply the four- to six-digit Windows build number and `Server` or `Client` together, or leave both blank. An exact match takes precedence over a generic row. |
@@ -723,9 +743,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.0 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.8.1 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.8.1 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -835,9 +855,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 #### 如何判读 / Read the results
 
-2.8.0 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.8.1 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.8.0 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.8.1 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
@@ -898,6 +918,12 @@ When the absence of applicable .NET Framework components is confirmed, `Decision
 **IIS 组件、万维网发布服务和 W3C 日志独立判断。** 两版均核对服务管理器、服务注册项、IIS 安装信息和配置，必要时查询 Windows 功能。服务停止仍属于已安装。空站点、关闭 W3C 或日志缺失不会单独改变服务判定。仅有残留配置或证据矛盾时请复核。
 
 **IIS components, W3SVC and W3C logging are checked separately.** Both editions use the service manager, registry, IIS configuration and, where needed, Windows feature records. A stopped service remains installed. Empty sites and disabled or missing logs do not establish service absence. Review conflicting evidence or residual configuration.
+
+W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
+
+W3C is a logging format. The checker reads site settings, inherited defaults and central logging configuration. An installed IIS web server still needs applicable missing security updates when no W3C files exist, only ETW is used or logging is disabled. Verified updates need no repeat installation. Missing logs can limit incident analysis.
+
+`W3CEnabled` / `Sites[].W3CEnabled` 记录有效配置，未知时为 `null`。These fields reflect the effective setting. Unknown settings are `null`. `W3CState` distinguishes `ENABLED`, `MIXED`, `DISABLED`, `NON_W3C`, `NO_SITES`, `UNKNOWN` and `NOT_APPLICABLE`.
 
 JSON 中的 `IISInstalled`（组件）、`WebServiceInstalled`（W3SVC）和 `WebRoleInstalled`（按需查询的 Web 服务器功能）均以 `null` 表示未核实。`IISEvidence` 列出识别依据，`W3CLogging` 单列日志配置。
 
@@ -1467,6 +1493,6 @@ set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static
 cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --manifest-path release/nemes-local/Cargo.toml
 ```
 
-[Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 在 Windows Server 2022 测试独立版 `IIS-check.exe`，通过后生成 `nemes-local-v2.8.0-windows-x86_64.zip` 和 `SHA256SUMS`。发布标签使用 `nemes-local-vX.Y.Z`，独立于完整版的 `vX.Y.Z`。
+[Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 在 Windows Server 2022 测试独立版 `IIS-check.exe`，通过后生成 `nemes-local-v2.8.1-windows-x86_64.zip` 和 `SHA256SUMS`。发布标签使用 `nemes-local-vX.Y.Z`，独立于完整版的 `vX.Y.Z`。
 
-The Windows package workflow tests the standalone `IIS-check.exe` on Windows Server 2022 before producing `nemes-local-v2.8.0-windows-x86_64.zip` and `SHA256SUMS`. Standalone tags use `nemes-local-vX.Y.Z`.
+The Windows package workflow tests the standalone `IIS-check.exe` on Windows Server 2022 before producing `nemes-local-v2.8.1-windows-x86_64.zip` and `SHA256SUMS`. Standalone tags use `nemes-local-vX.Y.Z`.

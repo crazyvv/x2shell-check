@@ -736,6 +736,7 @@ fn confirm_worker(s: &mut Scan) {
         s.data["IIS"] = json!("检出 w3wp.exe，安装状态待核实");
         if s.data["W3CLogging"] == "不适用" {
             s.data["W3CLogging"] = json!("未知");
+            s.data["W3CState"] = json!("UNKNOWN");
         }
     }
     if s.data["WebServiceInstalled"] == false {

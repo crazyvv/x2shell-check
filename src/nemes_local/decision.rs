@@ -41,10 +41,17 @@ fn patch_result(
 }
 
 pub(super) fn iis_scope(data: &Value) -> &'static str {
+    // A stopped service or an installed Web Server subfeature still needs
+    // patch assessment. A parent role alone may only be management tools.
+    let web_role = data["IISInstalled"] == true
+        && data["WebRoleInstalled"] == true
+        && (data["WebServerFeatureInstalled"] == true || data["W3CEnabled"] == true);
     match data["WebServiceInstalled"].as_bool() {
         Some(true) => "APPLICABLE",
+        _ if web_role => "APPLICABLE",
         Some(false)
             if data["WebRoleInstalled"] == false
+                && data["W3CEnabled"] != true
                 && data["IISInstalled"].is_boolean()
                 && rows(&data["Workers"]).is_empty()
                 && !rows(&data["GapGuide"])
@@ -477,7 +484,13 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
     } else if web == Some(false) {
         // Historical audit gaps remain visible. For a host without an IIS
         // web server they do not invalidate verified local remediation.
-        if os != "NOT_APPLICABLE" {
+        if iis_scope(data) == "APPLICABLE" {
+            (
+                "待核实",
+                2,
+                "IIS Web 角色与 W3SVC 证据不一致。请核对角色和服务状态，仍须检查适用的 Windows 安全更新。",
+            )
+        } else if os != "NOT_APPLICABLE" {
             (
                 "待核实",
                 2,
@@ -597,6 +610,11 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
             "待核实",
             2,
             ".NET 和 IIS 均需核实。请按两项结果分别核对组件、更新和整机重启证据。",
+        ),
+        (Some(true), 0, _) if data["WebServerFeatureInstalled"] == false => (
+            "待核实",
+            2,
+            "IIS Web 角色与 W3SVC 证据不一致。请核对角色和服务状态，仍须检查适用的 Windows 安全更新。",
         ),
         (Some(true), 0, "PATCHED") if !no_framework => (
             "已修复",
@@ -718,6 +736,43 @@ mod tests {
         assert_eq!(decide(&d)["ExitCode"], 6);
         d["Counts"]["Incident"] = json!(1);
         assert_eq!(decide(&d)["ExitCode"], 5);
+    }
+
+    #[test]
+    fn windows_updates_follow_the_web_server_not_request_logs() {
+        let mut d = verified();
+        d["IISInstalled"] = json!(true);
+        d["W3SVC"] = json!("Stopped");
+        d["Logs"] = json!([]);
+        d["UBR"] = json!(9000);
+        d["IISUpdates"][0]["Found"] = json!(false);
+        for enabled in [json!(true), json!(false), Value::Null] {
+            d["W3CEnabled"] = enabled;
+            let decision = decide(&d);
+            assert_eq!(decision["IIS"]["PatchState"], "VULNERABLE_UNPATCHED");
+            assert_eq!(decision["Plan"]["MissingKBs"], "KB5143582");
+            assert_eq!(decision["ExitCode"], 1);
+        }
+        d["WebServiceInstalled"] = json!(false);
+        d["WebRoleInstalled"] = json!(true);
+        assert_eq!(iis_scope(&d), "UNKNOWN");
+        d["W3CEnabled"] = json!(true);
+        assert_eq!(decide(&d)["Plan"]["MissingKBs"], "KB5143582");
+        assert_eq!(decide(&d)["ExitCode"], 2);
+        d["WebRoleInstalled"] = json!(false);
+        assert_eq!(iis_scope(&d), "UNKNOWN");
+        d["IISInstalled"] = Value::Null;
+        assert_eq!(iis_scope(&d), "UNKNOWN");
+        let mut d = verified();
+        d["WebServerFeatureInstalled"] = json!(false);
+        assert_eq!(decide(&d)["ExitCode"], 2);
+        d["IISInstalled"] = json!(true);
+        d["WebServiceInstalled"] = json!(false);
+        d["WebRoleInstalled"] = json!(true);
+        d["WebServerFeatureInstalled"] = json!(true);
+        d["W3CEnabled"] = json!(false);
+        assert_eq!(decide(&d)["IIS"]["PatchState"], "PATCHED");
+        assert_eq!(decide(&d)["ExitCode"], 2);
     }
 
     #[test]

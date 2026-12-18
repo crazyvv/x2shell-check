@@ -45,7 +45,27 @@ try {
     Assert-Oss ($map.Count -eq $NemesCatalog.Count) 'example covers the embedded catalog'
     foreach ($pkg in $NemesCatalog) {
         Assert-Oss ($map["$($pkg.KB)/$($pkg.Build)/$($pkg.Product)"].Url -match '\.msu$') 'example platform key'
+        Assert-Oss ($map["$($pkg.KB)/$($pkg.Build)/$($pkg.Product)"].Backup.Url -match '^https://mirror\.example\.com/.+\.msu$') 'example URL2 matches platform key'
     }
+    $primary='https://oss.corp.test/net/v1.cab?token=PrimarySecret'
+    $mirror='http://10.11.12.13/archive/v2.CAB?token=BackupSecret'
+    foreach ($column in 'URL','URL1') {
+        Set-OssMap "KB,$column`nKB5137299,$primary"
+        Assert-Oss ((Read-NemesOssMap $file).KB5137299.Url -ceq $primary) 'primary alias'
+        Set-OssMap "KB,$column,URL2`nKB5137299,$primary,$mirror`nKB5137298,$primary,`nKB5137297,$primary"
+        $map=Read-NemesOssMap $file
+        Assert-Oss ($map.KB5137299.Backup.Url -ceq $mirror -and !$map.KB5137298.Backup -and !$map.KB5137297.Backup) 'optional URL2'
+        Set-OssMap "KB,$column,URL2,Build,Product`nKB5137299,$primary,$mirror,26300,Client`nKB5137299,$primary,,,"
+        $map=Read-NemesOssMap $file
+        Assert-Oss ($map['KB5137299/26300/Client'].Backup.Cab -and !$map.KB5137299.Backup) 'scoped backups'
+    }
+    foreach ($bad in $primary,$primary.Replace('.test/','.test:443/'),'http://127.0.0.1/a.cab','http://oss.corp.test/a.msu',
+        'https://user@oss.corp.test/s.cab','http://oss.corp.test/a.cab?key=%00','https://oss.corp.test/../a.cab',"$mirror,extra") {
+        Set-OssMap "KB,URL,URL2`nKB5137299,$primary,$bad"
+        Assert-OssRejected
+    }
+    Set-OssMap "KB,URL,URL2,Build,Product`nKB5137299,$primary,26300,Client"
+    Assert-OssRejected
     foreach ($badPath in '//host/path.cab','/./abc.msu','/dir/../pkg.cab','/dir//pkg.msu',
         '/x%2fy.msu','/x\y.msu','/dir/pkg.msu#query','/file.cab?','/file.cab?x=%','/file.cab?x=%0A','/file.cab?x=%7F',
         '/file.cab?x=abc~#other','/file.cab?a=1,b=2','/file.cab?a=%hg','/file.cab?a=1?b=2','/file.exe','/x .msu','/file.zip','/.msu',
@@ -84,6 +104,28 @@ try {
         $v=Invoke-NemesTransfer $folder 'https://oss.example.test/a.msu' $sha 1 '203.0.113.3' '' -Oss -SkipCertificateCheck
         Assert-Oss ($v.State -eq 'FAILED' -and $calls.Count -eq 1) 'OSS certificate checks cannot be bypassed'
     }
+    & {
+        # Exercise the HTTP parser, mirror switch and real digest rejection. No request leaves this process.
+        $calls=@{Count=0}
+        function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,[switch]$Oss) {
+            $calls.Count++
+            $wire=if ($calls.Count -eq 1) { "HTTP/1.1 403 $Path`r`nContent-Length: 0`r`n`r`n" }
+                else { "HTTP/1.1 200 OK`r`nContent-Length: 1`r`n`r`nA" }
+            $response=[IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes($wire))
+            try { Read-NemesResponse $response $Destination $Size ([Diagnostics.Stopwatch]::StartNew()) -Oss:$Oss }
+            finally { $response.Dispose() }
+        }
+        $source=ConvertFrom-NemesOssUrl 'https://10.0.0.1/a.msu?token=NeverEcho'
+        $source.Backup=ConvertFrom-NemesOssUrl 'https://10.0.0.2/a.msu'
+        $step=@{Location=$source; Package=@{SHA256='A'*64;Size=1}; Item=[pscustomobject]@{
+            KB='KB5137299';PackageType='MSU';PackageSize=1;State='PLANNED';ContentProtocol='https'
+            Metadata='';MetadataEn='';OSSUrlIndex=0;OSSAttempts=@();TransferDiagnostic=$null
+        }}
+        Save-NemesOssPackage $step @{} $folder 6>$null
+        Assert-Oss ($calls.Count -eq 2 -and $step.Item.State -eq 'HASH_ERROR' -and
+            $step.Item.OSSAttempts[0].Code -eq 'HTTP_403' -and $step.Item.OSSAttempts[1].Code -eq 'HASH_MISMATCH' -and
+            ($step.Item | ConvertTo-Json -Depth 8) -notmatch 'NeverEcho' -and [IO.Directory]::GetFiles($folder).Length -eq 1) 'HTTP 403 retries a mirror and rejects its corrupt bytes'
+    }
 
     $test=@{State='VERIFIED'; Inventory=@{}; Dns=0; Soap=0; Sent=@()}
     $data=@{Build=26300; ProductType=1; Elevated=$true; UBR=9999; Decision=@{Plan=@{MissingKBs='KB5137299'; MissingCount=1}}}
@@ -98,12 +140,15 @@ try {
     function Get-NemesWsusLocations { $test.Soap++; throw 'unexpected WSUS call' }
     function Resolve-NemesOssAddress($Name) {
         $test.Dns++
+        if ($test.RestrictedDns) { throw 'OSS_ADDRESS' }
         if ($test.FailDns -or $Name -cne 'oss.corp.test') { throw 'DNS' }
         '203.0.113.3'
     }
     function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$Cab,[switch]$Oss,[switch]$SkipCertificateCheck) {
         $test.Sent+=@([pscustomobject]@{Url=$Url;Size=$Size;Sha256=$Sha256;Sha1=$Sha1;Pin=$PinnedIp;Cab=[bool]$Cab})
         if (!$Oss -or $SkipCertificateCheck -or !(Test-NemesTransferUrl $Url $PinnedIp -Cab:$Cab -Oss)) { throw 'unsafe transfer' }
+        if ($test.First -and $test.Sent.Count -eq 1) { return $test.First }
+        if ($test.Second -and $test.Sent.Count -eq 2) { return $test.Second }
         $ext=if ($Cab) { '.cab' } else { '.msu' }
         @{State=$test.State;File=$Sha256+$ext;SHA256=$Sha256}
     }
@@ -147,6 +192,69 @@ try {
     $v=Invoke-OssPlan
     Assert-Oss ($v.Items[0].Diagnostic.Code -eq 'OSS_DNS' -and $v.State -eq 'INCOMPLETE' -and !$test.Sent) 'DNS errors block GET'
     $test.FailDns=$false
+    Set-OssMap "KB,URL1,URL2,Build,Product`nKB5137299,$primary,$mirror,26300,Client"
+    $test.Sent=@()
+    $preview=@(Get-NemesDownloads $data '' $folder -OssCsv $file 3>&1 6>&1)
+    $v=$preview[-1]
+    $text=$preview -join "`n"
+    Assert-Oss ($text -match 'Download preview.*URL1.*URL2' -and $text -notmatch 'PrimarySecret|BackupSecret|v1.cab|v2.cab' -and
+        $test.Sent.Count -eq 1 -and $v.Items[0].OSSUrlIndex -eq 1 -and $v.Items[0].OSSAttempts.Count -eq 1) 'preview masks paths and unused backup receives no request'
+    $test.FailDns=$true
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'READY' -and $test.Sent.Count -eq 1 -and $test.Sent[0].Url -ceq $mirror -and
+        $v.Items[0].OSSAttempts[0].Code -ceq 'OSS_DNS' -and $v.Items[0].OSSUrlIndex -eq 2 -and !$v.Items[0].Diagnostic) 'DNS failure retries secondary'
+    $test.FailDns=$false
+    $test.RestrictedDns=$true
+    $v=Invoke-OssPlan
+    Assert-Oss (!$test.Sent -and $v.Items[0].Diagnostic.Code -ceq 'OSS_ADDRESS' -and $v.Items[0].OSSUrlIndex -eq 1) 'restricted address stops without a backup request'
+    $test.RestrictedDns=$false
+    try { Stop-NemesTruncatedBody } catch { $short=Get-NemesTransferDiagnostic Receive $_.Exception HASH_ERROR 300 10 }
+    foreach ($failure in @(
+        @{State='HASH_ERROR';TransferDiagnostic=$short},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Receive';Code='SOCKET';NativeCode=10054}},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Request';Code='TIMEOUT'}},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Response';Code='HTTP_FRAMING'}},
+        @{State='ACCESS_DENIED';TransferDiagnostic=@{Stage='Response';Code='HTTP_403'}},
+        @{State='MISSING';TransferDiagnostic=@{Stage='Response';Code='HTTP_404'}},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Response';Code='HTTP_416'}},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Response';Code='HTTP_503'}}
+    )) {
+        $test.First=$failure
+        $v=Invoke-OssPlan
+        $row=$v.Items[0]
+        Assert-Oss ($v.State -eq 'READY' -and $row.State -eq 'VERIFIED' -and $row.OSSUrlIndex -eq 2 -and $row.OSSAttempts.Count -eq 2 -and
+            $row.OSSAttempts[0].Code -ceq $failure.TransferDiagnostic.Code -and !$row.TransferDiagnostic -and
+            $test.Sent.Count -eq 2 -and $test.Sent[0].Url -ceq $primary -and $test.Sent[1].Url -ceq $mirror -and
+            $test.Sent[0].Sha256 -ceq $test.Sent[1].Sha256 -and $test.Sent[1].Sha256 -ceq $pkg.SHA256 -and
+            $test.Sent[0].Size -eq $test.Sent[1].Size -and !$test.Sent[1].Pin) "transfer failover $($failure.TransferDiagnostic.Code)"
+    }
+    $sample=@{Downloads=$v;Summary=@{};SummaryEn=@{}}
+    Add-DownloadSummary $sample $sample.Summary
+    Add-DownloadSummary $sample $sample.SummaryEn -English
+    $lines=(Get-DownloadLines $sample) -join "`n"
+    Assert-Oss ($lines -match 'URL1 失败.*HTTP_503.*URL2' -and $lines -match 'URL1 failed.*HTTP_503.*URL2' -and
+        ($sample | ConvertTo-Json -Depth 9) -notmatch 'PrimarySecret|BackupSecret|v1.cab|v2.cab') 'redacted bilingual attempt history'
+    $test.Second=@{State='MISSING';TransferDiagnostic=@{Stage='Response';Code='HTTP_404'};ServerMessage="HTTP/1.1 404 $mirror"}
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'INCOMPLETE' -and $v.Items[0].State -eq 'MISSING' -and $v.Items[0].TransferDiagnostic.Code -eq 'HTTP_404' -and
+        $v.Items[0].OSSAttempts[0].Code -ceq 'HTTP_503' -and ($v | ConvertTo-Json -Depth 9) -notmatch 'BackupSecret') 'both fail, retain terminal diagnostic and first code'
+    $test.Second=$null
+    foreach ($failure in @(
+        @{State='CANCELLED';TransferDiagnostic=@{Stage='Receive';Code='SOCKET'}},
+        @{State='SIGNATURE_ERROR';TransferDiagnostic=@{Stage='Verify';Code='WINTRUST'}},
+        @{State='HASH_ERROR';TransferDiagnostic=@{Stage='Verify';Code='HASH_MISMATCH'}},
+        @{State='HASH_ERROR';TransferDiagnostic=@{Stage='Receive';Code='SIZE_MISMATCH'}},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Request';Code='TLS'}},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Write';Code='DISK_FULL'}},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Create';Code='IO_ERROR'}},
+        @{State='FAILED';TransferDiagnostic=@{Stage='Cache';Code='ACCESS_DENIED'}},
+        @{State='FAILED'}
+    )) {
+        $test.First=$failure
+        $v=Invoke-OssPlan
+        Assert-Oss ($v.State -eq 'INCOMPLETE' -and $test.Sent.Count -eq 1 -and $v.Items[0].OSSUrlIndex -eq 1) "never fail over $($failure.State) $($failure.TransferDiagnostic.Code)"
+    }
+    $test.First=$null
     Set-OssMap "KB,URL,Build,Product`nKB5137299,http://oss.corp.test:80/other.msu,26200,Client"
     $v=Invoke-OssPlan
     Assert-Oss ($v.Items[0].State -eq 'NO_LOCATION' -and !$test.Dns -and !$test.Sent) 'wrong platform makes no request'

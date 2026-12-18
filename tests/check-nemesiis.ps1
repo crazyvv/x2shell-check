@@ -229,6 +229,9 @@ $r.Restart=Get-RestartState $r.Updates $r.BootUtc $r.Pending
 Assert-Result $r.Restart VERIFIED 'reboot after success despite generic restart flags'
 $r.Disk.Add((Get-VersionResult '4.8.4813.0' $base))
 Assert-Result (Get-Decision $r).ExitCode 0 'fully checked'
+$r.WebServerFeatureInstalled=$false
+Assert-Result (Get-Decision $r).ExitCode 2 'installed service contradicting an explicitly disabled web server feature cannot pass'
+$r.WebServerFeatureInstalled=$null
 & {
     $r=New-Check
     $r.Elevated=$true; $r.IISInstalled=$false; $r.WebServiceInstalled=$false; $r.WebRoleInstalled=$false
@@ -247,8 +250,18 @@ Assert-Result (Get-Decision $r).ExitCode 0 'fully checked'
     Assert-Result $r.Gaps.Count 2 'keep historical coverage visible'
     $r.IISInstalled=$true
     Assert-Result (Get-Decision $r).ExitCode 0 'management-only components do not require a web server'
+    $r.W3CEnabled=$true
+    Assert-Result (Get-IisScope $r) UNKNOWN 'configuration plus management tools cannot confirm web service installation'
+    Assert-Result (Get-Decision $r).ExitCode 2 'enabled logging conflicting with absent role and service cannot pass'
     $r.WebRoleInstalled=$true
+    Set-VerifiedIisUpdate $r
+    Assert-Result (Get-Decision $r).IIS.PatchState PATCHED 'role and W3C require Windows update checks even when W3SVC is absent'
     Assert-Result (Get-Decision $r).ExitCode 2 'role conflict prevents pass'
+    $r.W3CEnabled=$false
+    Assert-Result (Get-IisScope $r) UNKNOWN 'parent alone cannot confirm Web Server installation'
+    $r.WebServerFeatureInstalled=$true
+    Assert-Result (Get-IisScope $r) APPLICABLE 'confirmed IIS-WebServer with logging off still needs update checks'
+    $r.WebServerFeatureInstalled=$null
     $r.WebRoleInstalled=$null
     Assert-Result (Get-Decision $r).ExitCode 2 'unknown role prevents pass'
     $r.WebRoleInstalled=$false
@@ -627,12 +640,35 @@ try {
         Assert-Result $r.WebServiceInstalled $true 'stopped service counts as installed'
         Assert-Result $r.W3SVC 'Stopped' 'stopped service preserved'
         Assert-Result $r.Sites[0].Name 'NoLogging' 'no W3C does not hide site'
-        Assert-Result $r.W3CLogging '已关闭或使用其他格式' 'disabled logging is independent'
+        Assert-Result $r.W3CLogging '已关闭' 'disabled logging is independent'
         Assert-Result ($r.Gaps.Keys -like 'IISLog | *').Count 1 'logging gap only'
         & {
             # Record selected directories without checking the file system.
             # 仅记录选择的日志目录，不访问真实站点。
             $xmlPath=Join-Path $dir 'logging.config'
+            function Get-QfeInventory {}
+            function Get-CbsInventory($Inventory) {}
+            function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {}
+            foreach ($sample in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nemes-w3c.json') -Encoding UTF8 -Raw | ConvertFrom-Json)) {
+                $r=New-Check; $r.Elevated=$true; $logDirs=@{}
+                [IO.File]::WriteAllText($xmlPath,"<configuration><system.applicationHost>$($sample.xml)</system.applicationHost></configuration>")
+                Get-IisEvidence
+                Assert-Result $r.W3CState $sample.state "W3C configuration $($sample.xml)"
+                Assert-Result $r.W3CEnabled $sample.enabled 'effective W3C setting'
+                Assert-Result $r.Sites.Count $sample.sites.Count 'W3C per-site inventory'
+                for ($i=0;$i -lt $sample.sites.Count;$i++) {
+                    Assert-Result $r.Sites[$i].W3CEnabled $sample.sites[$i] "W3C site $i"
+                }
+                Assert-Result ((Get-CheckEnglish $r.W3CLogging) -match '[A-Za-z]') $true 'English W3C status'
+                Assert-Result $logDirs.Count 0 'no log directory available'
+                Assert-Result $r.Logs.Count 0 'no log files available'
+                $r.Build=17763; $r.ProductType=3; $r.UBR=9000; $r.FrameworkInstalled=$false
+                Get-UpdateEvidence
+                $decision=Get-Decision $r
+                Assert-Result $decision.IIS.PatchState VULNERABLE_UNPATCHED 'missing Windows update on stopped web service without logs'
+                Assert-Result $decision.IIS.ApplicableKBs KB5143582 'Windows baseline independent of log presence'
+                Assert-Result ($decision.Plan.MissingKBs -match 'KB5143582') $true 'missing Windows update included in plan'
+            }
             function Add-Root($Map,$Path,$Area) { $Map[$Path]=$Area }
             foreach ($case in @(
                 @('0','2','File','W3C','1 / 1 个站点配置 W3C',1),
@@ -642,7 +678,7 @@ try {
                 @('0','2','3','W3C (File + ETW)','1 / 1 个站点配置 W3C',1),
                 @('Site','W3C','ETW, File','W3C (File + ETW)','1 / 1 个站点配置 W3C',1),
                 @('0','2','0','无法确认 W3C 日志输出目标','无法确认 W3C 日志输出目标',0),
-                @('0','1','File','NCSA','已关闭或使用其他格式',0),
+                @('0','1','File','NCSA','非 W3C 格式',0),
                 @('1','2','File','CentralBinary','集中模式 CentralBinary',0),
                 @('2','2','File','CentralW3C','集中模式 CentralW3C',0)
             )) {
@@ -659,7 +695,7 @@ try {
             $r=New-Check; $r.Elevated=$true; $logDirs=@{}
             [IO.File]::WriteAllText($xmlPath,'<configuration><system.applicationHost><sites><siteDefaults><logFile directory="D:\logs" logTargetW3C="ETW"/></siteDefaults><site id="1"/><site id="2"><logFile logTargetW3C="File,ETW"/></site></sites></system.applicationHost></configuration>')
             Get-IisEvidence
-            Assert-Result $r.W3CLogging '1 / 2 个站点配置 W3C' 'ETW-only site does not inflate file coverage'
+            Assert-Result $r.W3CLogging '2 / 2 个站点配置 W3C' 'ETW-only site counts as enabled without a file target'
             Assert-Result ($logDirs.Keys -join ',') 'D:\logs\W3SVC2' 'site override preserves inherited directory'
         }
         $r=New-Check; $r.Elevated=$true
@@ -683,16 +719,19 @@ try {
         $r=New-Check; $r.Elevated=$true
         Get-IisInstallation
         Assert-Result $r.WebRoleInstalled $false 'disabled server with management features'
+        Assert-Result $r.WebServerFeatureInstalled $false 'explicitly disabled Web Server feature'
         Assert-Result $r.IISInstalled $true 'management feature preserved'
 
         $r=New-Check; $r.Elevated=$true
         function Get-CimInstance($ClassName,$Filter,$OperationTimeoutSec,$ErrorAction) {}
         Get-IisEvidence
         Assert-Result $r.IISInstalled $null 'configuration remnant alone is inconclusive'
+        Assert-Result (Get-IisScope $r) UNKNOWN 'residual configuration is not an installed web service'
         $xmlPath=Join-Path $dir 'absent.config'
         $r=New-Check; $r.Elevated=$true
         Get-IisEvidence
         Assert-Result $r.IISInstalled $false 'absent IIS'
+        Assert-Result $r.W3CState NOT_APPLICABLE 'W3C config not applicable on host without IIS'
         Assert-Result $r.WebRoleInstalled $false 'absent web role'
         Assert-Result $r.WebServiceInstalled $false 'absence checked with service and registry'
         $r=New-Check
