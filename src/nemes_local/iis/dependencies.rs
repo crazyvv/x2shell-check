@@ -331,7 +331,7 @@ pub(super) fn collect(s: &mut Scan, host: Node<'_, '_>) {
         return;
     };
     let service = s.data["W3SVC"].as_str().unwrap_or("").to_string();
-    let workers = if !s.options.quick && service == "Running" && !s.expired() {
+    let workers = if service == "Running" && !s.expired() {
         pool_workers(
             wmi::WMIConnection::new()
                 .and_then(|db| {
@@ -358,13 +358,7 @@ pub(super) fn collect(s: &mut Scan, host: Node<'_, '_>) {
             }
             count += 1;
             let pool = pool(host, site, app);
-            // Quick mode stays inside applicationHost.config and never
-            // assumes that local web.config overrides are absent.
-            let evidence = if s.options.quick {
-                None
-            } else {
-                mappings(host, site, app, &pool, |n| local_config(n, &mut budget))
-            };
+            let evidence = mappings(host, site, app, &pool, |n| local_config(n, &mut budget));
             let pids = workers.get(&pool.name.to_lowercase());
             s.push(
                 "Applications",

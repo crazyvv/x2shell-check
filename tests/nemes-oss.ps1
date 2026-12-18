@@ -42,10 +42,15 @@ try {
     $example=Join-Path $PSScriptRoot '../release/nemes-local/oss-packages.example.csv'
     [IO.File]::Copy($example,$file)
     $map=Read-NemesOssMap $file
-    Assert-Oss ($map.Count -eq $NemesCatalog.Count) 'example covers the embedded catalog'
-    foreach ($pkg in $NemesCatalog) {
-        Assert-Oss ($map["$($pkg.KB)/$($pkg.Build)/$($pkg.Product)"].Url -match '\.msu$') 'example platform key'
-        Assert-Oss ($map["$($pkg.KB)/$($pkg.Build)/$($pkg.Product)"].Backup.Url -match '^https://mirror\.example\.com/.+\.msu$') 'example URL2 matches platform key'
+    $groups=@($NemesCatalog | Group-Object KB)
+    Assert-Oss ($map.Count -eq $groups.Count) 'one shared address per KB'
+    foreach ($group in $groups) {
+        $entry=$map[$group.Name]
+        $pkg=$group.Group[0]
+        Assert-Oss ($entry.Url -ceq "https://patches.example.com/patches/$($pkg.Name)" -and !$entry.Backup) 'shared MSU and optional backup'
+        foreach ($row in $group.Group) {
+            Assert-Oss ($row.Name -ceq $pkg.Name -and $row.SHA256 -ceq $pkg.SHA256) 'generic row maps the same file on every target'
+        }
     }
     $primary='https://oss.corp.test/net/v1.cab?token=PrimarySecret'
     $mirror='http://10.11.12.13/archive/v2.CAB?token=BackupSecret'
@@ -130,6 +135,7 @@ try {
     $test=@{State='VERIFIED'; Inventory=@{}; Dns=0; Soap=0; Sent=@()}
     $data=@{Build=26300; ProductType=1; Elevated=$true; UBR=9999; Decision=@{Plan=@{MissingKBs='KB5137299'; MissingCount=1}}}
     function Test-NemesX64 { $true }
+    function Get-NemesSSU($Build) { $test.SSU }
     function Get-PackageStates($KBs) {
         $states=@{}
         foreach ($kb in $KBs) {
@@ -283,9 +289,29 @@ try {
     Assert-Oss ($v.Items[1].State -eq 'BLOCKED' -and $test.Sent.Count -eq 1) 'failed prerequisite blocks dependent'
     $test.State='CACHED'
     $data.Build=14393; $data.UBR=9999; $data.Decision.Plan.MissingKBs='KB5134786'
+    $ssuUrl='https://oss.corp.test/sbution/windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu'
+    $test.SSU=9772
+    Set-OssMap "KB,URL,URL2`r`nkb5134638,$ssuUrl,`r`nKB5143581,http://oss.corp.test:80/newer.msu,"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -ceq 'READY' -and ($v.Items.KB -join ',') -ceq 'KB5134638,KB5062560,KB5143581' -and
+        $test.Sent.Count -eq 2 -and $test.Sent[0].Url -ceq $ssuUrl -and !$test.Sent[0].Cab -and
+        $test.Sent[0].Sha1 -ceq '1C509C9AC726C349E6699E40467CD1F30CB6568D') 'lowercase 14393 SSU with empty URL2 uses its pinned MSU'
+    $sample=@{Downloads=$v;Summary=@{};SummaryEn=@{}}
+    Add-DownloadSummary $sample $sample.Summary
+    Add-DownloadSummary $sample $sample.SummaryEn -English
+    Assert-Oss ($sample.Summary.补丁包结果.Contains('KB5134638（推荐 SSU）') -and
+        $sample.SummaryEn.PackageResults.Contains('KB5134638 (recommended SSU)')) 'recommended role in both languages'
     Set-OssMap "KB,URL`nKB5134786,http://oss.corp.test:80/base.msu`nKB5143581,http://oss.corp.test:80/newer.msu"
     $v=Invoke-OssPlan
-    Assert-Oss ($v.Items[-1].KB -eq 'KB5143581' -and $v.Items[-1].ForKB -eq 'KB5134786' -and $v.Items[-1].State -eq 'CACHED') 'pinned superseding update'
+    Assert-Oss (($v.Items.State -join ',') -ceq 'NO_LOCATION,INSTALLED,CACHED' -and $test.Sent.Count -eq 1) 'missing recommended SSU URL does not block the OS package'
+    $data.UBR=8245
+    Set-OssMap "KB,URL`nKB5062560,http://oss.corp.test:80/first.msu`nKB5143581,http://oss.corp.test:80/newer.msu"
+    $v=Invoke-OssPlan
+    Assert-Oss (($v.Items.State -join ',') -ceq 'NO_LOCATION,BLOCKED,BLOCKED' -and !$test.Sent) 'missing mandatory SSU URL blocks KB5062560 and dependents'
+    $data.UBR=9999
+    $test.SSU=9773
+    $v=Invoke-OssPlan
+    Assert-Oss ($test.Sent.Count -eq 1 -and $v.Items[-1].KB -eq 'KB5143581' -and $v.Items[-1].ForKB -eq 'KB5134786' -and $v.Items[-1].State -eq 'CACHED') 'pinned superseding update without re-fetching the SSU'
     $data.Build=26100; $data.Decision.Plan.MissingKBs='KB5143580'
     Set-OssMap "KB,URL`nKB5143580,http://oss.corp.test:80/not-pinned.cab"
     $v=Invoke-OssPlan

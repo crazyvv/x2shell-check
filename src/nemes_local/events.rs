@@ -970,9 +970,7 @@ pub(super) fn collect(s: &mut Scan) -> Vec<Event> {
         ("Sysmon22", SYSMON, &[22]),
         ("Security5156", "Security", &[5156]),
     ] {
-        if !s.options.quick || label == "Update" {
-            collect_channel(s, &mut events, label, path, ids);
-        }
+        collect_channel(s, &mut events, label, path, ids);
     }
     events
 }

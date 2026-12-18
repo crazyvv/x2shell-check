@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.2
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.3
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -30,22 +30,25 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.2-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.3-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.2-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.3-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
 双击 IIS-check.exe，选择回溯天数（7、14、30 或 90 天，默认 30 天）。
-点击“快速检查”或“管理员深度检查”。按 Enter 时，普通权限启动快速检查，已提权时启动深度检查。
-程序等待操作后才开始检查。扫描全程离线，无需 PowerShell 或配置文件。
+程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。
+需要提权时，Windows 会请求确认。确认后在单独的管理员窗口中扫描，仅传递回溯天数。
+取消授权不会启动扫描。扫描全程离线，无需 PowerShell 或配置文件。
 Double-click IIS-check.exe and choose 7, 14, 30 or 90 days (default 30).
-Select Quick scan or Admin deep scan. Pressing Enter starts a quick scan with
-standard permissions or a deep scan when elevated. The app waits for input.
-Scans run offline without PowerShell or a configuration file.
+The app opens with your current permissions and waits. Select Start scan or press
+Enter in the ready window to run a deep scan. If Windows prompts for elevation,
+approve the request to start scanning in a separate administrator window. Only
+the lookback period carries over. Canceling the prompt leaves the scan idle.
+The scan runs offline without PowerShell or a configuration file.
 
-2.8.2 本机复验 / Verify remediation
+2.8.3 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -55,9 +58,18 @@ W3C is a logging format. The checker reads site settings, inherited defaults and
 
 When IIS components are present without the web role, W3SVC or workers, the IIS result reads “Not affected”. If the OS is below baseline and the update is missing, the recommendation to update does not change the required KBs or the overall rating. Stopping a service or disabling W3C logging does not qualify.
 
-程序以当前用户身份打开。快速检查核对系统、IIS、.NET 和更新，跳过入侵排查。管理员深度检查还会核对应用映射、进程、日志、持久化和近期文件。需要提权时，Windows 会请求确认，随后打开单独的管理员窗口，仅传递回溯天数。权限不足时，缺失的证据会标为待核实。
+图形版和 PowerShell 脚本均执行深度扫描，核对系统、IIS、.NET 和适用更新，
+并排查应用映射、进程、日志、持久化和近期文件。
+The GUI and PowerShell script both run a deep scan. They check Windows, IIS, .NET
+and applicable updates and inspect application mappings, processes, logs,
+persistence and recent files.
 
-The app opens with your current permissions. Quick scan checks Windows, IIS, .NET and updates. It skips intrusion checks. Admin deep scan also examines application mappings, processes, logs, persistence and recent files. If elevation is needed, Windows prompts for consent and opens a separate administrator window. Only the lookback period carries over. Missing evidence due to limited permissions remains unverified.
+补丁和必要的整机重启都已核实，但仍有可疑活动或审计证据需要复核时，
+综合结论为“补丁修复完成，入侵线索待核实”。请保全日志及主机证据，再按第 3 节处置。
+When all applicable updates and required reboots are verified but suspicious
+activity or audit gaps still need investigation, the verdict reads
+“Patching complete, intrusion indicators need review”. Preserve logs and host
+evidence and follow the guidance in section 3.
 
 主窗口有六个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
 
@@ -67,24 +79,27 @@ The main window has six tabs. Changes to Days take effect on the next scan.
 - 环境检测 / Environment　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - 入侵排查 / Investigation　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - 修复方案 / Remediation　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
-- 下载配置 / Downloads　可选择 WSUS、OSS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- 下载配置 / Downloads　可选择 OSS、WSUS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
 - 复验报告 / Verification　选择同名主机较早的双漏洞 result.json，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 主窗口可切换中文、英文和双语。报告始终双语。
 The main window supports Chinese, English and bilingual views. Reports stay bilingual.
 
-以下示例仅适用于单独分发的 PowerShell 脚本，每行可单独运行。
-The following examples use the separately distributed PowerShell script. Run each command independently.
+以下示例适用于单独分发的脚本。请以管理员身份打开 64 位 Windows PowerShell 5.1
+或 Windows 上的 PowerShell 7，在脚本目录下逐行选用。
+For the separate script, open 64-bit Windows PowerShell 5.1 or PowerShell 7
+on Windows as administrator. Run individual commands from the script folder.
 
-.\check-nemesiis.ps1 -Quick
+.\check-nemesiis.ps1
 .\check-nemesiis.ps1 -CompareReport 'C:\Audit\previous\result.json'
 .\check-nemesiis.ps1 -LocalPackagePath 'C:\Audit\incoming'
 
-检查期间可最小化窗口。扫描完成后，结果仅在内存中显示。需要保留结果时，按第 2 节导出。
+图形版扫描期间可最小化窗口。结果仅保存在内存中，按第 2 节导出后才写入磁盘。脚本自动导出报告。
 图形版和 PowerShell 脚本均不会调用安装程序或重启主机。
 程序不会修改 IIS、重启服务或上传结果。未下载或下载失败时也可点击“手动安装”查看指引。
-You can minimize the window during the scan. Results stay in memory until you
-export them as described in section 2. The GUI and PowerShell script
+You can minimize the desktop app during a scan. Its results stay in memory until
+you export them as described in section 2. The script automatically saves reports.
+The GUI and PowerShell script
 never launch installers or reboot the host. They leave IIS and services unchanged
 and do not upload results. Select Manual install for guidance at any time,
 including before downloading or after a failure.
@@ -103,17 +118,17 @@ The new setting applies to your next scan.
 需要带桌面的 Windows x64。程序先检查 DXGI 硬件适配器与 Direct3D 11 功能。
 硬件不可用、仅有软件或远程适配器、无法确认时直接使用 Win32 原生窗口。
 GPUI 初始化失败时也会尝试该窗口。点击“回溯”切换 7、14、30、90 天，默认 30 天。
-选择检查方式或按 Enter 开始。原生窗口显示摘要，详细证据可按需生成报告查看。
+点击“开始扫描”或按 Enter。原生窗口显示摘要，详细证据可按需生成报告查看。
 Use a Windows x64 desktop session. The app checks for a usable hardware adapter and
 Direct3D 11 support before starting GPUI. Software or remote adapters, missing or
 uncertain hardware support and startup errors lead to the native Win32 window.
-Select Days to cycle through 7, 14, 30 or 90 days (default 30). Choose a scan mode
+Select Days to cycle through 7, 14, 30 or 90 days (default 30). Select Start scan
 or press Enter. Review the summary and generate a report for full evidence.
 
 GPUI 的 Windows 库包含一个使用 PowerShell 的应用重启函数。自查程序不调用该函数。
-重新检查在同一进程内执行。请在桌面会话中使用，勿部署为后台服务。
+在管理员窗口中重新扫描时，程序沿用当前进程。请在桌面会话中使用，勿部署为后台服务。
 The GPUI Windows library includes a PowerShell-based application restart helper.
-The checker never calls it. Rescan runs inside the existing process.
+The checker never calls it. Rescanning in the administrator window uses the same process.
 Use a desktop session and do not deploy this app as a background service.
 
 下载配置与手动安装 / Download settings and manual installation
@@ -124,12 +139,14 @@ In GPUI and Win32, select Download patches whenever the app is idle.
 You can do this before scanning, after a clean scan or after a successful
 download, even if this host already has the update.
 
-在“下载配置”中选择 OSS 加载 CSV，或选 WSUS 填写地址。点“应用”后仅本次运行有效。
+首次打开“下载配置”时默认选中第一项 OSS，第二项为 WSUS。点“应用”后仅本次运行有效。
+所有机器可加载同一份 CSV。下载缺项时按本机所需 KB 匹配网址，其他系统的行可保留。
 编辑和应用配置不会下载。为本机获取补丁时，先扫描，再点“下载补丁 → 下载缺项”。
 程序根据当前系统和已安装组件匹配仍缺失的 KB，按需先下载前置包。为其他机器备包时，
 可在“下载补丁”中改选目标系统，手动勾选补丁和前置包，点击“下载所选”。
-Open Download settings. Choose OSS to load a CSV or WSUS to enter a server
-address. Select Apply for this session. Editing and applying do not start a download.
+Download settings opens on OSS by default. WSUS is the second option.
+Use one CSV across systems. Download missing looks up only the KBs needed on this host.
+Select Apply for this session. Editing and applying do not start a download.
 For this host, scan first and choose Download patches → Download missing.
 The app checks which KBs are still missing for this OS and its installed
 components. It retrieves required prerequisites first. For another machine,
@@ -138,20 +155,21 @@ then click Download selected.
 
 使用 OSS 直接下载 / Direct downloads from OSS
 ---------------------------------------------
-用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。示例含 50 条映射，地址均为
-占位符。为每个 KB 填写完整下载 URL，删除没有对应文件的行。文件名可自定。
+用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。三列模板含 29 个 KB，覆盖 52 个系统与补丁组合。
+请把 https://patches.example.com/patches/ 换成自己的地址前缀。为每个 KB 填写完整下载 URL，删除没有对应文件的行。文件名可自定。
 放在本机固定盘，不要使用网络共享、符号链接或目录联接。请替换以下示例地址。
 Edit oss-packages.example.csv from the ZIP or create your own CSV.
-The 50 sample rows contain placeholder URLs. Enter full download URLs for
+The 29 KB rows cover 52 system and update combinations. Replace the placeholder URL prefix. Enter full download URLs for
 the KBs you supply and remove other rows. Choose any CSV filename on a local
 fixed drive outside network shares, symlinks and junctions.
 Replace the example URLs below with real ones.
 
-A 列填写 KB，B 列填写完整主地址，C 列为可选备用地址。两条链接必须指向同一个完整 CAB 或 MSU。没有备用地址可将 C 列留空，或整表省略 URL2。URL 可写作 URL1。请替换示例域名，前置包单独列出。
+A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
 
-Column A contains the KB, B the full primary URL and C an optional backup URL for the same full CAB or MSU. Leave C empty or omit URL2 entirely. URL1 is accepted as an alias for URL. Replace the sample hosts and list prerequisites separately.
+Enter a case-insensitive KB in A, the full URL in B and an optional backup URL for the same complete CAB or MSU in C. You can omit URL2 or use URL1 in place of URL. List each prerequisite separately. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
 
 KB,URL,URL2
+kb5134638,https://patches.corp.example/updates/KB5134638.msu,
 KB5137299,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
 KB5137287,https://patches.corp.example/updates/KB5137287.msu,
 
@@ -568,10 +586,10 @@ step 4, Review files and results, and step 6, Manual install.
 
    Directory / Create / Write / Publish
    检查 Packages 路径、创建和重命名权限、可用空间及文件锁。此处的访问拒绝
-   属于本机文件操作。HTTP 401/403 时检查 WSUS 或 OSS 内容权限。
+   属于本机文件操作。HTTP 401/403 时检查 OSS 或 WSUS 内容权限。
    Check the Packages path, create and rename permissions, free space and file
    locks. Access denied here concerns local file operations. HTTP 401/403
-   concerns WSUS or OSS content access.
+   concerns OSS or WSUS content access.
 
    Cache / Verify
    复核缓存文件、大小、SHA-256、微软签名和信任链。不要安装校验失败的文件。
@@ -819,7 +837,7 @@ the update source or policy, or reboots automatically.
    and verified again. Failed, blocked and covered items get no install command.
 
    PowerShell    .\check-nemesiis.ps1 -LocalPackagePath D:\OfflineUpdates
-   请勿同时指定 WSUS 或 OSS 参数。Do not combine with WSUS or OSS options.
+   请勿同时指定 OSS 或 WSUS 参数。Do not combine with OSS or WSUS options.
 
 6. 手动安装 / Manual install
 
@@ -944,8 +962,16 @@ folder and write permissions.
 1  高危    已安装 IIS Web 服务，检出旧组件或旧系统版本。按第 5 节核对更新。
    High  Outdated .NET or Windows version on the IIS host. Verify updates in section 5.
 
-2  待核实  适用范围不明、证据不足或有线索。按报告指引补证，并复核变更记录。
-   Review  Check application scope, fill evidence gaps and compare findings with change records.
+2  补丁修复完成，入侵线索待核实
+   已核实适用更新和必要的重启。请复核可疑活动或补齐审计证据。
+   仅因入侵排查未完成，无需重复安装补丁或重启。紧急线索优先，见退出码 5。
+   Patching complete, intrusion indicators need review
+   All applicable updates and required reboots are verified. Investigate suspicious
+   activity or missing audit evidence. This alone does not require another update
+   or reboot. Critical findings take priority as described under exit code 5.
+
+2  待核实  按提示核对适用范围、更新记录、组件版本和重启证据。
+   Needs review  Check applicability, update records, component versions and reboot evidence.
 
 3  未完成  扫描前关闭窗口或运行失败。核对平台、目录和权限后重试。
    Incomplete  Closed before scanning or failed. Check platform, paths and permissions before retrying.
@@ -1238,6 +1264,22 @@ Windows 常规 IIS 版本基线 / Standard IIS OS version floors (Build.UBR)
     Server 2022                 20348.6019     Win 11 26H1          28000.3782
     Server 2025                 26100.34034    Win 11 26H2          26300.10251
 
+Build 14393 的安装顺序 / Installation order for build 14393
+上表数量仅统计漏洞修复包。Server 2016 和 Windows 10 1607 x64 共用 KB5134638。
+安装 KB5134786 或 KB5143581 前，微软建议先装服务堆栈更新 KB5134638（2026-12-08）
+或更新版本。再确认已装 KB5062560 或后续系统累积更新，最后安装目标包。
+若需补装 KB5062560，必须先满足服务堆栈要求。若系统已达 14393.8246 或更高版本，
+缺少 KB5134638 地址或服务堆栈版本不明仍可下载目标包，安装前请核实。
+已满足的前置项可跳过。仅需 .NET 4.8 的 KB5137295 时不追加这两项。
+Counts above cover only CVE fixes. Server 2016 and Windows 10 1607 x64 share
+KB5134638. Before KB5134786 or KB5143581, Microsoft recommends servicing stack
+update KB5134638 (December 8, 2026) or later. Ensure KB5062560 or a later
+cumulative OS update is installed, then install the target package. KB5062560
+itself requires the servicing stack update. On 14393.8246 or later, a missing
+KB5134638 URL or an unknown stack version still allows the target download.
+Verify the stack before installation. Skip satisfied prerequisites. KB5137295
+for .NET 4.8 alone does not add these steps.
+
 一个补丁可覆盖两项的特例。在 Build 14393 上，
 KB5143581 替代 KB5134786，
 覆盖 IIS、.NET 3.5 和 4.6.2 至 4.7.2。
@@ -1335,14 +1377,14 @@ assess MachineKey exposure and rotation.
 
 检查运行时依赖 / Check runtime dependencies
 按站点和应用核对应用池名称、CLR、位数及经典 ASP.NET 处理程序映射。采集最多 512 个应用。
-快速检查只列应用和应用池配置。深度检查核对工作进程与显式本地应用根目录的 web.config，每次读取上限 1 MiB，共计 16 MiB。
+扫描还会核对工作进程与显式本地应用根目录的 web.config，每次读取上限 1 MiB，共计 16 MiB。
 外部配置、继承信息不全、文件超限或不可读时，映射状态可能为 UNKNOWN。
 WORKER 表示检查时观察到该池的工作进程。工作进程可按需启动，也可能由多个应用共用。
 服务停止或未见活动进程均不能排除依赖。确认服务、计划任务及其他应用对 CLR 2 的依赖，
 完成迁移测试后再决定是否保留 .NET 3.5。工具不会停用组件或更改配置。
 Review pools, CLR versions, bitness and classic ASP.NET handler mappings by
-site and application. The inventory covers up to 512 applications. Quick mode
-lists app and pool settings only. Deep mode checks worker activity and
+site and application. The inventory covers up to 512 applications.
+The scan also checks worker activity and
 web.config in explicitly configured local application roots with a 1 MiB limit
 per read and 16 MiB in total. External references, incomplete inheritance,
 oversized files or access restrictions may leave mappings UNKNOWN.
@@ -1389,6 +1431,11 @@ and retain IIS access logs, restrict exposure and schedule updates promptly.
 参考资料 / References
 微软更新清单 / Microsoft update catalogue (MSRC)
 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
+Build 14393 服务堆栈与安装前提 / Servicing stack and prerequisites for build 14393
+https://support.microsoft.com/help/5134638
+https://support.microsoft.com/help/5062560
+https://support.microsoft.com/help/5134786
+https://support.microsoft.com/help/5143581
 Windows Server 扩展安全更新 / Extended Security Updates for Windows Server
 https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview
 ASP.NET 公告 / ASP.NET advisory

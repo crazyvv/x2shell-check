@@ -1205,6 +1205,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 45);
+        assert_eq!(count, 47);
     }
 }

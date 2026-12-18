@@ -338,6 +338,46 @@ impl Mapping {
             .or_else(|| self.0.get(&(p.kb.clone(), None)))
     }
 
+    // Explain valid CSV rows that cannot be used even for manual staging.
+    // Report only validated identity fields, never paths or signed queries.
+    #[cfg(feature = "desktop")]
+    fn catalog_note(&self) -> String {
+        let mut unmatched = Vec::new();
+        for ((kb, scope), sources) in &self.0 {
+            let mut targets = super::CATALOG
+                .iter()
+                .filter(|p| {
+                    p.kb == *kb
+                        && scope
+                            .is_none_or(|(build, product)| p.build == build && p.product == product)
+                })
+                .peekable();
+            let reason = if targets.peek().is_none() {
+                "未收录该 KB 或目标系统 / Unknown KB or target"
+            } else if sources.primary.cab && !targets.any(|p| p.payload().is_some()) {
+                "无可验证的 CAB，请使用 MSU / No verified CAB. Use the MSU."
+            } else {
+                continue;
+            };
+            let target = scope.map_or_else(String::new, |(build, product)| {
+                format!(" {product} {build}")
+            });
+            unmatched.push(format!("{kb}{target} · {reason}"));
+        }
+        if unmatched.is_empty() {
+            return String::new();
+        }
+        let n = unmatched.len();
+        unmatched.sort_unstable();
+        unmatched.truncate(3);
+        format!(
+            "\r\n备注 · 内置目录未匹配 {n} 条映射 / Note · {n} {} outside the embedded catalog.\r\n{}{}",
+            if n == 1 { "mapping" } else { "mappings" },
+            unmatched.join("\r\n"),
+            if n > unmatched.len() { "\r\n…" } else { "" }
+        )
+    }
+
     // Candidate priority and supersedence come only from the embedded catalog.
     fn select(&self, packages: &[&Package]) -> Result<(&Sources, Package), &'static str> {
         let mut status = if packages.is_empty() {
@@ -379,14 +419,18 @@ pub(crate) fn oss_config_summary(path: &str) -> Result<(String, [u8; 32])> {
         }
     }
     let m = matches.len();
-    ensure!(
-        m > 0,
-        "清单中未找到可验证的补丁 / No verifiable package matches the mapping."
-    );
+    // A fleet-wide file can be valid even when this catalog version has
+    // no corresponding pins. Selection and transfer still require a pin.
+    if matches.is_empty() {
+        matches.push("CSV 可应用。当前内置目录没有匹配的下载地址。 / You can apply this CSV. No download addresses match the current catalog.".to_owned());
+    }
     Ok((
         format!(
-            "{n} 条映射，匹配 {m} 个系统补丁组合 / {n} mappings, {m} supported targets.\r\n{}",
-            matches.join("\r\n")
+            "{n} 条映射，匹配 {m} 个系统补丁组合 / {n} {}, {m} supported {}.\r\n{}{}",
+            if n == 1 { "mapping" } else { "mappings" },
+            if m == 1 { "target" } else { "targets" },
+            matches.join("\r\n"),
+            map.catalog_note()
         ),
         hash,
     ))
@@ -725,18 +769,21 @@ mod tests {
             "../../release/nemes-local/oss-packages.example.csv"
         ))
         .unwrap();
-        assert_eq!(map.0.len(), CATALOG.len());
+        let mut files = HashMap::new();
         for p in CATALOG.iter() {
             let (file, chosen) = map.select(&[p]).unwrap();
-            assert_eq!(file.primary.origin, "https://patches.example.com");
             assert_eq!(
-                file.backup.as_ref().unwrap().origin,
-                "https://mirror.example.com"
+                file.primary.url,
+                format!("https://patches.example.com/patches/{}", p.name)
             );
+            assert!(file.backup.is_none());
+            // A generic KB row is safe only when the file is identical across targets.
+            assert_eq!(*files.entry(&p.kb).or_insert(&p.sha256), &p.sha256);
             assert_eq!(chosen.sha256, p.sha256);
             assert_eq!(chosen.build, p.build);
             assert_eq!(chosen.product, p.product);
         }
+        assert_eq!(map.0.len(), files.len());
     }
     #[test]
     fn csv_is_bounded_and_ambiguous_or_unsafe_entries_abort_the_load() {
@@ -794,16 +841,98 @@ mod tests {
         assert!(settings.registration().is_none());
     }
 
-    fn prepared(data: &Value, current: &'static str) -> PreparedOrder {
-        let mut plan = Plan {
+    fn missing_plan(data: &Value) -> Plan<'_> {
+        Plan {
             data,
             inventory: CATALOG.iter().map(|p| (p.kb.clone(), "ABSENT")).collect(),
             ssu: None,
             items: vec![],
             needs: vec![],
-        };
+        }
+    }
+
+    fn prepared(data: &Value, current: &'static str) -> PreparedOrder {
+        let mut plan = missing_plan(data);
         plan.inventory.insert("KB5137299".to_owned(), current);
         prepare_order(Order::Missing(plan), |_| {})
+    }
+
+    #[test]
+    fn same_fleet_csv_only_fetches_missing_packages_for_the_selected_host() {
+        let map = Mapping::parse(
+            "KB,URL,URL2,Build,Product\n\
+             kb5134638,https://oss.example/ssu.msu,,,\n\
+             KB5062560,https://oss.example/baseline.msu,,14393,Server\n\
+             KB5143581,https://oss.example/server.msu,,14393,Server\n\
+             KB5143581,https://oss.example/client.msu,,14393,Client\n\
+             KB5137295,https://oss.example/net48.msu,,,\n\
+             KB5137299,https://oss.example/net481.msu,,26300,Client\n\
+             KB9999999,https://unrelated.example/other.msu,,,",
+        )
+        .unwrap();
+        for (build, product, ubr, missing, expected) in [
+            (
+                14393,
+                3,
+                8245,
+                "KB5143581",
+                vec!["ssu.msu", "baseline.msu", "server.msu"],
+            ),
+            (14393, 1, 8246, "KB5143581", vec!["ssu.msu", "client.msu"]),
+            (26300, 1, 0, "KB5137299", vec!["net481.msu"]),
+            (14393, 3, 8245, "", vec![]),
+        ] {
+            let data = json!({"Build":build,"ProductType":product,"UBR":ubr,
+                "Decision":{"Plan":{"MissingKBs":missing}}});
+            let mut plan = missing_plan(&data);
+            plan.ssu = Some(9772);
+            let mut requested = Vec::new();
+            let result = stage(
+                "fleet.csv",
+                Path::new("."),
+                &map,
+                prepare_order(Order::Missing(plan), |_| {}),
+                |_| {},
+                |object, pkg, _| {
+                    requested.push(
+                        object
+                            .url
+                            .strip_prefix("https://oss.example/")
+                            .unwrap()
+                            .to_owned(),
+                    );
+                    Ok(("VERIFIED", pkg.name.clone(), pkg.sha256.clone(), None, None))
+                },
+            );
+            assert_eq!(result["State"], "READY");
+            assert_eq!(requested, expected);
+        }
+    }
+
+    #[test]
+    fn absent_ssu_mapping_blocks_only_updates_that_require_it() {
+        let map = Mapping::parse("KB,URL\nKB5062560,https://oss.example/prereq.msu\nKB5143581,https://oss.example/target.msu").unwrap();
+        for (ubr, expected) in [(8245, "BLOCKED"), (8246, "VERIFIED")] {
+            let data = json!({"Build":14393, "UBR":ubr, "ProductType":3,
+                "Decision":{"Plan":{"MissingKBs":"KB5143581"}}});
+            let mut plan = missing_plan(&data);
+            plan.ssu = Some(9772);
+            let result = stage(
+                "ssu.csv",
+                Path::new("."),
+                &map,
+                prepare_order(Order::Missing(plan), |_| {}),
+                |_| {},
+                |_, pkg, _| {
+                    assert_eq!(pkg.kb, "KB5143581");
+                    Ok(("VERIFIED", pkg.name.clone(), pkg.sha256.clone(), None, None))
+                },
+            );
+            assert_eq!(result["State"], "INCOMPLETE");
+            assert_eq!(result["Items"][0]["State"], "NO_LOCATION");
+            assert_eq!(result["Items"][0]["Recommended"], ubr >= 8246);
+            assert_eq!(result["Items"][2]["State"], expected);
+        }
     }
 
     #[test]
@@ -914,6 +1043,64 @@ mod tests {
         ))
         .unwrap();
         assert!(map.0.values().next().unwrap().backup.is_some());
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn generic_ssu_msu_with_empty_backup_is_selectable_on_both_14393_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ssu.csv");
+        let path = file.to_str().unwrap();
+        std::fs::write(&file, "KB,URL,URL2\r\nkb5134638,https://oss.example.com/patches/windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu,\r\n").unwrap();
+        let (summary, hash) = oss_config_summary(path).unwrap();
+        assert!(summary.contains("Client 14393 · KB5134638 MSU"));
+        assert!(summary.contains("Server 14393 · KB5134638 MSU"));
+        assert!(!summary.contains("did not match"));
+        let groups = super::super::catalog_groups();
+        let labels = oss_labels(path, hash, &groups).unwrap();
+        for (group, rows) in groups.iter().zip(labels) {
+            let enabled: Vec<_> = rows.iter().enumerate().filter(|(_, (_, on))| *on).collect();
+            if group.build == 14393 {
+                assert_eq!(enabled.len(), 1);
+                let selected = group.select(&[enabled[0].0]).unwrap();
+                assert_eq!(selected.packages.len(), 1);
+                assert_eq!(selected.packages[0].kb, "KB5134638");
+            } else {
+                assert!(enabled.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn valid_global_csv_can_be_applied_even_if_no_target_has_a_matching_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mixed.csv");
+        let path = file.to_str().unwrap();
+        let mut rows = String::from(
+            "KB,URL,Build,Product\nKB5143580,https://hidden.example/path.cab?sig=SECRET,26100,Server\nKB5134638,https://hidden.example/path.msu,26300,Client\n",
+        );
+        for i in 1..=7 {
+            rows.push_str(&format!("KB990000{i},https://hidden.example/path.msu,,\n"));
+        }
+        std::fs::write(&file, &rows).unwrap();
+        let (empty, hash) = oss_config_summary(path).unwrap();
+        assert!(empty.contains("CSV 可应用") && empty.contains("9 mappings outside"));
+        assert!(empty.contains("KB5143580 Server 26100") && empty.contains("No verified CAB"));
+        assert!(empty.contains("KB5134638 Client 26300") && empty.contains("Unknown KB or target"));
+        assert!(empty.contains("KB9900001") && !empty.contains("KB9900007"));
+        assert!(!empty.contains("hidden") && !empty.contains("SECRET"));
+        let groups = super::super::catalog_groups();
+        let labels = oss_labels(path, hash, &groups).unwrap();
+        assert!(!labels.iter().flatten().any(|(_, enabled)| *enabled));
+
+        rows.push_str("KB5137299,https://allowed.example/good.msu,,\n");
+        std::fs::write(&file, &rows).unwrap();
+        let (summary, _) = oss_config_summary(path).unwrap();
+        assert!(summary.find("KB5137299 MSU").unwrap() < summary.find("备注").unwrap());
+        assert!(!summary.contains("hidden") && !summary.contains("SECRET"));
+        std::fs::write(&file, "KB,URL\nKB9900001,not-a-url\n").unwrap();
+        assert!(oss_config_summary(path).is_err());
     }
 
     #[test]

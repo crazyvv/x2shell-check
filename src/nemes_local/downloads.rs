@@ -60,12 +60,26 @@ struct Package {
     minimum_ssu: Option<u64>,
     supersedes: Option<String>,
     prerequisites: Vec<String>,
+    #[serde(default)]
+    recommended: Vec<String>,
 }
 
 // The catalog is part of the tested executable. No remote configuration is loaded.
 static CATALOG: LazyLock<Vec<Package>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("wsus-catalog.json")).expect("embedded MSU catalog")
 });
+
+#[cfg(any(feature = "desktop", test))]
+impl Package {
+    fn recommended_ssu(&self) -> bool {
+        self.minimum_ssu.is_some()
+            && CATALOG.iter().any(|p| {
+                p.build == self.build
+                    && p.product == self.product
+                    && p.recommended.contains(&self.kb)
+            })
+    }
+}
 
 // Manual selection is an exact list of trusted catalog entries, separate from
 // the local machine's applicability verdict, CBS registrations and prerequisites.
@@ -141,6 +155,7 @@ impl CatalogGroup {
                     "KB5137282" | "KB5137299" => ".NET 3.5 / 4.8.1",
                     "KB5137295" | "KB5137289" => ".NET 4.8",
                     "KB5137284" | "KB5137285" | "KB5137297" => ".NET 4.8.1",
+                    _ if p.recommended_ssu() => "推荐 SSU / Recommended SSU",
                     _ if p.minimum_ssu.is_some() || p.minimum_ubr.is_some() => {
                         "前置包 / Prerequisite"
                     }
@@ -418,8 +433,12 @@ struct Plan<'a> {
 
 impl Plan<'_> {
     // Dependencies come exclusively from the finite, acyclic embedded catalog.
-    fn visit(&mut self, kb: &str, depth: usize) {
-        if self.items.iter().any(|i| i["ForKB"] == kb) {
+    fn visit(&mut self, kb: &str, depth: usize, recommended: bool) {
+        if let Some(row) = self.items.iter_mut().find(|i| i["ForKB"] == kb) {
+            // A missing older rollup can turn a recommended SSU into a requirement.
+            if !recommended {
+                row["Recommended"] = json!(false);
+            }
             return;
         }
         let package = find(self.data, kb);
@@ -453,8 +472,11 @@ impl Plan<'_> {
             if state == "ABSENT" {
                 state = "BLOCKED";
                 if depth < 8 {
+                    for dependency in &p.recommended {
+                        self.visit(dependency, depth + 1, true);
+                    }
                     for dependency in &p.prerequisites {
-                        self.visit(dependency, depth + 1);
+                        self.visit(dependency, depth + 1, false);
                     }
                     if p.prerequisites.iter().all(|dep| {
                         self.items.iter().any(|i| {
@@ -474,18 +496,25 @@ impl Plan<'_> {
         } else if state == "ABSENT" {
             state = "UNSUPPORTED";
         }
-        self.items.push(json!({"ForKB":kb,"KB":evidence,"Prerequisite":depth>0,"State":state,"File":"","SHA256":""}));
+        self.items.push(json!({"ForKB":kb,"KB":evidence,"Prerequisite":depth>0,"Recommended":recommended,"State":state,"File":"","SHA256":""}));
     }
     fn prepare(&mut self, mut announce: impl FnMut(String)) {
         let missing = list(&self.data["Decision"]["Plan"]["MissingKBs"]);
         for target in &missing {
-            self.visit(target, 0)
+            self.visit(target, 0, false)
         }
         let deps = self
             .items
             .iter()
             .filter(|i| i["Prerequisite"] == true && i["State"] != "INSTALLED")
-            .filter_map(|i| i["KB"].as_str())
+            .filter_map(|i| {
+                let kb = i["KB"].as_str()?;
+                Some(if i["Recommended"] == true {
+                    format!("{kb} (推荐 / Recommended)")
+                } else {
+                    kb.to_owned()
+                })
+            })
             .collect::<Vec<_>>()
             .join(", ");
         announce(format!(
@@ -726,7 +755,9 @@ fn prepare_order(order: Order<'_>, mut announce: impl FnMut(String)) -> Prepared
                 selection.target
             ));
             let items: Vec<Value> = selection.packages.iter().map(|p| {
-                json!({"ForKB":p.kb,"KB":p.kb,"Prerequisite":p.minimum_ubr.is_some() || p.minimum_ssu.is_some(),"State":"PLANNED","File":"","SHA256":""})
+                let recommended = p.recommended_ssu()
+                    && !selection.packages.iter().any(|other| other.prerequisites.contains(&p.kb));
+                json!({"ForKB":p.kb,"KB":p.kb,"Prerequisite":p.minimum_ubr.is_some() || p.minimum_ssu.is_some(),"Recommended":recommended,"State":"PLANNED","File":"","SHA256":""})
             }).collect();
             let choices = selection.packages.iter().map(|p| vec![*p]).collect();
             (items, choices)
@@ -922,11 +953,11 @@ fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
     for kb in list(&decision["UnverifiedKBs"]) {
         inventory.insert(kb.into(), "REVIEW");
     }
-    let ssu = if data["Build"] == 17763 {
-        package_inventory::ssu(17763)
-    } else {
-        None
-    };
+    // The servicing stack has its own revision, independent of the OS UBR.
+    let ssu = CATALOG
+        .iter()
+        .find(|p| p.minimum_ssu.is_some() && data["Build"] == p.build)
+        .and_then(|p| package_inventory::ssu(p.build));
     Ok(Plan {
         data,
         inventory,
@@ -1348,8 +1379,8 @@ mod tests {
             .iter()
             .find(|g| g.label.contains("Server 2016"))
             .unwrap();
-        // The automatic plan would prefer KB5143581 and check KB5062560.
-        // Here neither may be substituted or pulled in without selection.
+        // The automatic plan would prefer KB5143581 and check both prerequisites.
+        // A manual selection must never substitute or add packages.
         let row = server
             .labels()
             .iter()
@@ -1771,10 +1802,11 @@ mod tests {
             let data = json!({"ProductType":product,"Build":p.build,"UBR":0});
             if let Some(kb) = &p.supersedes {
                 assert_eq!(find(&data, kb).unwrap().prerequisites, p.prerequisites);
+                assert_eq!(find(&data, kb).unwrap().recommended, p.recommended);
             }
             let mut test = plan(&data);
             test.ssu = Some(0);
-            test.visit(&p.kb, 0);
+            test.visit(&p.kb, 0, false);
             assert!(
                 test.items
                     .iter()
@@ -1961,6 +1993,67 @@ mod tests {
         }
     }
     #[test]
+    fn build_14393_checks_the_servicing_stack_separately_from_the_rollup() {
+        for product in [1, 2, 3] {
+            for target in ["KB5134786", "KB5143581"] {
+                for (ssu, ubr, stack, rollup, update) in [
+                    (Some(9772), 8245, "PLANNED", "PLANNED", "PLANNED"),
+                    (Some(9772), 9999, "PLANNED", "INSTALLED", "PLANNED"),
+                    (Some(9773), 8245, "INSTALLED", "PLANNED", "PLANNED"),
+                    (Some(9774), 8246, "INSTALLED", "INSTALLED", "PLANNED"),
+                    (None, 8245, "REVIEW", "BLOCKED", "BLOCKED"),
+                    (None, 9999, "REVIEW", "INSTALLED", "PLANNED"),
+                ] {
+                    let data = json!({"Build":14393,"ProductType":product,"UBR":ubr});
+                    let mut test = plan(&data);
+                    test.ssu = ssu;
+                    test.visit(target, 0, false);
+                    assert_eq!(test.items.len(), 3);
+                    assert_eq!(test.items[0]["Prerequisite"], true);
+                    assert_eq!(test.items[0]["Recommended"], ubr >= 8246);
+                    for (item, (kb, state)) in test.items.iter().zip([
+                        ("KB5134638", stack),
+                        ("KB5062560", rollup),
+                        (target, update),
+                    ]) {
+                        assert_eq!(item["ForKB"], kb);
+                        assert_eq!(item["State"], state);
+                        assert_eq!(
+                            test.needs.contains(&find(&data, kb).unwrap().digest),
+                            state == "PLANNED"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn build_14393_respects_registration_and_does_not_require_ssu_for_net48_alone() {
+        let data = json!({"Build":14393,"ProductType":3,"UBR":8246});
+        for status in ["INSTALLED", "PENDING", "REVIEW"] {
+            let mut test = plan(&data);
+            test.inventory.insert("KB5134638".into(), status);
+            test.visit("KB5143581", 0, false);
+            assert_eq!(test.items[0]["State"], status);
+            assert_eq!(test.items[2]["State"], "PLANNED");
+        }
+        let mut test = plan(&data);
+        test.inventory.insert("KB5143581".into(), "INSTALLED");
+        test.visit("KB5134786", 0, false);
+        assert_eq!(test.items.len(), 1);
+        assert_eq!(test.items[0]["KB"], "KB5143581");
+        assert!(test.needs.is_empty());
+        test.visit("KB5137295", 0, false);
+        assert_eq!(test.items.len(), 2);
+        assert_eq!(test.items[1]["State"], "PLANNED");
+        assert_eq!(
+            test.needs,
+            [find(&data, "KB5137295").unwrap().digest.as_str()]
+        );
+    }
+
+    #[test]
     fn prefer_known_replacement_and_fail_closed_on_transport_errors() {
         let data = json!({"Build":14393,"UBR":9000,"ProductType":3,"Decision":{"Plan":{"MissingKBs":"KB5134786"}}});
         for (response, expected) in [
@@ -1973,10 +2066,12 @@ mod tests {
             ("error", "WSUS_ERROR"),
         ] {
             let mut calls = 0;
+            let mut order = plan(&data);
+            order.ssu = Some(9773);
             let result = stage(
                 ORIGIN,
                 Path::new("Packages"),
-                Order::Missing(plan(&data)),
+                Order::Missing(order),
                 WsusOptions::default(),
                 |_| {},
                 |ids| {
@@ -2001,7 +2096,7 @@ mod tests {
                     _ => 0,
                 }
             );
-            assert_eq!(result["Items"][1]["State"], expected);
+            assert_eq!(result["Items"][2]["State"], expected);
             assert_eq!(result["Directory"], "");
         }
     }

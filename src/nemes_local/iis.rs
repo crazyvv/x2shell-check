@@ -551,9 +551,6 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
         let mut apps = 0;
         for app in site.children().filter(|n| n.has_tag_name("application")) {
             apps += 1;
-            if s.options.quick {
-                continue;
-            }
             for dir in app
                 .children()
                 .filter(|n| n.has_tag_name("virtualDirectory"))
@@ -568,7 +565,7 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
         count += 1;
         let id = site.attribute("id").unwrap_or_default();
         let (mode, directory) = site_logging(defaults, site, central);
-        // Configuration and file coverage are independent, including in quick scans.
+        // Configuration and file coverage are independent.
         let enabled = match mode {
             "W3C" | FILE_AND_ETW | ETW_ONLY | "CentralW3C" => Some(true),
             UNKNOWN_TARGET | "未知" => None,
@@ -621,9 +618,7 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
             s.gap("IISLog", "站点缺少有效 ID");
             continue;
         }
-        if !s.options.quick {
-            add_root(s, &format!(r"{directory}\W3SVC{id}"), "IISLog");
-        }
+        add_root(s, &format!(r"{directory}\W3SVC{id}"), "IISLog");
     }
     if count == 0 {
         s.gap("IIS", "没有可核对的站点配置");
@@ -690,9 +685,6 @@ fn read_sites(s: &mut Scan, xml: &Document<'_>) {
     });
     sites(s, host);
     dependencies::collect(s, host);
-    if s.options.quick {
-        return;
-    }
     if let Some(modules) = child(root, "system.webServer").and_then(|n| child(n, "globalModules")) {
         for entry in modules.children().filter(|n| n.has_tag_name("add")) {
             if s.expired() {
@@ -896,7 +888,6 @@ mod tests {
             );
             let doc = parse_xml(&text).unwrap();
             let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
-            scan.options.quick = true;
             scan.data["WebServiceInstalled"] = json!(true);
             scan.data["W3CState"] = json!("UNKNOWN");
             sites(&mut scan, doc.root_element());
@@ -910,25 +901,42 @@ mod tests {
                 .collect();
             assert_eq!(json!(flags), sample["sites"], "{sample}");
             assert_eq!(scan.data["WebServiceInstalled"], true);
-            assert!(scan.log_roots.is_empty());
+            if sample["enabled"] != true {
+                assert!(scan.log_roots.is_empty());
+            }
         }
     }
 
     #[test]
-    fn quick_inventory_does_not_visit_application_roots_or_query_live_workers() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/nemes-applications.json")).unwrap();
-        let doc = parse_xml(fixture["host"].as_str().unwrap()).unwrap();
+    fn deep_inventory_reads_site_roots_and_local_mappings() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let log_dir = root.join("W3SVC1");
+        std::fs::create_dir(&log_dir).unwrap();
+        std::fs::write(
+            root.join("web.config"),
+            r#"<configuration><system.webServer><handlers><add name="Web" type="System.Web.Handler"/></handlers></system.webServer></configuration>"#,
+        )
+        .unwrap();
+        let path = root.to_str().unwrap().replace('&', "&amp;");
+        let xml = format!(
+            r#"<configuration><system.applicationHost>
+            <applicationPools><add name="Pool" managedRuntimeVersion="v4.0"/></applicationPools>
+            <sites><site name="Test" id="1"><application path="/" applicationPool="Pool">
+            <virtualDirectory path="/" physicalPath="{path}"/></application>
+            <logFile directory="{path}"/></site></sites></system.applicationHost></configuration>"#
+        );
+        let doc = parse_xml(&xml).unwrap();
         let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
-        scan.options.quick = true;
         scan.data["Applications"] = json!([]);
         scan.data["IISInstalled"] = json!(true);
-        scan.data["W3SVC"] = json!("Running");
+        scan.data["W3SVC"] = json!("Stopped");
         read_sites(&mut scan, &doc);
-        assert!(scan.web_roots.is_empty() && scan.log_roots.is_empty());
-        assert_eq!(scan.data["Applications"][0]["CLR"], "v2.0");
-        assert_eq!(scan.data["Applications"][0]["Mapping"], "UNKNOWN");
-        assert_eq!(scan.data["Applications"][0]["State"], "UNKNOWN");
+        assert_eq!(scan.data["CheckMode"], "DEEP");
+        assert_eq!(scan.web_roots, [root.to_owned()]);
+        assert_eq!(scan.log_roots, [log_dir]);
+        assert_eq!(scan.data["Applications"][0]["Mapping"], "CONFIGURED");
+        assert_eq!(scan.data["Applications"][0]["State"], "SERVICE_STOPPED");
     }
 
     #[test]

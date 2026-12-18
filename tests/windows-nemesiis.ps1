@@ -122,6 +122,10 @@ public static class NemesWindow {
         return SendMessageTimeout(control, WM_GETTEXT, new IntPtr(text.Capacity), text,
             SMTO_ABORTIFHUNG, 1000, out result) == IntPtr.Zero ? "" : text.ToString();
     }
+    public static bool HasSingleStartButton(IntPtr hwnd, uint expectedPid) {
+        return Button(hwnd, expectedPid, 13, true) != IntPtr.Zero &&
+            GetDlgItem(hwnd, 24) == IntPtr.Zero && GetDlgItem(hwnd, 25) == IntPtr.Zero;
+    }
     public static bool CheckDaysButton(IntPtr hwnd, uint expectedPid, bool click, string caption) {
         IntPtr button = Button(hwnd, expectedPid, 15, true);
         if (button == IntPtr.Zero) return false;
@@ -312,10 +316,30 @@ public static class NemesWindow {
                 Button(dialog, pid, 124, true) != IntPtr.Zero && Button(dialog, pid, 121, true) != IntPtr.Zero &&
                 ReadText(GetDlgItem(dialog, 123), 1024) == path && Button(dialog, pid, 1, valid) != IntPtr.Zero &&
                 ReadText(GetDlgItem(dialog, 122), 512).Contains("KB,URL") &&
-                (!valid || (summary.Contains("KB5137299") && summary.Contains("oss.example.test") && summary.Contains("mirror.example.test") && !summary.Contains("/patches/") && !summary.Contains("sensitiveValue"))) &&
+                (!valid || (summary.Contains("Client 14393") && summary.Contains("Server 14393") && summary.Contains("KB5134638 MSU") &&
+                    summary.Contains("KB9900001") && !summary.Contains("unrelated.example.test") &&
+                    summary.Contains("KB5137299") && summary.Contains("oss.example.test") && summary.Contains("mirror.example.test") && !summary.Contains("/patches/") && !summary.Contains("sensitiveValue"))) &&
                 !IsWindowVisible(GetDlgItem(dialog, 104)) && !IsWindowVisible(GetDlgItem(dialog, 105)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 107)) && !IsWindowVisible(GetDlgItem(dialog, 109)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 114)) && !IsWindowVisible(GetDlgItem(dialog, 117))) return true;
+        }
+        return false;
+    }
+    // A new session starts on the leftmost OSS tab. Switch explicitly before
+    // checking WSUS defaults. BM_CLICK is posted, so wait for the new page.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScreenRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out ScreenRect rect);
+    private static bool OpenNewWsusPage(IntPtr dialog, uint pid) {
+        ScreenRect oss, wsus;
+        if (dialog == IntPtr.Zero || !OssPage(dialog, pid, "", false) ||
+            !GetWindowRect(GetDlgItem(dialog, 120), out oss) || !GetWindowRect(GetDlgItem(dialog, 119), out wsus) ||
+            oss.Left >= wsus.Left || !Click(dialog, pid, 119)) return false;
+        for (int i=0; i<60; i++) {
+            System.Threading.Thread.Sleep(50);
+            if (ProtocolSelected(dialog, pid, 119, true) && ProtocolSelected(dialog, pid, 120, false) &&
+                CheckEndpoint(dialog, pid, false, "", "8530", false)) return true;
         }
         return false;
     }
@@ -323,11 +347,11 @@ public static class NemesWindow {
     public static bool CheckOssSettings(IntPtr hwnd, uint pid, string csv) {
         if (System.IO.File.Exists(csv)) return false;
         IntPtr dialog = OpenDialog(hwnd, pid, 16, SettingsDialog);
-        if (dialog == IntPtr.Zero || !CheckEndpoint(dialog, pid, false, "", "8530", false) ||
+        if (!OpenNewWsusPage(dialog, pid) ||
             !EditAddress(dialog, pid, 104, "wsus.example.test") || !Click(dialog, pid, 120) ||
             !OssPage(dialog, pid, "", false) || !EditAddress(dialog, pid, 123, csv) ||
             !OssPage(dialog, pid, csv, false)) return false;
-        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL,URL2\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
+        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL,URL2\r\nKB9900001,https://unrelated.example.test/other.msu,\r\nkb5134638,https://oss.example.test/patches/KB5134638.msu,\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
         using (var file = System.IO.File.Open(csv, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)) {
             file.Write(bytes, 0, bytes.Length);
         }
@@ -384,7 +408,7 @@ public static class NemesWindow {
         }
         // On first entry registration stays checked through invalid input,
         // but the option must remain disabled until the endpoint is valid.
-        if (!CheckEndpoint(dialog, expectedPid, false, "", "8530", false) ||
+        if (!OpenNewWsusPage(dialog, expectedPid) ||
             !CheckRegistrationDetails(dialog, expectedPid) ||
             !SelectProtocol(dialog, expectedPid, true, "", "8531") ||
             !SelectProtocol(dialog, expectedPid, false, "", "8530")) return false;
@@ -416,7 +440,7 @@ public static class NemesWindow {
     }
     public static bool CancelAddressPrompt(IntPtr hwnd, uint expectedPid) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, SettingsDialog);
-        return dialog != IntPtr.Zero && CheckEndpoint(dialog, expectedPid, false, "", "8530", false) &&
+        return OpenNewWsusPage(dialog, expectedPid) &&
             EditAddress(dialog, expectedPid, 104, "wsus.example.test") &&
             CheckEndpoint(dialog, expectedPid, false, "wsus.example.test", "8530", true) &&
             // A manual opt-out on first entry survives edits, even an invalid port.
@@ -762,6 +786,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                     }
                     $compat=($class.ToString() -ceq 'NemesIISLocalCompat')
                     if ($compat) {
+                        Assert-Test ([NemesWindow]::HasSingleStartButton($window,$App.Id)) 'Win32 has a single enabled Start scan button'
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'Win32 report button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'Win32 download button is enabled before scanning or entering an address'
@@ -770,7 +795,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Write-Host 'PASS  Offline CAB and MSU guide / 下载前可查看手动安装步骤'
                         Assert-Test ([NemesWindow]::CancelAddressPrompt($window,$App.Id)) 'Download opens address entry and Cancel leaves the address empty'
                         Assert-Test ([NemesWindow]::CheckOssSettings($window,$App.Id,(Join-Path $scratch 'oss-ui.csv'))) 'OSS and WSUS tabs keep independent fields, validate the local CSV, apply and clear'
-                        Write-Host 'PASS  OSS settings, CSV preview, reload and source isolation / OSS 本机清单重读及下载配置切换通过，未联网'
+                        Write-Host 'PASS  OSS first, shared CSV, reload and source isolation / 默认 OSS、跨系统清单重读与 WSUS 切换通过，未联网'
                         Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'verify address defaults, automatic local WSUS preflight and nine read-only registration fields'
                         Write-Host 'PASS  WSUS local precheck and nine registration fields / 本机登记预检、九项来源和只读状态验证通过，未联网'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'configured WSUS enables selection before scanning'
@@ -1265,26 +1290,8 @@ function Test-DefenderReport($Report, $Service) {
     Write-Host "PASS  Defender service unchanged / 服务状态未改变  service=$expected live=$($Report.DefenderLive)"
 }
 
-function Test-QuickComparison($Entry,$PriorPath) {
-    $destination=Join-Path $scratch "quick-$Entry"
-    if ($Entry -eq 'PS1') {
-        $program=Join-Path $PSHOME 'powershell.exe'
-        $cmd='-NoProfile -NonInteractive -File "{0}" -Quick -CompareReport "{1}" -OutputDirectory "{2}"' -f $scanner,$PriorPath,$destination
-    } else {
-        $program=$exe
-        $cmd='nemes-local --quick --compare-report "{0}" --output-directory "{1}"' -f $PriorPath,$destination
-    }
-    $run=Start-Process -FilePath $program -WorkingDirectory $working -ArgumentList $cmd -PassThru -Wait -NoNewWindow -RedirectStandardOutput "$destination.out" -RedirectStandardError "$destination.err"
-    Assert-Test ($run.ExitCode -in 0,1,2,4,5,6) "$Entry quick scan and comparison completed (exit $($run.ExitCode))"
-    $dir=Get-NewReportFolder $destination @()
-    $quick=Get-Content -Raw -LiteralPath (Join-Path $dir 'result.json') -Encoding UTF8 | ConvertFrom-Json
-    Assert-Test ($quick.CheckMode -ceq 'QUICK' -and $quick.ScannedFiles -eq 0 -and !$quick.Logs.Count -and !$quick.Workers.Count) "$Entry quick scope"
-    Assert-Test ($quick.Comparison.Rows.Count -ge 15 -and $quick.Decision.CoverageState -ceq 'LIMITED') "$Entry comparison rows with limited coverage"
-    Assert-Test ($quick.HostProfile.State -and $quick.HostProfile.ReasonEn -and $quick.HostProfile.ReasonZh) "$Entry bilingual system profile"
-    Assert-Test ((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $dir 'report.html')) -match 'Before and after') "$Entry comparison in report"
-    Write-Host "PASS  $Entry quick scan and same-host report comparison / 快速检查与旧报告对比"
-}
-
+# Reuse the pre-IIS report for the next deep scan on the same VM.
+$priorReports=@{}
 function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     # Keep reports and console diagnostics private. Emit only fixed assertions and aggregate measurements.
     # 主机明细和标准输出仅留在虚拟机临时目录，日志只记录断言与统计结果。
@@ -1311,6 +1318,11 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
             $argsText+=' -Days 1 -MaxEvents 2000 -MaxFiles 20000 -MaxFindings 2000 -MaxLogMB 8 -TimeLimitSeconds 150'
             if ($Scenario -eq 'page-compiled') { $argsText+=' -WebRoot "{0}" -LogPath "{1}"' -f $extraWeb,$extraLogs }
         }
+    }
+    $compare=$Scenario -eq 'logging-disabled' -and !$gui
+    if ($compare) {
+        $flag=if ($Entry -eq 'EXE') { '--compare-report' } else { '-CompareReport' }
+        $argsText+=' {0} "{1}"' -f $flag,$priorReports[$Entry]
     }
     $prior=@()
     if ($dest -eq $exeFolder) { $prior=@([IO.Directory]::GetDirectories($dest,'NemesIIS-*')) }
@@ -1401,7 +1413,15 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     Assert-Test ($report.Decision.ExitCode -eq $run.ExitCode) 'report and process exit code agree'
     Test-BilingualReport $report $folder
-    if ($Scenario -eq 'absent' -and !$gui) { Test-QuickComparison $Entry $jsonPath }
+    Assert-Test ($report.CheckMode -ceq 'DEEP' -and $report.Channels.Name -contains 'Security4688') "$Entry deep scan includes process audit collection"
+    if ($Scenario -eq 'absent' -and !$gui) { $priorReports[$Entry]=$jsonPath }
+    if ($compare) {
+        $mode=@($report.Comparison.Rows | Where-Object MetricEn -eq 'Scan mode')
+        Assert-Test ($report.Comparison.Rows.Count -ge 15 -and $mode.Count -eq 1 -and $mode[0].Before -ceq 'DEEP' -and $mode[0].After -ceq 'DEEP') "$Entry deep scan comparison"
+        Assert-Test ($report.HostProfile.State -and $report.HostProfile.ReasonEn -and $report.HostProfile.ReasonZh) "$Entry bilingual system profile"
+        Assert-Test ((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $folder 'report.html')) -match 'Before and after') "$Entry comparison in report"
+        Write-Host "PASS  $Entry deep scan and same-host report comparison / 深度检查与同主机旧报告对比"
+    }
     if ($Scenario -eq 'absent' -and $Entry -eq 'PS1') { Test-PatchedReplay $jsonPath }
     if ($Scenario -eq 'absent' -and $Entry -eq 'EXE') {
         # This replay runs inside the Rust test harness only, never the distributed binary.

@@ -622,16 +622,34 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
             0,
             ".NET 和 IIS 两项修复均已核实。保留报告，另行核对历史审计覆盖。",
         ),
-        (Some(true), 2, "PATCHED")
-            if patch == "PATCHED" && iis["Restart"] == "NOT_REQUIRED" && signals > 0 =>
-        {
-            (
-                "待核实",
-                2,
-                ".NET 和 IIS 更新均已核实，仍有审计缺口或线索。请保全日志并逐项复核。",
-            )
-        }
         _ => (rank, code, advice),
+    };
+    // Code 2 still calls for follow-up. Only describe remediation as complete
+    // when at least one fix applies and both CVEs have conclusive evidence.
+    let patched = match web {
+        Some(true) => {
+            os == "PATCHED"
+                && (no_framework || patch == "PATCHED")
+                && data["WebServerFeatureInstalled"] != false
+        }
+        Some(false) => patch == "PATCHED" && os == "NOT_APPLICABLE",
+        None => false,
+    };
+    let incident_review = matches!(incident, "REVIEW" | "ATTEMPT")
+        || (incident == "INCOMPLETE" && gaps.iter().any(|g| g["Area"] != "Worker"));
+    let (rank, advice) = if code == 2 && patched && incident_review {
+        let follow_up = if runtime == "UNKNOWN" {
+            "适用补丁和重启要求均已核实。工作进程加载版本仍待确认，请核对模块加载记录，保全日志并复核入侵线索。"
+        } else if incident == "INCOMPLETE" {
+            "适用补丁和重启要求均已核实。入侵排查存在采集缺口，请用集中日志或终端记录补证。"
+        } else if reboot == "VERIFIED" || iis["Restart"] == "VERIFIED" {
+            "补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。"
+        } else {
+            "适用补丁和重启要求均已核实。请保全日志和主机证据，逐项复核可疑线索。"
+        };
+        ("补丁修复完成，入侵线索待核实", follow_up)
+    } else {
+        (rank, advice)
     };
     let action = if signals > 0
         && code != 5
@@ -694,6 +712,22 @@ mod tests {
                 }
                 d["AspNet"] = json!("未检出 IIS 配置");
             }
+            if case["noFramework"] == true {
+                d["FrameworkInstalled"] = json!(false);
+                d["Net35Known"] = json!(true);
+                d["Net35"] = json!(false);
+                d["Net4Installed"] = json!(false);
+                d["Baseline"] = Value::Null;
+                d["Disk"] = json!([]);
+                d["Updates"] = json!([]);
+                d["Restart"] = json!("NOT_APPLICABLE");
+            }
+            if case["iisRebootUnknown"] == true {
+                d["IISRestart"] = json!("UNKNOWN");
+            }
+            if case["featureConflict"] == true {
+                d["WebServerFeatureInstalled"] = json!(false);
+            }
             if let Some(area) = case["gap"].as_str() {
                 d["GapGuide"] = json!([{"Area": area}]);
             }
@@ -713,6 +747,10 @@ mod tests {
             let result = decide(&d);
             for (field, wanted) in case["want"].as_object().unwrap() {
                 assert_eq!(result[field], *wanted, "{} {field}", case["name"]);
+            }
+            if case["want"]["RiskEn"].is_string() {
+                assert!(result["AdviceEn"].as_str().unwrap().is_ascii());
+                assert!(!result["Advice"].as_str().unwrap().contains("安排整机重启"));
             }
             for field in [
                 "PatchState",

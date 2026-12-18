@@ -455,11 +455,18 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         if item["Prerequisite"] == true && !prerequisites.contains(&actual) {
             prerequisites.push(actual.clone());
         }
-        let name = if for_kb.is_empty() || for_kb == actual {
+        let mut name = if for_kb.is_empty() || for_kb == actual {
             actual
         } else {
             format!("{for_kb} -> {actual}")
         };
+        if item["Recommended"] == true {
+            name.push_str(if english {
+                " (recommended SSU)"
+            } else {
+                "（推荐 SSU）"
+            });
+        }
         let diagnostic = &item["TransferDiagnostic"];
         if let Some([heading, zh, en]) = transfer_lines(diagnostic) {
             let kind = item["PackageType"]
@@ -1546,9 +1553,6 @@ fn check_details(data: &Value) -> String {
 
 fn review_html(data: &Value) -> String {
     let mut out = String::new();
-    if data["CheckMode"] == "QUICK" {
-        out.push_str("<p class='note'>快速检查未排查入侵。请用管理员权限深度检查。<span lang='en'>Quick mode omits intrusion checks. Run a deep scan as administrator.</span></p>");
-    }
     let p = &data["HostProfile"];
     if p.is_object() {
         out.push_str(&format!(
@@ -1878,9 +1882,6 @@ pub(super) fn console(data: &Value) -> String {
         "Defender 历史日志单独检查。 / Defender event history is checked separately.".to_owned(),
     ];
     let mut output = lines.join("\n");
-    if data["CheckMode"] == "QUICK" {
-        output.push_str("\n快速检查未排查入侵 / Quick mode omits intrusion checks.");
-    }
     for r in rows(&data["Remediation"]) {
         output.push_str(&format!(
             "\n{}   {}   {} / {}",
@@ -2265,13 +2266,16 @@ mod tests {
     #[test]
     fn downloaded_packages_are_separate_from_patch_status() -> Result<()> {
         let mut data = json!({"Decision":{"PatchState":"VULNERABLE_UNPATCHED"},"Downloads":{"State":"INCOMPLETE","Directory":"<dir>","Items":[
-            {"KB":"KB5000101","ForKB":"KB5000101","Prerequisite":true,"State":"CACHED","File":"1.msu"},
+            {"KB":"KB5134638","ForKB":"KB5134638","Prerequisite":true,"Recommended":true,"State":"CACHED","File":"1.msu"},
             {"KB":"KB5000102","ForKB":"KB5000100","Prerequisite":false,"State":"SIGNATURE_ERROR","File":""}
         ]}});
         add_summary(&mut data);
         assert_eq!(data["Decision"]["PatchState"], "VULNERABLE_UNPATCHED");
-        assert_eq!(data["SummaryEn"]["PrerequisiteKBs"], "KB5000101");
-        assert!(download_lines(&data).contains("KB5000100 -> KB5000102"));
+        assert_eq!(data["SummaryEn"]["PrerequisiteKBs"], "KB5134638");
+        let summary = download_lines(&data);
+        assert!(summary.contains("KB5000100 -> KB5000102"));
+        assert!(summary.contains("KB5134638 (recommended SSU)"));
+        assert!(summary.contains("KB5134638（推荐 SSU）"));
         let page = html(&data);
         assert!(
             page.contains("Microsoft signature could not be verified")

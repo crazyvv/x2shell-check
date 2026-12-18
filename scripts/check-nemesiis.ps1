@@ -73,11 +73,8 @@
   单凭这些标志无法确认本次补丁仍需重启。
 
   Exit codes / 退出码
-  0 Pass（通过）/ Patched（已修复）   1 High（高危）   2 Review（待核实）   3 Failed（运行失败）
+  0 Pass（通过）/ Patched（已修复）   1 High（高危）   2 Review（补丁或入侵线索待核实）   3 Failed（运行失败）
   4 Elevated（较高）   5 Critical（紧急）   6 Warning（警告）
-.PARAMETER Quick
-  快速检查环境和更新，跳过入侵排查。完整检查请以管理员身份运行并省略此开关。
-  Inspect components and updates only. Omit this switch and run as administrator for a deep scan.
 .PARAMETER CompareReport
   与本机之前生成的 result.json 比较。仅供复验，不改变检测结论。
   Absolute path to an earlier local result.json. Comparison never changes the assessment.
@@ -238,7 +235,6 @@
 param(
     [ValidateRange(1,365)][int]$Days = 30,
     [string]$OutputDirectory,
-    [switch]$Quick,
     [string]$CompareReport,
     [string[]]$WebRoot = @(),
     [string[]]$LogPath = @(),
@@ -433,7 +429,6 @@ $NemesLabelsZh = [ordered]@{
 # Translate only known messages. Never rewrite a site name, host, path or certificate subject.
 # 仅翻译工具生成的文案，站点名、主机名、路径和证书主体保留原文。
 $NemesEnglish = @{
-    '快速检查未采集此项，需管理员深度检查' = 'Not collected in quick mode. Run an administrator deep scan.'
     '子进程映像位于 ProgramData，文件名与已知活动相符，需核对签名与哈希' = 'The child image in ProgramData has a name used in a known campaign. Verify its signature and hash.'
     '同一 IIS 工作进程编译或加载动态程序集后 10 秒内启动可疑子进程，仅供关联复核' = 'The same IIS worker launched a suspicious child within 10 seconds of compilation or a dynamic assembly load. Corroboration required.'
     'IIS 工作进程崩溃记录，需对照请求时序' = 'IIS worker crash recorded. Compare with the request timeline.'
@@ -576,7 +571,6 @@ $NemesEnglish = @{
     '核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。' = 'Check the Windows update for IIS or its replacement, OS build and UBR. Verify a subsequent reboot for regular updates.'
     '.NET 和 IIS 均低于修复基线。按各自适用的 KB 完成更新后，整机重启并复查。' = 'Both .NET and IIS are below their fixes. Apply the applicable KBs, reboot the host and check again.'
     '.NET 更新已生效，IIS 更新仍需核实。请核对 Windows 补丁、系统版本和重启证据。' = 'The .NET update is effective. Check the Windows update for IIS, OS version and reboot evidence.'
-    '.NET 和 IIS 更新均已核实，仍有审计缺口或线索。请保全日志并逐项复核。' = 'Both .NET and IIS updates are verified. Preserve logs and review the remaining audit gaps or findings.'
     '.NET 和 IIS 两项修复均已核实。保留报告，另行核对历史审计覆盖。' = 'Both .NET and IIS fixes are verified. Keep the report and check historical audit coverage separately.'
     '.NET 和 IIS 均需核实。请按两项结果分别核对组件、更新和整机重启证据。' = 'Both .NET and IIS need verification. Check the components, updates and reboot evidence for each result.'
     'Defender 历史通道不存在或为空' = 'The Defender event log is absent or empty.'
@@ -671,6 +665,10 @@ $NemesEnglish = @{
     '较高' = 'Elevated'
     '警告' = 'Warning'
     '待核实' = 'Needs review'
+    '补丁修复完成，入侵线索待核实' = 'Patching complete, intrusion indicators need review'
+    '适用补丁和重启要求均已核实。入侵排查存在采集缺口，请用集中日志或终端记录补证。' = 'All applicable updates and reboot requirements are verified. Use central logs or endpoint records to fill the gaps in the intrusion assessment.'
+    '适用补丁和重启要求均已核实。请保全日志和主机证据，逐项复核可疑线索。' = 'All applicable updates and reboot requirements are verified. Preserve logs and host evidence and review each indicator.'
+    '适用补丁和重启要求均已核实。工作进程加载版本仍待确认，请核对模块加载记录，保全日志并复核入侵线索。' = 'All applicable updates and reboot requirements are verified. The version loaded by the worker is still unknown. Check module load records, preserve logs and review the indicators.'
     '已修复' = 'Patched'
     '通过' = 'Pass'
     '本机整改通过。未安装 IIS Web 服务器和 W3SVC，适用的 .NET 更新、组件版本和补丁后整机重启均已核实。历史审计覆盖单独列示。' = 'Local remediation passed. IIS Web Server and W3SVC are absent. Applicable .NET updates, component versions and a subsequent reboot are verified. Historical audit coverage is shown separately.'
@@ -970,12 +968,12 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.8.3'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
-        Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
+        CheckMode = 'DEEP'; Elevated = $false; OS = ''; Build = 0; ProductType = 0; BootUtc = $null
         IIS = '未知'; W3SVC = '未知'; AspNet = '未知'; Net35 = $false; Net4 = ''; Release = 0
         FrameworkInstalled = $null; Net4Installed = $null; Net35Known = $null
         IISInstalled = $null; WebServiceInstalled = $null; WebRoleInstalled = $null; WebServerFeatureInstalled = $null; IISEvidence = @()
@@ -1723,9 +1721,21 @@ function Get-Decision($Data) {
             $rank='待核实'; $code=2; $action='IIS Web 角色与 W3SVC 证据不一致。请核对角色和服务状态，仍须检查适用的 Windows 安全更新。'
         } elseif ($code -eq 0 -and $os -eq 'PATCHED' -and !$noFramework) {
             $action='.NET 和 IIS 两项修复均已核实。保留报告，另行核对历史审计覆盖。'
-        } elseif ($code -eq 2 -and $patch -eq 'PATCHED' -and $iis.Restart -eq 'NOT_REQUIRED' -and $signals) {
-            $action='.NET 和 IIS 更新均已核实，仍有审计缺口或线索。请保全日志并逐项复核。'
         }
+    }
+    # Only the reason for review changes. Keep exit code 2 and any urgent verdict.
+    # 仅在所有适用修复已核实时区分入侵复核，保留退出码及更高优先级的结论。
+    $patched=($Data.WebServiceInstalled -eq $true -and $os -eq 'PATCHED' -and
+        ($noFramework -or $patch -eq 'PATCHED') -and $Data.WebServerFeatureInstalled -ne $false) -or
+        ($Data.WebServiceInstalled -eq $false -and $patch -eq 'PATCHED' -and $os -eq 'NOT_APPLICABLE')
+    $incidentReview=$incident -in 'REVIEW','ATTEMPT' -or
+        ($incident -eq 'INCOMPLETE' -and @($Data.Gaps.Keys -notlike 'Worker | *').Count)
+    if ($code -eq 2 -and $patched -and $incidentReview) {
+        $rank='补丁修复完成，入侵线索待核实'
+        $action=if ($runtime -eq 'UNKNOWN') { '适用补丁和重启要求均已核实。工作进程加载版本仍待确认，请核对模块加载记录，保全日志并复核入侵线索。' }
+            elseif ($incident -eq 'INCOMPLETE') { '适用补丁和重启要求均已核实。入侵排查存在采集缺口，请用集中日志或终端记录补证。' }
+            elseif ((!$noFramework -and $Data.Restart -eq 'VERIFIED') -or $iis.Restart -eq 'VERIFIED') { '补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。' }
+            else { '适用补丁和重启要求均已核实。请保全日志和主机证据，逐项复核可疑线索。' }
     }
     if ($signals -and $code -ne 5 -and ((!$noFramework -and $patch -ne 'PATCHED') -or $null -eq $Data.WebServiceInstalled -or ($Data.WebServiceInstalled -and $os -ne 'PATCHED'))) {
         $action+=" 另有 $signals 条线索需复核，请先保全日志和主机证据。"
@@ -1794,10 +1804,11 @@ function Read-Registry([string]$Key,[int]$NdpBits=0) {
 # BEGIN MANAGED DOWNLOADS
 $NemesCatalog = @'
 [
-  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Client","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"93670420-dcad-46a0-a52d-d311f29a2062","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":[],"WsusPayload":{"ParentID":"93670420-dcad-46a0-a52d-d311f29a2062","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"2ee3c523-6fc5-469e-a030-05f8ceca8f78","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
-  {"KB":"KB5134786","Build":14393,"Product":"Client","UpdateID":"1f766f25-02c7-4169-afa6-6a02aecebba5","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"],"WsusPayload":{"ParentID":"1f766f25-02c7-4169-afa6-6a02aecebba5","ParentRevision":200,"ParentKB":"KB5134786","UpdateID":"242aecac-aa48-4101-a583-7ff6439f9354","RevisionNumber":200,"Name":"windows10.0-kb5134786-x64.cab","Size":1733079917,"Digest":"4PUlnTB3qoGBtURxN7ry9YQItD0=","SHA256":"4AB845EA4A30E5562934FDBE07910C5D76C0607458E63C1675256C7216B0580E"}},
+  {"KB":"KB5134638","Build":14393,"MinimumUBR":null,"Product":"Client","Name":"windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu","UpdateID":"06a4ec28-9236-491e-a6f2-0183d6bdf169","Size":13031905,"Digest":"HFCcmscmw0nmaZ5ARnzR8wy2Vo0=","SHA256":"5B96D498CCACE67A24E9C842F989178DB157CDE47989816135F0D42714D96A24","Prerequisites":[],"MinimumSSU":9773,"WsusPayload":{"ParentID":"06a4ec28-9236-491e-a6f2-0183d6bdf169","ParentRevision":200,"ParentKB":"KB5134638","UpdateID":"8b4bd32c-7674-469e-9487-6e60ba9ca280","RevisionNumber":200,"Name":"Windows10.0-KB5134638-x64.cab","Size":12890752,"Digest":"2hOalS1goKOuFiUbKLyl8liW9kc=","SHA256":"0B6757D27F7B1AA8CF6F6A2623599FE69CC1F3A2A3DAA35302F83445DAE4B7D5"}},
+  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Client","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"93670420-dcad-46a0-a52d-d311f29a2062","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":["KB5134638"],"WsusPayload":{"ParentID":"93670420-dcad-46a0-a52d-d311f29a2062","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"2ee3c523-6fc5-469e-a030-05f8ceca8f78","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
+  {"KB":"KB5134786","Build":14393,"Product":"Client","UpdateID":"1f766f25-02c7-4169-afa6-6a02aecebba5","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"],"WsusPayload":{"ParentID":"1f766f25-02c7-4169-afa6-6a02aecebba5","ParentRevision":200,"ParentKB":"KB5134786","UpdateID":"242aecac-aa48-4101-a583-7ff6439f9354","RevisionNumber":200,"Name":"windows10.0-kb5134786-x64.cab","Size":1733079917,"Digest":"4PUlnTB3qoGBtURxN7ry9YQItD0=","SHA256":"4AB845EA4A30E5562934FDBE07910C5D76C0607458E63C1675256C7216B0580E"},"Recommended":["KB5134638"]},
   {"KB":"KB5137295","Build":14393,"Product":"Client","UpdateID":"b2721612-b78b-47b2-8db5-a7dd4c76d161","Name":"windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu","Digest":"6xzP7cebirbaThCE8xOe5uccIgU=","SHA256":"C96691F96104E025DCAFF0DAFF9C1068DE467095481CA86968C2A3A772B98AFA","Size":64113632,"Prerequisites":[],"WsusPayload":{"ParentID":"b2721612-b78b-47b2-8db5-a7dd4c76d161","ParentRevision":201,"ParentKB":"KB5137295","UpdateID":"9ce94962-0528-40c7-be8b-e51d017cb675","RevisionNumber":201,"Name":"Windows10.0-KB5137295-x64-NDP48.cab","Size":63973741,"Digest":"H9Vm3Kbsw3zdfwFO10TlYjmujTk=","SHA256":"732991A0291710482A41EED1E73CCBB512105D25C50F306B9194E54444FEE9EB"}},
-  {"KB":"KB5143581","Build":14393,"Product":"Client","UpdateID":"92d57017-82d3-4fce-89f9-b23d7370992c","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786","WsusPayload":{"ParentID":"92d57017-82d3-4fce-89f9-b23d7370992c","ParentRevision":200,"ParentKB":"KB5143581","UpdateID":"6ae8e21e-4243-4988-a0c3-6c1c3577eb4b","RevisionNumber":200,"Name":"windows10.0-kb5143581-x64.cab","Size":1732850038,"Digest":"sUVLFhL9Lb+jmEh6O5fsvspHFZI=","SHA256":"AB4F6CB71D930ED7550946487AD6654E6E334C2F56A586743CDC786F6FDE592D"}},
+  {"KB":"KB5143581","Build":14393,"Product":"Client","UpdateID":"92d57017-82d3-4fce-89f9-b23d7370992c","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786","WsusPayload":{"ParentID":"92d57017-82d3-4fce-89f9-b23d7370992c","ParentRevision":200,"ParentKB":"KB5143581","UpdateID":"6ae8e21e-4243-4988-a0c3-6c1c3577eb4b","RevisionNumber":200,"Name":"windows10.0-kb5143581-x64.cab","Size":1732850038,"Digest":"sUVLFhL9Lb+jmEh6O5fsvspHFZI=","SHA256":"AB4F6CB71D930ED7550946487AD6654E6E334C2F56A586743CDC786F6FDE592D"},"Recommended":["KB5134638"]},
   {"KB":"KB5005112","Build":17763,"MinimumUBR":null,"Product":"Client","Name":"windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu","UpdateID":"2aa60267-ea74-4beb-9da4-bcb3da165726","Size":14473143,"Digest":"gdCdxpeFIOGm1Es7FVZ2Z/g+uiw=","SHA256":"34E34AC2D0AA4477C04A49E0B159E130879B217BB0C91F4167D9A37B23210D59","Prerequisites":[],"MinimumSSU":2111,"WsusPayload":{"ParentID":"2aa60267-ea74-4beb-9da4-bcb3da165726","ParentRevision":200,"ParentKB":"KB5005112","UpdateID":"05a24f43-290f-4c38-a689-52671fb069b5","RevisionNumber":200,"Name":"Windows10.0-KB5005112-x64.cab","Size":14341636,"Digest":"mZGWBtRjKx9Lm9S/9Io2Nzl3YEc=","SHA256":"2A2F49D4C94A5C7D9D030F7B82AD7A6466E6CA2D4E2516F27764971966953D51"}},
   {"KB":"KB5062557","Build":17763,"MinimumUBR":7558,"Product":"Client","Name":"windows10.0-kb5062557-x64_cf62475a0842bb1dc1f73180bc478ad7d8d9c7ab.msu","UpdateID":"3c9efba8-77e4-4219-86e9-3d63af5ed80c","Size":739196007,"Digest":"z2JHWghCux3B9zGAvEeK19jZx6s=","SHA256":"4D9DB36760F2EA5876F5212F1A977B64917061B06B257F876C8F036F629691F2","Prerequisites":["KB5005112"],"WsusPayload":{"ParentID":"3c9efba8-77e4-4219-86e9-3d63af5ed80c","ParentRevision":200,"ParentKB":"KB5062557","UpdateID":"e90da521-c07d-4239-b0bc-579a885c34a4","RevisionNumber":200,"Name":"Windows10.0-KB5062557-x64.cab","Size":722413294,"Digest":"OHiNIv2aO4/YOKcCoy7e6V40g1Q=","SHA256":"89E5DDFF88486BD4F49016ADE88E58037479D3862913535218987050594CBD05"}},
   {"KB":"KB5137289","Build":17763,"Product":"Client","UpdateID":"ebfdf6f9-a3f9-42c7-b7c4-8e729582ee2b","Name":"windows10.0-kb5137289-x64-ndp48_5d3b4f017d57280abb45c0854871a2cf447a75b4.msu","Digest":"XTtPAX1XKAq7RcCFSHGiz0R6dbQ=","SHA256":"0032FE7371AD93FAF269D6194E1CA1525E88FB1819017056FFD072711B2CDEEC","Size":96670925,"Prerequisites":[],"WsusPayload":{"ParentID":"8cebc2a2-8cf5-4de3-bc2f-40bedfc7dc5b","ParentRevision":200,"ParentKB":"KB5139772","UpdateID":"b6d12ea7-79ca-4982-80f5-b0d240fb4fd3","RevisionNumber":200,"Name":"Windows10.0-KB5137289-x64-NDP48.cab","Size":96529996,"Digest":"/rYkSZg2vBr4/bLkmjmeb4N0HW0=","SHA256":"AA29CB9F7467A11E21C3AD9C1CD964DE8BE4C0C48E05E81B320CAA161176B519"}},
@@ -1828,10 +1839,11 @@ $NemesCatalog = @'
   {"KB":"KB5137297","Build":28000,"Product":"Client","UpdateID":"3dedfac4-b06c-4a9d-8286-07763a8a4c3b","Name":"windows11.0-kb5137297-x64-ndp481_c80237d04a5b3b1dd9ca6b962f0ce8dbe9594d82.msu","Digest":"yAI30EpbOx3ZymuWLwzo2+lZTYI=","SHA256":"6DA0332FF3E5DA6431B6574F3187EB7DCB54690F8FF23BEE44C0C54F64C1C172","Size":47180039,"Prerequisites":[],"WsusPayload":{"ParentID":"ee640b48-af47-4971-a12a-f3fd88dd321a","ParentRevision":100,"ParentKB":"KB5137297","UpdateID":"5b50a285-5362-44a6-a43b-04babe7d0859","RevisionNumber":100,"Name":"Windows11.0-KB5137297-x64-NDP481.cab","Size":47013232,"Digest":"6Kt4bUC92ZOqVbon4IcmVIHqFqg=","SHA256":"6CD19DE90848B028F787023B20EE7AC8776383CCBBCB844FC047F430E1AC6A60"}},
   {"KB":"KB5143578","Build":28000,"Product":"Client","UpdateID":"cb3addb1-87de-49f4-99d1-249fd3c0838f","Name":"windows11.0-kb5143578-x64_c368d50fa3c48896fb2f81c44af8537b8d271f5c.msu","Digest":"w2jVD6PEiJb7L4HESvhTe40nH1w=","SHA256":"268FBE44C096AA6EE8267F4E20AECC15F7669BD480EDD994A182E6059A471CB0","Size":4853475939,"Prerequisites":[],"WsusPayload":{"ParentID":"b6e366a5-4416-4785-84e9-6ec0589d1de8","ParentRevision":100,"ParentKB":"KB5143578","UpdateID":"dde96710-e779-49e8-948b-4ab2b50f4176","RevisionNumber":100,"Name":"Windows11.0-KB5143578-x64.msu","Size":4853475939,"Digest":"w2jVD6PEiJb7L4HESvhTe40nH1w=","SHA256":"268FBE44C096AA6EE8267F4E20AECC15F7669BD480EDD994A182E6059A471CB0"}},
   {"KB":"KB5143901","Build":28000,"Product":"Client","UpdateID":"8832a53e-2f6a-4f7b-9694-c8d33ad14e5f","Name":"windows11.0-kb5143901-x64_946187b81f51a4fc779565840e388f6801b8184c.msu","Digest":"lGGHuB9RpPx3lWWEDjiPaAG4GEw=","SHA256":"A23CFEDF6B4341195A93D57375003DE79259A7EFB8559975C341518A166AC34E","Size":4853662429,"Prerequisites":[],"Supersedes":"KB5143578"},
-  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Server","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":[],"WsusPayload":{"ParentID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"5f33096b-a745-4713-97cc-838ab202c95d","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
-  {"KB":"KB5134786","Build":14393,"Product":"Server","UpdateID":"19968cda-e765-40c3-97a3-65ae50a8f064","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"],"WsusPayload":{"ParentID":"19968cda-e765-40c3-97a3-65ae50a8f064","ParentRevision":200,"ParentKB":"KB5134786","UpdateID":"5360490e-ab3b-4e52-9c9c-d0f4a0980c1d","RevisionNumber":200,"Name":"windows10.0-kb5134786-x64.cab","Size":1733079917,"Digest":"4PUlnTB3qoGBtURxN7ry9YQItD0=","SHA256":"4AB845EA4A30E5562934FDBE07910C5D76C0607458E63C1675256C7216B0580E"}},
+  {"KB":"KB5134638","Build":14393,"MinimumUBR":null,"Product":"Server","Name":"windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu","UpdateID":"a8f37aa9-52d2-42f2-b5e6-401183c9ad6f","Size":13031905,"Digest":"HFCcmscmw0nmaZ5ARnzR8wy2Vo0=","SHA256":"5B96D498CCACE67A24E9C842F989178DB157CDE47989816135F0D42714D96A24","Prerequisites":[],"MinimumSSU":9773,"WsusPayload":{"ParentID":"a8f37aa9-52d2-42f2-b5e6-401183c9ad6f","ParentRevision":200,"ParentKB":"KB5134638","UpdateID":"2346e4c1-d451-4a15-ac80-062ea5440f1e","RevisionNumber":200,"Name":"Windows10.0-KB5134638-x64.cab","Size":12890752,"Digest":"2hOalS1goKOuFiUbKLyl8liW9kc=","SHA256":"0B6757D27F7B1AA8CF6F6A2623599FE69CC1F3A2A3DAA35302F83445DAE4B7D5"}},
+  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Server","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":["KB5134638"],"WsusPayload":{"ParentID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"5f33096b-a745-4713-97cc-838ab202c95d","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
+  {"KB":"KB5134786","Build":14393,"Product":"Server","UpdateID":"19968cda-e765-40c3-97a3-65ae50a8f064","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"],"WsusPayload":{"ParentID":"19968cda-e765-40c3-97a3-65ae50a8f064","ParentRevision":200,"ParentKB":"KB5134786","UpdateID":"5360490e-ab3b-4e52-9c9c-d0f4a0980c1d","RevisionNumber":200,"Name":"windows10.0-kb5134786-x64.cab","Size":1733079917,"Digest":"4PUlnTB3qoGBtURxN7ry9YQItD0=","SHA256":"4AB845EA4A30E5562934FDBE07910C5D76C0607458E63C1675256C7216B0580E"},"Recommended":["KB5134638"]},
   {"KB":"KB5137295","Build":14393,"Product":"Server","UpdateID":"23240461-c89f-4587-b8dd-dd23ea5eefb1","Name":"windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu","Digest":"6xzP7cebirbaThCE8xOe5uccIgU=","SHA256":"C96691F96104E025DCAFF0DAFF9C1068DE467095481CA86968C2A3A772B98AFA","Size":64113632,"Prerequisites":[],"WsusPayload":{"ParentID":"23240461-c89f-4587-b8dd-dd23ea5eefb1","ParentRevision":200,"ParentKB":"KB5137295","UpdateID":"688242fa-1a21-4bc7-946c-3b030aed600c","RevisionNumber":200,"Name":"Windows10.0-KB5137295-x64-NDP48.cab","Size":63973741,"Digest":"H9Vm3Kbsw3zdfwFO10TlYjmujTk=","SHA256":"732991A0291710482A41EED1E73CCBB512105D25C50F306B9194E54444FEE9EB"}},
-  {"KB":"KB5143581","Build":14393,"Product":"Server","UpdateID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786","WsusPayload":{"ParentID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","ParentRevision":200,"ParentKB":"KB5143581","UpdateID":"52cee759-6f37-4154-baab-2e46305a6f28","RevisionNumber":200,"Name":"windows10.0-kb5143581-x64.cab","Size":1732850038,"Digest":"sUVLFhL9Lb+jmEh6O5fsvspHFZI=","SHA256":"AB4F6CB71D930ED7550946487AD6654E6E334C2F56A586743CDC786F6FDE592D"}},
+  {"KB":"KB5143581","Build":14393,"Product":"Server","UpdateID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786","WsusPayload":{"ParentID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","ParentRevision":200,"ParentKB":"KB5143581","UpdateID":"52cee759-6f37-4154-baab-2e46305a6f28","RevisionNumber":200,"Name":"windows10.0-kb5143581-x64.cab","Size":1732850038,"Digest":"sUVLFhL9Lb+jmEh6O5fsvspHFZI=","SHA256":"AB4F6CB71D930ED7550946487AD6654E6E334C2F56A586743CDC786F6FDE592D"},"Recommended":["KB5134638"]},
   {"KB":"KB5005112","Build":17763,"MinimumUBR":null,"Product":"Server","Name":"windows10.0-kb5005112-x64_81d09dc6978520e1a6d44b3b15567667f83eba2c.msu","UpdateID":"c93b3ce0-c637-47c6-9ba7-ca7725eb5a98","Size":14473143,"Digest":"gdCdxpeFIOGm1Es7FVZ2Z/g+uiw=","SHA256":"34E34AC2D0AA4477C04A49E0B159E130879B217BB0C91F4167D9A37B23210D59","Prerequisites":[],"MinimumSSU":2111,"WsusPayload":{"ParentID":"c93b3ce0-c637-47c6-9ba7-ca7725eb5a98","ParentRevision":200,"ParentKB":"KB5005112","UpdateID":"69649c52-95e8-4148-9e8c-6335206e7c6a","RevisionNumber":200,"Name":"Windows10.0-KB5005112-x64.cab","Size":14341636,"Digest":"mZGWBtRjKx9Lm9S/9Io2Nzl3YEc=","SHA256":"2A2F49D4C94A5C7D9D030F7B82AD7A6466E6CA2D4E2516F27764971966953D51"}},
   {"KB":"KB5062557","Build":17763,"MinimumUBR":7558,"Product":"Server","Name":"windows10.0-kb5062557-x64_cf62475a0842bb1dc1f73180bc478ad7d8d9c7ab.msu","UpdateID":"34d72c76-85c4-484c-830d-f91ab49daccd","Size":739196007,"Digest":"z2JHWghCux3B9zGAvEeK19jZx6s=","SHA256":"4D9DB36760F2EA5876F5212F1A977B64917061B06B257F876C8F036F629691F2","Prerequisites":["KB5005112"],"WsusPayload":{"ParentID":"34d72c76-85c4-484c-830d-f91ab49daccd","ParentRevision":200,"ParentKB":"KB5062557","UpdateID":"8814a26a-c764-4654-a83f-63eb10c4f551","RevisionNumber":200,"Name":"Windows10.0-KB5062557-x64.cab","Size":722413294,"Digest":"OHiNIv2aO4/YOKcCoy7e6V40g1Q=","SHA256":"89E5DDFF88486BD4F49016ADE88E58037479D3862913535218987050594CBD05"}},
   {"KB":"KB5137289","Build":17763,"Product":"Server","UpdateID":"1a4b7697-bbf5-493e-941e-d6b778e0c7bf","Name":"windows10.0-kb5137289-x64-ndp48_5d3b4f017d57280abb45c0854871a2cf447a75b4.msu","Digest":"XTtPAX1XKAq7RcCFSHGiz0R6dbQ=","SHA256":"0032FE7371AD93FAF269D6194E1CA1525E88FB1819017056FFD072711B2CDEEC","Size":96670925,"Prerequisites":[],"WsusPayload":{"ParentID":"b583461d-6581-404c-a58d-bc240f5727c8","ParentRevision":200,"ParentKB":"KB5139772","UpdateID":"2037a478-bde4-4d0f-ada6-cd9df5cf0e01","RevisionNumber":200,"Name":"Windows10.0-KB5137289-x64-NDP48.cab","Size":96529996,"Digest":"/rYkSZg2vBr4/bLkmjmeb4N0HW0=","SHA256":"AA29CB9F7467A11E21C3AD9C1CD964DE8BE4C0C48E05E81B320CAA161176B519"}},
@@ -4477,8 +4489,12 @@ function Get-NemesContentUrl([string]$Origin,[string]$Url,[string]$PinnedIp,[swi
 
 # Select only approved catalog rows. Dependencies precede the first requesting package.
 # 只使用内置目录中的条目。先列前置包，每个请求的 KB 仅处理一次。
-function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth) {
-    if ($Context.Steps.Contains($Target)) { return }
+function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth,[switch]$Recommended) {
+    if ($Context.Steps.Contains($Target)) {
+        # An older OS prerequisite may require the same SSU that a newer update only recommends.
+        if (!$Recommended) { $Context.Steps[$Target].Item.Recommended=$false }
+        return
+    }
     $base=$Context.Catalog[$Target]
     $actual=$Target
     $state=$Context.Inventory[$Target]
@@ -4512,6 +4528,13 @@ function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth) {
         if ($Depth -ge 8 -or $Context.Active.ContainsKey($Target)) { $state='BLOCKED' }
         else {
             $Context.Active[$Target]=$true
+            # Queue recommended updates first. Only explicit prerequisites can block a dependent package.
+            # 先列出建议安装的更新，仅硬性前置条件影响后续包是否可下载。
+            if ($base.PSObject.Properties['Recommended']) {
+                foreach ($kb in $base.Recommended) {
+                    Add-NemesDownloadStep -Context $Context -Target $kb -Depth ($Depth+1) -Recommended
+                }
+            }
             foreach ($kb in $base.Prerequisites) {
                 Add-NemesDownloadStep -Context $Context -Target $kb -Depth ($Depth+1)
                 if ($Context.Steps[$kb].Item.State -notin 'INSTALLED','PLANNED') { $state='BLOCKED' }
@@ -4535,7 +4558,7 @@ function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth) {
         }
     }
     $row=[pscustomobject][ordered]@{
-        KB=$actual; ForKB=$Target; Prerequisite=($Depth -gt 0); State=$state; File=''; SHA256=''
+        KB=$actual; ForKB=$Target; Prerequisite=($Depth -gt 0); Recommended=[bool]$Recommended; State=$state; File=''; SHA256=''
         LocationSource=''; ContentSHA1=''; ContentProtocol=''; PackageType=''; PackageSize=$null
         MsuOffered=$false; CabOffered=$false; MsuCatalogUrl=''; CabMissing=$false; CabServerMessage=''
         TransferDiagnostic=$null; CabTransferDiagnostic=$null
@@ -5022,7 +5045,10 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
         $ctx=Get-NemesDownloadPlan -Data $Data -Missing $missing -Covered $covered -Unverified $unverified
         $result.Items=@(foreach ($step in $ctx.Steps.Values) { $step.Item })
         $required=@(foreach ($row in $result.Items) {
-            if ($row.Prerequisite -and $row.State -ne 'INSTALLED') { $row.KB }
+            if ($row.Prerequisite -and $row.State -ne 'INSTALLED') {
+                if ($row.Recommended) { "$($row.KB)（推荐 SSU） / $($row.KB) (recommended SSU)" }
+                else { $row.KB }
+            }
         })
         Write-Host "需补装 / Missing KBs  $($missing -join ', ')"
         Write-Host "前置包 / Prerequisites  $(if ($required.Count) { $required -join ', ' } else { '无 / None' })"
@@ -6023,7 +6049,7 @@ function Get-IisAppMapping($Site,$App,$Pool,$Budget) {
 }
 
 function Get-IisDependencies($Xml) {
-    $workers=if ($r.CheckMode -eq 'QUICK') { @{} } else { Get-IisPoolWorkers }
+    $workers=Get-IisPoolWorkers
     $pools=$Xml.SelectSingleNode('/configuration/system.applicationHost/applicationPools')
     $budget=@{Remaining=16MB}
     foreach ($site in $Xml.SelectNodes('/configuration/system.applicationHost/sites/site')) {
@@ -6033,7 +6059,7 @@ function Get-IisDependencies($Xml) {
                 return
             }
             $pool=Get-IisPool $pools $site $app
-            $mapped=if ($r.CheckMode -ne 'QUICK') { Get-IisAppMapping $site $app $pool $budget }
+            $mapped=Get-IisAppMapping $site $app $pool $budget
             $pids=@()
             if ($workers.ContainsKey($pool.Name)) { $pids=$workers[$pool.Name] }
             $state=if ($pids.Count) { 'WORKER','观察到工作进程','Worker observed' }
@@ -6112,7 +6138,7 @@ function Get-IisEvidence {
     $w3cCount=0; $etwOnly=0; $otherFormat=$false; $unknown=$null
     foreach ($site in $xml.SelectNodes('/configuration/system.applicationHost/sites/site')) {
         foreach ($vdir in $site.SelectNodes('application/virtualDirectory')) {
-            if ($r.CheckMode -ne 'QUICK') { Add-Root $webDirs $vdir.physicalPath 'Web' }
+            Add-Root $webDirs $vdir.physicalPath 'Web'
         }
         $opts=@{directory='%SystemDrive%\inetpub\logs\LogFiles';enabled='true';logFormat='W3C';logTargetW3C='File'}
         foreach ($node in $sites.SelectSingleNode('siteDefaults/logFile'),$site.SelectSingleNode('logFile')) {
@@ -6139,7 +6165,7 @@ function Get-IisEvidence {
         if ($mode -eq '已关闭') { Add-Gap IISLog '站点日志已关闭'; continue }
         if ($mode -notin 'W3C','W3C (File + ETW)') { $otherFormat=$true; Add-Gap IISLog '站点使用非 W3C 格式'; continue }
         if ($site.id -notmatch '^\d+$') { Add-Gap IISLog '站点缺少有效 ID'; continue }
-        if ($r.CheckMode -ne 'QUICK') { Add-Root $logDirs "$($opts.directory)\W3SVC$($site.id)" 'IISLog' }
+        Add-Root $logDirs "$($opts.directory)\W3SVC$($site.id)" 'IISLog'
     }
     $logging=if ($centralMode -eq 'CentralW3C') { 'ENABLED',$true,'集中模式 CentralW3C' }
         elseif ($centralMode -eq 'CentralBinary') { 'NON_W3C',$false,'集中模式 CentralBinary' }
@@ -6157,7 +6183,6 @@ function Get-IisEvidence {
     $r.W3CState=$logging[0]; $r.W3CEnabled=$logging[1]; $r.W3CLogging=$logging[2]
     if (!$r.Sites.Count) { Add-Gap IIS '没有可核对的站点配置' }
     Get-IisDependencies $xml
-    if ($r.CheckMode -eq 'QUICK') { return }
     foreach ($m in $xml.SelectNodes('/configuration/system.webServer/globalModules/add')) {
         try {
             $modulePath=Resolve-LocalPath ([Environment]::ExpandEnvironmentVariables($m.image))
@@ -7817,6 +7842,9 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
     $results=foreach ($item in $Data.Downloads.Items) {
         if ($item.Prerequisite -and !$deps.Contains($item.KB)) { $deps.Add($item.KB) }
         $name=if ($item.ForKB -and $item.ForKB -ne $item.KB) { "$($item.ForKB) -> $($item.KB)" } else { $item.KB }
+        if ($item.Recommended) {
+            $name=if ($English) { "$name (recommended SSU)" } else { "$name（推荐 SSU）" }
+        }
         $status=$NemesLabelsZh.DownloadItem[$item.State]
         if ($oss) {
             switch ($item.State) {
@@ -8267,9 +8295,6 @@ function Read-NemesComparison($Data,[string]$Path) {
 }
 
 function Add-NemesReviewHtml($Builder,$Data) {
-    if ($Data.CheckMode -eq 'QUICK') {
-        [void]$Builder.Append('<p class="note">快速检查未排查入侵。请用管理员权限深度检查。<span lang="en">Quick mode omits intrusion checks. Run a deep scan as administrator.</span></p>')
-    }
     $p=$Data.HostProfile
     if ($p) {
         [void]$Builder.Append("<h2>版本识别依据 / System identification</h2><p>$(Format-Pair $p.ReasonZh $p.ReasonEn)</p><p>$(Format-Pair $p.FrameworkZh $p.FrameworkEn)</p>")
@@ -8347,7 +8372,7 @@ small,dt,.muted{font-size:13px;color:var(--muted)}span[lang=en]{display:block;fo
 .results>*,.checks>div,dl>div{min-width:0;background:white;padding:13px 18px}
 .results strong,.checks strong{display:block;margin-top:5px;font-size:16px;line-height:1.35}
 .results .grade{border-left:5px solid var(--risk);padding-left:15px}
-.grade strong{color:var(--risk);font-size:26px}.grade span[lang=en]{display:inline;color:inherit;margin-left:10px;font-weight:600}
+.grade strong{color:var(--risk);font-size:24px;text-wrap:balance}.grade span[lang=en]{font-size:16px;color:inherit;margin-top:5px;font-weight:600;text-wrap:balance}
 code{font-family:Consolas,monospace;font-size:12px;color:#426071;display:block;margin-top:4px}
 .results .metric{font-size:28px;font-variant-numeric:tabular-nums;color:var(--teal)}
 .results a{text-decoration:none}.results a:hover,.results a:focus-visible{background:#edf8f7;text-decoration:underline}
@@ -8386,7 +8411,7 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
   body{padding:8px;font-size:13px}header{margin-bottom:8px;gap:2px}h1{font-size:15px}h1 b{font-size:18px;margin-right:8px}
   small,dt,.bar,.action b{font-size:12px}.bar,.action{padding:8px 10px}.action{font-size:14px}
   .bar strong{font-size:15px}.results,.checks{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .results strong,.checks strong{font-size:14px;margin-top:2px}.grade strong{font-size:20px}.grade span[lang=en]{margin-left:6px}
+  .results strong,.checks strong{font-size:14px;margin-top:2px}.grade strong{font-size:20px}.grade span[lang=en]{font-size:14px}
   .results>*,.results .grade,.checks>div{padding:7px 9px}.checks>div:before{display:none}
   .grade,.results .counts{grid-column:1/-1}.results .counts{grid-template-columns:1fr 1fr}.counts a{padding:6px 8px}
   .grade strong,.grade code{display:inline;margin-left:8px}
@@ -8666,7 +8691,6 @@ function Invoke-NemesIISCheck {
     $ErrorActionPreference='Stop'
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $r=New-Check
-    $r.CheckMode=if ($Quick) { 'QUICK' } else { 'DEEP' }
     $r._TraceIndex=New-TraceIndex
     $since=[datetimeoffset]::Parse($r.SinceUtc).UtcDateTime
     $until=[datetimeoffset]::Parse($r.StartUtc).UtcDateTime
@@ -8678,55 +8702,46 @@ function Invoke-NemesIISCheck {
     Invoke-Collection Host { Get-HostEvidence }
     Invoke-Collection DLL { Get-DiskEvidence }
     Invoke-Collection IIS { Get-IisEvidence }
-    if (!$Quick) {
-        foreach ($extra in $WebRoot) { Add-Root $webDirs $extra Web }
-        foreach ($extra in $LogPath) { Add-Root $logDirs $extra IISLog }
-        if (!$webDirs.Count -and $r.IISInstalled -ne $false) { Add-Root $webDirs "$env:SystemDrive\inetpub\wwwroot" Web }
-        if (!$logDirs.Count -and $r.W3CLogging -eq '未知') { Add-Root $logDirs "$env:SystemDrive\inetpub\logs\LogFiles" IISLog }
-        $httpRoot="$env:windir\System32\LogFiles"
-        try {
-            $http=Read-Registry 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
-            if ($http.ErrorLoggingDir) { $httpRoot=$http.ErrorLoggingDir }
-            if ($null -ne $http.EnableErrorLogging -and !$http.EnableErrorLogging) { Add-Gap HTTPERR 'HTTP 错误日志已关闭' }
-        } catch { Add-Gap HTTPERR '无法读取自定义日志路径配置' }
-        Add-Root $logDirs "$httpRoot\HTTPERR" HTTPERR
-        Add-Root $otherDirs "$env:windir\Temp" Temp
-        Add-Root $otherDirs $env:ProgramData ProgramData
-        Add-Root $otherDirs $env:PUBLIC Public
-    }
+    foreach ($extra in $WebRoot) { Add-Root $webDirs $extra Web }
+    foreach ($extra in $LogPath) { Add-Root $logDirs $extra IISLog }
+    if (!$webDirs.Count -and $r.IISInstalled -ne $false) { Add-Root $webDirs "$env:SystemDrive\inetpub\wwwroot" Web }
+    if (!$logDirs.Count -and $r.W3CLogging -eq '未知') { Add-Root $logDirs "$env:SystemDrive\inetpub\logs\LogFiles" IISLog }
+    $httpRoot="$env:windir\System32\LogFiles"
+    try {
+        $http=Read-Registry 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
+        if ($http.ErrorLoggingDir) { $httpRoot=$http.ErrorLoggingDir }
+        if ($null -ne $http.EnableErrorLogging -and !$http.EnableErrorLogging) { Add-Gap HTTPERR 'HTTP 错误日志已关闭' }
+    } catch { Add-Gap HTTPERR '无法读取自定义日志路径配置' }
+    Add-Root $logDirs "$httpRoot\HTTPERR" HTTPERR
+    Add-Root $otherDirs "$env:windir\Temp" Temp
+    Add-Root $otherDirs $env:ProgramData ProgramData
+    Add-Root $otherDirs $env:PUBLIC Public
     $r.WebRoots=@($webDirs.Keys)
     $r.OtherRoots=@($otherDirs.Keys)
 
     Write-Host "[2/4] Checking workers, applicable updates and $Days day(s) of audit history / 正在检查工作进程、适用补丁和近 $Days 天的审计事件"
-    if ($Quick) {
-        Write-Host '快速检查跳过入侵排查 / Quick mode skips intrusion checks'
-        Invoke-Collection Defender { $r.DefenderService=Get-DefenderServiceState }
-        foreach ($area in 'Security','Worker','IISLog','File','Tasks') { Add-Gap $area '快速检查未采集此项，需管理员深度检查' }
-        Invoke-Collection Update { Get-UpdateEvidence }
-    } else {
-        $sysmon='Microsoft-Windows-Sysmon/Operational'
-        Invoke-Collection Sysmon1 { Get-AuditChannel Sysmon1 $sysmon @(1) }
-        Invoke-Collection Sysmon7 { Get-AuditChannel Sysmon7 $sysmon @(7) }
-        Invoke-Collection Worker { Get-LiveProcesses }
-        Invoke-Collection Update { Get-UpdateEvidence }
-        Invoke-Collection Sysmon7 { Find-Correlations }
-        Invoke-Collection Account { Get-AuditChannel Account Security @(4720,4728,4732,4756,4698,4702,1102) }
-        Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
-        Invoke-Collection Defender { $r.DefenderService=Get-DefenderServiceState }
-        Invoke-Collection Defender { Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117,1118,1119,5007) }
-        Invoke-Collection ASPNET1309 { Get-AuditChannel ASPNET1309 Application @(1309) }
-        Invoke-Collection CrashScope { Get-AuditChannel IISFault Application @(1000,1001) }
-        Invoke-Collection CrashScope { Get-AuditChannel WAS System @(5002,5009,5011) }
-        Invoke-Collection NetworkScope { Get-AuditChannel Sysmon3 $sysmon @(3) }
-        Invoke-Collection NetworkScope { Get-AuditChannel Sysmon22 $sysmon @(22) }
-        Invoke-Collection NetworkScope { Get-AuditChannel Security5156 Security @(5156) }
-        Invoke-Collection Tasks { Get-OtherEvidence }
-        Write-Host "[3/4] Checking request logs, site folders and recent file changes / 正在检查请求日志、网站目录和近期文件变更"
-        Invoke-Collection IISLog { Get-LogEvidence }
-        Invoke-Collection File { Get-FileScan }
-        if ($r.FileCoverage.MissingQueryField -gt 0) { Add-Gap QueryScope 'W3C 未记录查询字段，部分请求特征无法核实' }
-        if ($r.FileCoverage.ExcludedBySize -gt 0) { Add-Gap HashScope '部分近期程序超过 8 MiB，未核对其哈希' }
-    }
+    $sysmon='Microsoft-Windows-Sysmon/Operational'
+    Invoke-Collection Sysmon1 { Get-AuditChannel Sysmon1 $sysmon @(1) }
+    Invoke-Collection Sysmon7 { Get-AuditChannel Sysmon7 $sysmon @(7) }
+    Invoke-Collection Worker { Get-LiveProcesses }
+    Invoke-Collection Update { Get-UpdateEvidence }
+    Invoke-Collection Sysmon7 { Find-Correlations }
+    Invoke-Collection Account { Get-AuditChannel Account Security @(4720,4728,4732,4756,4698,4702,1102) }
+    Invoke-Collection Security4688 { Get-AuditChannel Security4688 Security @(4688) }
+    Invoke-Collection Defender { $r.DefenderService=Get-DefenderServiceState }
+    Invoke-Collection Defender { Get-AuditChannel Defender 'Microsoft-Windows-Windows Defender/Operational' @(1116,1117,1118,1119,5007) }
+    Invoke-Collection ASPNET1309 { Get-AuditChannel ASPNET1309 Application @(1309) }
+    Invoke-Collection CrashScope { Get-AuditChannel IISFault Application @(1000,1001) }
+    Invoke-Collection CrashScope { Get-AuditChannel WAS System @(5002,5009,5011) }
+    Invoke-Collection NetworkScope { Get-AuditChannel Sysmon3 $sysmon @(3) }
+    Invoke-Collection NetworkScope { Get-AuditChannel Sysmon22 $sysmon @(22) }
+    Invoke-Collection NetworkScope { Get-AuditChannel Security5156 Security @(5156) }
+    Invoke-Collection Tasks { Get-OtherEvidence }
+    Write-Host "[3/4] Checking request logs, site folders and recent file changes / 正在检查请求日志、网站目录和近期文件变更"
+    Invoke-Collection IISLog { Get-LogEvidence }
+    Invoke-Collection File { Get-FileScan }
+    if ($r.FileCoverage.MissingQueryField -gt 0) { Add-Gap QueryScope 'W3C 未记录查询字段，部分请求特征无法核实' }
+    if ($r.FileCoverage.ExcludedBySize -gt 0) { Add-Gap HashScope '部分近期程序超过 8 MiB，未核对其哈希' }
     $r.FinishedUtc=[datetime]::UtcNow.ToString('o')
     if ($r._TraceIndex.Limited) { Add-Gap TraceScope '单类证据超过 2048 条，计数保留，部分时序无法关联' }
     $r.Decision=Get-Decision $r

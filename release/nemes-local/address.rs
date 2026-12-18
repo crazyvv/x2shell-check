@@ -97,11 +97,19 @@ const HTTP_ON_8531: &str = "8531 通常用于 HTTPS。HTTP 会明文传输数据
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
-    Wsus,
     Oss,
+    Wsus,
 }
 
 impl Source {
+    fn initial(current: &str, options: &WsusOptions) -> Self {
+        if current.is_empty() || options.oss {
+            Self::Oss
+        } else {
+            Self::Wsus
+        }
+    }
+
     fn tab(self) -> i32 {
         match self {
             Self::Wsus => WSUS_TAB,
@@ -377,21 +385,21 @@ fn template(font_size: u16) -> Vec<u32> {
         words.push(0); // No creation data.
     };
     // A native radio group gives the two pages arrow-key navigation and
-    // Alt+W / Alt+O access without requiring a common-controls DLL.
+    // Alt+O / Alt+W access without requiring a common-controls DLL.
     let tab = (BS_PUSHLIKE | BS_AUTORADIOBUTTON) as u32;
     item(
         BUTTON,
-        WSUS_TAB,
+        OSS_TAB,
         [12, 6, 182, 19],
         WS_GROUP | WS_TABSTOP | tab,
-        "&WSUS · 更新服务 / Update server",
+        "&OSS · 对象存储 / Object storage",
     );
     item(
         BUTTON,
-        OSS_TAB,
+        WSUS_TAB,
         [196, 6, 182, 19],
         tab,
-        "&OSS · 对象存储 / Object storage",
+        "&WSUS · 更新服务 / Update server",
     );
     item(
         LABEL,
@@ -729,6 +737,7 @@ unsafe fn select_source(hwnd: HWND, source: Source) -> bool {
         return true;
     }
     unsafe {
+        // CheckRadioButton takes the numeric ID range, independent of visual order.
         if CheckRadioButton(hwnd, WSUS_TAB, OSS_TAB, source.tab()) == 0 {
             return false;
         }
@@ -903,13 +912,9 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     EndDialog(hwnd, -1);
                     return 1;
                 };
-                let source = if options.oss {
-                    Source::Oss
-                } else {
-                    Source::Wsus
-                };
-                oss_form::init(hwnd, if options.oss { &current } else { "" });
-                let (protocol, host, port) = if options.oss || current.is_empty() {
+                let source = Source::initial(&current, &options);
+                oss_form::init(hwnd, if source == Source::Oss { &current } else { "" });
+                let (protocol, host, port) = if source == Source::Oss {
                     let protocol = Protocol::default();
                     (protocol, String::new(), protocol.default_port().to_owned())
                 } else if let Ok(endpoint) = Endpoint::restore(&current) {
@@ -941,7 +946,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     EndDialog(hwnd, -1);
                     return 1;
                 }
-                if options.oss {
+                if source == Source::Oss {
                     SetFocus(GetDlgItem(hwnd, oss_form::BROWSE));
                 } else {
                     SendDlgItemMessageW(hwnd, HOST, EM_SETSEL, 0, -1);
@@ -1137,6 +1142,23 @@ pub(crate) fn prompt(current: &str, settings: &mut WsusOptions) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_settings_open_oss_and_saved_settings_reopen_the_selected_source() {
+        let selected = |path, options| Source::initial(path, &settings_for(path, options));
+        assert_eq!(selected("", WsusOptions::default()), Source::Oss);
+        let csv = WsusOptions {
+            oss: true,
+            oss_hash: [42; 32],
+            ..Default::default()
+        };
+        assert_eq!(selected(r"C:\updates.csv", csv), Source::Oss);
+        for url in ["http://wsus.example.test:8530", "https://10.0.0.1:8531"] {
+            let saved = settings_for("", WsusOptions::default());
+            assert_eq!(selected(url, saved), Source::Wsus);
+            assert_eq!(selected("", saved), Source::Oss);
+        }
+    }
 
     #[test]
     fn http_is_initial_and_only_protocol_changes_reset_custom_ports() {

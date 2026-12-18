@@ -249,14 +249,6 @@ fn start_offline(
 }
 
 fn start_check(days: u32) -> Receiver<Update> {
-    spawn_scan(days, !desk::elevated())
-}
-
-fn start_quick(days: u32) -> Receiver<Update> {
-    spawn_scan(days, true)
-}
-
-fn spawn_scan(days: u32, quick: bool) -> Receiver<Update> {
     let (sender, receiver) = mpsc::channel();
     let worker = sender.clone();
     let started = std::thread::Builder::new()
@@ -266,7 +258,6 @@ fn spawn_scan(days: u32, quick: bool) -> Receiver<Update> {
                 nemes_local::assess(
                     Options {
                         days,
-                        quick,
                         ..Options::default()
                     },
                     |step| {
