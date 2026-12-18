@@ -6,12 +6,16 @@ Patch compliance, signs of compromise and attribution are separate questions. Ve
 
 ## 2.8.8 前置条件和 OSS 实测 / Prerequisites and OSS field test
 
+Windows Server 2022 下载测试 (50261310921) 使用微软 HTTPS 主机作为 CSV 主地址，模拟 WinHTTP 设置解析主机名时返回 12009。109 次兼容连接完成 KB5143582 x64 MSU 的 910,801,781 字节传输，未命中缓存，SHA-256 和微软签名核验通过。Server 2022 系统版本为 `20348.6019`，两个引擎和 DISM 读取的 SSU 都是 `20348.6004`。独立版工作流 (50261312230) 核对了 ICU 导入和命令行的目标不符、配置缺失分支。实测范围不含 Server 2016、2019、企业内网 OSS 或补丁安装。
+
+Windows Server 2022 download test (50261310921) used a Microsoft HTTPS host as the CSV primary URL and simulated error 12009 when setting the WinHTTP resolution hostname. 109 fallback GETs transferred the 910,801,781-byte KB5143582 x64 MSU without a cache hit. SHA-256 and Microsoft signature verification passed. On build `20348.6019`, both engines and DISM reported SSU `20348.6004`. The standalone workflow (50261312230) checked ICU imports and both the wrong-target and missing-config CLI cases. This does not verify Server 2016 or 2019, private OSS or installation.
+
 - Server 2016 检查独立版 PE 导入表中没有 `icu.dll`、`icuuc.dll` 和 `icuin.dll`。这项静态检查不覆盖真机启动、证书或下载。另见下方 Build 14393 条件。
   On Server 2016 check for the absence of these ICU DLLs in the standalone PE import table. This static check cannot verify startup, TLS or downloads on a real host. See the build 14393 checks below.
 - Server 2019 在安装 KB5062557 前先检查 SSU。对照 `17763.2110` 与 `17763.2111`，仅低于门槛时明确要求先装 KB5005112 或适用的替代 SSU。版本未知时先核实。
   Before KB5062557 on Server 2019, compare SSU `17763.2110` with `17763.2111`. Only the lower version requires KB5005112 or an applicable superseding SSU first. Check unknown versions separately.
-- Server 2022（ProductType 2、3）仅对适用且确认缺失的 [KB5143584](https://support.microsoft.com/help/5143584) 检查前置条件。Windows UBR 低于 3932 时为 `NEEDS_LCU`，核对 [KB5062572](https://support.microsoft.com/help/5062572)（包含 SSU KB5062793）或后续累积更新。UBR 达标时，CBS 已安装 SSU 3919、3920、未知分别应为 `NEEDS_SSU`、`PREREQS_MET`、`UNKNOWN`。不可用下载文件中的 SSU 替代已安装证据。
-  On Server 2022 (product type 2 or 3), check only a confirmed missing applicable KB5143584. UBR below 3932 requires the earlier LCU (KB5062572 including SSU KB5062793, or a later applicable LCU). Once Windows meets the floor, test installed SSU revisions 3919, 3920 and unknown for the three states above. Count only installed CBS evidence.
+- Server 2022（ProductType 2、3）仅对适用且确认缺失的 [KB5143584](https://support.microsoft.com/help/5143584) 检查前置条件，最低版本分别为 Windows `20348.3932`、SSU `20348.3920`。Windows UBR 低于 3932 时为 `NEEDS_LCU`，核对 [KB5062572](https://support.microsoft.com/help/5062572)（包含 SSU KB5062793）或后续累积更新。UBR 达标时，CBS 已安装 SSU 3919、3920、未知分别应为 `NEEDS_SSU`、`PREREQS_MET`、`UNKNOWN`。不可用下载文件中的 SSU 替代已安装证据。
+  On Server 2022 (product type 2 or 3), check only a confirmed missing applicable KB5143584. The minimums are Windows `20348.3932` and SSU `20348.3920`. UBR below 3932 requires the earlier LCU (KB5062572 including SSU KB5062793, or a later applicable LCU). Once Windows meets the floor, test installed SSU revisions 3919, 3920 and unknown for the three states above. Count only installed CBS evidence.
 - 核对 `Decision.IIS` 或 `Decision.Framework` 的 `MinimumUBR`、`MinimumSSU` 与实际 `UBR`、`ServicingStackRevision`。对照修复行、HTML 和 CSV 末尾四列。版本缺失应明确标为未核实，勿降级或重复安装。
   Compare the two minimums with the recorded OS and SSU revisions in remediation rows, HTML and the final four CSV columns. Check that missing evidence remains unverified. Avoid downgrading or reinstalling packages.
 
