@@ -455,11 +455,18 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         if item["Prerequisite"] == true && !prerequisites.contains(&actual) {
             prerequisites.push(actual.clone());
         }
-        let name = if for_kb.is_empty() || for_kb == actual {
+        let mut name = if for_kb.is_empty() || for_kb == actual {
             actual
         } else {
             format!("{for_kb} -> {actual}")
         };
+        if item["Recommended"] == true {
+            name.push_str(if english {
+                " (recommended SSU)"
+            } else {
+                "（推荐 SSU）"
+            });
+        }
         let diagnostic = &item["TransferDiagnostic"];
         if let Some([heading, zh, en]) = transfer_lines(diagnostic) {
             let kind = item["PackageType"]
@@ -2259,13 +2266,16 @@ mod tests {
     #[test]
     fn downloaded_packages_are_separate_from_patch_status() -> Result<()> {
         let mut data = json!({"Decision":{"PatchState":"VULNERABLE_UNPATCHED"},"Downloads":{"State":"INCOMPLETE","Directory":"<dir>","Items":[
-            {"KB":"KB5000101","ForKB":"KB5000101","Prerequisite":true,"State":"CACHED","File":"1.msu"},
+            {"KB":"KB5134638","ForKB":"KB5134638","Prerequisite":true,"Recommended":true,"State":"CACHED","File":"1.msu"},
             {"KB":"KB5000102","ForKB":"KB5000100","Prerequisite":false,"State":"SIGNATURE_ERROR","File":""}
         ]}});
         add_summary(&mut data);
         assert_eq!(data["Decision"]["PatchState"], "VULNERABLE_UNPATCHED");
-        assert_eq!(data["SummaryEn"]["PrerequisiteKBs"], "KB5000101");
-        assert!(download_lines(&data).contains("KB5000100 -> KB5000102"));
+        assert_eq!(data["SummaryEn"]["PrerequisiteKBs"], "KB5134638");
+        let summary = download_lines(&data);
+        assert!(summary.contains("KB5000100 -> KB5000102"));
+        assert!(summary.contains("KB5134638 (recommended SSU)"));
+        assert!(summary.contains("KB5134638（推荐 SSU）"));
         let page = html(&data);
         assert!(
             page.contains("Microsoft signature could not be verified")

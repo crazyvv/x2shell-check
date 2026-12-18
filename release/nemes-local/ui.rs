@@ -30,8 +30,8 @@ pub(super) fn scan_help(lang: Lang) -> &'static str {
         A deep scan checks IIS, .NET, updates, requests, processes and files. Administrator access is required. Scans stay offline. Export on demand.",
     )
 }
-const STAGING_HELP: &str = "无需扫描即可备包。通过「下载配置」设置 WSUS、OSS 或选择本地文件。\n\
-    Stage packages without a scan. Use Downloads for WSUS, OSS or local files.";
+const STAGING_HELP: &str = "无需扫描即可备包。通过「下载配置」设置 OSS、WSUS 或选择本地文件。\n\
+    Stage packages without a scan. Use Downloads for OSS, WSUS or local files.";
 const ATTRIBUTION_NOTE: &str = "两项可能共享证据。可疑请求本身无法确认利用成功。\n\
     Evidence may overlap. A suspicious request alone cannot establish exploitation.";
 const FINDING_LIMIT: &str = "优先展示紧急线索，最多 20 条。 / Up to 20 findings, urgent items first. See the full report for details.";
@@ -1456,7 +1456,7 @@ impl Dashboard {
                         row()
                             .gap_2()
                             .child(self.button(
-                                tr(lang, "配置 WSUS 或 OSS / Configure WSUS or OSS"),
+                                tr(lang, "配置 OSS 或 WSUS / Configure OSS or WSUS"),
                                 Action::Wsus,
                                 cx,
                             ))

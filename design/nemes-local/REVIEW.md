@@ -48,10 +48,10 @@ Check `IIS-check.exe`, `START-HERE.txt`, `NOTICES.txt` and [`oss-packages.exampl
 | 复核项 / Check | 预期行为 | Expected behavior |
 | --- | --- | --- |
 | 下载配置 / Download settings | 在 GPUI 和 Win32 的 **下载配置** 切换 WSUS 与 OSS。选取本机固定盘上的 CSV，或粘贴路径后点 **载入**。核对主机与映射，再点 **应用**。此过程不查询 WSUS 或下载文件。 | In GPUI and Win32, switch between WSUS and OSS under **Download settings**. Choose a local CSV or paste a path and select **Load**. Check hosts and mappings before selecting **Apply**. This does not query WSUS or download files. |
-| 格式 / Format | 测试 [`KB,URL` 与四列表](../../README.md#oss)。精确的 `Build,Product` 匹配优先。同一范围内重复 KB、缺一项系统字段、不合规路径、网络共享和重解析点应被拒绝。 | Check the [two- and four-column files](../../README.md#oss). Exact build and product rows take priority. Reject duplicate KBs in one scope, incomplete scope pairs, invalid paths, shares and reparse points. |
+| 格式 / Format | 测试[两至五列的 CSV](../../README.md#oss)，含小写 kb、空 URL2 和目录外 KB。精确的 `Build,Product` 匹配优先。同一范围内重复 KB、缺一项系统字段、不合规路径、网络共享和重解析点应被拒绝。 | Check [CSV files with two to five columns](../../README.md#oss), including lowercase kb, a blank URL2 and an unsupported KB. Exact build and product rows take priority. Reject duplicate KBs in one scope, incomplete scope pairs, invalid paths, shares and reparse points. |
 | 变更 / Changes | 应用后修改 CSV。下次使用前，图形版核对摘要，内容已变更需重新加载并复核。 | Edit the CSV after applying. The GUI checks its digest before reuse. Changed files must be reloaded and reviewed. |
 | 来源 / Sources | 为不同 KB 配置不同主机或端口。逐项验证 HTTPS 证书、禁止重定向、无 WSUS 登记或回退。确认预览与报告不含签名参数。 | Use different hosts or ports for different KBs. Check HTTPS certificate validation per source, rejection of redirects and absence of WSUS registration or fallback. Check that signed query parameters stay out of previews and reports. |
-| 本机计划 / Host plan | 对照 `Decision.Plan`，自动模式跳过已覆盖项，按需处理前置包。前置项未满足且无法备妥时，依赖项为 `BLOCKED`。手动模式只取所选包。 | Compare with `Decision.Plan`. Automatic mode skips covered updates and handles required prerequisites. An unmet, unavailable prerequisite leaves its dependent item `BLOCKED`. Manual selection retrieves only checked packages. |
+| 本机计划 / Host plan | 对照 `Decision.Plan`，自动模式跳过已覆盖项，按需处理前置包。必需前置项未满足且无法备妥时，依赖项为 `BLOCKED`。手动模式只取所选包。 | Compare with `Decision.Plan`. Automatic mode skips covered updates and handles required prerequisites. An unmet, unavailable required prerequisite leaves its dependent item `BLOCKED`. Manual selection retrieves only checked packages. |
 | 文件 / Files | 在配置里分别指定完整 CAB 或 MSU。同名但内容不符的文件不应通过内置大小、摘要和微软签名校验。仅通过校验的文件可以保存在程序旁的 `Packages`。 | Map full CABs and MSUs. Check that changed content fails verification even with the same name. Only files that pass embedded size, digest and Microsoft signature checks qualify for `Packages` beside the app. |
 | 命令 / Commands | 对比 `VERIFIED`、`CACHED` 和失败项。图形版每包只复制一次路径，赋值、预检和安装三行均带 `#` 注释。报告命令仍各带完整路径。只检查文本，不执行安装。 | Compare `VERIFIED`, `CACHED` and failed items. The GUI copies each eligible path once. Assignment, precheck and installation lines start with `#`. Individual report commands retain full paths. Inspect text only. Do not run installation commands. |
 
@@ -243,9 +243,9 @@ This update covers applicable .NET Framework 3.5 and 4.8.1 components on Windows
 
 **Evidence.** The Microsoft-signed `wsusscn2.cab` snapshot identified above provided the parent and child identities and file records. Sizes and digests were calculated separately for the Catalog MSU and its extracted CAB. SHA-1 is used only for lookup. Offline records cannot establish approval or caching on a specific WSUS server.
 
-本版[内置目录](../../src/nemes_local/wsus-catalog.json)按客户端或服务器、Build 和 KB 共列 50 项，其中 45 项关联了额外的 WSUS 身份（35 项 CAB、10 项 MSU）。其余 5 项涉及 `KB5143899`、`KB5143901` 和 `KB5124010`，没有预置 WSUS 文件映射。条目数包含跨版本重复的 KB。请在目标 WSUS 实测客户端分组、审批、文件位置和下载校验。
+本版[内置目录](../../src/nemes_local/wsus-catalog.json)按客户端或服务器、Build 和 KB 共列 52 项，其中 47 项关联了额外的 WSUS 身份（37 项 CAB、10 项 MSU）。其余 5 项涉及 `KB5143899`、`KB5143901` 和 `KB5124010`，没有预置 WSUS 文件映射。条目数包含跨版本重复的 KB。请在目标 WSUS 实测客户端分组、审批、文件位置和下载校验。
 
-The [embedded catalog](../../src/nemes_local/wsus-catalog.json) contains 50 client or server, build and KB combinations. Of these, 45 have additional WSUS identities, covering 35 CAB and 10 MSU entries. The remaining five entries involve `KB5143899`, `KB5143901` and `KB5124010` without pinned WSUS mappings. Counts include KBs repeated across builds. Verify client groups, approvals, file locations and download integrity on the intended server.
+The [embedded catalog](../../src/nemes_local/wsus-catalog.json) contains 52 client or server, build and KB combinations. Of these, 47 have additional WSUS identities, covering 37 CAB and 10 MSU entries. The remaining five entries involve `KB5143899`, `KB5143901` and `KB5124010` without pinned WSUS mappings. Counts include KBs repeated across builds. Verify client groups, approvals, file locations and download integrity on the intended server.
 
 ## 2.5.0 双漏洞证据与 WSUS 排障 / Evidence by CVE and WSUS troubleshooting
 
@@ -369,9 +369,9 @@ Scans plan packages and prerequisites locally. With eligible packages, `Download
 
 ## 2.4.0 直接查询内网 WSUS / Direct intranet WSUS queries
 
-所有入口[默认离线](../../README.md#内网下载--wsus-downloads)。**下载缺项** 以 `Decision.Plan.MissingKBs` 为起点，按系统版本、产品类型及[内置目录](../../src/nemes_local/wsus-catalog.json)核对替代包与前置包。重新读取 QFE 和 CBS，必要时检查系统修订号或服务堆栈版本。已满足的前置条件跳过下载，待核实或失败的前置项会阻止对应包下载。**下载所选** 按指定 KB 精确匹配内置目录，不自动添加前置包或替代包。
+所有入口[默认离线](../../README.md#内网下载--wsus-downloads)。**下载缺项** 以 `Decision.Plan.MissingKBs` 为起点，按系统版本、产品类型及[内置目录](../../src/nemes_local/wsus-catalog.json)核对替代包与前置包。重新读取 QFE 和 CBS，必要时检查系统修订号或服务堆栈版本。已满足的前置条件跳过下载，待核实或失败的必需前置项会阻止对应包下载。**下载所选** 按指定 KB 精确匹配内置目录，不自动添加前置包或替代包。
 
-All editions [default to offline](../../README.md#内网下载--wsus-downloads). **Download missing** starts from `Decision.Plan.MissingKBs`. The [embedded catalog](../../src/nemes_local/wsus-catalog.json) identifies replacements and dependencies by Windows build and product. The tool rechecks QFE and CBS and, where relevant, the OS revision or servicing stack. Satisfied prerequisites need no download. An uncertain or failed prerequisite blocks its dependent package. **Download selected** matches exact catalog entries without automatically adding prerequisites or substitutions.
+All editions [default to offline](../../README.md#内网下载--wsus-downloads). **Download missing** starts from `Decision.Plan.MissingKBs`. The [embedded catalog](../../src/nemes_local/wsus-catalog.json) identifies replacements and dependencies by Windows build and product. The tool rechecks QFE and CBS and, where relevant, the OS revision or servicing stack. Satisfied prerequisites need no download. An uncertain or failed required prerequisite blocks its dependent package. **Download selected** matches exact catalog entries without automatically adding prerequisites or substitutions.
 
 2.4.0 的 [WSUS 客户端](../../src/nemes_local/wsus.rs)按 MS-WUSP §3.1.5.2–4、§3.1.5.10 依次调用 `GetConfig`、`GetAuthorizationCookie`、`GetCookie` 和 `GetFileLocations`。只用内置摘要查询位置。服务器可能记录主机名和客户端 ID。沿用有效的 `SusClientId`，否则生成临时 UUID。2.4.0 不调用 WUA、不改更新策略、不登记计算机、不上报扫描结果。2.6.1 起可明确允许按需登记本机。文件来源、大小、摘要和微软签名由[下载模块](../../src/nemes_local/transfer.rs)核验。
 
@@ -407,6 +407,18 @@ The baseline uses the 16 December 2026 MSRC snapshot. Sections 5 and 6 of the [o
 `Decision.Plan.KBs` 和 `Decision.Plan.Count` 给出标准补丁组合与数量，具体缺项取决于已有更新和有效替代包。两项分别核对当前安装和更新时序。常规修复可以在所有更新安装完成后整机重启一次。使用 `Decision.Risk`、`Decision.RiskEn` 和 `Decision.ExitCode` 汇总。旧字段 `Decision.PatchState` 仅表示 .NET 状态。无 IIS Web 服务时仍需核实 .NET，且不能忽略告警。
 
 Compare the standard package list and count in `Decision.Plan` with installed updates and verified replacements to identify missing items. Each check verifies current registration and installation order. One full reboot after both standard updates is sufficient. Aggregate using `Decision.RiskEn` and `Decision.ExitCode`. Legacy `Decision.PatchState` reflects .NET alone. Even without Windows IIS, verify .NET and review any alerts.
+
+### Build 14393 前置核查 / Build 14393 prerequisite checks
+
+[KB5134786](https://support.microsoft.com/help/5134786) 和 [KB5143581](https://support.microsoft.com/help/5143581) 均要求已装 [KB5062560](https://support.microsoft.com/help/5062560) 或后续累积更新（系统 UBR ≥ 8246）。微软建议先装 [KB5134638](https://support.microsoft.com/help/5134638)（2026-12-08，替代 KB5131083）或后续服务堆栈更新。对照[微软文件清单](https://go.microsoft.com/fwlink/?LinkId=2390816)，单独核对 CBS 服务堆栈版本是否达到 10.0.14393.9773。系统 UBR 不能证明服务堆栈版本。两项前置均缺失时，下载顺序为 KB5134638 → KB5062560 → 目标包。仅需 KB5137295 时不应附加这些前置项。
+
+KB5134786 and KB5143581 both require KB5062560 or a later cumulative update (OS UBR ≥ 8246). Microsoft recommends installing KB5134638 (December 8, 2026, superseding KB5131083) or a later servicing stack update first. Check the CBS servicing stack against 10.0.14393.9773 in the [Microsoft file list](https://go.microsoft.com/fwlink/?LinkId=2390816) independently of the OS UBR. When both prerequisites are missing, expect KB5134638 → KB5062560 → target package. KB5137295 alone should add neither prerequisite.
+
+| 核查场景 / Scenario | 预期结果 | Expected result |
+| --- | --- | --- |
+| UBR < 8246 | 补装 KB5062560 必须先满足服务堆栈要求。若版本无法确认且无已安装记录，或所需服务堆栈包无法备妥，阻止依赖项下载。 | KB5062560 requires the servicing stack. Unverified installation without version evidence or an unavailable required package blocks dependent downloads. |
+| UBR ≥ 8246 | 跳过 KB5062560。KB5134638 为建议项，缺少地址或版本不明时仍可下载目标包。 | Skip KB5062560. A missing URL or unknown version for the recommended KB5134638 does not prevent staging the target. |
+| CBS ≥ 10.0.14393.9773 | 跳过 KB5134638。单独安装服务堆栈更新不能证明任一漏洞已修复。 | Skip KB5134638. The servicing stack alone cannot establish either fix. |
 
 ### 如何核对替代记录 / How to check supersedence
 

@@ -286,7 +286,7 @@ impl State {
                 "正在下载并校验补丁 / Downloading and verifying updates…"
             }
             None => crate::ui::wsus_warning(url, self.settings).unwrap_or(if url.is_empty() {
-                "请在“下载配置”中选择 WSUS 或 OSS / Open Download settings to select WSUS or OSS."
+                "请在“下载配置”中选择 OSS 或 WSUS / Open Download settings to select OSS or WSUS."
             } else {
                 "下载后请查阅“手动安装”。 / See Manual install for steps after download."
             }),

@@ -316,10 +316,29 @@ public static class NemesWindow {
                 Button(dialog, pid, 124, true) != IntPtr.Zero && Button(dialog, pid, 121, true) != IntPtr.Zero &&
                 ReadText(GetDlgItem(dialog, 123), 1024) == path && Button(dialog, pid, 1, valid) != IntPtr.Zero &&
                 ReadText(GetDlgItem(dialog, 122), 512).Contains("KB,URL") &&
-                (!valid || (summary.Contains("KB5137299") && summary.Contains("oss.example.test") && summary.Contains("mirror.example.test") && !summary.Contains("/patches/") && !summary.Contains("sensitiveValue"))) &&
+                (!valid || (summary.Contains("Client 14393") && summary.Contains("Server 14393") && summary.Contains("KB5134638 MSU") &&
+                    summary.Contains("KB5137299") && summary.Contains("oss.example.test") && summary.Contains("mirror.example.test") && !summary.Contains("/patches/") && !summary.Contains("sensitiveValue"))) &&
                 !IsWindowVisible(GetDlgItem(dialog, 104)) && !IsWindowVisible(GetDlgItem(dialog, 105)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 107)) && !IsWindowVisible(GetDlgItem(dialog, 109)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 114)) && !IsWindowVisible(GetDlgItem(dialog, 117))) return true;
+        }
+        return false;
+    }
+    // A new session starts on the leftmost OSS tab. Switch explicitly before
+    // checking WSUS defaults. BM_CLICK is posted, so wait for the new page.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScreenRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out ScreenRect rect);
+    private static bool OpenNewWsusPage(IntPtr dialog, uint pid) {
+        ScreenRect oss, wsus;
+        if (dialog == IntPtr.Zero || !OssPage(dialog, pid, "", false) ||
+            !GetWindowRect(GetDlgItem(dialog, 120), out oss) || !GetWindowRect(GetDlgItem(dialog, 119), out wsus) ||
+            oss.Left >= wsus.Left || !Click(dialog, pid, 119)) return false;
+        for (int i=0; i<60; i++) {
+            System.Threading.Thread.Sleep(50);
+            if (ProtocolSelected(dialog, pid, 119, true) && ProtocolSelected(dialog, pid, 120, false) &&
+                CheckEndpoint(dialog, pid, false, "", "8530", false)) return true;
         }
         return false;
     }
@@ -327,11 +346,11 @@ public static class NemesWindow {
     public static bool CheckOssSettings(IntPtr hwnd, uint pid, string csv) {
         if (System.IO.File.Exists(csv)) return false;
         IntPtr dialog = OpenDialog(hwnd, pid, 16, SettingsDialog);
-        if (dialog == IntPtr.Zero || !CheckEndpoint(dialog, pid, false, "", "8530", false) ||
+        if (!OpenNewWsusPage(dialog, pid) ||
             !EditAddress(dialog, pid, 104, "wsus.example.test") || !Click(dialog, pid, 120) ||
             !OssPage(dialog, pid, "", false) || !EditAddress(dialog, pid, 123, csv) ||
             !OssPage(dialog, pid, csv, false)) return false;
-        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL,URL2\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
+        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL,URL2\r\nkb5134638,https://oss.example.test/patches/KB5134638.msu,\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
         using (var file = System.IO.File.Open(csv, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)) {
             file.Write(bytes, 0, bytes.Length);
         }
@@ -388,7 +407,7 @@ public static class NemesWindow {
         }
         // On first entry registration stays checked through invalid input,
         // but the option must remain disabled until the endpoint is valid.
-        if (!CheckEndpoint(dialog, expectedPid, false, "", "8530", false) ||
+        if (!OpenNewWsusPage(dialog, expectedPid) ||
             !CheckRegistrationDetails(dialog, expectedPid) ||
             !SelectProtocol(dialog, expectedPid, true, "", "8531") ||
             !SelectProtocol(dialog, expectedPid, false, "", "8530")) return false;
@@ -420,7 +439,7 @@ public static class NemesWindow {
     }
     public static bool CancelAddressPrompt(IntPtr hwnd, uint expectedPid) {
         IntPtr dialog = OpenDialog(hwnd, expectedPid, 19, SettingsDialog);
-        return dialog != IntPtr.Zero && CheckEndpoint(dialog, expectedPid, false, "", "8530", false) &&
+        return OpenNewWsusPage(dialog, expectedPid) &&
             EditAddress(dialog, expectedPid, 104, "wsus.example.test") &&
             CheckEndpoint(dialog, expectedPid, false, "wsus.example.test", "8530", true) &&
             // A manual opt-out on first entry survives edits, even an invalid port.
@@ -775,7 +794,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Write-Host 'PASS  Offline CAB and MSU guide / 下载前可查看手动安装步骤'
                         Assert-Test ([NemesWindow]::CancelAddressPrompt($window,$App.Id)) 'Download opens address entry and Cancel leaves the address empty'
                         Assert-Test ([NemesWindow]::CheckOssSettings($window,$App.Id,(Join-Path $scratch 'oss-ui.csv'))) 'OSS and WSUS tabs keep independent fields, validate the local CSV, apply and clear'
-                        Write-Host 'PASS  OSS settings, CSV preview, reload and source isolation / OSS 本机清单重读及下载配置切换通过，未联网'
+                        Write-Host 'PASS  OSS first, shared CSV, reload and source isolation / 默认 OSS、跨系统清单重读与 WSUS 切换通过，未联网'
                         Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'verify address defaults, automatic local WSUS preflight and nine read-only registration fields'
                         Write-Host 'PASS  WSUS local precheck and nine registration fields / 本机登记预检、九项来源和只读状态验证通过，未联网'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'configured WSUS enables selection before scanning'

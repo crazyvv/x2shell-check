@@ -39,7 +39,7 @@ If the IIS web service is absent, .NET is verified or inapplicable and there are
 - **环境检测 / Environment**　核对系统识别依据、两个注册表视图、各站点与应用池依赖。Check build evidence, both registry views and site-to-pool dependencies.
 - **入侵排查 / Investigation**　分别查看主机风险与漏洞归因。Verify the affected host and the suspected entry point separately.
 - **修复方案 / Remediation**　每个 KB 只列一次。核对实际版本、目标版本、替代更新和重启时间。Check the deduplicated KBs, version floors, supersedence and reboot timeline.
-- **下载配置 / Downloads**　可选择 WSUS、OSS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- **下载配置 / Downloads**　可选择 OSS、WSUS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
 - **复验报告 / Verification**　选择同名主机较早的双漏洞 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 主窗口可切换中文、英文和双语。报告始终双语。下列命令行选项只用于脚本及完整版 CLI，各行是独立的示例。
@@ -77,16 +77,21 @@ In GPUI and Win32, **Download patches** is available whenever the window is idle
 
 ### OSS
 
+首次打开下载配置时，第一项 **OSS** 默认选中，第二项为 **WSUS**。同一份 CSV 可供所有系统使用。选择“下载缺项”后，程序按本机缺失的 KB 及其前置包匹配地址，只请求需要的文件。其他系统的行和目录外的 KB 可以保留。单独配置地址不会触发下载。
+
+**OSS** is the first and default source, followed by **WSUS**. Share one CSV across all systems. **Download missing** looks up URLs for this host’s missing KBs and prerequisites. Rows for other systems and unknown KBs can remain in the file. Loading the CSV does not start a transfer.
+
 1. 用 ZIP 中的 [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) 制作配置表，或另建本地 CSV。为每个 KB 和所需前置包填写完整 URL。下列示例使用虚构地址。
 
    Edit [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) from the ZIP or create a local CSV. Provide a full URL for each KB and prerequisite. Replace the fictional addresses below.
 
-   A 列填写 KB，B 列填写完整主地址，C 列为可选备用地址。两条链接必须指向同一个完整 CAB 或 MSU。没有备用地址可将 C 列留空，或整表省略 URL2。URL 可写作 URL1。请替换示例域名，前置包单独列出。
+   A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
 
-   Column A contains the KB, B the full primary URL and C an optional backup URL for the same full CAB or MSU. Leave C empty or omit URL2 entirely. URL1 is accepted as an alias for URL. Replace the sample hosts and list prerequisites separately.
+   Enter a case-insensitive KB in A, the full URL in B and an optional backup URL for the same complete CAB or MSU in C. You can omit URL2 or use URL1 in place of URL. List each prerequisite separately. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
 
    ```csv
    KB,URL,URL2
+   kb5134638,https://patches.corp.example/updates/KB5134638.msu,
    KB5137299,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
    KB5137287,https://patches.corp.example/updates/KB5137287.msu,
    ```
@@ -261,6 +266,10 @@ For OSS, choose **Review CSV** to check mappings and sources for the target syst
 - **下载缺项** 仅在本机扫描有可下载的缺项时显示。程序复核安装记录，跳过已覆盖的更新，下载仍缺失的补丁和必要前置包。`PLANNED` 表示已列入计划、尚未下载。
 
   **Download missing** appears when the local scan finds eligible missing updates. The app rechecks installation records, skips covered updates and downloads outstanding updates and required prerequisites. `PLANNED` means a package is still awaiting download.
+
+**为其他机器备包。** 在“下载所选”中选择目标系统。例如，Server 2016 和 Windows 10 1607 x64 共用 Build 14393 的 [KB5134638](https://support.microsoft.com/help/5134638)。为 KB5134786 或 KB5143581 备包时，按需先选该服务堆栈更新，再选 KB5062560，最后选目标包。前置包本身不能证明漏洞已修复。
+
+**Staging for another machine.** Choose its OS under **Download selected**. Server 2016 and Windows 10 1607 x64 share [KB5134638](https://support.microsoft.com/help/5134638) on build 14393. For KB5134786 or KB5143581, select missing prerequisites in order, first the servicing stack update and then KB5062560, followed by the target package. Prerequisites alone do not establish remediation.
 
 **通过 WSUS 下载时，优先选择完整 x64 CAB。** Rust 和 PowerShell 都会优先获取内置清单中已核验的 CAB。WSUS 只提供匹配的完整 MSU 时，直接下载 MSU。如果首次请求 CAB 返回 HTTP 404/410，程序会尝试同一更新的可用 MSU。续传失败、来源被拒或校验失败均不改取 MSU。下载成功不代表文件适用于本机，也不会触发安装。
 

@@ -13,7 +13,7 @@ https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
 
 下载与手动安装 / Downloads and manual installation
 --------------------------------------------------
-通过“下载配置”选择 WSUS 或 OSS。OSS 使用用户选择的本地 CSV 中的完整 URL，
+通过“下载配置”选择 OSS 或 WSUS。OSS 使用用户选择的本地 CSV 中的完整 URL，
 不登记本机，不回退到 WSUS。HTTP 会暴露签名参数，请优先使用 HTTPS 并限制 CSV 访问权限。
 配置文件不能更改内置校验信息。通过 WSUS 下载时，优先选择已核验的完整 CAB。
 没有匹配的 CAB 地址或首次请求 CAB 返回 HTTP 404/410 时，程序可下载对应的完整 MSU。
@@ -21,7 +21,7 @@ https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
 不得安装 .part 或 .checksums 文件。续传和标准分块传输（chunked）均须核验完整文件的大小、SHA-256 和微软签名。
 下载不能证明适用于本机。图形版和 PowerShell 脚本均不调用安装程序，
 不改更新源，不重启主机。即使尚未下载或下载失败，也可点击“手动安装”查看操作指引。
-Choose WSUS or OSS in Download settings. OSS reads full URLs from the local
+Choose OSS or WSUS in Download settings. OSS reads full URLs from the local
 CSV you select. It never registers with or falls back to WSUS. HTTP exposes
 signed parameters. Prefer HTTPS and restrict access to the CSV. The CSV
 cannot override verification data.

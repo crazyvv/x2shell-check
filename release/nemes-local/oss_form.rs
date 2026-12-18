@@ -30,8 +30,10 @@ const PREVIEW: i32 = 125;
 const NOTICE: i32 = 126;
 pub(super) const CONTROLS: &[i32] = &[LOAD, GUIDE, PATH, BROWSE, PREVIEW, NOTICE];
 const LIMIT: usize = 32767;
-const INITIAL: &str = "选择本机 CSV，或粘贴文件路径后点击“载入”。\r\n\
-    Choose a local CSV file or paste its path and select Load.\r\n\r\n\
+const INITIAL: &str = "所有系统可共用一份 CSV，每行配置一个 KB 的下载地址。\r\n\
+    Use one CSV for all systems, with one KB per row.\r\n\
+    选择本机 CSV，或粘贴文件路径后点击“载入”。\r\n\
+    Choose a local CSV file or paste its path and select Load.\r\n\
     示例 / Template     oss-packages.example.csv\r\n\
     请将示例中的主备地址替换为实际 HTTP 或 HTTPS 地址。\r\n\
     Replace the sample URLs with your own HTTP or HTTPS links.\r\n\
@@ -53,8 +55,8 @@ pub(super) fn items(mut item: impl FnMut(u16, i32, [u16; 4], u32, &str)) {
         0,
         "UTF-8 CSV     KB,URL,URL2     或 / or     KB,URL,URL2,Build,Product\r\n\
          A   KB       B   主地址 / Primary (URL / URL1)       C   备用地址 / Backup (URL2)\r\n\
-         填写同一 CAB 或 MSU 的完整地址。URL2 可留空。仍支持旧表头。\r\n\
-         Use full URLs for the same CAB or MSU. URL2 is optional. Older headers work.",
+         主备地址均填同一 CAB 或 MSU 的完整网址。URL2 可留空。\r\n\
+         Use full URLs for the same CAB or MSU. URL2 is optional.",
     );
     item(
         EDIT,
@@ -85,10 +87,10 @@ pub(super) fn items(mut item: impl FnMut(u16, i32, [u16; 4], u32, &str)) {
         0,
         "请核对主备主机。HTTP 明文传输，仍核验摘要和微软签名。\r\n\
          网络故障时可切换到备用地址。校验失败时停止下载。\r\n\
-         载入清单不联网。扫描后选“下载缺项”匹配本机补丁和前置包。\r\n\
+         离线载入。扫描后点“下载缺项”，按本机缺失的 KB 和前置包匹配网址。\r\n\
          Check both hosts. HTTP is unencrypted. Digests and signatures are checked.\r\n\
          Network errors may trigger URL2. Failed verification stops the download.\r\n\
-         Load offline. After scanning, select Download missing for this device.",
+         Load offline. Download missing matches URLs for missing KBs and prerequisites.",
     );
 }
 
@@ -216,6 +218,7 @@ mod tests {
 
     #[test]
     fn csv_guide_matches_the_template_and_the_preview_remains_scrollable() {
+        assert!(INITIAL.contains("共用一份 CSV") && INITIAL.contains("one CSV for all systems"));
         let header = include_str!("oss-packages.example.csv")
             .lines()
             .next()
@@ -229,6 +232,9 @@ mod tests {
                 GUIDE => {
                     assert!(caption.contains(header) && caption.contains("URL1"));
                     assert!(caption.contains("可留空") && caption.contains("optional"));
+                }
+                NOTICE => {
+                    assert!(caption.contains("下载缺项") && caption.contains("Download missing"));
                 }
                 PREVIEW => {
                     for flag in [

@@ -25,14 +25,14 @@ foreach ($pkg in $rustCatalog) {
     $key="$($pkg.Product)/$($pkg.Build)/$($pkg.KB)"
     $embedded=$byProduct[$key]
     Assert-WsusPlan ($null -ne $embedded) "missing package $key"
-    foreach ($field in 'Product','Build','KB','UpdateID','Digest','SHA256','Name','Size','Supersedes','MinimumUBR','MinimumSSU','Prerequisites') {
+    foreach ($field in 'Product','Build','KB','UpdateID','Digest','SHA256','Name','Size','Supersedes','MinimumUBR','MinimumSSU','Prerequisites','Recommended') {
         Assert-WsusPlan (($pkg.$field -join ',') -ceq ($embedded.$field -join ',')) "catalog $key $field"
     }
     Assert-WsusPlan (($pkg.WsusPayload | ConvertTo-Json -Compress) -ceq ($embedded.WsusPayload | ConvertTo-Json -Compress)) "WSUS child catalog $key"
     $sha1=Get-HexDigest $pkg.Digest
     Assert-WsusPlan ($pkg.KB -cmatch '^KB[0-9]{7}$' -and $pkg.Name -match ('-'+$pkg.KB+'-x64.*_'+$sha1+'\.msu$')) "KB, architecture and SHA-1 identity $key"
     Assert-WsusPlan ($sha1.Length -eq 40 -and $pkg.SHA256 -cmatch '^[A-F0-9]{64}$' -and $pkg.Size -gt 0) "file metadata $key"
-    foreach ($related in @($pkg.Prerequisites)+@($pkg.Supersedes)) {
+    foreach ($related in @($pkg.Prerequisites)+@($pkg.Recommended)+@($pkg.Supersedes)) {
         if ($related) { Assert-WsusPlan ($byProduct.ContainsKey("$($pkg.Product)/$($pkg.Build)/$related")) "same product and build $key $related" }
     }
 }
@@ -165,14 +165,40 @@ Start-WsusPlan 20348 9999 'KB5143584'
 $scenario.Data.Decision.Plan.UnverifiedKBs='KB5143584'
 Test-WsusPlan INCOMPLETE 'REVIEW'
 
-# Server 2016 coverage, Server 2019 SSU chain and Server 2022 domain controller.
-# 覆盖 Server 2016 的替代关系、2019 的维护堆栈前置要求和 2022 域控制器。
+# The 14393 servicing stack and OS rollup use independent version evidence.
+# 14393 的维护堆栈按 CBS 版本判断，系统累积更新按 UBR 判断。
+foreach ($product in 1,3) {
+    Start-WsusPlan 14393 8245 'KB5143581' $product
+    $scenario.SSU=9772
+    Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5134638,KB5062560,KB5143581'
+    Assert-WsusPlan (($scenario.Report.Items.Prerequisite -join ',') -ceq 'True,True,False') '14393 SSU precedes the OS prerequisite exactly once'
+    Assert-WsusPlan (!$scenario.Report.Items[0].Recommended) 'KB5062560 requires the SSU'
+    Start-WsusPlan 14393 9999 'KB5143581' $product
+    $scenario.SSU=9772
+    Test-WsusPlan READY 'VERIFIED,INSTALLED,VERIFIED' 1 'KB5134638,KB5143581'
+    Assert-WsusPlan ($scenario.Report.Items[0].Prerequisite -and $scenario.Report.Items[0].Recommended) 'current UBR makes the SSU recommended'
+    Start-WsusPlan 14393 8245 'KB5143581' $product
+    Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED,BLOCKED'
+    Start-WsusPlan 14393 8246 'KB5143581' $product
+    Test-WsusPlan INCOMPLETE 'REVIEW,INSTALLED,VERIFIED' 1 'KB5143581'
+    Start-WsusPlan 14393 8246 'KB5143581' $product
+    $scenario.Inventory.KB5134638='INSTALLED'
+    Test-WsusPlan READY 'INSTALLED,INSTALLED,VERIFIED' 1 'KB5143581'
+    Start-WsusPlan 14393 8245 'KB5143581' $product
+    $scenario.SSU=9774
+    Test-WsusPlan READY 'INSTALLED,VERIFIED,VERIFIED' 1 'KB5062560,KB5143581'
+    Start-WsusPlan 14393 8245 'KB5137295' $product
+    Test-WsusPlan READY 'VERIFIED' 1 'KB5137295'
+}
 Start-WsusPlan 14393 8246 'KB5134786'
-Test-WsusPlan READY 'INSTALLED,VERIFIED' 1 'KB5143581'
+$scenario.SSU=9773
+Test-WsusPlan READY 'INSTALLED,INSTALLED,VERIFIED' 1 'KB5143581'
 Assert-WsusPlan ($scenario.Report.Items[-1].ForKB -ceq 'KB5134786' -and $scenario.Report.Items[-1].KB -ceq 'KB5143581') 'replacement KB attribution'
 Start-WsusPlan 14393 8245 'KB5134786'
 $scenario.Data.Decision.Plan.CoveredKBs='KB5143581'
 Test-WsusPlan READY 'INSTALLED'
+# Server 2019 SSU chain and Server 2022 domain controller.
+# 覆盖 Server 2019 的维护堆栈前置要求和 Server 2022 域控制器。
 Start-WsusPlan 17763 1 'KB5143582'
 Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED,BLOCKED'
 $scenario.SSU=2110

@@ -79,7 +79,7 @@ The main window has six tabs. Changes to Days take effect on the next scan.
 - 环境检测 / Environment　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - 入侵排查 / Investigation　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - 修复方案 / Remediation　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
-- 下载配置 / Downloads　可选择 WSUS、OSS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- 下载配置 / Downloads　可选择 OSS、WSUS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
 - 复验报告 / Verification　选择同名主机较早的双漏洞 result.json，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 主窗口可切换中文、英文和双语。报告始终双语。
@@ -139,12 +139,14 @@ In GPUI and Win32, select Download patches whenever the app is idle.
 You can do this before scanning, after a clean scan or after a successful
 download, even if this host already has the update.
 
-在“下载配置”中选择 OSS 加载 CSV，或选 WSUS 填写地址。点“应用”后仅本次运行有效。
+首次打开“下载配置”时默认选中第一项 OSS，第二项为 WSUS。点“应用”后仅本次运行有效。
+所有机器可加载同一份 CSV。下载缺项时按本机所需 KB 匹配网址，其他系统的行可保留。
 编辑和应用配置不会下载。为本机获取补丁时，先扫描，再点“下载补丁 → 下载缺项”。
 程序根据当前系统和已安装组件匹配仍缺失的 KB，按需先下载前置包。为其他机器备包时，
 可在“下载补丁”中改选目标系统，手动勾选补丁和前置包，点击“下载所选”。
-Open Download settings. Choose OSS to load a CSV or WSUS to enter a server
-address. Select Apply for this session. Editing and applying do not start a download.
+Download settings opens on OSS by default. WSUS is the second option.
+Use one CSV across systems. Download missing looks up only the KBs needed on this host.
+Select Apply for this session. Editing and applying do not start a download.
 For this host, scan first and choose Download patches → Download missing.
 The app checks which KBs are still missing for this OS and its installed
 components. It retrieves required prerequisites first. For another machine,
@@ -153,20 +155,21 @@ then click Download selected.
 
 使用 OSS 直接下载 / Direct downloads from OSS
 ---------------------------------------------
-用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。示例含 50 条映射，地址均为
-占位符。为每个 KB 填写完整下载 URL，删除没有对应文件的行。文件名可自定。
+用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。三列模板含 29 个 KB，覆盖 52 个系统与补丁组合。
+请把 https://patches.example.com/patches/ 换成自己的地址前缀。为每个 KB 填写完整下载 URL，删除没有对应文件的行。文件名可自定。
 放在本机固定盘，不要使用网络共享、符号链接或目录联接。请替换以下示例地址。
 Edit oss-packages.example.csv from the ZIP or create your own CSV.
-The 50 sample rows contain placeholder URLs. Enter full download URLs for
+The 29 KB rows cover 52 system and update combinations. Replace the placeholder URL prefix. Enter full download URLs for
 the KBs you supply and remove other rows. Choose any CSV filename on a local
 fixed drive outside network shares, symlinks and junctions.
 Replace the example URLs below with real ones.
 
-A 列填写 KB，B 列填写完整主地址，C 列为可选备用地址。两条链接必须指向同一个完整 CAB 或 MSU。没有备用地址可将 C 列留空，或整表省略 URL2。URL 可写作 URL1。请替换示例域名，前置包单独列出。
+A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
 
-Column A contains the KB, B the full primary URL and C an optional backup URL for the same full CAB or MSU. Leave C empty or omit URL2 entirely. URL1 is accepted as an alias for URL. Replace the sample hosts and list prerequisites separately.
+Enter a case-insensitive KB in A, the full URL in B and an optional backup URL for the same complete CAB or MSU in C. You can omit URL2 or use URL1 in place of URL. List each prerequisite separately. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
 
 KB,URL,URL2
+kb5134638,https://patches.corp.example/updates/KB5134638.msu,
 KB5137299,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
 KB5137287,https://patches.corp.example/updates/KB5137287.msu,
 
@@ -583,10 +586,10 @@ step 4, Review files and results, and step 6, Manual install.
 
    Directory / Create / Write / Publish
    检查 Packages 路径、创建和重命名权限、可用空间及文件锁。此处的访问拒绝
-   属于本机文件操作。HTTP 401/403 时检查 WSUS 或 OSS 内容权限。
+   属于本机文件操作。HTTP 401/403 时检查 OSS 或 WSUS 内容权限。
    Check the Packages path, create and rename permissions, free space and file
    locks. Access denied here concerns local file operations. HTTP 401/403
-   concerns WSUS or OSS content access.
+   concerns OSS or WSUS content access.
 
    Cache / Verify
    复核缓存文件、大小、SHA-256、微软签名和信任链。不要安装校验失败的文件。
@@ -834,7 +837,7 @@ the update source or policy, or reboots automatically.
    and verified again. Failed, blocked and covered items get no install command.
 
    PowerShell    .\check-nemesiis.ps1 -LocalPackagePath D:\OfflineUpdates
-   请勿同时指定 WSUS 或 OSS 参数。Do not combine with WSUS or OSS options.
+   请勿同时指定 OSS 或 WSUS 参数。Do not combine with OSS or WSUS options.
 
 6. 手动安装 / Manual install
 
@@ -1261,6 +1264,22 @@ Windows 常规 IIS 版本基线 / Standard IIS OS version floors (Build.UBR)
     Server 2022                 20348.6019     Win 11 26H1          28000.3782
     Server 2025                 26100.34034    Win 11 26H2          26300.10251
 
+Build 14393 的安装顺序 / Installation order for build 14393
+上表数量仅统计漏洞修复包。Server 2016 和 Windows 10 1607 x64 共用 KB5134638。
+安装 KB5134786 或 KB5143581 前，微软建议先装服务堆栈更新 KB5134638（2026-12-08）
+或更新版本。再确认已装 KB5062560 或后续系统累积更新，最后安装目标包。
+若需补装 KB5062560，必须先满足服务堆栈要求。若系统已达 14393.8246 或更高版本，
+缺少 KB5134638 地址或服务堆栈版本不明仍可下载目标包，安装前请核实。
+已满足的前置项可跳过。仅需 .NET 4.8 的 KB5137295 时不追加这两项。
+Counts above cover only CVE fixes. Server 2016 and Windows 10 1607 x64 share
+KB5134638. Before KB5134786 or KB5143581, Microsoft recommends servicing stack
+update KB5134638 (December 8, 2026) or later. Ensure KB5062560 or a later
+cumulative OS update is installed, then install the target package. KB5062560
+itself requires the servicing stack update. On 14393.8246 or later, a missing
+KB5134638 URL or an unknown stack version still allows the target download.
+Verify the stack before installation. Skip satisfied prerequisites. KB5137295
+for .NET 4.8 alone does not add these steps.
+
 一个补丁可覆盖两项的特例。在 Build 14393 上，
 KB5143581 替代 KB5134786，
 覆盖 IIS、.NET 3.5 和 4.6.2 至 4.7.2。
@@ -1412,6 +1431,11 @@ and retain IIS access logs, restrict exposure and schedule updates promptly.
 参考资料 / References
 微软更新清单 / Microsoft update catalogue (MSRC)
 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
+Build 14393 服务堆栈与安装前提 / Servicing stack and prerequisites for build 14393
+https://support.microsoft.com/help/5134638
+https://support.microsoft.com/help/5062560
+https://support.microsoft.com/help/5134786
+https://support.microsoft.com/help/5143581
 Windows Server 扩展安全更新 / Extended Security Updates for Windows Server
 https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview
 ASP.NET 公告 / ASP.NET advisory
