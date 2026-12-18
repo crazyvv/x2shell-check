@@ -317,7 +317,7 @@ For both CVEs, these four releases lack verified applicable KBs and fixed-versio
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.8.8 本机复验 / Verify remediation
+### 2.8.9 本机复验 / Verify remediation
 
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
@@ -341,6 +341,43 @@ The main window has six tabs. Changes to **Days** take effect on the next scan.
 - **修复方案 / Remediation**　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
 - **下载配置 / Downloads**　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU、EXE 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU, EXE or folder. Only verified packages needed by this machine can be imported.
 - **复验报告 / Verification**　选择同名主机较早的双漏洞 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
+
+**下载全部缺项会带上前置包吗？ / Does Download missing include prerequisites?**
+
+**会。** 扫描后在 **修复方案** 点击 **下载全部缺项**，或在选包窗口点击 **下载缺项**。OSS 和 WSUS 都会先获取本机确认缺少的必要前置包，跳过已满足的条件，复用重新核验通过的本地文件。OSS 清单中每个需下载的 KB 都要有独立一行。**下载所选** 只取勾选的文件，为其他主机备包时请自行勾选前置包。手动选包不会改变本机安装顺序。
+
+**Yes.** After scanning, choose **Download missing** in **Remediation** or in the package picker. Both OSS and WSUS retrieve confirmed missing prerequisites first, skip satisfied requirements and reuse local files after verification. List each required download on its own OSS CSV row. **Download selected** stages only the checked files. Select prerequisites yourself when staging for another computer. Manual selection leaves the local installation order unchanged.
+
+必要前置包待重启、状态未核实、下载失败或校验失败时，依赖它的包会被阻止（`BLOCKED`）。即使中间包已有缓存，也要先解决更早的缺项。Server 2016 的 KB5134638 仅标为“推荐”时，下载失败不阻止后续包。若当前服务堆栈低于必需版本，程序会将它列为必要前置包。
+
+A required prerequisite awaiting reboot, unverified or unavailable after download checks blocks dependent packages (`BLOCKED`), even when an intermediate package is cached. On Server 2016, a failed KB5134638 download does not block later packages when marked **Recommended**. The plan requires it when the installed servicing stack is below the required minimum.
+
+**本机安装顺序 / Installation order for this device**
+
+GPUI 和 Win32 的 **修复方案** 按步骤列出操作和重启要求。Rust 和 PowerShell 离线扫描也能生成计划。控制台、HTML、JSON 的 `InstallationPlan.Steps` 和 CSV 末尾两列 `安装顺序与重启`、`EN_InstallationOrder` 均可查看。程序不会自动安装或重启。
+
+Open **Remediation** in either GPUI or Win32 to see each step and its reboot requirements. Rust and PowerShell can plan offline. Review the order in the console, HTML, JSON under `InstallationPlan.Steps`, or the final two CSV columns `安装顺序与重启` and `EN_InstallationOrder`. The tool never installs updates or reboots automatically.
+
+**Server 2019 示例 / Server 2019 example**　`17763.107`，IIS 适用，SSU 低于 `17763.2111`，确认缺少以下三包。
+
+Assume IIS applies, the SSU is below `17763.2111` and all three packages are confirmed missing.
+
+| 步骤 / Step | 手动操作与重启 | Manual action and reboot |
+| --- | --- | --- |
+| 1 · [KB5005112](https://support.microsoft.com/help/5005112) | 先装服务堆栈更新（SSU），此包本身无需重启。 | Install the servicing stack update (SSU). This package requires no reboot. |
+| 2 · [KB5062557](https://support.microsoft.com/help/5062557) | 安装此累积更新或适用的后续版本，**整机重启并复扫**。 | Install this cumulative update or an applicable later one. **Reboot Windows and rescan.** |
+| 3 · [KB5143582](https://support.microsoft.com/help/5143582) | 若复扫仍缺少且 Windows 确认适用，再安装目标更新。装完适用目标包后**整机重启并复扫**。 | Install only if still missing and applicable. **Reboot and rescan** after completing the applicable target updates. |
+
+.NET Framework 4.8 的 KB5137289 单独判断，无需为安装 KB5143582 先装它。任何一步若 Windows 提示重启，请先整机重启、复扫，再按新计划继续。
+
+Assess KB5137289 for .NET Framework 4.8 independently. It is not a prerequisite for KB5143582. If Windows requests a restart at any step, reboot and rescan before following the refreshed plan.
+
+**其他重启节点 / Other restart points**
+
+- [KB5134638](https://support.microsoft.com/help/5134638) 可能需要重启，按 Windows 提示操作。KB5062560（Server 2016）、KB5062557（Server 2019）或 KB5062572（Server 2022）作为前置累积更新安装后，先整机重启并复扫，再继续。
+  KB5134638 may require a reboot. Follow Windows prompts. After installing a prerequisite cumulative update such as KB5062560 (Server 2016), KB5062557 (2019) or KB5062572 (2022), reboot Windows and rescan before continuing.
+- [KB5043080](https://support.microsoft.com/help/5043080) 是检查点更新。在 Windows 允许时，可与后续累积更新合并重启。只要出现重启提示，就先重启复扫。
+  KB5043080 is a checkpoint update. If Windows permits, a single reboot can cover it and the following cumulative update. Honor any earlier restart prompt and rescan.
 
 **桌面版按 KB 下载 / Download by KB in the desktop app**
 
@@ -853,9 +890,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.8 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.8.9 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.8 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.8.9 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -977,9 +1014,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 **Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
 
-2.8.8 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.8.9 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.8.8 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.8.9 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

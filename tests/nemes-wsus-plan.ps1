@@ -188,6 +188,79 @@ function Test-WsusPlan([string]$Expected,[string]$States,[int]$Requests=0,[strin
     } else { Assert-WsusPlan (!$report.Directory) "$name no verified files" }
 }
 
+# The two engines share the same installation and reboot scenarios.
+& {
+    $cases=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nemes-installation.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($case in $cases) {
+        $plan=Get-NemesInstallationPlan -Data $case.Data -Items @($case.Items)
+        Assert-WsusPlan ($plan.Steps.Count -eq $case.Expected.Count) "installation step count $($case.Name)"
+        for ($i=0; $i -lt $plan.Steps.Count; $i++) {
+            $row=$plan.Steps[$i]
+            $label=if ($row.KB) { $row.KB } else { '-' }
+            Assert-WsusPlan ($row.Order -eq $i+1 -and "$label $($row.Role) $($row.RebootAfter)" -ceq $case.Expected[$i] -and
+                $row.DependsOn -is [string[]] -and $row.ActionZh -and $row.ActionEn -and $row.RebootZh -and $row.RebootEn) "installation step $($case.Name) #$i"
+        }
+        if ($case.Name -eq '2019-interrupted') {
+            $steps=@{}
+            foreach ($row in $case.Items) { $steps[$row.ForKB]=@{Item=$row} }
+            $target=$case.Items[-1]
+            Assert-WsusPlan (!(Test-NemesPrerequisiteFiles $steps $target) -and
+                $plan.Steps[1].ActionZh.Contains('确认前面的必需步骤已完成') -and
+                $plan.Steps[0].ActionEn.Contains('No verified file') -and
+                $plan.Steps[2].ActionEn.Contains('Wait for the prerequisites')) 'cached bridge cannot bypass a failed SSU'
+            $case.Items[0].State='VERIFIED'
+            Assert-WsusPlan (Test-NemesPrerequisiteFiles $steps $target) 'verified complete chain can be staged'
+            $case.Items[0].State='FAILED'
+            $case.Items[1].State='INSTALLED'
+            Assert-WsusPlan (Test-NemesPrerequisiteFiles $steps $target) 'installed bridge supersedes earlier file requirements'
+        }
+    }
+    foreach ($case in @(
+        @(14393,8245,7691,3,'KB5143581','KB5134638,KB5062560,KB5143581','KB5062560,KB5134638'),
+        @(14393,8246,7692,3,'KB5143581','KB5134638,KB5143581',''),
+        @(17763,107,2100,3,'KB5143582','KB5005112,KB5062557,KB5143582','KB5062557'),
+        @(17763,7558,7557,3,'KB5143582','KB5143582',''),
+        @(20348,3931,3920,2,'KB5137284, KB5143584','KB5062572,KB5137284,KB5143584','KB5062572'),
+        @(19045,6092,0,1,'KB5143583','KB5062554,KB5143583','KB5062554'),
+        @(26100,0,0,1,'KB5143579','KB5043080,KB5060842,KB5143579','KB5043080,KB5060842'),
+        @(26100,0,0,3,'KB5143580','KB5043080,KB5143580','KB5043080'),
+        @(26300,0,0,1,'KB5143579','KB5124010,KB5143579','KB5124010')
+    )) {
+        Start-WsusPlan $case[0] $case[1] $case[4] $case[3]
+        $scenario.SSU=$case[2]
+        $machine=$scenario.Data
+        $machine.Downloads=@{State='OFFLINE';Items=@()}
+        $items=@(Get-NemesInstallationItems $machine)
+        $plan=Get-NemesInstallationPlan -Data $machine -Items $items
+        Assert-WsusPlan (($plan.Steps.KB -join ',') -ceq $case[5] -and
+            ($plan.Steps[-1].DependsOn -join ',') -ceq $case[6] -and !$scenario.Dns -and !$scenario.Requests -and
+            !$machine.Downloads.Items.Count -and $machine.Decision.Plan.MissingKBs -ceq $case[4]) "offline plan for $case"
+        if ($case[0] -eq 19045) {
+            Assert-WsusPlan ($plan.Steps[0].ActionEn -match 'KB5003173.*KB5005260') 'Windows 10 SSU qualification'
+        }
+        if ($case[0] -in 26100,26300) {
+            Assert-WsusPlan (($plan.Steps[-1].ActionEn -match '26100\.9971') -eq ($case[3] -eq 1)) 'Windows 11 SSU note excludes Server 2025'
+        }
+    }
+    Start-WsusPlan 17763 107 'KB5143582'
+    $scenario.InventoryError=$true
+    $machine=$scenario.Data
+    $plan=Get-NemesInstallationPlan $machine @(Get-NemesInstallationItems $machine)
+    Assert-WsusPlan ($plan.Steps[0].Role -eq 'REVIEW' -and $plan.Steps[0].RebootAfter -eq 'REVIEW') 'failed inventory cannot become an installation instruction'
+    $machine.Downloads=@{Items=@(@{KB='KB5143582';ForKB='KB5143582';State='QUERY_ONLY'})}
+    $plan=Get-NemesInstallationPlan $machine @(Get-NemesInstallationItems $machine)
+    Assert-WsusPlan ($plan.Steps[0].State -eq 'QUERY_ONLY' -and $plan.Steps[0].ActionEn -notmatch 'No verified file') 'query result is neither failure nor installation'
+    $machine.Downloads.Items[0].State='UNSUPPORTED'
+    $plan=Get-NemesInstallationPlan $machine @(Get-NemesInstallationItems $machine)
+    Assert-WsusPlan ($plan.Steps[0].Role -eq 'REVIEW' -and $plan.Steps[0].RebootAfter -eq 'REVIEW') 'no invented steps for unsupported platform'
+    $machine.Decision.Plan.MissingKBs=''
+    $machine.Decision.Plan.CoveredKBs='KB5143582'
+    $machine.Decision.IIS=@{Restart='UNKNOWN'}
+    $machine.Downloads.Items=@()
+    $plan=Get-NemesInstallationPlan $machine @(Get-NemesInstallationItems $machine)
+    Assert-WsusPlan (!$plan.Steps.Count) 'unknown reboot order alone is not a reboot request'
+}
+
 # No user opt-in, no applicable package or insufficient evidence means no traffic.
 # 未提供地址、无需补装或缺少核验依据时，不应发起网络请求。
 Start-WsusPlan 17763 0 'KB5143582'

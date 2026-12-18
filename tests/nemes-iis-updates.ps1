@@ -290,14 +290,24 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     $registered=Read-TestUpdates @() 3932 20348 3 -NoFramework
     Assert-OsUpdate ((Get-IisDecision $registered).InstallReadiness -eq 'PREREQS_MET') '20348 Server minimums met'
     $registered.Decision=Get-Decision $registered
+    $registered.InstallationPlan=Get-NemesInstallationPlan -Data $registered -Items @(
+        @{KB='KB5062572';ForKB='KB5062572';State='INSTALLED';Prerequisite=$true},
+        @{KB='KB5143584';ForKB='KB5143584';State='VERIFIED';DependsOn=@('KB5062572')}
+    )
     $registered.Summary=New-Summary $registered
     Add-ReportLanguages $registered
     $html=New-ReportHtml $registered
     $csv=ConvertTo-SafeCsv $registered.Summary $registered.SummaryEn | ConvertFrom-Csv
-    $tail=($csv.PSObject.Properties.Name | Select-Object -Last 5) -join ','
-    Assert-OsUpdate ($tail -ceq 'EN_HostLinks,框架前置条件,IIS前置条件,EN_FrameworkPrerequisites,EN_IISPrerequisites' -and
+    $tail=($csv.PSObject.Properties.Name | Select-Object -Last 7) -join ','
+    Assert-OsUpdate ($tail -ceq 'EN_HostLinks,框架前置条件,IIS前置条件,EN_FrameworkPrerequisites,EN_IISPrerequisites,安装顺序与重启,EN_InstallationOrder' -and
         $html.Contains('安装前置条件 / Installation prerequisites') -and $html.Contains($csv.IIS前置条件) -and
         $html.Contains($csv.EN_IISPrerequisites)) 'bilingual HTML and append-only CSV headers'
+    $instruction=$registered.InstallationPlan.Steps[0]
+    Assert-OsUpdate ($instruction.Order -eq 1 -and !$instruction.DependsOn.Count -and
+        $csv.安装顺序与重启 -ceq "1. KB5143584 $($instruction.ActionZh) $($instruction.RebootZh)" -and
+        $csv.EN_InstallationOrder -ceq "1. KB5143584 $($instruction.ActionEn) $($instruction.RebootEn)" -and
+        $html.Contains($instruction.ActionZh) -and $html.Contains($instruction.RebootEn) -and
+        $html.Contains('安装顺序与重启 / Installation order and reboots')) 'one installation plan drives HTML, CSV and console guidance'
     $registered.IISUpdates[0].EvidenceConflict=$true
     Assert-OsUpdate (!(Get-IisDecision $registered).InstallReadiness) 'unresolved KB5143584 evidence is not a missing update'
     $absent=Read-TestUpdates @() 3932 20348 3 -NoIis -ComponentsOnly -NoFramework

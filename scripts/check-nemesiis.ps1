@@ -994,7 +994,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.8'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.8.9'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null; ServicingStackRevision = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -4734,10 +4734,12 @@ function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth,[switch]$Rec
     }
     $base=$Context.Catalog[$Target]
     $dependencies=$base.Prerequisites
+    $requiredSSU=$false
     if ($Target -in 'KB5143581','KB5134786' -and $Context.Data.Build -eq 14393 -and
         ($null -eq $Context.StackRevision -or $Context.StackRevision -lt (Get-Nemes14393StackMinimum $Context.Data.ProductType))) {
         # A missing or unreadable active SSU cannot satisfy the hard minimum.
         # 未达到或无法确认最低版本时，将推荐 SSU 列入硬性前置检查。
+        $requiredSSU=$true
         $dependencies=@($base.Recommended)+$dependencies
     }
     if ($Target -eq 'KB5062560' -and $Context.Data.Build -eq 14393 -and
@@ -4819,13 +4821,29 @@ function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth,[switch]$Rec
     }
     $row=[pscustomobject][ordered]@{
         KB=$actual; ForKB=$Target; Prerequisite=($Depth -gt 0); Recommended=[bool]$Recommended; State=$state; File=''; SHA256=''
+        DependsOn=[string[]]@(if ($state -ne 'INSTALLED') {
+            if ($requiredSSU) { $base.Prerequisites; 'KB5134638' } elseif ($dependencies) { $dependencies }
+        })
         LocationSource=''; ContentSHA1=''; ContentProtocol=''; PackageType=''; PackageSize=$null
         MsuOffered=$false; CabOffered=$false; ExeOffered=$false; MsuCatalogUrl=''; CabMissing=$false; CabServerMessage=''
         TransferDiagnostic=$null; CabTransferDiagnostic=$null
         SyncState=''; MetadataFallback=@()
         UpdateID=''; RevisionNumber=$null; MetadataState=''; SupersedingKBs=@(); Metadata=''; MetadataEn=''
     }
-    $Context.Steps[$Target]=@{Item=$row; Options=$options; Dependencies=$dependencies}
+    $Context.Steps[$Target]=@{Item=$row; Options=$options}
+}
+
+# A cached package is still a file, not an installed update. Check its whole
+# prerequisite chain before staging a dependent or showing an install command.
+function Test-NemesPrerequisiteFiles($Steps,$Item,[int]$Depth=0) {
+    if ($Depth -ge 8) { return $false }
+    foreach ($kb in $Item.DependsOn) {
+        $required=$Steps[$kb].Item
+        if ($required.State -eq 'INSTALLED') { continue }
+        if ($required.State -notin 'VERIFIED','CACHED' -or
+            !(Test-NemesPrerequisiteFiles $Steps $required ($Depth+1))) { return $false }
+    }
+    $true
 }
 
 function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
@@ -5024,10 +5042,7 @@ function Save-NemesOssPackages($Context,$Result,[string]$OssCsv,[string]$Directo
         $row=$step.Item
         if ($row.State -ne 'PLANNED') { continue }
         if ($Result.Items.State -contains 'CANCELLED') { $row.State='CANCELLED'; continue }
-        foreach ($kb in $step.Dependencies) {
-            if ($Context.Steps[$kb].Item.State -notin 'INSTALLED','CACHED','VERIFIED') { $row.State='BLOCKED'; break }
-        }
-        if ($row.State -eq 'BLOCKED') { continue }
+        if (!(Test-NemesPrerequisiteFiles $Context.Steps $row)) { $row.State='BLOCKED'; continue }
         Save-NemesOssPackage $step $pins $Directory
         if ($row.State -in 'VERIFIED','CACHED') { $Result.Directory=$Directory }
     }
@@ -5227,13 +5242,9 @@ function Get-NemesLocalPackages($Data,[string]$Path,[string]$Parent) {
                 (!$Data.Elevated -and $missing -contains $entry.Match.Key)) {
                 $check.Scope='REVIEW'
             }
-            if ($applicable) {
-                foreach ($dep in $step.Dependencies) {
-                    if ($ctx.Steps[$dep].Item.State -notin 'INSTALLED','VERIFIED','CACHED') {
-                        $check.Scope='BLOCKED'
-                        $applicable=$false
-                    }
-                }
+            if ($applicable -and !(Test-NemesPrerequisiteFiles $ctx.Steps $row)) {
+                $check.Scope='BLOCKED'
+                $applicable=$false
             }
             $identity=[BitConverter]::ToString([Convert]::FromBase64String($pin.Digest)).Replace('-','')
             $safe=Resolve-LocalPath $entry.Path
@@ -5268,10 +5279,7 @@ function Get-NemesLocalPackages($Data,[string]$Path,[string]$Parent) {
     }
     foreach ($step in $ctx.Steps.Values) {
         if ($step.Item.State -ne 'PLANNED') { continue }
-        $step.Item.State='MISSING'
-        foreach ($dep in $step.Dependencies) {
-            if ($ctx.Steps[$dep].Item.State -notin 'INSTALLED','VERIFIED','CACHED') { $step.Item.State='BLOCKED' }
-        }
+        $step.Item.State=if (Test-NemesPrerequisiteFiles $ctx.Steps $step.Item) { 'MISSING' } else { 'BLOCKED' }
     }
     $incomplete=@(($result.LocalChecks+$result.Items) | Where-Object { $_.State -notin 'VERIFIED','CACHED','INSTALLED' })
     if (!$incomplete.Count) { $result.State='READY' }
@@ -5378,10 +5386,7 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
         $row=$step.Item
         if ($row.State -ne 'PLANNED') { continue }
         if ($Result.Items.State -contains 'CANCELLED') { $row.State='CANCELLED'; continue }
-        foreach ($kb in $step.Dependencies) {
-            if (!$QueryOnly -and $ctx.Steps[$kb].Item.State -notin 'INSTALLED','CACHED','VERIFIED','QUERY_ONLY') { $row.State='BLOCKED'; break }
-        }
-        if ($row.State -eq 'BLOCKED') { continue }
+        if (!$QueryOnly -and !(Test-NemesPrerequisiteFiles $ctx.Steps $row)) { $row.State='BLOCKED'; continue }
         if ($result.State -eq 'WSUS_ERROR') { $row.State='WSUS_ERROR'; continue }
         try {
             Save-NemesPlannedPackage $step $locations $origin $pinnedIp $directory -Trace $trace -Post $post -QueryOnly:$QueryOnly -SkipCertificateCheck:$SkipCertificateCheck -AllowHttpContent:$AllowHttpContent
@@ -5427,10 +5432,14 @@ function Get-NemesPackagePath($Downloads,$Item) {
 }
 
 function Add-NemesPackageCommands($Downloads) {
+    $steps=@{}
+    foreach ($row in $Downloads.Items) {
+        if ($row.ForKB) { $steps[$row.ForKB]=@{Item=$row} }
+    }
     foreach ($row in $Downloads.Items) {
         $row.PSObject.Properties.Remove('PrecheckCommand')
         $row.PSObject.Properties.Remove('InstallCommand')
-        if ($row.State -cnotin 'VERIFIED','CACHED') { continue }
+        if ($row.State -cnotin 'VERIFIED','CACHED' -or !(Test-NemesPrerequisiteFiles $steps $row)) { continue }
         try {
             $file=(Get-NemesPackagePath $Downloads $row).Replace("'","''")
             if ($row.PackageType -ceq 'CAB') {
@@ -8089,6 +8098,7 @@ $EvidenceNames = [ordered]@{
 # 保留既有 .NET 列。新增分组明确区分两个漏洞的补丁、重启和证据。
 $CveChecks=[ordered]@{框架='Framework';IIS='IIS'}
 $PrerequisiteNames=[ordered]@{框架前置条件='FrameworkPrerequisites';IIS前置条件='IISPrerequisites'}
+$InstallationNames=[ordered]@{安装顺序与重启='InstallationOrder'}
 
 function Get-NemesPrerequisiteText($Data,$Check,[switch]$English) {
     if (!$Check.InstallReadiness -or !$Check.MinimumUBR -or !$Check.MinimumSSU -or !$Data.Build) { return '' }
@@ -8442,6 +8452,8 @@ function Add-CveSummary($Data, $OutputFields, [switch]$English) {
             }
         }
     }
+    $name=if ($English) { 'InstallationOrder' } else { '安装顺序与重启' }
+    $OutputFields[$name]=Format-NemesInstallationOrder $Data.InstallationPlan -English:$English
 }
 
 function Add-ReportLanguages($Data) {
@@ -8457,7 +8469,7 @@ function Add-ReportLanguages($Data) {
     }
     $en=[ordered]@{}
     foreach ($field in $Data.Summary.PSObject.Properties) {
-        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name) -or $DownloadNames.Contains($field.Name) -or $IncidentNames.Contains($field.Name) -or $PrerequisiteNames.Contains($field.Name)) { continue }
+        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name) -or $DownloadNames.Contains($field.Name) -or $IncidentNames.Contains($field.Name) -or $PrerequisiteNames.Contains($field.Name) -or $InstallationNames.Contains($field.Name)) { continue }
         $val=$field.Value
         if ($val -is [string] -and $field.Name -notin '主机','操作系统') { $val=Get-CheckEnglish $val }
         $key=if ($EvidenceNames.Contains($field.Name)) { $EvidenceNames[$field.Name] } else { $SummaryNames[$field.Name] }
@@ -8497,7 +8509,7 @@ function ConvertTo-SafeCsv($Row,$English) {
     $safe=[ordered]@{}
     # Append each pair of new language blocks after all existing columns.
     # 原有中英文列位置不变，新增列全部追加到末尾。
-    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames,$DownloadNames,$IncidentNames,$PrerequisiteNames) {
+    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames,$DownloadNames,$IncidentNames,$PrerequisiteNames,$InstallationNames) {
         foreach ($record in $Row,$English) {
             if (!$record) { continue }
             $prefix=if ($record -eq $English) { 'EN_' } else { '' }
@@ -8571,7 +8583,7 @@ function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
             $val=$row.$col
             $cell=if ($col -eq 'Details') { Format-CheckDetails $val }
                 elseif ($col -in 'Path','Directory' -or ($col -eq 'Module' -and $val -ne '未核实') -or ($col -eq 'Name' -and !$Labels[$col])) { ConvertTo-SafeText $val }
-                elseif ($col -in 'StatusZh','MetricZh','ReasonZh','MappingZh','AdviceZh','StateZh') { Format-Pair $val $row.($col.Substring(0,$col.Length-2)+'En') }
+                elseif ($col -in 'StatusZh','MetricZh','ReasonZh','MappingZh','AdviceZh','StateZh','ActionZh','RebootZh') { Format-Pair $val $row.($col.Substring(0,$col.Length-2)+'En') }
                 elseif ($col -eq 'InstalledUtc' -and $row.Precision -ne 'Event19') { '—' }
                 else { Format-ReportValue $val $Labels[$col] }
             [void]$Builder.Append("<td>$cell</td>")
@@ -8609,6 +8621,169 @@ function Format-CveIndicators($Check,[switch]$Html) {
 }
 
 # Project the same plan that drives downloads. Old reports never supply update or installation data.
+# Installation guidance stays independent of the CVE decision and file commands.
+# 安装建议不改变漏洞结论，也不调用安装程序。脚本独立运行，无需外部语言文件。
+$NemesInstallationText=@{
+    SSU=@('先安装必需的服务堆栈更新（SSU）。','Install the required servicing stack update (SSU) first.')
+    RECOMMENDED=@('推荐的 SSU，可跳过。','Recommended SSU. This step is optional.')
+    CHECKPOINT=@('安装前置检查点更新。','Install the prerequisite checkpoint update.')
+    LCU=@('安装前置累积更新（LCU）或适用的后续更新。','Install the prerequisite cumulative update (LCU) or an applicable later update.')
+    TARGET=@('确认仍缺少且适用后，手动安装目标补丁。','Manually install the target update only if still missing and applicable.')
+    TARGET_DEP=@('前置条件满足后复查，仍缺少且适用时手动安装目标补丁。','Recheck after prerequisites are met. Install the target update manually only if still missing and applicable.')
+    BLOCKED=@('前置包尚未就绪，暂缓安装此项。','Wait for the prerequisites before installing this update.')
+    REVIEW=@('安装状态或适用性待核实，暂缓安装。','Verify installation status and applicability before proceeding.')
+    REVIEW_DEP=@('前置条件待核实，暂停依赖此项的安装。','Verify this prerequisite before installing dependent updates.')
+    REBOOT=@('已有待重启项，先暂停安装。','A reboot is pending. Pause installation.')
+    NONE=@('此项无需单独重启。','No separate reboot needed.')
+    IF_PROMPTED=@('如提示重启，先整机重启并复查再继续。','If prompted, reboot and rescan before continuing.')
+    FINAL_RESCAN=@('目标补丁装完后整机重启，再次扫描确认修复。','After installing the target updates, reboot and rescan to verify remediation.')
+    REBOOT_NOW=@('先整机重启并重新扫描，再按新结果继续。','Reboot and rescan first. Follow the refreshed plan.')
+    VERIFY=@('先核实，勿仅因证据不足而重启。','Verify first. Missing evidence alone does not justify a reboot.')
+    NOT_READY=@('暂不执行。补齐前置后复扫，按新结果继续。','Wait until prerequisites are ready, then rescan and follow the refreshed plan.')
+    FILE_UNAVAILABLE=@('尚未取得已核验的文件。','No verified file is available yet.')
+    FILE_READY=@('文件已校验，尚未安装。','File verified. Installation remains outstanding.')
+    TITLE=@('安装顺序与重启','Installation order and reboots')
+    NOTE=@('下载全部缺项会一并获取确认缺少的必要前置包，跳过已满足的项。下载不会安装补丁或重启。任一步提示重启时，请先整机重启并复扫。','Download missing includes confirmed missing prerequisites and skips satisfied ones. Downloading does not install updates or reboot. If prompted at any step, reboot and rescan before continuing.')
+    REQUIRED_RESCAN=@('安装后整机重启并复扫，确认前置版本生效再继续。','Reboot and rescan after installation. Confirm the prerequisite versions before continuing.')
+    IF_PROMPTED_NET=@('如文件被占用或系统提示重启，先整机重启并复查。','If files are in use or a reboot is requested, reboot and rescan before continuing.')
+    CHECKPOINT_REBOOT=@('单独安装按提示重启，合并安装后统一重启复查。','Follow reboot prompts if installed separately. For a combined install, reboot and rescan at the end.')
+    LCU_DEP=@('确认前面的必需步骤已完成，再安装前置累积更新（LCU）或适用的后续更新。','Complete the required steps above before installing this prerequisite cumulative update (LCU) or an applicable later update.')
+    WIN11=@('安装前另核实 SSU 至少为 26100.9971，仅安装检查点更新不足以证明已满足条件。','Verify SSU 26100.9971 or later before installation. Checkpoints alone cannot confirm this requirement.')
+    WIN10=@('如尚未安装 KB5003173 或后续累积更新，先核对 KB5005260 或更新的 SSU。','If KB5003173 or a later cumulative update is absent, check for KB5005260 or a newer SSU first.')
+}
+
+function Get-NemesInstallationItems($Data) {
+    # An attempted transfer already has an ordered, refreshed inventory. Use
+    # it, including failures. Without a source, only preview local evidence.
+    if ($Data.Downloads.Items.Count) { return $Data.Downloads.Items }
+    $plan=$Data.Decision.Plan
+    if (!$plan.MissingKBs -or !$Data.Elevated -or $Data.ProductType -notin 1,2,3) { return }
+    try {
+        if (!(Test-NemesX64)) { return }
+        $ctx=Get-NemesDownloadPlan -Data $Data -Missing @(Split-NemesKBs $plan.MissingKBs) -Covered @(Split-NemesKBs $plan.CoveredKBs) -Unverified @(Split-NemesKBs $plan.UnverifiedKBs)
+        foreach ($step in $ctx.Steps.Values) { $step.Item }
+    } catch {
+        # An unreadable inventory is not proof that any package is missing.
+        # The renderer adds review rows for unresolved targets.
+        return
+    }
+}
+
+function Get-NemesInstallationPlan($Data,[object[]]$Items) {
+    $text=$NemesInstallationText
+    $plan=$Data.Decision.Plan
+    $missing=@(Split-NemesKBs $plan.MissingKBs)
+    $unverified=@(Split-NemesKBs $plan.UnverifiedKBs)
+    $pending=$Data.Decision.Framework.Restart -eq 'PENDING' -or $Data.Decision.IIS.Restart -eq 'PENDING' -or
+        ($missing.Count -and ('CBS' -in $Data.Pending -or 'WU' -in $Data.Pending))
+    $seen=@{}
+    $installed=@{}
+    foreach ($item in $Items) {
+        if ($item.State -notin 'PENDING','INSTALLED') { continue }
+        foreach ($kb in $item.KB,$item.ForKB) {
+            if (!$kb) { continue }
+            $seen[$kb]=$true
+            if ($item.State -eq 'INSTALLED') { $installed[$kb]=$true }
+        }
+        if ($item.State -eq 'PENDING') { $pending=$true }
+    }
+    # Preserve the dependency traversal order within each group, but list
+    # every prerequisite before independent .NET and Windows targets.
+    $ordered=@(
+        if ($pending) { [pscustomobject]@{KB='';ForKB='';State='PENDING'} }
+        foreach ($prerequisite in $true,$false) {
+            foreach ($item in $Items) {
+                if ([bool]$item.Prerequisite -ne $prerequisite -or !$item.KB -or $seen[$item.KB] -or
+                    ($item.ForKB -and $seen[$item.ForKB])) { continue }
+                $seen[$item.KB]=$true
+                if ($item.ForKB) { $seen[$item.ForKB]=$true }
+                $item
+            }
+        }
+        foreach ($kb in ($missing+$unverified)) {
+            if ($seen[$kb]) { continue }
+            $seen[$kb]=$true
+            [pscustomobject]@{KB=$kb;ForKB=$kb;State='REVIEW'}
+        }
+    )
+    $lastTarget=$null
+    $steps=[Collections.Generic.List[object]]::new()
+    foreach ($item in $ordered) {
+        $kb=[string]$item.KB
+        $forKB=if ($item.ForKB) { $item.ForKB } else { $kb }
+        $dependencies=[string[]]@($item.DependsOn | Where-Object { $_ -and !$installed[$_] } | Select-Object -Unique)
+        $role=if (!$item.Prerequisite) { 'TARGET' } elseif ($item.Recommended) { 'RECOMMENDED' } else { 'REQUIRED' }
+        $state=if ($item.State) { [string]$item.State } else { 'REVIEW' }
+        $prefix=if ($state -in 'CACHED','VERIFIED') { 'FILE_READY' }
+            elseif ($state -in 'ACCESS_DENIED','NO_LOCATION','MISSING','CANCELLED','HASH_ERROR','SIGNATURE_ERROR','FAILED','WSUS_ERROR','HTTP_CONTENT_DISABLED','SOURCE_REJECTED') { 'FILE_UNAVAILABLE' }
+        $reboot='IF_PROMPTED'
+        $message=$null
+        $note=$null
+        if ($state -eq 'PENDING') {
+            $role=$action='REBOOT'
+            $reboot='REBOOT_NOW'
+        } elseif ($state -eq 'BLOCKED') {
+            $action='BLOCKED'
+            $reboot='REVIEW'
+            $message='NOT_READY'
+        } elseif (!$prefix -and $state -notin 'PLANNED','QUERY_ONLY','OFFERED','AVAILABLE') {
+            $role='REVIEW'
+            $action=if ($item.Prerequisite) { 'REVIEW_DEP' } else { 'REVIEW' }
+            $reboot='REVIEW'
+            $message='VERIFY'
+        } elseif ($role -eq 'RECOMMENDED') {
+            $action='RECOMMENDED'
+        } elseif ($role -eq 'TARGET') {
+            $action=if ($dependencies.Count) { 'TARGET_DEP' } else { 'TARGET' }
+            if ($forKB -like 'KB513*' -and $forKB -ne 'KB5134786') { $message='IF_PROMPTED_NET' }
+            if ($Data.ProductType -eq 1 -and $kb -in 'KB5143579','KB5143899') { $note='WIN11' }
+            $lastTarget=$steps.Count
+        } elseif ($kb -in 'KB5005112','KB5134638') {
+            $action='SSU'
+            if ($kb -eq 'KB5005112') { $reboot='NONE' }
+        } elseif ($kb -eq 'KB5043080') {
+            $action='CHECKPOINT'
+            $message='CHECKPOINT_REBOOT'
+        } elseif ($kb -in 'KB5062560','KB5062557','KB5062572','KB5062554','KB5060842','KB5124010') {
+            $action=if ($dependencies.Count) { 'LCU_DEP' } else { 'LCU' }
+            if ($kb -eq 'KB5062554') { $note='WIN10' }
+            if ($kb -ne 'KB5124010') { $reboot='REQUIRED_RESCAN' }
+        } else {
+            $role='REVIEW'
+            $action='REVIEW_DEP'
+            $reboot='REVIEW'
+            $message='VERIFY'
+            $prefix=$null
+        }
+        if (!$message) { $message=$reboot }
+        $zh,$en=$text[$action]
+        foreach ($extra in $note,$prefix) {
+            if (!$extra) { continue }
+            $zh=$text[$extra][0]+' '+$zh
+            $en=$text[$extra][1]+' '+$en
+        }
+        $steps.Add([pscustomobject][ordered]@{
+            Order=$steps.Count+1;KB=$kb;ForKB=$forKB;DependsOn=$dependencies;Role=$role;State=$state
+            ActionZh=$zh;ActionEn=$en;RebootAfter=$reboot;RebootZh=$text[$message][0];RebootEn=$text[$message][1]
+        })
+    }
+    if ($null -ne $lastTarget) {
+        $last=$steps[$lastTarget]
+        $last.RebootAfter='FINAL_RESCAN'
+        $last.RebootZh,$last.RebootEn=$text.FINAL_RESCAN
+    }
+    [pscustomobject]@{Steps=$steps.ToArray()}
+}
+
+function Format-NemesInstallationOrder($Plan,[switch]$English) {
+    $lines=foreach ($step in $Plan.Steps) {
+        $label=if ($step.KB) { "$($step.KB) " } else { '' }
+        if ($English) { "$($step.Order). $label$($step.ActionEn) $($step.RebootEn)" }
+        else { "$($step.Order). $label$($step.ActionZh) $($step.RebootZh)" }
+    }
+    $lines -join ' | '
+}
+
 function Get-NemesRemediation($Data) {
     $plan=$Data.Decision.Plan
     $net=$Data.Decision.Framework.ApplicableKBs -split ',\s*'
@@ -8701,6 +8876,11 @@ function Add-NemesReviewHtml($Builder,$Data) {
         Add-Table $Builder '本机修复方案 / Local remediation' $Data.Remediation ([ordered]@{
             KB='补丁|Update'; Components='组件|Components'; Includes='合并覆盖|Includes'
             EvidenceKB='已登记|Registered'; StatusZh='操作|Action'})
+    }
+    if ($Data.InstallationPlan.Steps.Count) {
+        Add-Table $Builder ($NemesInstallationText.TITLE -join ' / ') $Data.InstallationPlan.Steps ([ordered]@{
+            Order='顺序|Order'; KB='补丁|Update'; ActionZh='操作|Action'; RebootZh='重启与复查|Reboot and rescan'})
+        [void]$Builder.Append("<p class='note'>$(Format-Pair $NemesInstallationText.NOTE[0] $NemesInstallationText.NOTE[1])</p>")
     }
     if ($Data.PatchTimeline.Count) {
         Add-Table $Builder '补丁生效时间线 / Patch timeline' $Data.PatchTimeline ([ordered]@{
@@ -9158,6 +9338,7 @@ function Invoke-NemesIISCheck {
         $r.Downloads=Get-NemesDownloads $r $WsusUrl $PSScriptRoot -OssCsv $OssCsv -QueryOnly:$WsusQueryOnly -AllowCab:$AllowWsusCab -AllowRegistration:$AllowWsusRegistration -SkipCertificateCheck:$SkipWsusCertificateCheck -AllowHttpContent:$AllowWsusHttpContent
     }
     Add-NemesPackageCommands $r.Downloads
+    $r.InstallationPlan=Get-NemesInstallationPlan -Data $r -Items @(Get-NemesInstallationItems $r)
     $r.Summary=New-Summary $r
     $folder=Write-ReportFiles $r $outputRoot
     $zh=$r.Summary
@@ -9180,6 +9361,12 @@ function Invoke-NemesIISCheck {
     foreach ($label in $plan.Keys) { Write-Host "$label  $($plan[$label])" }
     Write-Host "$($r.HostProfile.ReasonZh)  $($r.HostProfile.ReasonEn)"
     foreach ($item in $r.Remediation) { Write-Host "$($item.KB)  $($item.Components)  $($item.StatusZh) / $($item.StatusEn)" }
+    if ($r.InstallationPlan.Steps.Count) {
+        Write-Host ($NemesInstallationText.TITLE -join ' / ')
+        Write-Host $zh.安装顺序与重启
+        Write-Host $en.InstallationOrder
+        Write-Host ($NemesInstallationText.NOTE -join ' / ')
+    }
     foreach ($item in $r.PatchTimeline) { Write-Host "$($item.ReasonZh)  $($item.ReasonEn)" }
     foreach ($item in $r.Comparison.Rows) {
         if ($item.Changed) { Write-Host "$($item.MetricZh) / $($item.MetricEn)   $($item.Before) -> $($item.After)" }

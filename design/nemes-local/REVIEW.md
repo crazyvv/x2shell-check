@@ -4,6 +4,28 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.9 下载依赖和安装顺序 / Dependencies and installation order
+
+以下为验收用例。可用模拟清单和本地测试源比对 Rust 与 PowerShell。无需执行安装或重启，结果只反映计划和备包逻辑。
+
+Use these acceptance cases with synthetic inventories and local sources in both Rust and PowerShell. They exercise planning and staging only. They require no installation or reboot.
+
+| 场景 / Case | 预期结果 | Expected result |
+| --- | --- | --- |
+| Server 2019 `17763.107`，IIS 适用且缺少 SSU / Missing SSU on applicable IIS host | OSS、WSUS 的“下载全部缺项”都按 KB5005112 → KB5062557 → KB5143582 处理。KB5137289 仅按 .NET 4.8 独立判断。 | **Download missing** on OSS and WSUS follows the same chain. KB5137289 belongs to a separate .NET 4.8 assessment. |
+| 已满足或已缓存 / Satisfied or cached | 已安装或已覆盖项跳过。已缓存文件复核通过后复用。 | Skip installed or superseded requirements. Recheck cached files before reuse. |
+| 中间包已缓存 / Cached intermediate | 预置有效 KB5062557，令必需的 KB5005112 下载失败。检查 KB5143582 仍被阻止。对待重启和未核实的必要前置项重复测试。 | With a valid KB5062557 cache, fail the required KB5005112 transfer. Verify KB5143582 remains blocked. Repeat for pending reboot and unverified prerequisite evidence. |
+| Server 2016 KB5134638 | 仅推荐时下载失败不阻止目标。低于必需 SSU 门槛时应按必要前置处理。 | A failed recommendation does not block the target. Below the required SSU floor, verify that the dependency becomes mandatory. |
+| 手动备包 / Manual staging | 仅请求勾选的 KB。切换目标系统后核对本机安装顺序未被替换。 | Download only selected KBs. Switching targets must preserve the original host plan. |
+
+核对 JSON `InstallationPlan.Steps` 中的 `Order`、`KB`、`DependsOn`、`Role`、`State`、`ActionZh`、`ActionEn`、`RebootAfter`、`RebootZh` 和 `RebootEn`。对照 GPUI、Win32 的“修复方案”、控制台及 HTML 中的操作和重启要求。Rust 与 PowerShell 离线扫描也应提供适用步骤。确认 CSV 仅在原有列后追加 `安装顺序与重启` 和 `EN_InstallationOrder`。
+
+Check the JSON step order, KBs, dependencies, roles, states and reboot guidance. Compare the displayed actions and reboot instructions across GPUI, Win32, console and HTML. Check applicable steps after offline scans in both engines. Verify that the two installation-order CSV fields follow all prior columns.
+
+[KB5005112](https://support.microsoft.com/help/5005112) 本身无需重启。[KB5134638](https://support.microsoft.com/help/5134638) 可能需要重启。三个前置累积更新 KB5062560、KB5062557、KB5062572 均要求先整机重启复扫再继续。[KB5043080](https://support.microsoft.com/help/5043080) 检查点在 Windows 允许时可与后续更新合并重启。目标包安装完成后整机重启复扫。任何一步出现重启提示都应先重启复扫。
+
+KB5005112 requires no restart. KB5134638 may require one. Each of the three prerequisite cumulative updates requires a reboot and rescan before proceeding. Where Windows permits, a single reboot can cover the KB5043080 checkpoint and the next update. Reboot and rescan after the target updates, or sooner whenever prompted.
+
 ## 2.8.8 前置条件和 OSS 实测 / Prerequisites and OSS field test
 
 Windows Server 2022 下载测试 (50261310921) 使用微软 HTTPS 主机作为 CSV 主地址，模拟 WinHTTP 设置解析主机名时返回 12009。109 次兼容连接完成 KB5143582 x64 MSU 的 910,801,781 字节传输，未命中缓存，SHA-256 和微软签名核验通过。Server 2022 系统版本为 `20348.6019`，两个引擎和 DISM 读取的 SSU 都是 `20348.6004`。独立版工作流 (50261312230) 核对了 ICU 导入和命令行的目标不符、配置缺失分支。实测范围不含 Server 2016、2019、企业内网 OSS 或补丁安装。
@@ -16,8 +38,8 @@ Windows Server 2022 download test (50261310921) used a Microsoft HTTPS host as t
   Before KB5062557 on Server 2019, compare SSU `17763.2110` with `17763.2111`. Only the lower version requires KB5005112 or an applicable superseding SSU first. Check unknown versions separately.
 - Server 2022（ProductType 2、3）仅对适用且确认缺失的 [KB5143584](https://support.microsoft.com/help/5143584) 检查前置条件，最低版本分别为 Windows `20348.3932`、SSU `20348.3920`。Windows UBR 低于 3932 时为 `NEEDS_LCU`，核对 [KB5062572](https://support.microsoft.com/help/5062572)（包含 SSU KB5062793）或后续累积更新。UBR 达标时，CBS 已安装 SSU 3919、3920、未知分别应为 `NEEDS_SSU`、`PREREQS_MET`、`UNKNOWN`。不可用下载文件中的 SSU 替代已安装证据。
   On Server 2022 (product type 2 or 3), check only a confirmed missing applicable KB5143584. The minimums are Windows `20348.3932` and SSU `20348.3920`. UBR below 3932 requires the earlier LCU (KB5062572 including SSU KB5062793, or a later applicable LCU). Once Windows meets the floor, test installed SSU revisions 3919, 3920 and unknown for the three states above. Count only installed CBS evidence.
-- 核对 `Decision.IIS` 或 `Decision.Framework` 的 `MinimumUBR`、`MinimumSSU` 与实际 `UBR`、`ServicingStackRevision`。对照修复行、HTML 和 CSV 末尾四列。版本缺失应明确标为未核实，勿降级或重复安装。
-  Compare the two minimums with the recorded OS and SSU revisions in remediation rows, HTML and the final four CSV columns. Check that missing evidence remains unverified. Avoid downgrading or reinstalling packages.
+- 核对 `Decision.IIS` 或 `Decision.Framework` 的 `MinimumUBR`、`MinimumSSU` 与实际 `UBR`、`ServicingStackRevision`。对照修复行、HTML 和 CSV 中的四个前置条件字段。版本缺失应明确标为未核实，勿降级或重复安装。
+  Compare the two minimums with the recorded OS and SSU revisions in remediation rows, HTML and the four CSV prerequisite columns. Check that missing evidence remains unverified. Avoid downgrading or reinstalling packages.
 
 **2.8.8 独立版 OSS 域名实测 / Standalone OSS hostname test**
 

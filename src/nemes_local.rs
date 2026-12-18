@@ -6,6 +6,7 @@ mod events;
 mod files;
 mod host;
 mod iis;
+mod installation;
 mod locale;
 mod package_inventory;
 mod persistence;
@@ -223,6 +224,7 @@ impl Assessment {
                 self.forget_cached(index);
             }
         }
+        installation::refresh(&mut self.data, &downloads);
         self.data["Downloads"] = downloads;
         downloads::link_cached(&mut self.data);
         report::summarize_downloads(&mut self.data);
@@ -259,8 +261,9 @@ impl Assessment {
         if changed {
             prior["State"] = json!("INCOMPLETE");
             prior["MissingPlanAvailable"] = json!(true);
-            report::summarize_downloads(&mut self.data);
         }
+        installation::invalidate_file(&mut self.data, index);
+        report::summarize_downloads(&mut self.data);
         self.folder = None;
     }
 
@@ -616,7 +619,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.8","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.9","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -963,6 +966,22 @@ pub(super) fn assess(
             announce,
         )
     };
+    // Offline CLI scans also need the local installation sequence. Reuse
+    // the prepared inventory whenever the downloader already collected it.
+    let items = packages["Items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    #[cfg(not(feature = "desktop"))]
+    let preview;
+    #[cfg(not(feature = "desktop"))]
+    let items = if items.is_empty() {
+        preview = downloads::installation_items(&data);
+        &preview[..]
+    } else {
+        items
+    };
+    data["InstallationPlan"] = installation::build(&data, items);
     data["Downloads"] = packages;
     #[cfg(feature = "desktop")]
     downloads::link_cached(&mut data);

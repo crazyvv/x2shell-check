@@ -1350,6 +1350,77 @@ mod tests {
     }
 
     #[test]
+    fn oss_cached_bridge_still_checks_its_own_required_ssu() {
+        let data = json!({"Build":14393,"ProductType":3,"UBR":8245,
+            "Decision":{"Plan":{"MissingKBs":"KB5143581, KB5137295"}}});
+        let map = Mapping::parse(
+            "KB,URL\n\
+             KB5134638,https://oss.example/stack.msu\n\
+             KB5143581,https://oss.example/server.msu\n\
+             KB5137295,https://oss.example/net48.msu",
+        )
+        .unwrap();
+        for (ssu, fail, blocked) in [
+            (8231, true, true),
+            (8231, false, false),
+            (8232, true, false),
+        ] {
+            // 8231 meets the target's 7692 floor but not the bridge's 8232.
+            // At 8232 the SSU is recommended only and cannot block the target.
+            let mut plan = missing_plan(&data);
+            plan.ssu = Some(ssu);
+            let mut prepared = prepare_order(Order::Missing(plan), |_| {});
+            assert_eq!(prepared.items[0]["Recommended"], ssu >= 8232);
+            assert_eq!(prepared.items[1]["ForKB"], "KB5062560");
+            assert_eq!(
+                prepared.items[1]["DependsOn"],
+                if ssu < 8232 {
+                    json!(["KB5134638"])
+                } else {
+                    json!([])
+                }
+            );
+            assert_eq!(prepared.items[2]["DependsOn"], json!(["KB5062560"]));
+            prepared.items[1]["State"] = json!("CACHED");
+            let mut requests = Vec::new();
+            let result = stage(
+                "fleet.csv",
+                Path::new("."),
+                &map,
+                prepared,
+                |_| {},
+                |_, p, _| {
+                    requests.push(p.kb.clone());
+                    if fail && p.kb == "KB5134638" {
+                        Ok(("HASH_ERROR", String::new(), String::new(), None, None))
+                    } else {
+                        Ok((
+                            "VERIFIED",
+                            format!("{}.msu", p.sha256),
+                            p.sha256.clone(),
+                            None,
+                            None,
+                        ))
+                    }
+                },
+            );
+            let rows = &result["Items"];
+            assert_eq!(rows[1]["State"], "CACHED");
+            assert_eq!(
+                rows[2]["State"],
+                if blocked { "BLOCKED" } else { "VERIFIED" }
+            );
+            assert_eq!(rows[3]["State"], "VERIFIED");
+            assert_eq!(result["State"], if fail { "INCOMPLETE" } else { "READY" });
+            if blocked {
+                assert_eq!(requests, ["KB5134638", "KB5137295"]);
+            } else {
+                assert_eq!(requests, ["KB5134638", "KB5143581", "KB5137295"]);
+            }
+        }
+    }
+
+    #[test]
     fn no_network_for_unmapped_unsupported_or_blocked_dependency() {
         let data = json!({"Build":20348,"ProductType":3,"UBR":0,"Decision":{"Plan":{"MissingKBs":"KB5143584"}}});
         let map = Mapping::parse("KB,URL\nKB5143584,http://10.2.3.4/a.msu").unwrap();

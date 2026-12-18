@@ -469,11 +469,74 @@ pub fn windows_prerequisites(data: &Value, l: Lang) -> Option<String> {
     ))
 }
 
+// Installation steps include checks and restarts that have no download button.
+// Sort a separate projection so button indices still refer to Remediation.
+pub struct InstallationStep {
+    pub title: String,
+    pub action: String,
+    pub reboot: String,
+}
+
+pub struct InstallationOrder {
+    pub title: String,
+    pub steps: Vec<InstallationStep>,
+    pub guide: String,
+}
+
+pub fn installation_order(data: &Value, l: Lang) -> Option<InstallationOrder> {
+    let mut rows: Vec<_> = list(&data["InstallationPlan"]["Steps"]).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    rows.sort_by_key(|r| r["Order"].as_u64().unwrap_or(u64::MAX));
+    let steps = rows
+        .into_iter()
+        .map(|r| {
+            let role = match r["Role"].as_str() {
+                Some("REQUIRED") => l.pair("必要前置包", "Required prerequisite"),
+                Some("RECOMMENDED") => l.pair("推荐更新", "Recommended update"),
+                Some("TARGET") => l.pair("目标补丁", "Target update"),
+                Some("REBOOT") => l.pair("整机重启", "Restart Windows"),
+                _ => l.pair("核实条件", "Review"),
+            };
+            let kb = r["KB"].as_str().unwrap_or_default().trim();
+            let title = if kb.is_empty() {
+                format!("{}. {role}", val(&r["Order"]))
+            } else {
+                format!("{}. {kb}   ·   {role}", val(&r["Order"]))
+            };
+            InstallationStep {
+                title,
+                action: l.field(r, "Action"),
+                reboot: format!(
+                    "{}    {}",
+                    l.pair("重启要求", "Restart requirements"),
+                    l.field(r, "Reboot")
+                ),
+            }
+        })
+        .collect();
+    Some(InstallationOrder {
+        title: l.pair("本机安装顺序", "Installation order for this device"),
+        steps,
+        guide: l.pair(
+            "“下载全部缺项”包含已确认缺少的必要前置包，跳过已满足项。请先处理待重启项，核实证据不足的项目。手动选包仅用于备包，安装时请按本机顺序操作。",
+            "Download missing includes confirmed missing prerequisites and skips those already met. Resolve pending restarts and verify uncertain items first. Manual selection only stages files. Follow this device’s installation order.",
+        ),
+    })
+}
+
 pub fn remediation(data: &Value, l: Lang) -> String {
-    let mut s = vec![l.pair(
-        "本机补丁计划 · 每个 KB 只列一次",
-        "Local plan · each KB is listed once",
-    )];
+    let mut s = Vec::new();
+    if let Some(order) = installation_order(data, l) {
+        s.push(order.title);
+        for step in order.steps {
+            s.push(format!("{}\n{}\n{}", step.title, step.action, step.reboot));
+        }
+        s.push(order.guide);
+        s.push(String::new());
+    }
+    s.push(l.pair("本机补丁状态", "Update status for this device"));
     let plan = &data["Decision"]["Plan"];
     if plan["Count"].is_null() {
         s.push(l.pair(
@@ -549,6 +612,47 @@ pub fn attribution(data: &Value, l: Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installation_steps_follow_engine_order_and_language_without_reordering_packages() {
+        let data = serde_json::json!({
+            "InstallationPlan":{"Steps":[
+                {"Order":3,"Role":"TARGET","KB":"KB5143582","ActionZh":"安装目标更新","ActionEn":"Install the update","RebootZh":"安装后重启","RebootEn":"Restart after installation"},
+                {"Order":1,"Role":"REQUIRED","KB":"KB5005112","ActionZh":"安装堆栈更新","ActionEn":"Install the SSU","RebootZh":"无需重启","RebootEn":"No restart required"},
+                {"Order":2,"Role":"REVIEW","KB":"","ActionZh":"复核系统版本","ActionEn":"Verify the build","RebootZh":"先核实","RebootEn":"Check first"}
+            ]},
+            "Remediation":[{"KB":"KB5143582","State":"MISSING","StatusZh":"缺失","StatusEn":"Missing"}]
+        });
+        let en = installation_order(&data, Lang::En).unwrap();
+        assert_eq!(en.steps.len(), 3);
+        assert!(en.steps[0].title.starts_with("1. KB5005112"));
+        assert_eq!(en.steps[0].action, "Install the SSU");
+        assert!(en.steps[0].reboot.ends_with("No restart required"));
+        assert_eq!(en.steps[1].title, "2. Review");
+        assert!(en.steps[2].title.starts_with("3. KB5143582"));
+        assert!(en.steps[2].reboot.ends_with("Restart after installation"));
+        assert!(en.guide.contains("Download missing"));
+        let zh = remediation(&data, Lang::Zh);
+        assert!(zh.starts_with("本机安装顺序\n1. KB5005112"));
+        assert!(zh.contains("下载全部缺项") && zh.contains("安装后重启"));
+        assert!(!zh.contains("Install the SSU"));
+        let both = remediation(&data, Lang::Both);
+        assert!(both.contains("安装堆栈更新 / Install the SSU"));
+        assert!(both.contains("先核实 / Check first") && both.contains("缺失 / Missing"));
+        assert_eq!(data["InstallationPlan"]["Steps"][0]["Order"], 3);
+        assert_eq!(patch_action(&data["Remediation"][0]), PatchAction::Download);
+    }
+
+    #[test]
+    fn absent_or_empty_steps_do_not_create_a_guide() {
+        for data in [
+            Value::Null,
+            serde_json::json!({"InstallationPlan":{"Steps":[]}}),
+        ] {
+            assert!(installation_order(&data, Lang::Both).is_none());
+            assert!(!remediation(&data, Lang::En).contains("Download missing"));
+        }
+    }
+
     #[test]
     fn pending_prerequisites_show_local_versions_without_inventing_an_ssu() {
         let mut data = serde_json::json!({"Decision":{"IIS":{"Version":"10.0.17763.107",
