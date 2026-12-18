@@ -1,4 +1,8 @@
 {
+  "Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。": "Windows is below build 17763.7558. Do not install KB5143582 directly yet. Install KB5005112 if needed, then KB5062557 or a later cumulative update. Reboot and rescan.",
+  "服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。": "The servicing stack is below 17763.7557. Before installing KB5143582, install an applicable cumulative update containing the required SSU. Reboot and rescan.",
+  "KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。": "KB5143582 version prerequisites are met. Verify applicability and superseding updates with Windows Update. A successful download does not confirm applicability. Reboot and rescan after updating.",
+  "KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。": "KB5143582 prerequisites are unverified. First confirm Windows build 17763.7558 or later and an installed servicing stack of at least 17763.7557.",
   "已返回匹配地址，尚未下载或校验文件": "Matching URL returned. File not downloaded or verified.",
   "已实时查询 WSUS，未下载文件": "WSUS queried. No files downloaded.",
   "已列出所需补丁，尚未下载": "Required packages listed. Download has not started.",

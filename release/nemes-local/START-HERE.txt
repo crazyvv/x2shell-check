@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.5
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.6
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -30,10 +30,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.5-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.6-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.5-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.6-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -54,7 +54,7 @@ configuration lookup beside the EXE. Use the administrator window to select
 an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
-2.8.5 本机复验 / Verify remediation
+2.8.6 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -1272,13 +1272,13 @@ matching 4.x row otherwise. Counts reflect deduplication and verified superseden
 Verified replacements and eligible hotpatches need no duplicate installation.
 
 UBR 为系统版本最后一段，例如 Server 2022 的常规修复基线为 10.0.20348.6019。
-Build 26100 要区分服务器和客户端。常规更新可在同一维护窗口安装，全部完成后整机
-重启一次。仅重启 IIS 或回收应用池无法代替整机重启。
+Build 26100 要区分服务器和客户端。如有前置更新，请按要求分阶段安装和重启。
+完成常规修复后请整机重启。仅重启 IIS 或回收应用池无法代替整机重启。
 UBR is the last part of the OS version. For example, the standard Server 2022
 baseline is 10.0.20348.6019. Build 26100 has different server and client updates.
-Install all applicable standard updates in one maintenance window and reboot the
-host once after installation. Restarting IIS or recycling application pools is
-insufficient.
+Follow any prerequisite installation and reboot steps first.
+Reboot the host after the standard fixes. Restarting IIS or recycling
+application pools is insufficient.
 
 Windows                   .NET         CVE-2026-142748        CVE-2026-105519   最少更新 / Minimum KBs          数量 / Count
 ---------------------------------------------------------------------------------------------------------------------
@@ -1326,6 +1326,24 @@ itself requires the servicing stack update. On 14393.8246 or later, a missing
 KB5134638 URL or an unknown stack version still allows the target download.
 Verify the stack before installation. Skip satisfied prerequisites. KB5137295
 for .NET 4.8 alone does not add these steps.
+
+Server 2019 提示 KB5143582 不适用 / KB5143582 inapplicable on Server 2019
+上表中的 KB5143582 是 IIS 的目标更新。系统为 17763.107 时不能直接安装。
+1. 核实已安装 KB5005112 或覆盖它的服务堆栈更新（SSU）。已满足则跳过。
+2. 按需安装 KB5062557 或适用的后续累积更新（LCU）。整机重启，再扫描。
+3. 系统至少为 17763.7558 且已安装的 SSU 至少为 17763.7557 时，
+   再由 Windows 评估 KB5143582 或经核实的替代包。安装适用更新后整机重启并复验。
+WSUS 能下载不保证本机适用。若仍提示“不适用”，请勿强装或判定已修复。
+KB5143582 is the target IIS update in the table. Build 17763.107 cannot take it directly.
+1. Verify that KB5005112 or a superseding servicing stack update (SSU) is installed.
+   Skip this installation if already covered.
+2. If needed, install KB5062557 or a later applicable cumulative update (LCU).
+   Reboot the host and rescan.
+3. If Windows is at least 17763.7558 and the installed SSU is at least 17763.7557,
+   have Windows reassess KB5143582 or a verified replacement. After installing the
+   applicable update, reboot the host and verify remediation.
+A WSUS download does not establish applicability. If Windows still reports
+“not applicable”, do not force installation or consider the issue resolved.
 
 一个补丁可覆盖两项的特例。在 Build 14393 上，
 KB5143581 替代 KB5134786，

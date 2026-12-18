@@ -2,15 +2,15 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.8.5 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.8.6 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.8.5 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.8.6 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
 The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LAB-01 data. The current version adds a second CVE, separates **Download settings** and **Download patches**, and changes the report button. The native Win32 window has a different layout.
 
-### 2.8.5 本机复验 / Verify remediation
+### 2.8.6 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -84,9 +84,9 @@ The screenshots below show an earlier bilingual layout. Use the six tabs in this
 
 ## 开始扫描 / Start scan
 
-解压 `nemes-local-v2.8.5-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
+解压 `nemes-local-v2.8.6-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
 
-Extract `nemes-local-v2.8.5-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
+Extract `nemes-local-v2.8.6-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
 
 窗口以当前权限打开，等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
 
@@ -302,6 +302,10 @@ For OSS, choose **Review CSV** to check mappings and sources for the target syst
 
   **Download missing** appears when the local scan finds eligible missing updates. The app rechecks installation records, skips covered updates and downloads outstanding updates and required prerequisites. `PLANNED` means a package is still awaiting download.
 
+**Server 2019 提示 KB5143582 不适用时**，先查看“修复方案”。例如，`17763.107` 需要先核对 KB5005112 或覆盖它的服务堆栈更新，再按需安装 KB5062557 或适用的后续累积更新。整机重启后重新扫描，确认系统至少为 `17763.7558`，已安装的服务堆栈至少为 `17763.7557`。再由 Windows 评估 KB5143582 或已核实的替代更新。WSUS 可下载不保证本机适用。遇到“不适用”请勿强装，也不能判定已修复。
+
+**If Server 2019 reports that KB5143582 is inapplicable**, open **Remediation**. For example, on `17763.107`, check for KB5005112 or a superseding servicing stack update, then install KB5062557 or a later applicable cumulative update if needed. Reboot and rescan. Verify that Windows is at least `17763.7558` and the installed servicing stack is at least `17763.7557`. Have Windows reassess KB5143582 or a verified replacement. A WSUS download cannot establish applicability. If Windows rejects the update, do not force it or mark the fix complete.
+
 **为其他机器备包。** 在“下载所选”中选择目标系统。例如，Server 2016 和 Windows 10 1607 x64 共用 Build 14393 的 [KB5134638](https://support.microsoft.com/help/5134638)。为 KB5134786 或 KB5143581 备包时，按需先选该服务堆栈更新，再选 KB5062560，最后选目标包。前置包本身不能证明漏洞已修复。
 
 **Staging for another machine.** Choose its OS under **Download selected**. Server 2016 and Windows 10 1607 x64 share [KB5134638](https://support.microsoft.com/help/5134638) on build 14393. For KB5134786 or KB5143581, select missing prerequisites in order, first the servicing stack update and then KB5062560, followed by the target package. Prerequisites alone do not establish remediation.
@@ -398,9 +402,9 @@ If you need the KB5137299 MSU and WSUS does not provide it, use an approved inte
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.8.5 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.8.6 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.8.5 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.8.6 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

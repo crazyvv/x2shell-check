@@ -399,10 +399,32 @@ pub fn finish_patch_copy(
             "Clipboard unavailable. Try again.",
         );
     }
+    if check.data["Remediation"][index]["KB"] == "KB5143582"
+        && let Some(details) = windows_prerequisites(&check.data, lang)
+    {
+        return format!(
+            "{}\n{details}",
+            lang.pair("命令已复制，尚未执行。", "Command copied, not executed.")
+        );
+    }
     lang.pair(
         "已复制 PowerShell 安装命令，尚未执行。请先确认适用性和前置包。",
         "PowerShell install command copied, not run. Check applicability and prerequisites first.",
     )
+}
+
+pub fn windows_prerequisites(data: &Value, l: Lang) -> Option<String> {
+    let iis = &data["Decision"]["IIS"];
+    iis["InstallReadiness"].as_str()?;
+    let stack = data["ServicingStackRevision"]
+        .as_u64()
+        .map(|rev| format!("17763.{rev}"))
+        .unwrap_or_else(|| l.pair("未核实", "Unverified"));
+    Some(format!(
+        "KB5143582    Windows {}    SSU {stack}\n{}",
+        val(&iis["Version"]),
+        l.pair(&val(&iis["Advice"]), &val(&iis["AdviceEn"]))
+    ))
 }
 
 pub fn remediation(data: &Value, l: Lang) -> String {
@@ -454,7 +476,10 @@ pub fn remediation(data: &Value, l: Lang) -> String {
         val(&iis["Minimum"]),
         l.field(iis, "PatchState")
     ));
-    s.push(l.pair(&val(&iis["Advice"]), &val(&iis["AdviceEn"])));
+    s.push(
+        windows_prerequisites(data, l)
+            .unwrap_or_else(|| l.pair(&val(&iis["Advice"]), &val(&iis["AdviceEn"]))),
+    );
     s.push(format!(
         "{}   {}",
         l.pair("最近启动 UTC", "Last boot UTC"),
@@ -482,6 +507,28 @@ pub fn attribution(data: &Value, l: Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_prerequisites_show_local_versions_without_inventing_an_ssu() {
+        let mut data = serde_json::json!({"Decision":{"IIS":{"Version":"10.0.17763.107",
+            "Advice":"先核对 KB5005112","AdviceEn":"Check KB5005112 first"}}});
+        assert!(windows_prerequisites(&data, Lang::Both).is_none());
+        data["Decision"]["IIS"]["InstallReadiness"] = "NEEDS_LCU".into();
+        let note = windows_prerequisites(&data, Lang::Both).unwrap();
+        for expected in [
+            "KB5143582",
+            "17763.107",
+            "未核实",
+            "Unverified",
+            "先核对",
+            "Check KB5005112 first",
+        ] {
+            assert!(note.contains(expected));
+        }
+        data["ServicingStackRevision"] = 7557.into();
+        let note = windows_prerequisites(&data, Lang::En).unwrap();
+        assert!(note.is_ascii() && note.contains("SSU 17763.7557"));
+    }
+
     #[test]
     fn patch_actions_distinguish_installed_superseded_missing_and_unknown() {
         use PatchAction::*;

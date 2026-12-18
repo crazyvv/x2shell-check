@@ -83,6 +83,11 @@ impl Actions {
             };
             // One local path per KB and format. Never reuse an earlier
             // prerequisite's variable or copy a command from server metadata.
+            if kb == "KB5143582" {
+                for note in crate::nemes_local::KB5143582_PRECHECK {
+                    commands.push(format!("# {note}"));
+                }
+            }
             let var = format!("${kb}_{kind}");
             commands.push(format!("# {var}='{path}'"));
             if kind == "CAB" {

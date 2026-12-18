@@ -39,8 +39,8 @@
   NOT_APPLICABLE 表示已确认未安装对应组件（.NET Framework 或 Windows IIS Web 服务器）。
   NOT_REQUIRED identifies a verified IIS hotpatch that takes effect without a reboot.
   NOT_REQUIRED 仅指已核实的免重启 IIS 热补丁。
-  Decision.Plan.KBs lists applicable updates. CoveredKBs lists actual installed packages. MissingKBs lists updates to install.
-  Decision.Plan.KBs 列出本机适用的更新，CoveredKBs 列出检出的安装包，MissingKBs 列出需补装的更新。
+  Decision.Plan.KBs lists applicable updates. CoveredKBs lists actual installed packages. MissingKBs lists missing baseline updates. Check prerequisites and applicability before installation.
+  Decision.Plan.KBs 列出本机适用的更新，CoveredKBs 列出检出的安装包，MissingKBs 列出缺失的基线更新，安装前请核实前置条件与适用性。
   MissingCount is null when the count is unverified. Check UnverifiedKBs and coverage gaps before closing the case.
   MissingCount 为 null 表示缺失数量待核实。请查看 UnverifiedKBs 和采集缺口后再判断是否完成整改。
   The check distinguishes IIS components, the World Wide Web Publishing Service (W3SVC) and W3C logging.
@@ -544,6 +544,10 @@ $NemesEnglish = @{
     'IIS 更新已核实，请复核审计缺口。' = 'The IIS update is verified. Review the audit gaps.'
     '未安装 .NET Framework。IIS 更新和 Windows 版本已核实。' = '.NET Framework is absent. The IIS update and Windows version are verified.'
     '未安装 .NET Framework 和 IIS Web 服务，两项均不适用，无需安装对应补丁。历史审计覆盖单独列示。' = 'Neither .NET Framework nor IIS Web Server is installed. Neither check requires a patch. Historical audit coverage is shown separately.'
+    'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。' = 'Windows is below build 17763.7558. Do not install KB5143582 directly yet. Install KB5005112 if needed, then KB5062557 or a later cumulative update. Reboot and rescan.'
+    '服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。' = 'The servicing stack is below 17763.7557. Before installing KB5143582, install an applicable cumulative update containing the required SSU. Reboot and rescan.'
+    'KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' = 'KB5143582 version prerequisites are met. Verify applicability and superseding updates with Windows Update. A successful download does not confirm applicability. Reboot and rescan after updating.'
+    'KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。' = 'KB5143582 prerequisites are unverified. First confirm Windows build 17763.7558 or later and an installed servicing stack of at least 17763.7557.'
     'Windows 版本低于 IIS 修复基线。请安装适用的 Windows 安全更新并整机重启。' = 'The Windows version is below the IIS baseline. Install the applicable Windows security update and reboot the host.'
     '已核实 IIS 热补丁和对应系统版本，本项无需重启。' = 'The IIS hotpatch and matching OS version are verified. This fix needs no reboot.'
     '未安装 IIS Web 角色和 W3SVC，本项无需安装补丁或重启。' = 'The IIS Web Server role and W3SVC are absent. This check requires no update or reboot.'
@@ -968,8 +972,8 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.5'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
-        CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
+        ToolVersion = '2.8.6'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null; ServicingStackRevision = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
@@ -1234,6 +1238,16 @@ function Get-FrameworkDecision($Data,$State) {
     New-PatchDecision 'CVE-2026-142748' $State $restart $advice $Data.Baseline $Data.Updates ($minima -join ', ') ($versions -join ', ')
 }
 
+# See https://support.microsoft.com/help/5143582. Prerequisites alone do not prove applicability.
+# 前置版本仅用于指导安装顺序，不能证明补丁适用或已修复。
+function Get-Nemes17763Readiness($Ubr,$StackRevision) {
+    if ($null -eq $Ubr) { return 'UNKNOWN' }
+    if ($Ubr -lt 7558) { return 'NEEDS_LCU' }
+    if ($null -eq $StackRevision) { return 'UNKNOWN' }
+    if ($StackRevision -lt 7557) { return 'NEEDS_SSU' }
+    'PREREQS_MET'
+}
+
 function Get-IisDecision($Data) {
     $scope=Get-IisScope $Data
     if ($scope -ne 'APPLICABLE') {
@@ -1291,7 +1305,21 @@ function Get-IisDecision($Data) {
     } else {
         $advice='核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。'
     }
-    New-PatchDecision 'CVE-2026-105519' $state $restart $advice $base $Data.IISUpdates $minimum $version
+    $readiness=$null
+    if ($build -eq 17763 -and $kb -eq 'KB5143582' -and $Data.Elevated -and
+        $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
+        ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
+        $readiness=Get-Nemes17763Readiness $ubr $Data.ServicingStackRevision
+        $advice=switch ($readiness) {
+            NEEDS_LCU { 'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。' }
+            NEEDS_SSU { '服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。' }
+            PREREQS_MET { 'KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' }
+            UNKNOWN { 'KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。' }
+        }
+    }
+    $decision=New-PatchDecision 'CVE-2026-105519' $state $restart $advice $base $Data.IISUpdates $minimum $version
+    if ($readiness) { Add-Member -InputObject $decision -NotePropertyName InstallReadiness -NotePropertyValue $readiness }
+    $decision
 }
 
 # Only recommend a missing package if the corresponding installed branch is old.
@@ -5051,7 +5079,10 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
             }
         })
         Write-Host "需补装 / Missing KBs  $($missing -join ', ')"
-        Write-Host "前置包 / Prerequisites  $(if ($required.Count) { $required -join ', ' } else { '无 / None' })"
+        if ($Data.Decision.IIS.InstallReadiness) {
+            Write-Host "$($Data.Decision.IIS.Advice) / $($Data.Decision.IIS.AdviceEn)"
+        }
+        Write-Host "前置包 / Prerequisites  $(if ($required.Count) { $required -join ', ' } elseif ($Data.Decision.IIS.InstallReadiness) { '见 IIS 建议 / See IIS guidance' } else { '无 / None' })"
     } catch { return $result }
 
     if ($OssCsv) {
@@ -5470,7 +5501,26 @@ function Get-QfeInventory {
     Get-CimInstance -ClassName Win32_QuickFixEngineering -Property HotFixID,InstalledOn -OperationTimeoutSec 15 -ErrorAction Stop
 }
 
-function Get-CbsInventory($Inventory) {
+# Inspect installed CBS packages during the same enumeration. The Version key can include staged stacks.
+# 复用 CBS 包清单，仅读取已安装的服务堆栈。Version 键也可能包含暂存的版本。
+function Get-Nemes17763StackRevision($Packages,$Names) {
+    $latest=$null
+    try {
+        foreach ($name in $Names) {
+            if ($name -notmatch '\APackage_for_ServicingStack(?:_[0-9]+)?~31bf3856ad364e35~amd64~~17763\.([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})\z') { continue }
+            $revision=[long]$Matches[1]
+            if ($revision -eq 0 -or $revision -gt 65535 -or [int]$Matches[2] -gt 65535 -or [int]$Matches[3] -gt 65535) { continue }
+            $key=$Packages.OpenSubKey($name,$false)
+            if (!$key) { return $null }
+            try { $state=$key.GetValue('CurrentState') } finally { $key.Dispose() }
+            if ($state -isnot [int]) { return $null }
+            if ($state -in 0x70,0x80 -and $revision -gt $latest) { $latest=$revision }
+        }
+    } catch { return $null }
+    $latest
+}
+
+function Get-CbsInventory($Inventory,$StackRevision) {
     # Exact Microsoft identities only. A staged package never proves installation.
     # 仅接收匹配的微软包标识，已暂存的包不能证明安装成功。
     $path='SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
@@ -5479,6 +5529,7 @@ function Get-CbsInventory($Inventory) {
     try {
         $names=$packages.GetSubKeyNames()
         if ($names.Count -gt 100000) { throw 'CBS' }
+        if ($null -ne $StackRevision) { $StackRevision.Value=Get-Nemes17763StackRevision $packages $names }
         foreach ($name in $names) {
             if ($name -notmatch '^Package_for_(KB[0-9]{7,8})~31bf3856ad364e35~') { continue }
             $id=$Matches[1]
@@ -5571,6 +5622,7 @@ function Get-UpdateEvidence {
     $r.IISRestart=if ($iisScope -eq 'NOT_APPLICABLE') { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
     $r.IISUpdates=@()
     $r.IISBaseline=if (!$maintenanceOnly) { $iisBase }
+    $r.ServicingStackRevision=$null
     $r.Restart=if ($r.FrameworkInstalled -eq $false) { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
     $r.Updates=@()
     if (!$r.Baseline -and !$iisBase) { return }
@@ -5608,9 +5660,12 @@ function Get-UpdateEvidence {
         }
     } catch { $complete=$false; Add-Gap Update '无法读取本机 QFE 补丁清单' }
     try {
-        foreach ($pkg in (Get-CbsInventory $inventory)) {
+        $stack=$null
+        $stackRef=if ($r.Build -eq 17763 -and 'KB5143582' -in $r.IISBaseline.KBs) { [ref]$stack }
+        foreach ($pkg in (Get-CbsInventory $inventory $stackRef)) {
             Add-UpdateRegistration $inventory[$pkg.KB] $true $pkg.Installed $pkg.Day $pkg.At
         }
+        $r.ServicingStackRevision=$stack
     } catch { $complete=$false; Add-Gap Update 'CBS 已安装包清单读取不完整' }
     $bootTime=if ($r.BootUtc) { [datetimeoffset]::Parse($r.BootUtc).UtcDateTime }
     $bootRecord=$null
@@ -7888,6 +7943,10 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
             Get-NemesManualSteps -English:$English
             $shown=$true
         }
+        if ($item.KB -eq 'KB5143582') {
+            if ($English) { 'Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later.' }
+            else { '安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。' }
+        }
         if ($English) { "$($item.KB) $($item.PackageType) · Precheck" }
         else { "$($item.KB) $($item.PackageType) · 预检" }
         $item.PrecheckCommand
@@ -8232,6 +8291,10 @@ function Get-NemesRemediation($Data) {
         $state,$zh,$en=if ($kb -in ($plan.MissingKBs -split ',\s*')) { 'MISSING','需补装','Missing' }
             elseif ($kb -in ($plan.UnverifiedKBs -split ',\s*')) { 'REVIEW','待核实','Review' }
             else { 'REGISTERED','已登记，另核对生效状态','Registered. Check activation separately' }
+        if ($kb -eq 'KB5143582' -and $Data.Decision.IIS.InstallReadiness) {
+            $zh+="。$($Data.Decision.IIS.Advice)"
+            $en+=". $($Data.Decision.IIS.AdviceEn)"
+        }
         $row=@($Data.Updates)+@($Data.IISUpdates) | Where-Object { $_.Found -and $_.KB -eq $kb } | Select-Object -First 1
         [ordered]@{ KB=$kb; Components=$parts -join ' + '; State=$state; StatusZh=$zh; StatusEn=$en
             EvidenceKB=$row.EvidenceKB; Includes=if ($merged) { 'KB5134786' } else { '' } }
@@ -8629,8 +8692,8 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 <div class="note">
 <p>先保全可疑主机证据，优先处理公网服务、Exchange 和 SharePoint。备份应用和数据，按系统版本与每个 .NET 分支核对上方 KB，再通过 Windows Update 或微软离线安装包安装缺失更新。同步更新部署镜像和模板。<span lang="en">Preserve evidence on suspicious hosts first. Prioritize internet-facing services, Exchange and SharePoint. Back up applications and data. Match KBs to the OS and each .NET branch, install missing updates through Windows Update or Microsoft offline packages, and refresh deployment images and templates.</span></p>
 <p>按已安装的 .NET Framework 分支核对 12 月 8 日更新。仅在安装 IIS Web 服务时核对 12 月 10 日 Windows 带外更新。已确认的替代更新可计入覆盖范围。同一更新可修复两项时，补装清单只列一次。<span lang="en">Check the December 8 update for each installed .NET Framework branch. Check the December 10 Windows out-of-band update for IIS only when the IIS web service is installed. Verified replacements count toward coverage. A single update that fixes both issues appears only once in the missing list.</span></p>
-<p>先核实本机安装的组件，只补装“需补装”中列出的更新。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看两项检查的版本和重启结论。<span lang="en">Check the installed components and install only the KBs under Missing KBs. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for both checks.</span></p>
-<p>常规更新可一并安装后整机重启一次。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Install all applicable regular updates, then perform a full reboot. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
+<p>“需补装”列出缺失的基线更新。请先按各项建议核实前置条件和适用性，按顺序安装。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看两项检查的版本和重启结论。<span lang="en">Missing KBs lists baseline gaps. Check the prerequisites and applicability for each update and install in the required order. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for both checks.</span></p>
+<p>按更新要求整机重启。如需先安装前置包，请重启后复查，再确认目标补丁是否适用。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Reboot as required. If prerequisites are needed, reboot and rescan after installing them, then reassess applicability. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
 </div>
 <h2>临时缓解措施（无法立即升级时） / Temporary mitigations · CVE-2026-142748</h2>
 <div class="note">

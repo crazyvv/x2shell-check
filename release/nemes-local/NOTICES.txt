@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.5
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.6
 独立版程序 / Standalone executable    IIS-check.exe
 
 基线来源 / Baseline source
@@ -10,6 +10,11 @@ The built-in baseline uses the 2026-12-16 snapshot of Microsoft's December 2026
 MSRC CVRF data. Verify any later superseding updates separately.
 
 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
+
+Server 2019 的 KB5143582 前置条件 / Server 2019 prerequisites for KB5143582
+https://support.microsoft.com/help/5005112
+https://support.microsoft.com/en-us/servicing/os/windows-10/2025/07/july-8-2025-kb5062557-os-build-17763-7558
+https://support.microsoft.com/en-us/servicing/os/windows-10/2026/12/kb5143582-windows-10-1809-security-update
 
 下载与手动安装 / Downloads and manual installation
 --------------------------------------------------

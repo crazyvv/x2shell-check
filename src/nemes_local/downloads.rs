@@ -1389,6 +1389,26 @@ mod tests {
 
     #[cfg(feature = "desktop")]
     #[test]
+    fn server_2019_row_stages_prerequisites_first_even_if_dotnet_is_covered() {
+        let data = json!({"Elevated":true,"Build":17763,"ProductType":3,"UBR":107,
+            "Decision":{"Plan":{"KBs":"KB5137289, KB5143582","CoveredKBs":"KB5137289","MissingKBs":"KB5143582"}}});
+        let focused = remediation_input(data, 1).unwrap();
+        let mut order = plan(&focused);
+        order.ssu = Some(2110);
+        order.prepare(|_| {});
+        let targets = order
+            .items
+            .iter()
+            .map(|r| {
+                assert_eq!(r["State"], "PLANNED");
+                r["ForKB"].as_str().unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(targets, ["KB5005112", "KB5062557", "KB5143582"]);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
     fn row_includes_an_ssu_only_when_required_by_a_missing_rollup() {
         for (ubr, required) in [(8245, true), (8246, false)] {
             let data = json!({"Elevated":true,"Build":14393,"ProductType":3,"UBR":ubr,

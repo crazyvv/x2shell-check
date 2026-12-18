@@ -317,7 +317,7 @@ For both CVEs, these four releases lack verified applicable KBs and fixed-versio
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.8.5 本机复验 / Verify remediation
+### 2.8.6 本机复验 / Verify remediation
 
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
@@ -787,9 +787,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.5 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.8.6 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.5 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.8.6 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -817,9 +817,9 @@ For example, Windows 11 26H2 with only .NET Framework 4.8.1 and no IIS requires 
 
 **This reference assumes both CVEs apply to an initially unpatched host.** The .NET Framework update addresses CVE-2026-142748 and the out-of-band Windows update addresses CVE-2026-105519 in IIS. Match the product and build. Use the 3.5 row for 3.5 alone. For 3.5 alongside 4.x, use the mixed row when available or the matching 4.x row otherwise. Counts reflect deduplication and verified supersedence. Verified replacements and eligible hotpatches need no duplicate installation.
 
-UBR 为系统版本最后一段，例如 Server 2022 的常规修复基线为 10.0.20348.6019。Build 26100 要区分服务器和客户端。常规更新可在同一维护窗口安装，全部完成后整机重启一次。仅重启 IIS 或回收应用池无法代替整机重启。
+UBR 为系统版本最后一段，例如 Server 2022 的常规修复基线为 10.0.20348.6019。Build 26100 要区分服务器和客户端。如有前置更新，请按要求分阶段安装和重启。完成常规修复后请整机重启。仅重启 IIS 或回收应用池无法代替整机重启。
 
-UBR is the last part of the OS version. For example, the standard Server 2022 baseline is 10.0.20348.6019. Build 26100 has different server and client updates. Install all applicable standard updates in one maintenance window and reboot the host once after installation. Restarting IIS or recycling application pools is insufficient.
+UBR is the last part of the OS version. For example, the standard Server 2022 baseline is 10.0.20348.6019. Build 26100 has different server and client updates. Follow any prerequisite installation and reboot steps first. Reboot the host after the standard fixes. Restarting IIS or recycling application pools is insufficient.
 
 | Windows | Build | .NET Framework | CVE-2026-142748 · .NET | CVE-2026-105519 · IIS | 合并后最少 KB / Minimum KBs | 数量 / Count | IIS UBR |
 | --- | --- | --- | --- | --- | --- | ---: | ---: |
@@ -848,6 +848,8 @@ UBR is the last part of the OS version. For example, the standard Server 2022 ba
 
 - **Build 14393 的安装顺序。** 上表数量仅统计漏洞修复包。Server 2016 或 Windows 10 1607 x64 需要 KB5134786 或 KB5143581 时，微软建议先装服务堆栈更新 [KB5134638](https://support.microsoft.com/help/5134638)（2026-12-08）或更新版本，再确认已装 [KB5062560](https://support.microsoft.com/help/5062560) 或后续系统累积更新，最后安装目标包。若需补装 KB5062560，服务堆栈更新是必需前置。已满足的前置项可跳过。仅需 .NET 4.8 的 KB5137295 时不追加这两项。
   **Build 14393 installation order.** Counts above cover only the CVE fixes. For KB5134786 or KB5143581 on Server 2016 or Windows 10 1607 x64, Microsoft recommends installing servicing stack update [KB5134638](https://support.microsoft.com/help/5134638) (December 8, 2026) or later first. Ensure [KB5062560](https://support.microsoft.com/help/5062560) or a later cumulative OS update is installed before the target package. KB5062560 itself requires the servicing stack update. Skip satisfied prerequisites. KB5137295 for .NET 4.8 alone does not add these steps.
+- **Server 2019 先查前置版本。** 例如，`17763.107` 无法直接安装 [KB5143582](https://support.microsoft.com/en-us/servicing/os/windows-10/2026/12/kb5143582-windows-10-1809-security-update)。先核实已安装 [KB5005112](https://support.microsoft.com/help/5005112) 或覆盖它的服务堆栈更新（SSU），再按需安装 [KB5062557](https://support.microsoft.com/en-us/servicing/os/windows-10/2025/07/july-8-2025-kb5062557-os-build-17763-7558) 或适用的后续累积更新（LCU）。整机重启，确认系统至少为 `17763.7558` 且已安装的 SSU 至少为 `17763.7557`，再评估 KB5143582 或经核实的替代包。前置包不计入上表数量。
+  **Check Server 2019 prerequisites first.** Build `17763.107` cannot take KB5143582 directly. Verify that KB5005112 or a superseding servicing stack update (SSU) is installed. If needed, install KB5062557 or a later applicable cumulative update (LCU). Reboot and verify both the OS build (`17763.7558` or later) and the installed SSU (`17763.7557` or later). Then reassess KB5143582 or a verified replacement. The counts above exclude prerequisites.
 - **一个补丁可覆盖两项的特例。** 在 Build 14393 上，[KB5143581](https://support.microsoft.com/help/5143581) 替代 [KB5134786](https://support.microsoft.com/help/5134786)，覆盖 IIS、.NET 3.5 和 4.6.2 至 4.7.2。仅使用这些分支时（含 3.5 与 4.6.2 至 4.7.2 共存）可安装 [KB5143581](https://support.microsoft.com/help/5143581) 一项，再核实文件和重启。安装了 .NET 4.8 时还需 [KB5137295](https://support.microsoft.com/help/5137295)，包括 3.5 与 4.8 共存的主机。[KB5134786](https://support.microsoft.com/help/5134786) 本身没有 IIS 修复。
   **One-package exception.** On build 14393, [KB5143581](https://support.microsoft.com/help/5143581) supersedes [KB5134786](https://support.microsoft.com/help/5134786) and covers IIS, .NET 3.5 and 4.6.2 through 4.7.2. For any combination of those branches alone, install [KB5143581](https://support.microsoft.com/help/5143581) and verify files and reboot. Systems with 4.8 also need [KB5137295](https://support.microsoft.com/help/5137295), including when 3.5 is present. [KB5134786](https://support.microsoft.com/help/5134786) alone lacks the IIS fix.
 - **14393 未安装 IIS，只有 .NET 3.5。** 本机清单仅列 KB5134786。若已安装替代包 KB5143581，`CoveredKBs` 记录 KB5143581，无需补装 KB5134786。
@@ -905,9 +907,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 **Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
 
-2.8.5 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.8.6 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.8.5 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.8.6 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

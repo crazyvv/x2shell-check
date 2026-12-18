@@ -199,11 +199,11 @@ $scenario.Data.Decision.Plan.CoveredKBs='KB5143581'
 Test-WsusPlan READY 'INSTALLED'
 # Server 2019 SSU chain and Server 2022 domain controller.
 # 覆盖 Server 2019 的维护堆栈前置要求和 Server 2022 域控制器。
-Start-WsusPlan 17763 1 'KB5143582'
+Start-WsusPlan 17763 107 'KB5143582'
 Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED,BLOCKED'
 $scenario.SSU=2110
 Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5005112,KB5062557,KB5143582'
-Start-WsusPlan 17763 1 'KB5143582'
+Start-WsusPlan 17763 107 'KB5143582'
 $scenario.SSU=2111
 Test-WsusPlan READY 'INSTALLED,VERIFIED,VERIFIED' 1 'KB5062557,KB5143582'
 Start-WsusPlan 17763 7558 'KB5143582'

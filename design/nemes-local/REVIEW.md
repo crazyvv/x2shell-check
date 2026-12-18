@@ -4,6 +4,23 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.6 Server 2019 前置更新 / Server 2019 prerequisites
+
+在 IIS Web 服务已安装、KB5143582 确认缺失且无证据冲突的测试机上，对比 Rust 与 PowerShell 的 `Decision.IIS.InstallReadiness`。从 CBS 读取本机已安装的服务堆栈修订号 `ServicingStackRevision`，排除仅暂存或待安装的包。
+
+Compare `Decision.IIS.InstallReadiness` in Rust and PowerShell on a host with the IIS web service installed, KB5143582 confirmed missing and no conflicting evidence. Check `ServicingStackRevision` against the installed servicing stack in CBS. Exclude staged and pending packages.
+
+| 系统版本 / OS build | 已安装 SSU / Installed SSU | 预期结果 / Expected |
+| --- | --- | --- |
+| 17763.107 或 17763.7557 / either build | 任意或未知 / Any or unknown | `NEEDS_LCU` |
+| 17763.7558 | 17763.7556 | `NEEDS_SSU` |
+| 17763.7558 | 不可核实 / Unverified | `UNKNOWN` |
+| 17763.7558 | 17763.7557 | `PREREQS_MET` |
+
+`PREREQS_MET` 仅说明达到安装前置版本。四种结果均不能据此判定修复完成。确认 WSUS 可取包、缓存命中或安装程序返回“不适用”均不会触发自动安装或改变修复结论。
+
+`PREREQS_MET` confirms only the prerequisite versions. None of these results establishes remediation. Verify that WSUS availability, a cached file or an installer reporting “not applicable” never triggers installation or changes the verdict.
+
 ## 2.8.5 桌面版已下载补丁与单项命令 / Downloaded packages and per-KB commands
 
 - 在 GPUI 和 Win32 中重新打开程序。确认启动时不自动扫描。点击“开始扫描”，核对制定本机补丁计划时以只读方式检查程序旁的 `Packages`。仅匹配本机和内置目录且通过校验的完整包应显示“已下载”，点击后打开目录且不重复下载。已安装或被替代更新覆盖时应优先显示“已安装”。
@@ -422,9 +439,9 @@ The baseline uses the 16 December 2026 MSRC snapshot. Sections 5 and 6 of the [o
 | 安装与启动 / Timing | `Updates[]`、`Restart` | `IISUpdates[]`、`IISRestart` |
 | 独立判定 / Verdict | `Decision.Framework` | `Decision.IIS` |
 
-`Decision.Plan.KBs` 和 `Decision.Plan.Count` 给出标准补丁组合与数量，具体缺项取决于已有更新和有效替代包。两项分别核对当前安装和更新时序。常规修复可以在所有更新安装完成后整机重启一次。使用 `Decision.Risk`、`Decision.RiskEn` 和 `Decision.ExitCode` 汇总。旧字段 `Decision.PatchState` 仅表示 .NET 状态。无 IIS Web 服务时仍需核实 .NET，且不能忽略告警。
+`Decision.Plan.KBs` 和 `Decision.Plan.Count` 给出标准补丁组合与数量，具体缺项取决于已有更新和有效替代包。两项分别核对当前安装和更新时序。先按前置包要求分阶段重启，常规修复完成后再整机重启。使用 `Decision.Risk`、`Decision.RiskEn` 和 `Decision.ExitCode` 汇总。旧字段 `Decision.PatchState` 仅表示 .NET 状态。无 IIS Web 服务时仍需核实 .NET，且不能忽略告警。
 
-Compare the standard package list and count in `Decision.Plan` with installed updates and verified replacements to identify missing items. Each check verifies current registration and installation order. One full reboot after both standard updates is sufficient. Aggregate using `Decision.RiskEn` and `Decision.ExitCode`. Legacy `Decision.PatchState` reflects .NET alone. Even without Windows IIS, verify .NET and review any alerts.
+Compare the standard package list and count in `Decision.Plan` with installed updates and verified replacements to identify missing items. Each check verifies current registration and installation order. Follow prerequisite reboot instructions, then reboot the host after the standard fixes. Aggregate using `Decision.RiskEn` and `Decision.ExitCode`. Legacy `Decision.PatchState` reflects .NET alone. Even without Windows IIS, verify .NET and review any alerts.
 
 ### Build 14393 前置核查 / Build 14393 prerequisite checks
 
