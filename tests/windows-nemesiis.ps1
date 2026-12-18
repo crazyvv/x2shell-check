@@ -154,7 +154,7 @@ public static class NemesWindow {
     private const string WsusOrigin = "https://wsus.example.test:8443";
     private static bool Click(IntPtr hwnd, uint expectedPid, int id) {
         // Never open Explorer, change the clipboard, contact WSUS or confirm a transfer.
-        if ((id == 20 || id == 22 || id == 23) || id == 107 || id == 202 || id == 203 ||
+        if ((id == 20 || id == 22 || id == 23) || (id >= 50 && id <= 52) || id == 107 || id == 202 || id == 203 ||
             (id == 1 && ReadText(hwnd, 128) != SettingsDialog && ReadText(hwnd, 128) != ManualDialog)) return false;
         IntPtr button = Button(hwnd, expectedPid, id, true);
         return button != IntPtr.Zero && PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
@@ -342,6 +342,24 @@ public static class NemesWindow {
                 CheckEndpoint(dialog, pid, false, "", "8530", false)) return true;
         }
         return false;
+    }
+    public static bool IsOffline(IntPtr hwnd) {
+        return IsWindowEnabled(hwnd) && ReadText(GetDlgItem(hwnd, 17), 256) == "离线 / Offline";
+    }
+    // Only oss-packages.csv is auto-loaded. Cancel before any download.
+    public static bool CheckStartupCsv(IntPtr hwnd, uint pid, string csv, string build) {
+        string expected = "OSS   " + System.IO.Path.GetFileName(csv);
+        if (!IsWindowEnabled(hwnd) || ReadText(GetDlgItem(hwnd, 17), 256) != expected) return false;
+        IntPtr picker = OpenDialog(hwnd, pid, 19, DownloadDialog);
+        if (picker == IntPtr.Zero || !ReadText(GetDlgItem(picker, 203), 128).Contains("Review CSV") ||
+            !RecommendedSystem(GetDlgItem(picker, 201), pid, build) ||
+            !PreferredFormat(picker, pid, build == "20348" ? "KB5137287" : "KB5137282", "MSU ") ||
+            !CloseDialog(hwnd, pid, picker, 2, expected)) return false;
+        IntPtr settings = OpenDialog(hwnd, pid, 16, SettingsDialog);
+        return settings != IntPtr.Zero &&
+            String.Equals(ReadText(GetDlgItem(settings, 123), 1024), csv, StringComparison.OrdinalIgnoreCase) &&
+            Button(settings, pid, 1, true) != IntPtr.Zero &&
+            CloseDialog(hwnd, pid, settings, 102, "离线 / Offline");
     }
     // Validate a temporary file outside the EXE folder. Never contact a server.
     public static bool CheckOssSettings(IntPtr hwnd, uint pid, string csv) {
@@ -555,6 +573,34 @@ public static class NemesWindow {
         IntPtr button = Button(hwnd, expectedPid, 20, true);
         return button != IntPtr.Zero && ReadText(button, 128) == "打开补丁目录 / Open packages";
     }
+    // Only click the navigation tabs. Wait for the asynchronous tab change and row layout.
+    public static bool SelectPatchTab(IntPtr hwnd, uint pid, bool show, int count) {
+        if (count < 0 || count > 3 || !Click(hwnd, pid, show ? 36 : 33)) return false;
+        for (int attempt=0; attempt<60; attempt++) {
+            System.Threading.Thread.Sleep(50);
+            if (Button(hwnd, pid, 36, !show) == IntPtr.Zero || Button(hwnd, pid, 33, show) == IntPtr.Zero) continue;
+            bool ready = true;
+            for (int i=0; i<3; i++) {
+                IntPtr label = GetDlgItem(hwnd, 60+i), button = GetDlgItem(hwnd, 50+i);
+                bool visible = show && i < count;
+                if (!OwnedBy(label, pid) || !OwnedBy(button, pid) || IsWindowVisible(label) != visible ||
+                    IsWindowVisible(button) != visible || (!visible && IsWindowEnabled(button))) ready = false;
+            }
+            if (ready) return true;
+        }
+        return false;
+    }
+    public static bool CheckPatchRow(IntPtr hwnd, uint pid, int index, string kb, string components, string evidence, string state) {
+        string title = ReadText(GetDlgItem(hwnd, 60+index), 512);
+        bool hasEvidence = !String.IsNullOrWhiteSpace(evidence);
+        bool missing = state == "MISSING" && !hasEvidence;
+        bool installed = state == "REGISTERED" && hasEvidence;
+        string expected = missing ? "下载补丁 / Download patch" : installed ? "已安装 / Installed" : "待核实 / Needs review";
+        IntPtr button = Button(hwnd, pid, 50+index, missing);
+        return !String.IsNullOrEmpty(kb) && title.StartsWith(kb, StringComparison.Ordinal) &&
+            title.Contains(components) && (!hasEvidence || title.Contains(evidence)) &&
+            button != IntPtr.Zero && ReadText(button, 128) == expected;
+    }
     // Check the launched app's summary without copying host details into the CI log.
     public static bool HasDualResult(IntPtr hwnd, uint expectedPid) {
         IntPtr body = GetDlgItem(hwnd, 10);
@@ -739,6 +785,14 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
     catch { throw 'Unable to parse the exported GUI scan JSON' }
     Assert-Test ($scan.FinishedUtc -and ([datetimeoffset]$scan.FinishedUtc) -le $completedBy.AddMilliseconds(100)) 'editing the address and exporting use the already completed scan'
     if ($Compat) {
+        $rows=$scan.Remediation
+        Assert-Test ($null -ne $rows -and [NemesWindow]::SelectPatchTab($Window,$App.Id,$true,$rows.Count)) 'Remediation shows only the rows present in the exported scan'
+        for ($i=0; $i -lt $rows.Count; $i++) {
+            $row=$rows[$i]
+            Assert-Test ([NemesWindow]::CheckPatchRow($Window,$App.Id,$i,$row.KB,[string]$row.Components,[string]$row.EvidenceKB,$row.State)) "Remediation row $i matches the KB, components, evidence, action and enabled state"
+        }
+        Assert-Test ([NemesWindow]::SelectPatchTab($Window,$App.Id,$false,0)) 'returning to Overview hides and disables all per-KB actions'
+        Write-Host "PASS  Win32 remediation actions match scan / 修复方案逐项核对通过，未触发下载  rows=$($rows.Count)"
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'manual package selection remains available after report export'
         Assert-Test ([NemesWindow]::CheckPackageControls($Window,$App.Id)) 'exporting a report does not enable copy actions'
         Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id,$os.BuildNumber)) 'open and cancel manual selection with the local system recommended after export'
@@ -756,7 +810,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
     Write-Host 'PASS  GUI kept results in memory and exported all three files on request / 图形窗口仅在用户请求后导出本次扫描的三份报告'
 }
 
-function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Before) {
+function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Before, [string[]]$StartupCsv) {
     # Keep the process handle open to retain ExitCode on Windows PowerShell 5.1.
     # 等待本次启动的窗口显示结果，再发出正常关闭请求并核对退出码。
     $null=$App.Handle
@@ -791,10 +845,21 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                         Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'Win32 download button is enabled before scanning or entering an address'
                         Assert-Test ([NemesWindow]::CheckPackageControls($window,$App.Id)) 'Open packages and Manual install are available before scanning, copy actions hidden'
+                        $defaultCsv=Join-Path $exeFolder 'oss-packages.csv'
+                        if ($StartupCsv -contains $defaultCsv) {
+                            Assert-Test ([NemesWindow]::CheckStartupCsv($window,$App.Id,$defaultCsv,$os.BuildNumber)) 'Win32 loads oss-packages.csv, offers the local MSU, and can clear the source'
+                            Write-Host 'PASS  Startup CSV matched before scanning / 启动时自动加载 oss-packages.csv，扫描前已匹配本机补丁'
+                        } else {
+                            Assert-Test ([NemesWindow]::IsOffline($window)) 'without oss-packages.csv the GUI starts offline even with one other valid CSV'
+                        }
                         Assert-Test ([NemesWindow]::ReadManualGuide($window,$App.Id)) 'read-only CAB and MSU manual instructions open before any WSUS setup'
                         Write-Host 'PASS  Offline CAB and MSU guide / 下载前可查看手动安装步骤'
                         Assert-Test ([NemesWindow]::CancelAddressPrompt($window,$App.Id)) 'Download opens address entry and Cancel leaves the address empty'
                         Assert-Test ([NemesWindow]::CheckOssSettings($window,$App.Id,(Join-Path $scratch 'oss-ui.csv'))) 'OSS and WSUS tabs keep independent fields, validate the local CSV, apply and clear'
+                        foreach ($path in $StartupCsv) {
+                            Assert-Test ([IO.File]::Exists($path)) 'Clear preserves user-owned CSV files'
+                            [IO.File]::Delete($path)
+                        }
                         Write-Host 'PASS  OSS first, shared CSV, reload and source isolation / 默认 OSS、跨系统清单重读与 WSUS 切换通过，未联网'
                         Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'verify address defaults, automatic local WSUS preflight and nine read-only registration fields'
                         Write-Host 'PASS  WSUS local precheck and nine registration fields / 本机登记预检、九项来源和只读状态验证通过，未联网'
@@ -1336,6 +1401,16 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     $savedPath=$env:PATH
     $savedModules=$env:PSModulePath
+    # Keep the working directory empty. A lone fleet.csv must not be auto-loaded.
+    $startupCsv=@()
+    if ($gui -and !$hasHardwareDevice -and $Scenario -in 'absent','logging-disabled') {
+        if ($Scenario -eq 'absent') { $startupCsv+=(Join-Path $exeFolder 'oss-packages.csv') }
+        $startupCsv+=(Join-Path $exeFolder 'fleet.csv')
+        foreach ($path in $startupCsv) {
+            Assert-Test (![IO.File]::Exists($path)) 'temporary startup CSV path must be unused'
+            [IO.File]::WriteAllText($path,"KB,URL,URL2`r`nKB5137287,https://oss.example.test/KB5137287.msu,`r`nKB5137282,https://oss.example.test/KB5137282.msu,`r`n")
+        }
+    }
     $defenderBefore=Get-TestDefenderService
     try {
         if ($Entry -eq 'EXE') {
@@ -1352,7 +1427,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
             $launch.NoNewWindow=$true
         }
         $run=Start-Process @launch
-        if ($gui) { $requestedUtc=Wait-GuiResult $run $prior $before }
+        if ($gui) { $requestedUtc=Wait-GuiResult $run $prior $before $startupCsv }
     } finally {
         $env:PATH=$savedPath
         $env:PSModulePath=$savedModules

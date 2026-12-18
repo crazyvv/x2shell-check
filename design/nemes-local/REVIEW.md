@@ -4,6 +4,17 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.4 启动配置、提权与单项下载 / Startup settings, elevation and individual downloads
+
+- 分别在 GPUI 和 Win32 中，从其他工作目录启动独立版。在 EXE 旁放置有效的 `oss-packages.csv`、另一份 CSV、模板和 `summary.csv`。确认只离线加载 `oss-packages.csv`。改为只保留一份自定义名称的有效 CSV 后重启程序，确认程序未自动加载，且可以手动选择该文件。
+  Launch the standalone GPUI and Win32 interfaces from a different working directory. Place a valid `oss-packages.csv`, a second CSV, `oss-packages.example.csv` and `summary.csv` beside the EXE. Verify that only `oss-packages.csv` loads offline. Leave just one valid custom-named CSV and relaunch. Verify that it loads only when selected manually.
+- 分别测试文件缺失、`oss-packages.csv` 无效但另有有效文件的情况。确认程序等待手动选择。检查自动加载和手动加载都拒绝不安全路径。加载后修改文件，确认程序要求重新载入并应用。核对命令行和 PowerShell 仍使用显式 OSS 参数。
+  Test a missing file and an invalid `oss-packages.csv` alongside a valid alternative. Verify that each case allows manual selection without choosing a file automatically. Check both paths reject unsafe locations and require reloading and applying after the file changes. Confirm explicit OSS parameters are still required for the CLI and PowerShell.
+- 分别点击“开始扫描”和按 Enter。取消 UAC 或启动失败时原窗口应保留，可重试。授权成功后应只保留管理员扫描窗口。核对回溯天数、同目录 CSV 重新加载及手动配置未传递。已提权时再次扫描应复用窗口。
+  Test Start scan and Enter. Cancel UAC or simulate a launch failure and verify that the original window remains available for retry. After successful elevation, only the administrator window should remain. Check that it scans for the selected period, reloads the adjacent CSV and inherits no manual settings. Repeat the scan while elevated and confirm that the window is reused.
+- 在两个桌面界面的“修复方案”中核对每行。已安装或被替代更新覆盖时应显示“已安装”，待重启或尚未生效的提示应保留。安装证据未核实时应无快捷下载。选中一项缺失的 KB，核对仅下载该 KB 和必要前置包，未配置来源时先提示选择。确认未启动安装程序。
+  Check each Remediation row in both desktop interfaces. A KB installed directly or covered by an installed superseding update should show Installed. Check that any pending reboot or activation notices remain visible. Unverified rows should offer no download shortcut. Download one missing KB and confirm that only that KB and its required prerequisites are retrieved. With no source configured, verify that source selection comes first. Confirm no installer starts.
+
 ## 2.8.3 深度扫描与综合结论 / Deep scan and overall verdict
 
 - 普通账号打开桌面程序时应等待操作。分别点击“开始扫描”和按 Enter，确认均在需要时请求提权。取消授权应保持待命。确认授权后，在管理员窗口核对回溯天数和深度检查结果。

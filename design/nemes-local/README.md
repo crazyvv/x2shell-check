@@ -2,15 +2,15 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.8.3 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.8.4 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.8.3 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.8.4 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
 The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LAB-01 data. The current version adds a second CVE, separates **Download settings** and **Download patches**, and changes the report button. The native Win32 window has a different layout.
 
-### 2.8.3 本机复验 / Verify remediation
+### 2.8.4 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -20,9 +20,13 @@ W3C is a logging format. The checker reads site settings, inherited defaults and
 
 When IIS components are present without the web role, W3SVC or workers, the IIS result reads “Not affected”. If the OS is below baseline and the update is missing, the recommendation to update does not change the required KBs or the overall rating. Stopping a service or disabling W3C logging does not qualify.
 
-程序以当前用户的权限打开，等待你开始扫描。点击“开始扫描”或在就绪窗口按 Enter，即可运行深度扫描。需要管理员权限时，Windows 会请求确认。确认后在单独的管理员窗口中扫描，仅传递回溯天数。取消授权不会启动扫描。
+程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
-The app opens with your current permissions and waits. Select Start scan or press Enter in the ready window to run a deep scan. If Windows prompts for elevation, approve the request to start scanning in a separate administrator window. Only the lookback period carries over. Canceling the prompt leaves the scan idle.
+The app opens with your current permissions. Select Start scan or press Enter in the ready window to run a deep scan. Windows prompts for elevation when needed. If you cancel or the elevated process fails to start, the original window stays open. Once the elevated process starts, the original window closes automatically and the administrator window runs the scan for the selected period.
+
+提权时只传递回溯天数。管理员进程会重新读取 `IIS-check.exe` 同目录的 OSS 配置。如需手动选择外部 CSV 或设置 WSUS，请在管理员窗口中操作。
+
+Only the lookback period carries over. The elevated process repeats the OSS configuration lookup beside `IIS-check.exe`. Select any external CSV or configure WSUS in the administrator window.
 
 图形版、命令行和 PowerShell 脚本均执行深度扫描，核对系统、IIS、.NET 和适用更新，并排查应用映射、进程、日志、持久化和近期文件。请用管理员权限运行命令行或脚本。
 
@@ -39,8 +43,20 @@ If the IIS web service is absent, .NET is verified or inapplicable and there are
 - **环境检测 / Environment**　核对系统识别依据、两个注册表视图、各站点与应用池依赖。Check build evidence, both registry views and site-to-pool dependencies.
 - **入侵排查 / Investigation**　分别查看主机风险与漏洞归因。Verify the affected host and the suspected entry point separately.
 - **修复方案 / Remediation**　每个 KB 只列一次。核对实际版本、目标版本、替代更新和重启时间。Check the deduplicated KBs, version floors, supersedence and reboot timeline.
-- **下载配置 / Downloads**　可选择 OSS、WSUS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- **下载配置 / Downloads**　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
 - **复验报告 / Verification**　选择同名主机较早的双漏洞 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
+
+**桌面版按 KB 下载 / Download by KB in the desktop app**
+
+扫描后打开 **修复方案**，按每个 KB 的状态操作。下载后请按手动安装指引处理，程序不会自动安装。
+
+After scanning, open **Remediation** and check each KB. Follow the manual installation instructions after downloading. The app never installs updates automatically.
+
+| KB 状态 / Status | 按钮和操作 | Button and action |
+| --- | --- | --- |
+| 已安装或已被替代更新覆盖 / Installed or covered by a superseding update | 显示 **已安装**。请另行核对重启和补丁生效状态。 | Shows **Installed**. Check reboot status and whether the update has taken effect separately. |
+| 安装状态未核实 / Installation unverified | 该行不提供快捷下载。先核对安装证据。 | No download shortcut is available for this row. Review the installation evidence first. |
+| 确认缺失 / Missing | 点击该行的下载按钮，只下载该 KB 及其所需的前置包。尚未配置来源时，先选择 OSS 或 WSUS。 | Use the download button on that row to retrieve only that KB and its required prerequisites. If no source is configured, select OSS or WSUS first. |
 
 主窗口可切换中文、英文和双语。报告始终双语。下列命令行选项只用于脚本及完整版 CLI，各行是独立的示例。
 The main window supports Chinese, English and bilingual views. Reports stay bilingual. These independent examples apply to the script and the full CLI.
@@ -59,9 +75,9 @@ The screenshots below show an earlier bilingual layout. Use the six tabs in this
 
 ## 开始扫描 / Start scan
 
-解压 `nemes-local-v2.8.3-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
+解压 `nemes-local-v2.8.4-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
 
-Extract `nemes-local-v2.8.3-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
+Extract `nemes-local-v2.8.4-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
 
 窗口以当前权限打开，等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
 
@@ -81,9 +97,19 @@ In GPUI and Win32, **Download patches** is available whenever the window is idle
 
 **OSS** is the first and default source, followed by **WSUS**. Share one CSV across all systems. **Download missing** looks up URLs for this host’s missing KBs and prerequisites. Rows for other systems and unknown KBs can remain in the file. Loading the CSV does not start a transfer.
 
-1. 用 ZIP 中的 [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) 制作配置表，或另建本地 CSV。为每个 KB 和所需前置包填写完整 URL。下列示例使用虚构地址。
+**启动时自动加载 / Load at startup**
 
-   Edit [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) from the ZIP or create a local CSV. Provide a full URL for each KB and prerequisite. Replace the fictional addresses below.
+独立图形版启动时只自动加载 `IIS-check.exe` 同目录的 `oss-packages.csv`。其他文件名一律忽略，即使目录中只有一份自定义 CSV。程序在本机读取并应用有效配置，启动时不联网、不下载。
+
+On startup the standalone GUI automatically loads only `oss-packages.csv` beside `IIS-check.exe`. It ignores every other filename, even if a custom CSV is the only file of its kind in the folder. Startup applies valid settings locally without network requests or downloads.
+
+文件缺失、校验失败或需要使用自定义文件名时，在 **下载配置 → OSS** 中手动选择 CSV。自动和手动加载使用相同的路径、内容和摘要检查。使用 OSS 时，Rust 命令行仍需指定 `--oss-csv`，PowerShell 脚本仍需指定 `-OssCsv`。
+
+If the file is missing, fails validation or has a custom name, choose a CSV manually in **Download settings → OSS**. Automatic and manual loading use the same path, content and digest checks. For OSS, pass the CSV path explicitly with `--oss-csv` in the Rust CLI or `-OssCsv` in PowerShell.
+
+1. 用 ZIP 中的 [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) 制作配置表，或另建本地 CSV。为每个 KB 和所需前置包填写完整 URL。在本机固定盘上的 `IIS-check.exe` 旁另存为 `oss-packages.csv`。下列示例使用虚构地址。
+
+   Edit [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) from the ZIP or create a local CSV. Provide a full URL for each KB and prerequisite. Save as `oss-packages.csv` beside `IIS-check.exe` on a local fixed drive. Replace the fictional addresses below.
 
    A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
 
@@ -104,9 +130,9 @@ In GPUI and Win32, **Download patches** is available whenever the window is idle
 
    If a KB needs different files by system, use `KB,URL,URL2,Build,Product`. An exact Windows build plus `Server` or `Client` takes precedence over entries with both fields empty. See the [format rules and five-column example](../../README.md#oss).
 
-2. 在 **下载配置 → OSS** 中点击 **选择 CSV**，或粘贴本机固定盘中的 CSV 路径再点 **载入**。核对预览中的主机和映射，再点击 **应用**。每行可以使用不同的主机、协议和端口。修改文件后需要重新加载并应用。配置仅在本次运行有效。
+2. 手动加载时，在 **下载配置 → OSS** 中点击 **选择 CSV**，或粘贴本机固定盘中的 CSV 路径再点 **载入**。核对预览中的主机和映射，再点击 **应用**。每行可以使用不同的主机、协议和端口。程序会复核文件摘要。修改后需重新加载并应用。手动选择仅在本次运行有效。
 
-   Under **Download settings → OSS**, click **Choose CSV** or paste a path on a local fixed drive and click **Load**. Check the hosts and mappings in the preview before selecting **Apply**. Each row can use its own host, protocol and port. Reload and reapply the CSV after edits. The selection lasts for this session.
+   To load a file manually, open **Download settings → OSS** and click **Choose CSV** or paste a path on a local fixed drive and click **Load**. Check the hosts and mappings in the preview before selecting **Apply**. Each row can use its own host, protocol and port. The app checks the file digest. Reload and reapply the CSV after edits. The selection lasts for this session.
 
 3. **开始扫描 → 下载补丁 → 下载缺项** 会复核本机适用的 KB，跳过已覆盖项，按需处理前置包。也可在扫描前用 **下载所选** 备包。在选包窗口点击 **核对清单** 离线核对映射。文件能否读取及是否完整仍需下载时核验。
 
@@ -363,9 +389,9 @@ If you need the KB5137299 MSU and WSUS does not provide it, use an approved inte
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.8.3 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.8.4 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.8.3 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.8.4 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

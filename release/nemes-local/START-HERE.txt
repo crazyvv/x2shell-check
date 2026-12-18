@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.3
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.4
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -30,25 +30,31 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.3-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.4-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.3-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.4-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
 双击 IIS-check.exe，选择回溯天数（7、14、30 或 90 天，默认 30 天）。
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。
-需要提权时，Windows 会请求确认。确认后在单独的管理员窗口中扫描，仅传递回溯天数。
-取消授权不会启动扫描。扫描全程离线，无需 PowerShell 或配置文件。
+需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。
+管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
+提权时仅传递回溯天数。管理员进程会重新读取程序同目录的 OSS 配置。
+如需手动选择外部 CSV 或配置 WSUS，请在管理员窗口操作。扫描全程离线，无需 PowerShell 或配置文件。
 Double-click IIS-check.exe and choose 7, 14, 30 or 90 days (default 30).
 The app opens with your current permissions and waits. Select Start scan or press
-Enter in the ready window to run a deep scan. If Windows prompts for elevation,
-approve the request to start scanning in a separate administrator window. Only
-the lookback period carries over. Canceling the prompt leaves the scan idle.
+Enter in the ready window to run a deep scan. Windows prompts for elevation
+when needed. If you cancel or the elevated process fails to start, the original
+window stays open. Once the elevated process starts, the original window closes
+automatically and the administrator window runs the scan for the chosen period.
+Only the lookback period carries over. The elevated process repeats the OSS
+configuration lookup beside the EXE. Use the administrator window to select
+an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
-2.8.3 本机复验 / Verify remediation
+2.8.4 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -79,7 +85,7 @@ The main window has six tabs. Changes to Days take effect on the next scan.
 - 环境检测 / Environment　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - 入侵排查 / Investigation　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - 修复方案 / Remediation　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
-- 下载配置 / Downloads　可选择 OSS、WSUS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- 下载配置 / Downloads　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
 - 复验报告 / Verification　选择同名主机较早的双漏洞 result.json，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 主窗口可切换中文、英文和双语。报告始终双语。
@@ -139,14 +145,27 @@ In GPUI and Win32, select Download patches whenever the app is idle.
 You can do this before scanning, after a clean scan or after a successful
 download, even if this host already has the update.
 
-首次打开“下载配置”时默认选中第一项 OSS，第二项为 WSUS。点“应用”后仅本次运行有效。
+扫描后可在“修复方案”中按 KB 下载。
+- 已安装或被替代更新覆盖的 KB 显示“已安装”。重启和补丁生效状态请另行核对。
+- 安装状态未核实时，该行不提供快捷下载。请先核对安装证据。
+- 确认缺失时，点击该行下载按钮，只下载该 KB 及必要的前置包。未配置来源时，
+  先选择 OSS 或 WSUS。程序不会自动安装。
+After a scan, open Remediation to download an individual KB.
+- Installed KBs and those covered by a superseding update show Installed.
+  Check reboot status and whether the update has taken effect separately.
+- Unverified rows have no download shortcut. Review installation evidence first.
+- For a missing KB, click its download button to retrieve only that KB and
+  its prerequisites. If no source is configured, choose OSS or WSUS first.
+  The app never installs updates automatically.
+
+首次打开“下载配置”时默认选中第一项 OSS，第二项为 WSUS。手动设置仅在本次运行有效。
 所有机器可加载同一份 CSV。下载缺项时按本机所需 KB 匹配网址，其他系统的行可保留。
 编辑和应用配置不会下载。为本机获取补丁时，先扫描，再点“下载补丁 → 下载缺项”。
 程序根据当前系统和已安装组件匹配仍缺失的 KB，按需先下载前置包。为其他机器备包时，
 可在“下载补丁”中改选目标系统，手动勾选补丁和前置包，点击“下载所选”。
 Download settings opens on OSS by default. WSUS is the second option.
 Use one CSV across systems. Download missing looks up only the KBs needed on this host.
-Select Apply for this session. Editing and applying do not start a download.
+Manual settings last for this session. Editing and applying do not start a download.
 For this host, scan first and choose Download patches → Download missing.
 The app checks which KBs are still missing for this OS and its installed
 components. It retrieves required prerequisites first. For another machine,
@@ -156,13 +175,23 @@ then click Download selected.
 使用 OSS 直接下载 / Direct downloads from OSS
 ---------------------------------------------
 用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。三列模板含 29 个 KB，覆盖 52 个系统与补丁组合。
-请把 https://patches.example.com/patches/ 换成自己的地址前缀。为每个 KB 填写完整下载 URL，删除没有对应文件的行。文件名可自定。
-放在本机固定盘，不要使用网络共享、符号链接或目录联接。请替换以下示例地址。
+请把 https://patches.example.com/patches/ 换成自己的地址前缀。为每个 KB 填写完整下载 URL，删除没有对应文件的行。
+在本机固定盘上的 IIS-check.exe 旁另存为 oss-packages.csv。避免网络共享、符号链接和目录联接。
 Edit oss-packages.example.csv from the ZIP or create your own CSV.
 The 29 KB rows cover 52 system and update combinations. Replace the placeholder URL prefix. Enter full download URLs for
-the KBs you supply and remove other rows. Choose any CSV filename on a local
-fixed drive outside network shares, symlinks and junctions.
-Replace the example URLs below with real ones.
+the KBs you supply and remove other rows. Save as oss-packages.csv beside
+IIS-check.exe on a local fixed drive outside network shares, symlinks and junctions.
+
+独立图形版启动时只自动加载 IIS-check.exe 同目录的 oss-packages.csv。
+其他文件名一律忽略，即使目录中只放了一份自定义 CSV。若文件缺失、校验失败或使用
+自定义文件名，请在“下载配置 → OSS”中手动选择。自动与手动加载使用相同的路径、
+内容和摘要检查。启动时只在本机读取并应用有效配置，不联网、不下载。请限制配置文件的写入权限。
+On startup the standalone GUI automatically loads only oss-packages.csv beside
+IIS-check.exe. It ignores every other filename, even if only one custom CSV
+is present. If the file is missing, fails validation or has a custom name,
+choose a file manually in Download settings → OSS. Both paths use the same
+file location, content and digest checks. Startup applies valid settings
+locally without network requests or downloads. Restrict write access to the file.
 
 A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
 
@@ -212,13 +241,14 @@ KB5143584,https://patches.corp.example/server/20348/KB5143584.cab,https://mirror
   Each segment may contain letters, digits, dots, underscores and hyphens.
   Exclude empty segments and standalone . or ..
 
-在“下载配置 → OSS”中点击“选择 CSV”，或粘贴本机路径并点击“载入”。
+手动加载时，在“下载配置 → OSS”中点击“选择 CSV”，或粘贴本机路径并点击“载入”。
 核对预览中的主机和 KB 映射后点“应用”，无须手动录入域名或 IP。程序会复核配置文件
 摘要，修改映射或更新签名链接后请重新载入并应用。选包时点“核对清单”离线查看
 匹配情况，文件是否可读在下载时验证。
-In Download settings → OSS, click Choose CSV or paste a local file path and
-click Load. Check the hosts and KB mappings in the preview before selecting
-Apply. No separate hostname or IP is needed. The app rechecks the CSV digest.
+To load a file manually, open Download settings → OSS. Click Choose CSV or
+paste a local file path and click Load. Check the hosts and KB mappings in the
+preview before selecting Apply. No separate hostname or IP is needed. The app
+rechecks the CSV digest.
 Reload and reapply after edits or signed URL changes. Click Review CSV in the
 picker to check mappings offline. Downloading verifies object access.
 

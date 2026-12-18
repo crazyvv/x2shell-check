@@ -2,7 +2,8 @@
 //! cross into the download worker. Signed links never enter the controls.
 use super::{BUTTON, EDIT, LABEL, set};
 use crate::nemes_local::{WsusOptions, oss_config_summary};
-use std::cell::RefCell;
+use anyhow::{Context, Result};
+use std::{cell::RefCell, fs, io, path::Path};
 use windows_sys::{
     Win32::{
         Foundation::HWND,
@@ -32,8 +33,8 @@ pub(super) const CONTROLS: &[i32] = &[LOAD, GUIDE, PATH, BROWSE, PREVIEW, NOTICE
 const LIMIT: usize = 32767;
 const INITIAL: &str = "所有系统可共用一份 CSV，每行配置一个 KB 的下载地址。\r\n\
     Use one CSV for all systems, with one KB per row.\r\n\
-    选择本机 CSV，或粘贴文件路径后点击“载入”。\r\n\
-    Choose a local CSV file or paste its path and select Load.\r\n\
+    启动时自动读取程序旁的 oss-packages.csv，也可在此选择其他文件。\r\n\
+    Place oss-packages.csv beside the EXE for automatic loading, or choose a file.\r\n\
     示例 / Template     oss-packages.example.csv\r\n\
     请将示例中的主备地址替换为实际 HTTP 或 HTTPS 地址。\r\n\
     Replace the sample URLs with your own HTTP or HTTPS links.\r\n\
@@ -41,6 +42,48 @@ const INITIAL: &str = "所有系统可共用一份 CSV，每行配置一个 KB �
     To target a system, fill in both Build and Product (Server or Client).\r\n\
     OSS 不发送 WSUS 登记信息。 / OSS sends no WSUS registration data.";
 const BAD_PATH: &str = "请选择本机磁盘上的 CSV 文件。\r\nChoose a CSV file on a local drive.";
+
+const CONFIG: &str = "oss-packages.csv";
+const CHOOSE_FILE: &str = "请在下载配置中选择 CSV。 / Choose a CSV in Download settings.";
+
+fn oss_settings(hash: [u8; 32]) -> WsusOptions {
+    WsusOptions {
+        oss: true,
+        oss_hash: hash,
+        ..Default::default()
+    }
+}
+
+fn read_startup_csv(exe: &Path) -> Result<Option<(String, WsusOptions)>> {
+    let exe = crate::nemes_local::safe_path(exe, false)?;
+    let dir = exe.parent().context(BAD_PATH)?;
+    let path = dir.join(CONFIG);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    // Same validation and SHA-256 pin as an explicit selection. No requests,
+    // persisted settings or transfer of file paths from the launching process.
+    let path = path.to_str().context(BAD_PATH)?;
+    let (_, hash) = oss_config_summary(path)?;
+    Ok(Some((path.to_owned(), oss_settings(hash))))
+}
+
+pub(crate) fn initial_downloads() -> (String, WsusOptions, String) {
+    match std::env::current_exe()
+        .context(BAD_PATH)
+        .and_then(|exe| read_startup_csv(&exe))
+    {
+        Ok(Some((path, settings))) => (path, settings, String::new()),
+        Ok(None) => Default::default(),
+        Err(error) => (
+            String::new(),
+            WsusOptions::default(),
+            format!("CSV 未自动载入 / CSV not loaded. {error} {CHOOSE_FILE}"),
+        ),
+    }
+}
 
 thread_local! {
     // Any path edit invalidates this association, even if the old value is restored.
@@ -101,14 +144,7 @@ pub(super) fn clear() {
 pub(super) fn selection() -> Option<(String, WsusOptions)> {
     LOADED.with_borrow(|entry| {
         let (path, hash) = entry.as_ref()?;
-        Some((
-            path.clone(),
-            WsusOptions {
-                oss: true,
-                oss_hash: *hash,
-                ..Default::default()
-            },
-        ))
+        Some((path.clone(), oss_settings(*hash)))
     })
 }
 
@@ -215,6 +251,41 @@ pub(super) unsafe fn browse(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CSV: &str = "KB,URL,URL2\r\nkb5134638,https://patches.example.test/KB5134638.msu,\r\n";
+
+    #[test]
+    fn startup_only_loads_the_fixed_name_beside_the_executable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("IIS-check.exe");
+        fs::write(&exe, b"fixture")?;
+        assert!(read_startup_csv(&exe)?.is_none());
+        for name in ["fleet.CSV", "oss-packages.example.csv", "summary.csv"] {
+            fs::write(dir.path().join(name), CSV)?;
+            assert!(read_startup_csv(&exe)?.is_none());
+        }
+        let config = dir.path().join(CONFIG);
+        fs::write(&config, CSV)?;
+        let (path, settings) = read_startup_csv(&exe)?.unwrap();
+        assert_eq!(Path::new(&path), config);
+        assert!(settings.oss);
+        assert_eq!(settings.oss_hash, oss_config_summary(&path)?.1);
+        fs::write(&config, CSV.replace("patches.", "backup."))?;
+        let (_, updated) = read_startup_csv(&exe)?.unwrap();
+        assert_ne!(updated.oss_hash, settings.oss_hash);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_startup_config_never_falls_back_to_another_csv() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("IIS-check.exe");
+        fs::write(&exe, b"fixture")?;
+        fs::write(dir.path().join("custom.csv"), CSV)?;
+        fs::write(dir.path().join(CONFIG), "bad header")?;
+        assert!(read_startup_csv(&exe).is_err());
+        Ok(())
+    }
 
     #[test]
     fn csv_guide_matches_the_template_and_the_preview_remains_scrollable() {

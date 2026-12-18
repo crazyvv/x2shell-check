@@ -317,11 +317,15 @@ For both CVEs, these four releases lack verified applicable KBs and fixed-versio
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.8.3 本机复验 / Verify remediation
+### 2.8.4 本机复验 / Verify remediation
 
-程序以当前用户的权限打开，等待你开始扫描。点击“开始扫描”或在就绪窗口按 Enter，即可运行深度扫描。需要管理员权限时，Windows 会请求确认。确认后在单独的管理员窗口中扫描，仅传递回溯天数。取消授权不会启动扫描。
+程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
-The app opens with your current permissions and waits. Select Start scan or press Enter in the ready window to run a deep scan. If Windows prompts for elevation, approve the request to start scanning in a separate administrator window. Only the lookback period carries over. Canceling the prompt leaves the scan idle.
+The app opens with your current permissions. Select Start scan or press Enter in the ready window to run a deep scan. Windows prompts for elevation when needed. If you cancel or the elevated process fails to start, the original window stays open. Once the elevated process starts, the original window closes automatically and the administrator window runs the scan for the selected period.
+
+提权时只传递回溯天数。管理员进程会重新读取 `IIS-check.exe` 同目录的 OSS 配置。如需手动选择外部 CSV 或设置 WSUS，请在管理员窗口中操作。
+
+Only the lookback period carries over. The elevated process repeats the OSS configuration lookup beside `IIS-check.exe`. Select any external CSV or configure WSUS in the administrator window.
 
 图形版、命令行和 PowerShell 脚本均执行深度扫描，核对系统、IIS、.NET 和适用更新，并排查应用映射、进程、日志、持久化和近期文件。请用管理员权限运行命令行或脚本。
 
@@ -335,8 +339,20 @@ The main window has six tabs. Changes to **Days** take effect on the next scan.
 - **环境检测 / Environment**　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - **入侵排查 / Investigation**　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - **修复方案 / Remediation**　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
-- **下载配置 / Downloads**　可选择 OSS、WSUS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- **下载配置 / Downloads**　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
 - **复验报告 / Verification**　选择同名主机较早的双漏洞 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
+
+**桌面版按 KB 下载 / Download by KB in the desktop app**
+
+扫描后打开 **修复方案**，按每个 KB 的状态操作。下载后请按手动安装指引处理，程序不会自动安装。
+
+After scanning, open **Remediation** and check each KB. Follow the manual installation instructions after downloading. The app never installs updates automatically.
+
+| KB 状态 / Status | 按钮和操作 | Button and action |
+| --- | --- | --- |
+| 已安装或已被替代更新覆盖 / Installed or covered by a superseding update | 显示 **已安装**。请另行核对重启和补丁生效状态。 | Shows **Installed**. Check reboot status and whether the update has taken effect separately. |
+| 安装状态未核实 / Installation unverified | 该行不提供快捷下载。先核对安装证据。 | No download shortcut is available for this row. Review the installation evidence first. |
+| 确认缺失 / Missing | 点击该行的下载按钮，只下载该 KB 及其所需的前置包。尚未配置来源时，先选择 OSS 或 WSUS。 | Use the download button on that row to retrieve only that KB and its required prerequisites. If no source is configured, select OSS or WSUS first. |
 
 主窗口可切换中文、英文和双语。报告始终双语。下列命令行选项只用于脚本及完整版 CLI，各行是独立的示例。
 The main window supports Chinese, English and bilingual views. Reports stay bilingual. These independent examples apply to the script and the full CLI.
@@ -412,9 +428,9 @@ scripts/
 
 #### 下载配置 / Download settings
 
-打开 **下载配置**，选择 **OSS** 加载本地 CSV，或选择 **WSUS** 填写服务器地址。核对来源后点 **应用**。设置仅在本次运行有效。扫描、编辑和应用配置均离线。未配置来源时，点击 **下载补丁** 也会打开配置窗口。
+将 `oss-packages.csv` 放在 `IIS-check.exe` 旁，图形版启动时会自动加载。打开 **下载配置** 可核对 OSS 来源或改选 **WSUS** 并填写服务器地址。手动设置后点击 **应用**，仅本次运行有效。扫描、编辑和应用配置均离线。未配置来源时，点击 **下载补丁** 也会打开配置窗口。
 
-Open **Download settings**, select **OSS** to load a local CSV or **WSUS** to enter the server address. Review the source and select **Apply**. Settings last for this session. Scanning, editing and applying settings stay offline. **Download patches** also opens settings if no source is configured.
+Place `oss-packages.csv` beside `IIS-check.exe` for automatic loading at startup. Open **Download settings** to review the OSS source or select **WSUS** and enter its address. Select **Apply** to use manual settings for this session. Scanning, editing and applying settings stay offline. **Download patches** also opens settings if no source is configured.
 
 | 需求 / Goal | 操作 | Steps |
 | --- | --- | --- |
@@ -427,16 +443,26 @@ Open **Download settings**, select **OSS** to load a local CSV or **WSUS** to en
 
 **OSS** is the first and default source, followed by **WSUS**. Share one CSV across all systems. **Download missing** looks up URLs for this host’s missing KBs and prerequisites. Rows for other systems and unknown KBs can remain in the file. Loading the CSV does not start a transfer.
 
+**启动时自动加载 / Load at startup**
+
+独立图形版启动时只自动加载 `IIS-check.exe` 同目录的 `oss-packages.csv`。其他文件名一律忽略，即使目录中只有一份自定义 CSV。程序在本机读取并应用有效配置，启动时不联网、不下载。
+
+On startup the standalone GUI automatically loads only `oss-packages.csv` beside `IIS-check.exe`. It ignores every other filename, even if a custom CSV is the only file of its kind in the folder. Startup applies valid settings locally without network requests or downloads.
+
+文件缺失、校验失败或需要使用自定义文件名时，在 **下载配置 → OSS** 中手动选择 CSV。自动和手动加载使用相同的路径、内容和摘要检查。使用 OSS 时，Rust 命令行仍需指定 `--oss-csv`，PowerShell 脚本仍需指定 `-OssCsv`。
+
+If the file is missing, fails validation or has a custom name, choose a CSV manually in **Download settings → OSS**. Automatic and manual loading use the same path, content and digest checks. For OSS, pass the CSV path explicitly with `--oss-csv` in the Rust CLI or `-OssCsv` in PowerShell.
+
 **配置并下载**
 
-1. 编辑 ZIP 中的 [`oss-packages.example.csv`](release/nemes-local/oss-packages.example.csv)，或准备自己的 CSV。三列模板含 29 个 KB，覆盖 52 个系统与补丁组合。保留实际文件名，将 https://patches.example.com/patches/ 替换为自己的地址前缀，URL2 可留空。为每个 KB 填写**完整下载 URL**，删除没有对应文件的行。将文件保存在本机固定盘，避免网络共享、符号链接和目录联接。
-2. 选择 **下载配置 → OSS**，点击 **选择 CSV**，或粘贴文件路径后点 **载入**。核对预览中的主机和 KB 映射后点 **应用**。无需另填域名、IP 或端口。程序核对已载入文件的摘要。修改配置或更新签名链接后，重新载入并应用。
+1. 编辑 ZIP 中的 [`oss-packages.example.csv`](release/nemes-local/oss-packages.example.csv)，或准备自己的 CSV。三列模板含 29 个 KB，覆盖 52 个系统与补丁组合。保留实际文件名，将 https://patches.example.com/patches/ 替换为自己的地址前缀，URL2 可留空。为每个 KB 填写**完整下载 URL**，删除没有对应文件的行。在本机固定盘上的 `IIS-check.exe` 旁另存为 `oss-packages.csv`，避免网络共享、符号链接和目录联接。
+2. 手动加载时，选择 **下载配置 → OSS**，点击 **选择 CSV**，或粘贴文件路径后点 **载入**。核对预览中的主机和 KB 映射后点 **应用**。无需另填域名、IP 或端口。程序核对已载入文件的摘要。修改配置或更新签名链接后，重新载入并应用。
 3. 扫描后点 **下载补丁 → 下载缺项**。选包页可点击 **核对清单** 离线查看匹配信息。下载时才会访问对应对象，核验文件大小、摘要和微软签名，将通过校验的文件保存到程序或脚本旁的 `Packages`。
 
 **Configure and download**
 
-1. Edit [`oss-packages.example.csv`](release/nemes-local/oss-packages.example.csv) from the ZIP or create your own CSV. The 29 KB rows cover 52 system and update combinations. Replace the placeholder URL prefix with your own. Leave URL2 blank if there is no mirror. Enter the **full download URL** for each KB. Remove rows for unavailable files. Save it on a local fixed drive outside network shares, symlinks and junctions.
-2. In **Download settings → OSS**, click **Choose CSV** or paste the file path and click **Load**. Check the hosts and KB mappings in the preview and select **Apply**. The URLs supply hosts and ports. The app checks the loaded file's digest. Reload and reapply after editing the file or renewing signed URLs.
+1. Edit [`oss-packages.example.csv`](release/nemes-local/oss-packages.example.csv) from the ZIP or create your own CSV. The 29 KB rows cover 52 system and update combinations. Replace the placeholder URL prefix with your own. Leave URL2 blank if there is no mirror. Enter the **full download URL** for each KB. Remove rows for unavailable files. Save it as `oss-packages.csv` beside `IIS-check.exe` on a local fixed drive outside network shares, symlinks and junctions.
+2. To load a file manually, open **Download settings → OSS** and click **Choose CSV** or paste the file path and click **Load**. Check the hosts and KB mappings in the preview and select **Apply**. The URLs supply hosts and ports. The app checks the loaded file's digest. Reload and reapply after editing the file or renewing signed URLs.
 3. After scanning, select **Download patches → Download missing**. Use **Review CSV** in the picker to check matches offline. The download retrieves the objects and verifies size, digests and Microsoft signatures. Verified files go into `Packages` beside the executable or script.
 
 A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
@@ -752,9 +778,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.3 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.8.4 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.3 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.8.4 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -870,9 +896,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 **Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
 
-2.8.3 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.8.4 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.8.3 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.8.4 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

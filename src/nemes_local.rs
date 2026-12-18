@@ -23,7 +23,7 @@ mod wsus;
 #[cfg(feature = "desktop")]
 pub(super) use downloads::{
     Selection, WsusOptions, catalog_groups, manual_package_path, oss_config_summary, oss_labels,
-    run as download_packages, test_wsus_connection, wsus_origin,
+    remediation_input, run as download_packages, test_wsus_connection, wsus_origin,
 };
 
 #[cfg(feature = "desktop")]
@@ -176,7 +176,7 @@ pub(super) struct Assessment {
 impl Assessment {
     fn can_download_missing(&self) -> bool {
         let prior = &self.data["Downloads"];
-        if prior["Mode"] == "MANUAL" {
+        if prior["Mode"] == "MANUAL" || prior["RequestedKB"].is_string() {
             prior["MissingPlanAvailable"] == true
         } else {
             downloads::actionable(prior)
@@ -194,9 +194,9 @@ impl Assessment {
     }
 
     pub(super) fn apply_downloads(&mut self, mut downloads: Value) {
-        // A manually selected package may be for another OS. Keep the local
-        // plan available until the operator explicitly runs it or rescans.
-        if downloads["Mode"] == "MANUAL" {
+        // Manual selections and one-row downloads do not exhaust the local
+        // plan. Keep the other missing KBs available until a batch or rescan.
+        if downloads["Mode"] == "MANUAL" || downloads["RequestedKB"].is_string() {
             downloads["MissingPlanAvailable"] = json!(self.can_download_missing());
         }
         self.data["Downloads"] = downloads;
@@ -401,7 +401,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.3","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.4","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -1058,6 +1058,9 @@ mod tests {
         let decision = check.data["Decision"].clone();
         let first = check.export(root.path())?;
         let snapshot = fs::read(&first)?;
+        check.apply_downloads(json!({"State":"READY","RequestedKB":"KB5143584",
+            "Items":[{"KB":"KB5143584","State":"VERIFIED","File":"package.cab"}]}));
+        assert!(check.can_download_missing());
         for _ in 0..2 {
             check.apply_downloads(
                 json!({"Mode":"MANUAL","State":"READY","Target":"Windows Server 2019",

@@ -80,6 +80,10 @@ pub fn deep_scan(days: u32) -> Result<()> {
         .collect::<Vec<_>>();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // Finish the Shell handoff before the unelevated UI exits.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        // SAFETY: GetActiveWindow returns this UI thread's active window or null.
+        hwnd: unsafe { GetActiveWindow() },
         lpVerb: w!("runas"),
         lpFile: path.as_ptr(),
         lpParameters: args.as_ptr(),
@@ -87,11 +91,19 @@ pub fn deep_scan(days: u32) -> Result<()> {
         ..Default::default()
     };
     // SAFETY: strings are NUL terminated and owned until ShellExecuteEx returns.
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        return Err(std::io::Error::last_os_error())
-            .context("未启动管理员检查 / Administrator scan did not start");
+    let launched = unsafe { ShellExecuteExW(&mut info) } != 0;
+    elevation_result(launched, std::io::Error::last_os_error)
+}
+
+fn elevation_result(launched: bool, error: impl FnOnce() -> std::io::Error) -> Result<()> {
+    if launched {
+        return Ok(());
     }
-    Ok(())
+    let e = error();
+    if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_CANCELLED as i32) {
+        anyhow::bail!("已取消管理员授权，未启动扫描。 / Elevation canceled. No scan started.");
+    }
+    Err(e).context("未启动管理员检查 / Administrator scan did not start")
 }
 pub fn requested_deep_days() -> Option<u32> {
     let mut args = std::env::args_os().skip(1);
@@ -266,6 +278,36 @@ pub fn environment(data: &Value, l: Lang) -> String {
     s.push(l.pair("应用池停止或未见工作进程，均不能排除业务依赖。调整 .NET 3.5 前还要核实服务和计划任务。","A stopped pool or absent worker does not rule out dependencies. Check services and tasks before changing .NET 3.5."));
     s.join("\n")
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PatchAction {
+    Download,
+    Installed,
+    Review,
+}
+
+impl PatchAction {
+    pub fn caption(self, lang: Lang) -> String {
+        match self {
+            Self::Download => lang.pair("下载补丁", "Download patch"),
+            Self::Installed => lang.pair("已安装", "Installed"),
+            Self::Review => lang.pair("待核实", "Needs review"),
+        }
+    }
+}
+
+// A staged file is not an installed update. The engine already accounts for
+// supersedence, conflicts and reboot evidence when constructing these rows.
+pub fn patch_action(row: &Value) -> PatchAction {
+    let evidence = row["EvidenceKB"]
+        .as_str()
+        .is_some_and(|kb| !kb.trim().is_empty());
+    match row["State"].as_str() {
+        Some("MISSING") if !evidence => PatchAction::Download,
+        Some("REGISTERED") if evidence => PatchAction::Installed,
+        _ => PatchAction::Review,
+    }
+}
+
 pub fn remediation(data: &Value, l: Lang) -> String {
     let mut s = vec![l.pair(
         "本机补丁计划 · 每个 KB 只列一次",
@@ -338,4 +380,44 @@ pub fn attribution(data: &Value, l: Lang) -> String {
         ));
     }
     s.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn patch_actions_distinguish_installed_superseded_missing_and_unknown() {
+        use PatchAction::*;
+        use serde_json::json;
+        for (state, evidence, expected) in [
+            ("MISSING", "", Download),
+            ("REGISTERED", "KB5143582", Installed),
+            ("REGISTERED", "KB5143899", Installed),
+            ("REGISTERED", "", Review),
+            ("MISSING", "KB5143899", Review),
+            ("REVIEW", "KB5143899", Review),
+            ("VERIFIED", "", Review),
+        ] {
+            let row = json!({"KB":"KB5143582","State":state,"EvidenceKB":evidence});
+            assert_eq!(patch_action(&row), expected);
+        }
+        assert_eq!(Installed.caption(Lang::Both), "已安装 / Installed");
+    }
+
+    #[test]
+    fn only_successful_elevation_releases_the_original_window() {
+        assert!(elevation_result(true, || panic!("stale error")).is_ok());
+        let cancel =
+            elevation_result(false, || std::io::Error::from_raw_os_error(1223)).unwrap_err();
+        assert!(cancel.to_string().contains("已取消管理员授权"));
+        assert!(cancel.to_string().contains("No scan started"));
+        let denied = elevation_result(false, || std::io::Error::from_raw_os_error(5)).unwrap_err();
+        assert_eq!(
+            denied
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(5)
+        );
+    }
 }

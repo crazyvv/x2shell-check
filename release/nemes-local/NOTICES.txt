@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.3
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.4
 独立版程序 / Standalone executable    IIS-check.exe
 
 基线来源 / Baseline source
@@ -13,18 +13,31 @@ https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
 
 下载与手动安装 / Downloads and manual installation
 --------------------------------------------------
-通过“下载配置”选择 OSS 或 WSUS。OSS 使用用户选择的本地 CSV 中的完整 URL，
-不登记本机，不回退到 WSUS。HTTP 会暴露签名参数，请优先使用 HTTPS 并限制 CSV 访问权限。
+通过“下载配置”选择 OSS 或 WSUS。独立图形版启动时只自动加载 IIS-check.exe 同目录的
+oss-packages.csv，忽略其他文件名。文件缺失、无效或使用自定义文件名时，可手动选择 CSV。
+启动时不联网、不下载。“修复方案”对已安装或被替代更新覆盖的 KB 显示“已安装”，
+请另行核对重启和生效状态。安装状态未核实时不提供快捷下载。对确认缺失的 KB，
+点击该行按钮只下载该 KB 及其必要前置包。未配置来源时先选择来源。程序不会自动安装。
+OSS 使用本地 CSV 中的完整 URL，不登记本机，不回退到 WSUS。HTTP 会暴露签名参数，
+请优先使用 HTTPS 并限制 CSV 访问权限。
 配置文件不能更改内置校验信息。通过 WSUS 下载时，优先选择已核验的完整 CAB。
 没有匹配的 CAB 地址或首次请求 CAB 返回 HTTP 404/410 时，程序可下载对应的完整 MSU。
 两种来源的文件达到 128 MiB 时均从首段起分段请求。中断或取消后再次下载，会复核已保存的完整分段。
 不得安装 .part 或 .checksums 文件。续传和标准分块传输（chunked）均须核验完整文件的大小、SHA-256 和微软签名。
 下载不能证明适用于本机。图形版和 PowerShell 脚本均不调用安装程序，
 不改更新源，不重启主机。即使尚未下载或下载失败，也可点击“手动安装”查看操作指引。
-Choose OSS or WSUS in Download settings. OSS reads full URLs from the local
-CSV you select. It never registers with or falls back to WSUS. HTTP exposes
-signed parameters. Prefer HTTPS and restrict access to the CSV. The CSV
-cannot override verification data.
+Choose OSS or WSUS in Download settings. On startup the standalone GUI
+automatically loads only oss-packages.csv beside IIS-check.exe and ignores
+other filenames. If the file is missing, invalid or has a custom name,
+select a CSV manually. Startup makes no network requests or downloads.
+Remediation shows Installed for KBs installed directly or covered by a
+superseding update. Review reboot status and update effectiveness separately.
+Unverified rows have no download shortcut. The download button for a missing
+KB retrieves only that KB and its prerequisites. Choose a source first if
+none is configured. The app never installs updates automatically.
+OSS reads full URLs from the local CSV. It never registers with or falls back
+to WSUS. HTTP exposes signed parameters. Prefer HTTPS and restrict access to
+the CSV. The CSV cannot override verification data.
 WSUS downloads prefer a verified full CAB. If no matching location is
 available or the first CAB request returns HTTP 404/410, the client may
 try a full MSU.
