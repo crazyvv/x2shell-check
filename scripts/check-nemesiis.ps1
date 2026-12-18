@@ -968,7 +968,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.4'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.8.5'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days

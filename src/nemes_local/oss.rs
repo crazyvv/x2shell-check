@@ -652,16 +652,18 @@ fn stage(
     name: &str,
     dir: &Path,
     map: &Mapping,
-    prepared: PreparedOrder,
+    mut prepared: PreparedOrder,
     mut announce: impl FnMut(String),
     mut fetch: impl FnMut(&Object, &Package, &str) -> Result<FetchResult, &'static str>,
 ) -> Value {
+    // A manual selection requests the CSV's exact format. The automatic
+    // plan can use either verified local format without contacting an origin.
+    let mut files = prepared.automatic && prepared.restore(dir, &mut announce);
     let PreparedOrder {
         automatic,
         mut items,
         choices,
     } = prepared;
-    let mut files = false;
     for (n, packages) in choices.iter().enumerate() {
         let (prior, rest) = items.split_at_mut(n);
         let row = &mut rest[0];
@@ -691,6 +693,10 @@ fn stage(
                 continue;
             }
         };
+        if !automatic && super::cache::restore_file(row, &p, dir, &mut announce) {
+            files = true;
+            continue;
+        }
         let Ok(digest) = STANDARD.decode(&p.digest) else {
             row["State"] = json!("UNSUPPORTED");
             continue;

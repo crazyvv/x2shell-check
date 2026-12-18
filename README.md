@@ -317,7 +317,7 @@ For both CVEs, these four releases lack verified applicable KBs and fixed-versio
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.8.4 本机复验 / Verify remediation
+### 2.8.5 本机复验 / Verify remediation
 
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
@@ -352,7 +352,16 @@ After scanning, open **Remediation** and check each KB. Follow the manual instal
 | --- | --- | --- |
 | 已安装或已被替代更新覆盖 / Installed or covered by a superseding update | 显示 **已安装**。请另行核对重启和补丁生效状态。 | Shows **Installed**. Check reboot status and whether the update has taken effect separately. |
 | 安装状态未核实 / Installation unverified | 该行不提供快捷下载。先核对安装证据。 | No download shortcut is available for this row. Review the installation evidence first. |
-| 确认缺失 / Missing | 点击该行的下载按钮，只下载该 KB 及其所需的前置包。尚未配置来源时，先选择 OSS 或 WSUS。 | Use the download button on that row to retrieve only that KB and its required prerequisites. If no source is configured, select OSS or WSUS first. |
+| 已下载、尚未安装 / Downloaded, awaiting installation | 点击 **已下载** 打开程序旁的 `Packages` 目录。右侧 **复制安装命令** 会在后台复核本地包，成功后只复制该 KB 的命令。 | Click **Downloaded** to open `Packages` beside the EXE. **Copy install command** on the right rechecks the local file in the background and copies only this KB’s command on success. |
+| 确认缺失且未下载 / Missing and not downloaded | 点击该行的下载按钮，只下载该 KB 及其所需的前置包。尚未配置来源时，先选择 OSS 或 WSUS。 | Use the download button on that row to retrieve only that KB and its required prerequisites. If no source is configured, select OSS or WSUS first. |
+
+桌面版启动时不自动扫描。重新打开后点击 **开始扫描**，程序在制定本机补丁计划时只读检查 `Packages`。只有匹配本机系统和内置目录、通过校验的完整包才会被识别，避免重复下载。**已安装** 优先于 **已下载**。
+
+The desktop app waits for **Start scan** on each launch. When preparing the local patch plan, it checks `Packages` in read-only mode. To avoid duplicate downloads, it recognizes verified full packages matching this system and the built-in catalog. **Installed** takes priority over **Downloaded**.
+
+**复制安装命令** 生成单行 PowerShell 命令，行首没有 `#`。CAB 使用 DISM，MSU 使用 WUSA，均含 `/NoRestart`。程序只复制，不执行。请先核实适用性并安装必要的前置包。全局 **复制命令** 仍提供每行以 `#` 开头的多行指引。
+
+**Copy install command** copies one PowerShell line without a leading `#`. It uses DISM for CAB or WUSA for MSU with `/NoRestart`. The app never runs the command. Check applicability and install prerequisites first. The global **Copy commands** action still prefixes each line with `#`.
 
 主窗口可切换中文、英文和双语。报告始终双语。下列命令行选项只用于脚本及完整版 CLI，各行是独立的示例。
 The main window supports Chinese, English and bilingual views. Reports stay bilingual. These independent examples apply to the script and the full CLI.
@@ -778,9 +787,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.4 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.8.5 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.4 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.8.5 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -896,9 +905,9 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 **Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
 
-2.8.4 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.8.5 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.8.4 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.8.5 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

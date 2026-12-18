@@ -115,6 +115,8 @@ enum Action {
     Wsus,
     Packages(Job),
     PatchStatus(usize),
+    OpenPatch(usize),
+    CopyPatch(usize),
     Pause,
     Cancel,
     Manual,
@@ -1059,6 +1061,85 @@ impl Dashboard {
         }).detach();
     }
 
+    fn downloaded_patch(
+        &mut self,
+        index: usize,
+        copy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Phase::Complete(check) = &self.phase else {
+            return;
+        };
+        if self.tab != Tab::Updates
+            || desk::patch_action(&check.data["Remediation"][index])
+                != desk::PatchAction::Downloaded
+        {
+            return;
+        }
+        let lang = self.lang;
+        self.in_dialog = true;
+        window.focus(&self.focus, cx);
+        let pending = copy.then(|| {
+            let kb = text(&check.data["Remediation"][index]["KB"]);
+            let progress = lang.pair(
+                "正在校验补丁，完成后复制安装命令…",
+                "Verifying the package before copying the install command…",
+            );
+            self.notice = format!("{kb}    {progress}");
+            desk::start_patch_copy(check, index)
+        });
+        cx.spawn(async move |this, cx| {
+            let verified = match pending {
+                None => None,
+                Some(Err(err)) => Some(Err(err)),
+                Some(Ok(receiver)) => Some(loop {
+                    match receiver.try_recv() {
+                        Ok(result) => break result,
+                        Err(TryRecvError::Disconnected) => {
+                            break Err(anyhow::anyhow!(
+                                "补丁校验线程意外退出 / Package verification stopped unexpectedly"
+                            ));
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                    }
+                }),
+            };
+            // Shell and clipboard handlers can pump Win32 messages. Borrow the
+            // view only for the handoff, with no await before restoring it.
+            let Ok(mut phase) = this.update(cx, |view, _| {
+                std::mem::replace(&mut view.phase, Phase::Idle)
+            }) else {
+                return;
+            };
+            let notice = match &mut phase {
+                Phase::Complete(check) => match verified {
+                    Some(result) => desk::finish_patch_copy(check, index, result, lang),
+                    None => desk::open_downloaded(check, index, lang),
+                },
+                _ => String::new(),
+            };
+            let _ = this.update(cx, |view, cx| {
+                // The last transfer can contain a command for a file that just failed revalidation.
+                if let Phase::Complete(check) = &phase
+                    && desk::patch_action(&check.data["Remediation"][index])
+                        != desk::PatchAction::Downloaded
+                {
+                    view.download_result = None;
+                }
+                view.phase = phase;
+                view.notice = notice;
+                view.in_dialog = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         // Only these two actions may affect an active transfer. They are not
         // available during a local verification or while a modal loop is open.
@@ -1141,6 +1222,8 @@ impl Dashboard {
                 .detach();
             }
             Action::Packages(job) => self.start_download(job, window, cx),
+            Action::OpenPatch(index) => self.downloaded_patch(index, false, window, cx),
+            Action::CopyPatch(index) => self.downloaded_patch(index, true, window, cx),
             Action::Compare => {
                 if let Phase::Complete(check) = &self.phase {
                     self.in_dialog = true;
@@ -1286,7 +1369,12 @@ impl Dashboard {
             (MUTED, 0xeff3f6, LINE, 0xeff3f6)
         } else if primary {
             (PAPER, TEAL, TEAL, 0x005b59)
-        } else if selected || matches!(action, Action::Packages(Job::Download)) {
+        } else if selected
+            || matches!(
+                action,
+                Action::Packages(Job::Download) | Action::OpenPatch(_)
+            )
+        {
             (TEAL, ICE, 0xa9dcd6, 0xd6eeec)
         } else {
             (INK, PAPER, LINE, 0xeff5f8)
@@ -1306,6 +1394,8 @@ impl Dashboard {
             Action::Packages(Job::Remediation(index)) | Action::PatchStatus(index) => {
                 ("remediation", index).into()
             }
+            Action::OpenPatch(index) => ("patch-open", index).into(),
+            Action::CopyPatch(index) => ("patch-copy", index).into(),
             Action::Days => "days".into(),
             Action::Wsus => "wsus".into(),
             Action::Manual => "manual-install".into(),
@@ -2200,6 +2290,15 @@ impl Dashboard {
         }
         if list(&data["Remediation"]).next().is_some() {
             let width = px(if lang == Lang::Both { 206. } else { 140. });
+            if list(&data["Remediation"])
+                .any(|row| desk::patch_action(row) == desk::PatchAction::Downloaded)
+            {
+                let help = lang.pair(
+                    "点击“已下载”打开补丁目录。复制安装命令前会重新校验补丁。",
+                    "Select Downloaded to open the package folder. Copying a command verifies the package again.",
+                );
+                plan = plan.child(label(help, 13., MUTED).px_4().pb_3());
+            }
             plan = plan.child(
                 table(
                     [
@@ -2227,10 +2326,28 @@ impl Dashboard {
                 let status = desk::patch_action(update);
                 let (tone, action) = match status {
                     desk::PatchAction::Download => (RED, Action::Packages(Job::Remediation(index))),
+                    desk::PatchAction::Downloaded => (RED, Action::OpenPatch(index)),
                     desk::PatchAction::Installed => (INK, Action::PatchStatus(index)),
                     desk::PatchAction::Review => (OCHRE, Action::PatchStatus(index)),
                 };
                 let caption = status.caption(lang);
+                let mut button = |caption: String, action| {
+                    let accessible = format!("{caption} {}", text(&update["KB"]));
+                    self.button(caption, action, cx)
+                        .aria_label(accessible)
+                        .w_full()
+                };
+                let mut buttons = col()
+                    .w(width)
+                    .flex_shrink_0()
+                    .gap_1()
+                    .child(button(caption, action));
+                if status == desk::PatchAction::Downloaded {
+                    buttons = buttons.child(button(
+                        desk::copy_patch_caption(lang),
+                        Action::CopyPatch(index),
+                    ));
+                }
                 plan = plan.child(
                     table(
                         [
@@ -2242,12 +2359,7 @@ impl Dashboard {
                         tone,
                         false,
                     )
-                    .child(
-                        self.button(caption.clone(), action, cx)
-                            .aria_label(format!("{caption} {}", text(&update["KB"])))
-                            .w(width)
-                            .flex_shrink_0(),
-                    ),
+                    .child(buttons),
                 );
             }
         }
@@ -2717,7 +2829,18 @@ impl Render for Dashboard {
                     .child(content),
             )
             .when(!self.notice.is_empty() && !self.downloading, |view| {
-                view.child(label(&self.notice, 13., INK).bg(rgb(ICE)).px_4().py_2())
+                view.child(
+                    label(&self.notice, 13., INK)
+                        .bg(rgb(ICE))
+                        .px_4()
+                        .py_2()
+                        .when(self.tab == Tab::Updates, |bar| {
+                            bar.flex_shrink_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .border_t_1()
+                                .border_color(rgb(TEAL))
+                        }),
+                )
             })
             .when(!self.busy() && !welcome, |v| v.child(footer))
     }

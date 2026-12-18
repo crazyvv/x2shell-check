@@ -4,6 +4,13 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.5 桌面版已下载补丁与单项命令 / Downloaded packages and per-KB commands
+
+- 在 GPUI 和 Win32 中重新打开程序。确认启动时不自动扫描。点击“开始扫描”，核对制定本机补丁计划时以只读方式检查程序旁的 `Packages`。仅匹配本机和内置目录且通过校验的完整包应显示“已下载”，点击后打开目录且不重复下载。已安装或被替代更新覆盖时应优先显示“已安装”。
+  Relaunch both desktop interfaces and confirm they wait for Start scan. Verify that local patch planning checks the adjacent `Packages` folder read-only. Only verified full packages matching this system and the built-in catalog should show Downloaded. Clicking it should open the folder without downloading again. Installed takes precedence for installed or covered KBs.
+- 点击右侧“复制安装命令”，核对后台复核成功后仅复制所选 KB 的单行 PowerShell 命令，行首无 `#`。CAB 用 DISM，MSU 用 WUSA，均含 `/NoRestart`。删除或修改文件后复核应失败，不复制新命令。确认程序不执行命令，并提示先核实适用性和安装前置包。全局“复制命令”仍应逐行带 `#`。
+  Click Copy install command on the right. After successful background verification, check that only one PowerShell line for that KB is copied without a leading `#`. Check DISM for CAB, WUSA for MSU and `/NoRestart` for both. Remove or modify the file and verify that no new command is copied. Confirm the app never executes the command and advises checking applicability and installing prerequisites first. Global Copy commands should still prefix each line with `#`.
+
 ## 2.8.4 启动配置、提权与单项下载 / Startup settings, elevation and individual downloads
 
 - 分别在 GPUI 和 Win32 中，从其他工作目录启动独立版。在 EXE 旁放置有效的 `oss-packages.csv`、另一份 CSV、模板和 `summary.csv`。确认只离线加载 `oss-packages.csv`。改为只保留一份自定义名称的有效 CSV 后重启程序，确认程序未自动加载，且可以手动选择该文件。

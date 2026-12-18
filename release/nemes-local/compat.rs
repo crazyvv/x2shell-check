@@ -183,6 +183,26 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
 enum Worker {
     Scanning(Receiver<Update>),
     Downloading(Receiver<DownloadUpdate>),
+    Copying {
+        index: usize,
+        result: Receiver<Result<String>>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PatchClick {
+    Download(usize),
+    Open(usize),
+    Copy(usize),
+}
+
+fn patch_click(index: usize, action: desk::PatchAction, copy: bool) -> Option<PatchClick> {
+    match (action, copy) {
+        (desk::PatchAction::Download, false) => Some(PatchClick::Download(index)),
+        (desk::PatchAction::Downloaded, false) => Some(PatchClick::Open(index)),
+        (desk::PatchAction::Downloaded, true) => Some(PatchClick::Copy(index)),
+        _ => None,
+    }
 }
 
 // A catalog download can run before a scan, or after any scan outcome.
@@ -204,6 +224,7 @@ const LAST_TAB_ID: usize = FIRST_TAB_ID + TABS.len() - 1;
 const PATCH_ROWS: usize = 3;
 const PATCH_BUTTON: usize = 50;
 const PATCH_LABEL: usize = 60;
+const PATCH_COPY: usize = 70;
 const PATCH_HEIGHT: i32 = 36;
 
 fn windows_lines(s: &str) -> String {
@@ -273,7 +294,22 @@ impl State {
                 }
                 body
             }
-            Tab::Updates => desk::remediation(d, l),
+            Tab::Updates => {
+                let plan = desk::remediation(d, l);
+                if self
+                    .patch_rows()
+                    .iter()
+                    .any(|row| desk::patch_action(row) == desk::PatchAction::Downloaded)
+                {
+                    let help = l.pair(
+                        "点击“已下载”打开补丁目录。复制安装命令前会重新校验补丁。",
+                        "Select Downloaded to open the package folder. Copying a command verifies the package again.",
+                    );
+                    format!("{help}\n\n{plan}")
+                } else {
+                    plan
+                }
+            }
             Tab::Reports => desk::comparison(&d["Comparison"], l),
             Tab::Overview => desk::overview(d, l),
             Tab::Downloads => unreachable!("downloads are available before scanning"),
@@ -293,11 +329,37 @@ impl State {
             .map_or(&[], Vec::as_slice)
     }
 
+    // Only the UI thread can update the plan and access the clipboard.
+    fn patch_notice(&mut self, index: usize, verified: Option<Result<String>>) -> String {
+        let Some(Ok(check)) = &mut self.scan else {
+            return format!(
+                "{}\n\n",
+                self.lang.pair("缺少扫描结果。", "Scan unavailable.")
+            );
+        };
+        let notice = match verified {
+            Some(result) => desk::finish_patch_copy(check, index, result, self.lang),
+            None => desk::open_downloaded(check, index, self.lang),
+        };
+        if desk::patch_action(&check.data["Remediation"][index]) != desk::PatchAction::Downloaded {
+            // The batch command may reference the same invalidated file.
+            self.actions.commands.clear();
+            self.actions.verified.clear();
+            if !self.latest.is_empty() && check.data["Downloads"]["State"] == "INCOMPLETE" {
+                self.latest = download_lines(&check.data);
+            }
+        }
+        format!("{notice}\n\n")
+    }
+
     fn download_status(&self, url: &str) -> (bool, &'static str) {
         let hint = match self.worker {
             Some(Worker::Scanning(_)) => "正在离线扫描 / Offline scan in progress…",
             Some(Worker::Downloading(_)) => {
                 "正在下载并校验补丁 / Downloading and verifying updates…"
+            }
+            Some(Worker::Copying { .. }) => {
+                "正在复核补丁包 / Verifying the package before copying…"
             }
             None => crate::ui::wsus_warning(url, self.settings).unwrap_or(if url.is_empty() {
                 "请在“下载配置”中选择 OSS 或 WSUS / Open Download settings to select OSS or WSUS."
@@ -525,6 +587,13 @@ pub(super) fn launch() -> Result<i32> {
                     61 + (id - PATCH_LABEL) as i32 * PATCH_HEIGHT,
                     24,
                 ),
+                id if (PATCH_COPY..PATCH_COPY + PATCH_ROWS).contains(&id) => (
+                    w!("BUTTON"),
+                    0,
+                    WS_TABSTOP | WS_DISABLED,
+                    55 + (id - PATCH_COPY) as i32 * PATCH_HEIGHT,
+                    32,
+                ),
                 26..=29 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 356, 41),
                 30..=31 => (w!("BUTTON"), 0, WS_TABSTOP, 400, 34),
                 16 | 19 | 20 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
@@ -580,6 +649,7 @@ pub(super) fn launch() -> Result<i32> {
             patches.push((
                 control(PATCH_LABEL + i, "", 20, 546)?,
                 control(PATCH_BUTTON + i, "", 572, 236)?,
+                control(PATCH_COPY + i, "", 506, 302)?,
             ));
         }
         let mut days = Options::default().days;
@@ -621,10 +691,12 @@ pub(super) fn launch() -> Result<i32> {
             let offset = rows.len().min(PATCH_ROWS) as i32 * PATCH_HEIGHT;
             MoveWindow(body, px(16), px(55 + offset), px(792), px(298 - offset), 1);
             let l = state.lang;
-            for (i, &(label, button)) in patches.iter().enumerate() {
+            for (i, &(label, button, copy)) in patches.iter().enumerate() {
                 let Some(row) = rows.get(i) else {
                     EnableWindow(button, 0);
+                    EnableWindow(copy, 0);
                     ShowWindow(button, SW_HIDE);
+                    ShowWindow(copy, SW_HIDE);
                     ShowWindow(label, SW_HIDE);
                     continue;
                 };
@@ -640,10 +712,19 @@ pub(super) fn launch() -> Result<i32> {
                         l.pair("安装记录", "Detected KB")
                     ));
                 }
-                set_text(label, &title);
                 let action = desk::patch_action(row);
+                let downloaded = action == desk::PatchAction::Downloaded;
+                // Reserve the full evidence column unless this row has an install command.
+                let y = 55 + i as i32 * PATCH_HEIGHT;
+                let (x, width) = if downloaded { (306, 194) } else { (572, 236) };
+                MoveWindow(label, px(20), px(y + 6), px(x - 26), px(24), 1);
+                MoveWindow(button, px(x), px(y), px(width), px(32), 1);
+                set_text(label, &title);
                 set_text(button, &action.caption(l));
-                EnableWindow(button, (action == desk::PatchAction::Download) as i32);
+                set_text(copy, &desk::copy_patch_caption(l));
+                EnableWindow(button, patch_click(i, action, false).is_some() as i32);
+                EnableWindow(copy, downloaded as i32);
+                ShowWindow(copy, if downloaded { SW_SHOWNA } else { SW_HIDE });
                 ShowWindow(label, SW_SHOWNA);
                 ShowWindow(button, SW_SHOWNA);
             }
@@ -673,8 +754,9 @@ pub(super) fn launch() -> Result<i32> {
         };
         let lock_controls = || {
             SetFocus(body);
-            for &(_, button) in &patches {
+            for &(_, button, copy) in &patches {
                 EnableWindow(button, 0);
+                EnableWindow(copy, 0);
             }
             for &tab in &tabs {
                 EnableWindow(tab, 0);
@@ -871,6 +953,16 @@ pub(super) fn launch() -> Result<i32> {
                         state.page = Tab::Downloads;
                         String::new()
                     }
+                    Some(Worker::Copying { index, result }) => {
+                        let completed = match result.try_recv() {
+                            Ok(result) => result,
+                            Err(TryRecvError::Empty) => continue,
+                            Err(TryRecvError::Disconnected) => Err(anyhow!(
+                                "补丁校验线程意外退出 / Package verification stopped unexpectedly"
+                            )),
+                        };
+                        state.patch_notice(*index, Some(completed))
+                    }
                     None => continue,
                 };
                 KillTimer(hwnd, 1);
@@ -917,13 +1009,50 @@ pub(super) fn launch() -> Result<i32> {
                 // the currently displayed plan before asking for a package source.
                 let patch = patches
                     .iter()
-                    .position(|&(_, button)| button == source)
-                    .filter(|&i| {
-                        state.patch_rows().get(i).is_some_and(|row| {
-                            desk::patch_action(row) == desk::PatchAction::Download
-                        })
+                    .enumerate()
+                    .find_map(|(i, &(_, button, copy))| {
+                        if button != source && copy != source {
+                            return None;
+                        }
+                        patch_click(
+                            i,
+                            desk::patch_action(state.patch_rows().get(i)?),
+                            source == copy,
+                        )
                     });
-                if let Some(i) = tabs.iter().position(|&b| b == source) {
+                if let Some(PatchClick::Open(index)) = patch {
+                    let notice = state.patch_notice(index, None);
+                    show_result(&state, &wsus_url, days, notice);
+                } else if let Some(PatchClick::Copy(index)) = patch {
+                    if let Some(check) = state.assessment() {
+                        lock_controls();
+                        let started = if SetTimer(hwnd, 1, 120, None) == 0 {
+                            Err(io::Error::last_os_error().into())
+                        } else {
+                            desk::start_patch_copy(check, index)
+                        };
+                        match started {
+                            Ok(result) => {
+                                let kb = check.data["Remediation"][index]["KB"]
+                                    .as_str()
+                                    .unwrap_or_default();
+                                let progress = state.lang.pair(
+                                    "正在校验补丁，完成后复制安装命令…",
+                                    "Verifying the package before copying the install command…",
+                                );
+                                let notice = format!("{kb}    {progress}");
+                                state.worker = Some(Worker::Copying { index, result });
+                                show_from_start(body, &notice);
+                                set_text(source_note, &notice);
+                            }
+                            Err(err) => {
+                                KillTimer(hwnd, 1);
+                                let notice = state.patch_notice(index, Some(Err(err)));
+                                show_result(&state, &wsus_url, days, notice);
+                            }
+                        }
+                    }
+                } else if let Some(i) = tabs.iter().position(|&b| b == source) {
                     state.page = TABS[i].0;
                     show_result(&state, &wsus_url, days, String::new());
                     SetFocus(body);
@@ -985,7 +1114,7 @@ pub(super) fn launch() -> Result<i32> {
                         set_text(source_note, &format!("{err:#}"));
                     }
                     SetFocus(manual);
-                } else if patch.is_some()
+                } else if matches!(patch, Some(PatchClick::Download(_)))
                     || [download, local_file, local_dir, missing].contains(&source)
                 {
                     lock_controls();
@@ -993,7 +1122,7 @@ pub(super) fn launch() -> Result<i32> {
                         Err(io::Error::last_os_error().into())
                     } else {
                         let input = state.assessment().map(Assessment::download_input);
-                        if let Some(index) = patch {
+                        if let Some(PatchClick::Download(index)) = patch {
                             crate::choose_remediation(
                                 input,
                                 index,
@@ -1097,6 +1226,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn patch_clicks_do_not_offer_commands_for_unverified_packages() {
+        use desk::PatchAction::*;
+        assert_eq!(
+            patch_click(1, Download, false),
+            Some(PatchClick::Download(1))
+        );
+        assert_eq!(patch_click(2, Downloaded, false), Some(PatchClick::Open(2)));
+        assert_eq!(patch_click(2, Downloaded, true), Some(PatchClick::Copy(2)));
+        assert_eq!(patch_click(0, Download, true), None);
+        for action in [Installed, Review] {
+            assert_eq!(patch_click(0, action, false), None);
+            assert_eq!(patch_click(0, action, true), None);
+        }
+    }
+
+    #[test]
+    fn failed_recheck_stays_on_the_plan_and_disables_stale_commands() {
+        let mut state = State {
+            page: Tab::Updates,
+            scan: Some(Ok(Assessment {
+                code: 2,
+                folder: None,
+                data: json!({"Remediation":[
+                    {"KB":"KB5137299","State":"MISSING","CachedPackage":{"State":"CACHED"}}
+                ]}),
+            })),
+            ..Default::default()
+        };
+        state.actions.commands = "old batch command".into();
+        state.actions.verified = "KB5137299".into();
+        assert_eq!(
+            desk::patch_action(&state.patch_rows()[0]),
+            desk::PatchAction::Downloaded
+        );
+        let notice = state.patch_notice(0, Some(Err(anyhow!("verification failed"))));
+        assert!(!notice.trim().is_empty());
+        assert_eq!(state.page, Tab::Updates);
+        assert_eq!(
+            desk::patch_action(&state.patch_rows()[0]),
+            desk::PatchAction::Download
+        );
+        assert!(state.actions.commands.is_empty());
+        assert!(state.actions.verified.is_empty());
+    }
+
+    #[test]
     fn only_an_idle_remediation_page_offers_per_kb_actions() {
         let mut state = State {
             page: Tab::Updates,
@@ -1121,6 +1296,12 @@ mod tests {
         assert!(state.patch_rows().is_empty());
         state.worker = Some(Worker::Scanning(std::sync::mpsc::channel().1));
         assert!(state.patch_rows().is_empty());
+        state.worker = Some(Worker::Copying {
+            index: 1,
+            result: std::sync::mpsc::channel().1,
+        });
+        assert!(state.patch_rows().is_empty());
+        assert!(!state.download_status("").0);
     }
 
     #[test]

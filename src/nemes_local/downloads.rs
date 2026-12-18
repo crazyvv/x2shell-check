@@ -1,5 +1,9 @@
 //! Target-scoped WSUS and OSS file queries. Nothing is registered with Windows Update.
 //! WSUS returns explicit locations. An OSS mapping only chooses an object path for an embedded package.
+#[path = "package_cache.rs"]
+mod cache;
+#[cfg(feature = "desktop")]
+pub(crate) use cache::{CachedPatch, link_cached};
 #[path = "offers.rs"]
 mod offers;
 #[path = "offline.rs"]
@@ -557,16 +561,25 @@ impl Plan<'_> {
     }
 
     #[cfg(any(feature = "desktop", test))]
-    fn preview(mut self, announce: impl FnMut(String)) -> Value {
-        self.prepare(announce);
-        let state = if !self.needs.is_empty() {
+    fn preview(self, dir: Option<&Path>, mut announce: impl FnMut(String)) -> Value {
+        let mut prepared = prepare_order(Order::Missing(self), &mut announce);
+        let cached_dir = dir.filter(|d| prepared.restore(d, &mut announce));
+        let items = prepared.items;
+        let state = if items.iter().any(|item| item["State"] == "PLANNED") {
             "PLANNED"
-        } else if self.items.iter().all(success) {
-            "NOT_NEEDED"
-        } else {
+        } else if !items.iter().all(success) {
             "INCOMPLETE"
+        } else if cached_dir.is_some() {
+            "READY"
+        } else {
+            "NOT_NEEDED"
         };
-        result(state, "", &self.items, "")
+        result(
+            state,
+            "",
+            &items,
+            cached_dir.and_then(Path::to_str).unwrap_or_default(),
+        )
     }
 }
 
@@ -811,11 +824,13 @@ fn stage_session(
     lookup: impl FnOnce(&[&Package], &mut ProcessOffers<'_>) -> Result<()>,
     mut fetch: impl FnMut(&str, &Package) -> FetchResult,
 ) -> Value {
+    let mut prepared = prepare_order(order, &mut announce);
+    let mut files = prepared.restore(dir, &mut announce);
     let PreparedOrder {
         automatic,
         mut items,
         choices,
-    } = prepare_order(order, &mut announce);
+    } = prepared;
     let mut needs = Vec::new();
     for (row, packages) in items.iter().zip(&choices) {
         if row["State"] == "PLANNED" {
@@ -829,7 +844,6 @@ fn stage_session(
             }
         }
     }
-    let mut files = false;
     let mut registered = false;
     let mut attempted = false;
     let locations = if needs.is_empty() {
@@ -1002,7 +1016,7 @@ fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
 #[cfg(any(feature = "desktop", test))]
 pub(super) fn preview(data: &Value, announce: impl FnMut(String)) -> Value {
     match inventory(data) {
-        Ok(plan) => plan.preview(announce),
+        Ok(plan) => plan.preview(super::package_inventory::folder().ok().as_deref(), announce),
         Err(state) => result(state, "", &[], ""),
     }
 }
@@ -1352,7 +1366,7 @@ mod tests {
             let focused = remediation_input(data.clone(), index).unwrap();
             assert_eq!(focused["RequestedKB"], id);
             assert_eq!(focused["Decision"]["Plan"]["MissingKBs"], id);
-            let preview = plan(&focused).preview(|_| {});
+            let preview = plan(&focused).preview(None, |_| {});
             let rows = preview["Items"].as_array().unwrap();
             assert!(
                 rows.iter()
@@ -1831,7 +1845,7 @@ mod tests {
     fn desktop_preview_is_local_and_only_offers_actionable_packages() {
         let data = server(Some(3000));
         let mut messages = Vec::new();
-        let pending = plan(&data).preview(|m| messages.push(m));
+        let pending = plan(&data).preview(None, |m| messages.push(m));
         assert_eq!(pending["State"], "PLANNED");
         assert_eq!(pending["Server"], "");
         assert_eq!(pending["Directory"], "");
@@ -1842,10 +1856,10 @@ mod tests {
         for state in ["INSTALLED", "PENDING", "REVIEW"] {
             let mut local = plan(&data);
             local.inventory.insert("KB5143584".into(), state);
-            assert!(!actionable(&local.preview(|_| {})));
+            assert!(!actionable(&local.preview(None, |_| {})));
         }
         let unknown = server(None);
-        let blocked = plan(&unknown).preview(|_| {});
+        let blocked = plan(&unknown).preview(None, |_| {});
         assert_eq!(blocked["Items"][1]["State"], "BLOCKED");
         assert!(!actionable(&blocked));
         let covered = json!({"Decision":{"Plan":{"MissingKBs":"","MissingCount":0}}});

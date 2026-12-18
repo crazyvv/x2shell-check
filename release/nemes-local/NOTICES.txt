@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.4
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.5
 独立版程序 / Standalone executable    IIS-check.exe
 
 基线来源 / Baseline source
@@ -16,8 +16,14 @@ https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
 通过“下载配置”选择 OSS 或 WSUS。独立图形版启动时只自动加载 IIS-check.exe 同目录的
 oss-packages.csv，忽略其他文件名。文件缺失、无效或使用自定义文件名时，可手动选择 CSV。
 启动时不联网、不下载。“修复方案”对已安装或被替代更新覆盖的 KB 显示“已安装”，
-请另行核对重启和生效状态。安装状态未核实时不提供快捷下载。对确认缺失的 KB，
+请另行核对重启和生效状态。安装状态未核实时不提供快捷下载。对确认缺失且未下载的 KB，
 点击该行按钮只下载该 KB 及其必要前置包。未配置来源时先选择来源。程序不会自动安装。
+桌面版启动时不自动扫描。重新打开程序后点击“开始扫描”，程序在制定本机补丁计划时只读检查
+IIS-check.exe 旁的 Packages。只有匹配本机系统和内置目录且通过校验的完整包才会被识别，避免重复下载。
+“已安装”优先于“已下载”。点击“已下载”打开 Packages。下载完成后仍需另行安装。
+点击右侧“复制安装命令”，程序会在后台复核本地包，成功后仅复制该 KB 的单行 PowerShell 命令。
+命令不带行首 #，CAB 使用 DISM，MSU 使用 WUSA，均含 /NoRestart。程序不会执行命令。
+请先核实适用性并安装必要前置包。全局“复制命令”仍提供每行以 # 开头的多行指引。
 OSS 使用本地 CSV 中的完整 URL，不登记本机，不回退到 WSUS。HTTP 会暴露签名参数，
 请优先使用 HTTPS 并限制 CSV 访问权限。
 配置文件不能更改内置校验信息。通过 WSUS 下载时，优先选择已核验的完整 CAB。
@@ -35,6 +41,16 @@ superseding update. Review reboot status and update effectiveness separately.
 Unverified rows have no download shortcut. The download button for a missing
 KB retrieves only that KB and its prerequisites. Choose a source first if
 none is configured. The app never installs updates automatically.
+The desktop app waits for Start scan on each launch. When building the local
+patch plan, it checks Packages beside IIS-check.exe in read-only mode. Only
+verified full packages matching this system and the built-in catalog count
+toward avoiding duplicate downloads. Installed takes priority over Downloaded.
+Click Downloaded to open Packages. Downloaded updates still need installation.
+Click Copy install command on the right to recheck the local package in the
+background. On success the app copies one PowerShell line for this KB only.
+It has no leading # and uses DISM for CAB or WUSA for MSU with /NoRestart.
+The app never runs it. Check applicability and install prerequisites first.
+The global Copy commands action still prefixes each line with #.
 OSS reads full URLs from the local CSV. It never registers with or falls back
 to WSUS. HTTP exposes signed parameters. Prefer HTTPS and restrict access to
 the CSV. The CSV cannot override verification data.

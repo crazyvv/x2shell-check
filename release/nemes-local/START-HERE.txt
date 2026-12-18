@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.4
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.5
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -30,10 +30,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.4-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.5-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.4-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.5-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -54,7 +54,7 @@ configuration lookup beside the EXE. Use the administrator window to select
 an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
-2.8.4 本机复验 / Verify remediation
+2.8.5 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -145,16 +145,33 @@ In GPUI and Win32, select Download patches whenever the app is idle.
 You can do this before scanning, after a clean scan or after a successful
 download, even if this host already has the update.
 
+桌面版启动时不自动扫描。重新打开程序后点击“开始扫描”，程序在制定本机补丁计划时只读检查
+IIS-check.exe 旁的 Packages。只有匹配本机系统和内置目录且通过校验的完整包才会被识别，避免重复下载。
+“已安装”优先于“已下载”。点击“已下载”打开 Packages。下载完成后仍需另行安装。
+点击右侧“复制安装命令”，程序会在后台复核本地包，成功后仅复制该 KB 的单行 PowerShell 命令。
+命令不带行首 #，CAB 使用 DISM，MSU 使用 WUSA，均含 /NoRestart。程序不会执行命令。
+请先核实适用性并安装必要前置包。全局“复制命令”仍提供每行以 # 开头的多行指引。
+The desktop app waits for Start scan on each launch. When building the local
+patch plan, it checks Packages beside IIS-check.exe in read-only mode. Only
+verified full packages matching this system and the built-in catalog count
+toward avoiding duplicate downloads. Installed takes priority over Downloaded.
+Click Downloaded to open Packages. Downloaded updates still need installation.
+Click Copy install command on the right to recheck the local package in the
+background. On success the app copies one PowerShell line for this KB only.
+It has no leading # and uses DISM for CAB or WUSA for MSU with /NoRestart.
+The app never runs it. Check applicability and install prerequisites first.
+The global Copy commands action still prefixes each line with #.
+
 扫描后可在“修复方案”中按 KB 下载。
 - 已安装或被替代更新覆盖的 KB 显示“已安装”。重启和补丁生效状态请另行核对。
 - 安装状态未核实时，该行不提供快捷下载。请先核对安装证据。
-- 确认缺失时，点击该行下载按钮，只下载该 KB 及必要的前置包。未配置来源时，
+- 确认缺失且未下载时，点击该行下载按钮，只下载该 KB 及必要的前置包。未配置来源时，
   先选择 OSS 或 WSUS。程序不会自动安装。
 After a scan, open Remediation to download an individual KB.
 - Installed KBs and those covered by a superseding update show Installed.
   Check reboot status and whether the update has taken effect separately.
 - Unverified rows have no download shortcut. Review installation evidence first.
-- For a missing KB, click its download button to retrieve only that KB and
+- For a missing KB with no verified package, use the button to get that KB and
   its prerequisites. If no source is configured, choose OSS or WSUS first.
   The app never installs updates automatically.
 
