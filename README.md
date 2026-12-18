@@ -311,9 +311,17 @@ After the scan, the overview shows the overall verdict and next steps, with sepa
 
 ### 旧版服务器 / Older Windows Server releases
 
-Windows x64 桌面版在启动时就需要 Server 2016 才提供的系统函数。Server 2008、2008 R2、2012 和 2012 R2 无法运行当前 EXE，Win32 无 GPU 模式也受此限制。Server 2016 还需核对系统 ICU 依赖。桌面版的实机验证范围为 Server 2022 和 2025。
+旧版服务器可选独立的 `nemes-local-v2.8.1-windows-legacy.zip`。该兼容版面向 Server 2008、2008 R2、2012、2012 R2 桌面系统，使用完整 .NET Framework 2.0 SP2 / 3.5 SP1 或 4.x 和 Windows Forms。请完整解压到单独的本地目录，保留 `IIS-check.exe.config`。无需 PowerShell 或 GPU。旧版系统尚未做原生实机验证。
 
-The Windows x64 app imports system functions introduced in Server 2016 before choosing a renderer. Server 2008, 2008 R2, 2012 and 2012 R2 cannot launch this EXE, including the Win32 interface. Server 2016 also needs its ICU dependency checked. The desktop test environments use Server 2022 and 2025.
+The separate `nemes-local-v2.8.1-windows-legacy.zip` targets Server 2008, 2008 R2, 2012 and 2012 R2 desktops with full .NET Framework 2.0 SP2 / 3.5 SP1 or 4.x and Windows Forms. Extract into a separate local folder and keep `IIS-check.exe.config` beside the EXE. PowerShell and GPU support are optional. The original older operating systems have not been tested.
+
+兼容版分开显示两项 CVE，提供只读组件清单、启动时间、QFE、W3C 配置、进程和近 7 天部分日志检查以及手动导出。不含完整文件或持久化排查、下载或安装。微软 2026 年 12 月清单未列出这些系统的适用 KB。需要核实的组件保留“待核实”，不能根据新版系统的 KB 或文件版本判为已修复。请制定迁移计划。
+
+The legacy edition provides separate CVE summaries, read-only inventory, boot time, QFE, W3C settings, worker checks, selected logs over seven days and manual export. It excludes deep file and persistence checks, package downloads and installation. The December 2026 Microsoft update data has no applicable KBs for these releases. Affected or unverified components remain unverified. Newer OS baselines cannot demonstrate remediation. Plan migration.
+
+常规版 Rust x64 桌面程序在启动时就需要 Server 2016 才提供的系统函数。Server 2008、2008 R2、2012 和 2012 R2 无法运行常规版 EXE，Win32 无 GPU 模式也受此限制。Server 2016 还需核对系统 ICU 依赖。桌面版的实机验证范围为 Server 2022 和 2025。
+
+The standard Rust x64 app imports system functions introduced in Server 2016 before choosing a renderer. Server 2008, 2008 R2, 2012 and 2012 R2 cannot launch the standard EXE, including the Win32 interface. Server 2016 also needs its ICU dependency checked. The desktop test environments use Server 2022 and 2025.
 
 脚本要求 64 位 Windows PowerShell 5.1。Server 2008 非 R2 不支持。2008 R2 SP1、2012 和 2012 R2 需要 WMF 5.1 和相应的 .NET Framework，且只适合在测试环境尝试有限采集。2008 R2 上可能缺少计划任务命令。上述老系统没有已核实的补丁基线，不会套用其他系统的 KB。“待核实”不能作为修复证明。
 
@@ -1493,6 +1501,22 @@ set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static
 cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --manifest-path release/nemes-local/Cargo.toml
 ```
 
-[Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 在 Windows Server 2022 测试独立版 `IIS-check.exe`，通过后生成 `nemes-local-v2.8.1-windows-x86_64.zip` 和 `SHA256SUMS`。发布标签使用 `nemes-local-vX.Y.Z`，独立于完整版的 `vX.Y.Z`。
+[Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 在 Windows Server 2022 测试独立版 `IIS-check.exe`，通过后生成常规版和旧系统兼容版 ZIP、脚本和 `SHA256SUMS`。发布标签使用 `nemes-local-vX.Y.Z`，独立于完整版的 `vX.Y.Z`。
 
-The Windows package workflow tests the standalone `IIS-check.exe` on Windows Server 2022 before producing `nemes-local-v2.8.1-windows-x86_64.zip` and `SHA256SUMS`. Standalone tags use `nemes-local-vX.Y.Z`.
+The Windows package workflow tests the standalone `IIS-check.exe` on Windows Server 2022 before producing both GUI ZIPs, the script and `SHA256SUMS`. Standalone tags use `nemes-local-vX.Y.Z`.
+
+### 旧系统兼容版构建与验证 / Legacy build and verification
+
+在 Windows 构建机上准备 .NET Framework 3.5 功能和 .NET Framework 4.x。脚本使用微软 C# 编译器，仅引用 .NET 2.0 的程序集。构建脚本不随客户端分发。
+Use a Windows build host with the .NET Framework 3.5 feature and 4.x. The Microsoft C# compiler targets only .NET 2.0 assemblies. The build script is not distributed with the GUI.
+
+```powershell
+.\release\nemes-local\legacy\build.ps1 -OutputDirectory .\dist\legacy
+```
+
+[兼容版使用说明 / Legacy guide](release/nemes-local/legacy/START-HERE.txt) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
+
+如遇 Defender 告警，请保留隔离和原始事件。事件 1116 记录检测对象，按检测 ID、时间、路径关联 1117 的动作与状态。允许操作不能证明已处置。1118 和 1119 表示处置失败。由安全团队核对该版本哈希，按组织授权向微软提交复核。不要将事件原文、内网路径或样本公开上传。
+For a Defender alert, preserve quarantine and original events. Correlate event 1116 to 1117 by detection ID, time and file. Check the actual action and status. An Allow action does not establish remediation. Events 1118 and 1119 indicate failed actions. Security staff should verify release hashes and seek Microsoft review under organizational policy. Keep internal paths, samples and event XML private.
+
+[Defender 事件说明 / Defender events](https://learn.microsoft.com/defender-endpoint/troubleshoot-microsoft-defender-antivirus#event-id-1116) · [微软提交入口 / Microsoft submission](https://www.microsoft.com/en-us/wdsi/filesubmission)
