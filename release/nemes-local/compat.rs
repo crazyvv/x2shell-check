@@ -714,6 +714,13 @@ pub(super) fn launch() -> Result<i32> {
                 }
                 let action = desk::patch_action(row);
                 let downloaded = action == desk::PatchAction::Downloaded;
+                if downloaded
+                    && let Some(actual) = row["CachedPackage"]["KB"]
+                        .as_str()
+                        .filter(|actual| *actual != kb)
+                {
+                    title = format!("{kb}  ←  {actual}   {components}");
+                }
                 // Reserve the full evidence column unless this row has an install command.
                 let y = 55 + i as i32 * PATCH_HEIGHT;
                 let (x, width) = if downloaded { (306, 194) } else { (572, 236) };

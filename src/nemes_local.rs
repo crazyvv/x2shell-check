@@ -199,6 +199,29 @@ impl Assessment {
         if downloads["Mode"] == "MANUAL" || downloads["RequestedKB"].is_string() {
             downloads["MissingPlanAvailable"] = json!(self.can_download_missing());
         }
+        // A package could have been moved or truncated since the last
+        // action. Keep filesystem reads on the UI thread limited to metadata.
+        if let Some(rows) = self.data["Remediation"].as_array() {
+            let dir = existing_packages().ok();
+            let stale: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| {
+                    if row["CachedPackage"].is_null() {
+                        return None;
+                    }
+                    let valid = dir.as_ref().is_some_and(|path| {
+                        CachedPatch::for_row(&self.data, i)
+                            .and_then(|patch| patch.check_path(path))
+                            .is_ok()
+                    });
+                    (!valid).then_some(i)
+                })
+                .collect();
+            for index in stale {
+                self.forget_cached(index);
+            }
+        }
         self.data["Downloads"] = downloads;
         downloads::link_cached(&mut self.data);
         report::summarize_downloads(&mut self.data);

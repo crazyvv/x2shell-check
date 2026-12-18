@@ -79,6 +79,14 @@ pub(super) fn restore_file(
         kind(p)
     ));
     if !verify(dir, p) {
+        // A later transport failure must not keep this exact file marked
+        // downloaded. Do not revoke a different KB or the other format.
+        let mut rejected = item["RejectedCacheFiles"].take();
+        if !rejected.is_array() {
+            rejected = json!([]);
+        }
+        rejected.as_array_mut().unwrap().push(json!(filename(p)));
+        item["RejectedCacheFiles"] = rejected;
         return false;
     }
     record(item, p, dir);
@@ -140,21 +148,36 @@ mod desktop {
             if row["State"] != "MISSING" {
                 continue;
             }
-            let package = data["Downloads"]["Items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find_map(|item| matching(data, kb, item));
+            let items = data["Downloads"]["Items"].as_array().into_iter().flatten();
+            let package = items.clone().find_map(|item| matching(data, kb, item));
             if let Some(p) = package {
                 data["Remediation"][index]["CachedPackage"] = json!({
                     "State":"CACHED", "KB":p.kb, "Build":p.build, "Product":p.product,
                     "SHA256":p.sha256, "File":filename(&p), "PackageType":kind(&p)
                 });
+            } else if let Some(file) = row["CachedPackage"]["File"].as_str()
+                && items
+                    .flat_map(|i| i["RejectedCacheFiles"].as_array().into_iter().flatten())
+                    .any(|rejected| rejected == file)
+            {
+                data["Remediation"][index]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("CachedPackage");
             }
         }
     }
 
     const GONE: &str = "本地补丁不存在或校验失败，请重新扫描。 / Local package missing or invalid. Rescan this device.";
+    #[derive(Debug)]
+    struct InvalidContent;
+    impl std::fmt::Display for InvalidContent {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(GONE)
+        }
+    }
+    impl std::error::Error for InvalidContent {}
+
     pub(crate) struct CachedPatch(Package);
     impl CachedPatch {
         pub(crate) fn for_row(data: &Value, index: usize) -> Result<Self> {
@@ -175,9 +198,14 @@ mod desktop {
             Ok(())
         }
 
+        pub(crate) fn invalid_content(err: &anyhow::Error) -> bool {
+            err.is::<InvalidContent>()
+        }
+
         pub(crate) fn install_command(&self, dir: &Path) -> Result<String> {
-            self.check_path(dir)?;
-            ensure!(verify(dir, &self.0), GONE);
+            if !present(dir, &self.0) || !verify(dir, &self.0) {
+                return Err(InvalidContent.into());
+            }
             // Derive the single PowerShell command from the trusted catalog.
             let mut item = json!({});
             record(&mut item, &self.0, dir);
@@ -229,7 +257,16 @@ mod tests {
         assert_eq!(data["Decision"], scan()["Decision"]);
         let patch = CachedPatch::for_row(&data, 1).unwrap();
         assert!(patch.check_path(dir.path()).is_err());
-        assert!(patch.install_command(dir.path()).is_err());
+        let error = patch.install_command(dir.path()).unwrap_err();
+        assert!(CachedPatch::invalid_content(&error));
+        data["Downloads"] =
+            json!({"Items":[{"State":"HASH_ERROR","RejectedCacheFiles":[filename(base)]}]});
+        link_cached(&mut data);
+        assert!(CachedPatch::for_row(&data, 0).is_ok()); // Only the MSU failed.
+        data["Downloads"] = json!({"Items":[{"State":"HASH_ERROR","RejectedCacheFiles":[filename(&base.payload().unwrap())]}]});
+        link_cached(&mut data);
+        assert!(CachedPatch::for_row(&data, 0).is_err());
+        assert!(CachedPatch::for_row(&data, 1).is_ok());
     }
 
     #[test]

@@ -377,13 +377,20 @@ pub fn finish_patch_copy(
     result: Result<String>,
     lang: Lang,
 ) -> String {
-    let Ok(command) = result else {
-        return unavailable(check, index, lang);
-    };
-    if cached_patch(check, index).is_err()
-        || command.is_empty()
-        || command.contains(['\r', '\n', '\0'])
+    if cached_patch(check, index)
+        .and_then(|p| p.check_path(&nemes_local::existing_packages()?))
+        .is_err()
     {
+        return unavailable(check, index, lang);
+    }
+    let command = match result {
+        Ok(command) => command,
+        Err(e) if nemes_local::CachedPatch::invalid_content(&e) => {
+            return unavailable(check, index, lang);
+        }
+        Err(e) => return format!("{}  {e}", lang.pair("未复制命令。", "Command not copied.")),
+    };
+    if command.is_empty() || command.contains(['\r', '\n', '\0']) {
         return unavailable(check, index, lang);
     }
     if !crate::ui::install_actions::write_clipboard(&command) {

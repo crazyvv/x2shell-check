@@ -2324,6 +2324,16 @@ impl Dashboard {
                     id.push_str(&format!("\n{} {kb}", tr(lang, "包含 / Includes")));
                 }
                 let status = desk::patch_action(update);
+                if status == desk::PatchAction::Downloaded
+                    && let Some(actual) = update["CachedPackage"]["KB"]
+                        .as_str()
+                        .filter(|actual| update["KB"] != *actual)
+                {
+                    id.push_str(&format!(
+                        "\n{} {actual}",
+                        tr(lang, "本地包 / Local package")
+                    ));
+                }
                 let (tone, action) = match status {
                     desk::PatchAction::Download => (RED, Action::Packages(Job::Remediation(index))),
                     desk::PatchAction::Downloaded => (RED, Action::OpenPatch(index)),

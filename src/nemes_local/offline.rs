@@ -335,8 +335,12 @@ mod tests {
             &mut std::fs::OpenOptions::new().write(true).open(&file)?,
             b"X",
         )?;
-        assert!(patch.install_command(&dir).is_err());
-        assert_eq!(plan().preview(Some(&dir), |_| {})["State"], "PLANNED");
+        let error = patch.install_command(&dir).unwrap_err();
+        assert!(CachedPatch::invalid_content(&error));
+        fresh["Downloads"] = plan().preview(Some(&dir), |_| {});
+        assert_eq!(fresh["Downloads"]["State"], "PLANNED");
+        link_cached(&mut fresh);
+        assert!(fresh["Remediation"][0]["CachedPackage"].is_null());
         std::fs::remove_file(file)?;
         assert!(patch.check_path(&dir).is_err());
         println!(
