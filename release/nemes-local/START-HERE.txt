@@ -1033,15 +1033,25 @@ To keep the current results, select Generate and view report or press F8 on the
 results screen. Rescanning or exiting without exporting discards the current
 results. Downloaded updates remain in the separate Packages folder.
 
-首次导出时，程序根据内存中的本次结果，在 EXE 旁新建子目录，写入三个文件，
+默认导出时，程序根据内存中的本次结果，在 EXE 旁新建子目录，写入三个文件，
 再打开 HTML 报告。
-The first export of a scan creates a folder beside the EXE, writes three files
+The default export creates a folder beside the EXE, writes three files
 from the results in memory, then opens the HTML report.
 
     NemesIIS-WEB01-20261215T100000Z-a1b2c3d4\
         result.json    详细证据与采集缺口 / Evidence and coverage gaps
         summary.csv    多台主机汇总，英文列以 EN_ 开头 / Fleet summary with EN_ columns
         report.html    综合结论、证据和处置建议 / Verdict, evidence and next steps
+
+如提示“拒绝访问（os error 5）”，请在当前结果窗口点击“报告另存为”，
+选择允许写入的本机固定盘目录。程序在所选目录中新建子目录，保存上述三个文件。
+取消选择或保存失败后仍保留当前扫描结果。另存成功后可按 F8 打开这份报告。
+如果提示 HTML 已保存但未能打开，可从“目录”找到 report.html 并手动打开。
+On access denied (OS error 5), keep the results window open. Select Save report as
+and choose a writable folder on a local fixed drive. A new subfolder holds all
+three files. Canceling or failing to save keeps the current scan in memory.
+Press F8 to view the new copy. If the browser cannot open the saved report,
+select Folder and open report.html manually.
 
 导出成功后可打开目录，GPUI 界面还可复制路径。结果未变化时再次按 F8 可重开报告。
 下载不会自动更新已导出的报告。如需保存下载结果，请再次点击“生成并查看报告”或

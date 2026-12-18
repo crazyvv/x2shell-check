@@ -383,6 +383,10 @@ The main window supports Chinese, English and bilingual views. Reports stay bili
 
 To keep the results, select **Generate and view report** or press **F8** on the results screen. The app creates a new `NemesIIS-*` folder beside the EXE, writes `result.json`, `summary.csv` and `report.html`, then opens the HTML report. After export, open the folder or copy its path in GPUI. If the results are unchanged, repeating the action reopens the report. Export again after a download to save the updated results in a new folder. The earlier report stays intact.
 
+**报告另存为** 可以在指定的本机固定盘目录下新建一份报告，保留原有文件。遇到“拒绝访问（os error 5）”时，保持结果窗口打开，选择有写权限的目录即可，无需重新扫描。另存后按 **F8** 可打开新副本。取消选择或保存失败均保留本次结果。补丁包仍在程序旁的 `Packages` 中。
+
+**Save report as** creates a separate copy in a folder on a local fixed drive. On access denied (OS error 5), keep the results window open and choose a writable folder. Press **F8** to open the new copy. Canceling or failing to save preserves the current scan. Downloaded updates stay in `Packages` beside the app.
+
 需要 Windows 桌面会话。启动时先用 DXGI 和 Direct3D 11 检查可用硬件。通过后初始化 [GPUI 0.3.0](https://github.com/zed-industries/gpui)。无可用硬件、仅有软件或远程适配器、无法核实或初始化失败时，使用 Win32 原生窗口。点击“回溯”切换相同的四档天数。原生窗口显示摘要，完整证据见报告。详见[中英双语指南](release/nemes-local/START-HERE.txt)。
 
 Use a Windows desktop session. The app checks DXGI and Direct3D 11 hardware support before initializing GPUI. With only software or remote adapters, unavailable hardware, an inconclusive check or an initialization failure, it uses native Win32 controls. Cycle through the same four lookbacks with Days and open the report for full details. See the [bilingual guide](release/nemes-local/START-HERE.txt).

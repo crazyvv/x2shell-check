@@ -126,7 +126,13 @@ pub fn browse(report: bool, folder: bool) -> Result<Option<PathBuf>> {
             let options = BROWSEINFOW {
                 hwndOwner: owner,
                 pszDisplayName: name.as_mut_ptr(),
-                lpszTitle: w!("选择本地补丁目录 / Choose local package folder"),
+                lpszTitle: if report {
+                    w!(
+                        "报告另存为，请选择可写的本机目录 / Save report as. Select a writable local folder."
+                    )
+                } else {
+                    w!("选择本地补丁目录 / Choose local package folder")
+                },
                 ulFlags: BIF_RETURNONLYFSDIRS | BIF_NONEWFOLDERBUTTON,
                 ..Default::default()
             };

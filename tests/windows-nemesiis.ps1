@@ -605,6 +605,20 @@ public static class NemesWindow {
     public static bool CheckFolderButton(IntPtr hwnd, uint expectedPid, bool enabled) {
         return Button(hwnd, expectedPid, 12, enabled) != IntPtr.Zero;
     }
+    // Inspect without clicking. The native folder picker requires a user.
+    public static bool CheckSaveAsButton(IntPtr hwnd, uint pid, bool enabled) {
+        IntPtr button = Button(hwnd, pid, 40, enabled);
+        ScreenRect save;
+        if (button == IntPtr.Zero || ReadText(button, 128) != "报告另存为 / Save report as" ||
+            !GetWindowRect(button, out save) || save.Right <= save.Left) return false;
+        // Leave room even for the clipboard and transfer controls hidden at startup.
+        foreach (int id in new int[] { 21, 22, 23, 30, 31 }) {
+            ScreenRect other;
+            if (!GetWindowRect(GetDlgItem(hwnd, id), out other) ||
+                other.Top != save.Top || other.Right > save.Left) return false;
+        }
+        return true;
+    }
     public static bool ReadManualGuide(IntPtr hwnd, uint pid) {
         IntPtr dialog = OpenDialog(hwnd, pid, 21, ManualDialog);
         if (dialog == IntPtr.Zero) return false;
@@ -799,6 +813,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
     Assert-NoGuiExport $Prior
     if ($Compat) {
         Assert-Test ([NemesWindow]::CheckFolderButton($Window,$App.Id,$false)) 'Win32 folder button stays disabled for an in-memory result'
+        Assert-Test ([NemesWindow]::CheckSaveAsButton($Window,$App.Id,$true)) 'Save report as is available before the first export'
         # Open and cancel the picker even if this runner has no missing updates.
         # 无论有无缺项，均进入选包窗口并取消，禁止确认下载。
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'Win32 enables manual package selection on every scan result'
@@ -861,6 +876,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
         Assert-Test ([NemesWindow]::CheckPackageControls($Window,$App.Id)) 'exporting a report does not enable copy actions'
         Assert-Test ([NemesWindow]::CancelPackageSelection($Window,$App.Id,$os.BuildNumber)) 'open and cancel manual selection with the local system recommended after export'
         Assert-Test ([NemesWindow]::CheckFolderButton($Window,$App.Id,$true)) 'canceling selection preserves the exported report'
+        Assert-Test ([NemesWindow]::CheckSaveAsButton($Window,$App.Id,$true)) 'exporting preserves the separate Save report as action'
         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'canceling package selection preserves update policy'
         Assert-NoGuiExport (@($Prior) + @($folder))
         Write-Host "PASS  Independent WSUS download button / WSUS 独立下载按钮  enabled=True  state=$($scan.Downloads.State)"
@@ -906,6 +922,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                     if ($compat) {
                         Assert-Test ([NemesWindow]::HasSingleStartButton($window,$App.Id)) 'Win32 has a single enabled Start scan button'
                         Assert-Test ([NemesWindow]::CheckReportButton($window,$App.Id,$false)) 'Win32 report button is disabled before scanning'
+                        Assert-Test ([NemesWindow]::CheckSaveAsButton($window,$App.Id,$false)) 'Save report as is visible and disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckFolderButton($window,$App.Id,$false)) 'Win32 folder button is disabled before scanning'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'Win32 download button is enabled before scanning or entering an address'
                         Assert-Test ([NemesWindow]::CheckPackageControls($window,$App.Id)) 'Open packages and Manual install are available before scanning, copy actions hidden'

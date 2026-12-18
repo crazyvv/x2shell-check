@@ -505,6 +505,10 @@ The default lookback is 30 days. During a scan, the window shows the current sta
 
 To keep the current results, select **Generate and view report** or press **F8** on the results screen. This creates a new folder beside the EXE, writes `result.json`, `summary.csv` and `report.html`, then opens the HTML report. After export, use **Folder** or **Copy path**. If the results are unchanged, repeating the action reopens the report. Export again after a download to save the updated results in a new folder. The earlier report stays intact.
 
+**报告另存为** 可以在指定的本机固定盘目录下新建一份报告，保留原有文件。遇到“拒绝访问（os error 5）”时，保持结果窗口打开，选择有写权限的目录即可，无需重新扫描。另存后按 **F8** 可打开新副本。取消选择或保存失败均保留本次结果。补丁包仍在程序旁的 `Packages` 中。
+
+**Save report as** creates a separate copy in a folder on a local fixed drive. On access denied (OS error 5), keep the results window open and choose a writable folder. Press **F8** to open the new copy. Canceling or failing to save preserves the current scan. Downloaded updates stay in `Packages` beside the app.
+
 点击 **回溯 / Days** 在 7、14、30、90 天之间循环切换。点击 **重新扫描 / Rescan** 才会应用新天数。向下滚动查看详细记录，也可用 Tab、Shift+Tab、Enter、Page Up、Page Down、Home 和 End。
 
 Cycle through **Days** to select 7, 14, 30 or 90 days. **Rescan** applies the selection. Scroll for details or use Tab, Shift+Tab, Enter, Page Up, Page Down, Home and End.
