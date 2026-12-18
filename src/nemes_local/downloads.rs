@@ -70,11 +70,22 @@ struct Package {
 
 // The catalog is part of the tested executable. No remote configuration is loaded.
 static CATALOG: LazyLock<Vec<Package>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("wsus-catalog.json")).expect("embedded MSU catalog")
+    serde_json::from_str(include_str!("wsus-catalog.json")).expect("embedded package catalog")
 });
 
-#[cfg(any(feature = "desktop", test))]
+pub(super) fn package_kind(name: &str) -> Option<&'static str> {
+    let (_, ext) = name.rsplit_once('.')?;
+    ["CAB", "MSU", "EXE"]
+        .into_iter()
+        .find(|kind| kind.eq_ignore_ascii_case(ext))
+}
+
 impl Package {
+    fn kind(&self) -> &'static str {
+        package_kind(&self.name).expect("supported package in trusted catalog")
+    }
+
+    #[cfg(any(feature = "desktop", test))]
     fn recommended_ssu(&self) -> bool {
         self.minimum_ssu.is_some()
             && CATALOG.iter().any(|p| {
@@ -153,6 +164,7 @@ impl CatalogGroup {
             .iter()
             .map(|p| {
                 let role = match p.kb.as_str() {
+                    "KB5138063" => ".NET 3.5",
                     "KB5134786" => ".NET 3.5 / 4.6.2–4.7.2",
                     "KB5137290" => ".NET 3.5 / 4.7.2",
                     "KB5137287" | "KB5137288" => ".NET 3.5 / 4.8",
@@ -173,7 +185,7 @@ impl CatalogGroup {
                     .wsus_payload
                     .as_ref()
                     .filter(|cab| cab.name.to_ascii_lowercase().ends_with(".cab"))
-                    .map_or(("MSU", p.size), |cab| ("CAB", cab.size));
+                    .map_or((p.kind(), p.size), |cab| ("CAB", cab.size));
                 format!(
                     "{}   ·   {role}   ·   {kind} {} MiB{replaces}",
                     p.kb,
@@ -301,8 +313,7 @@ pub(super) fn parse_url(url: &str) -> Option<(&str, u16, &str)> {
     let (host, port) = origin_parts(&url[..url.len() - path.len()])?;
     let file = suffix.rsplit('/').next()?;
     if file.len() <= 4
-        || !file.to_ascii_lowercase().ends_with(".msu")
-            && !file.to_ascii_lowercase().ends_with(".cab")
+        || package_kind(file).is_none()
         || suffix.split('/').any(|part| {
             matches!(part, "" | "." | "..")
                 || !part
@@ -363,7 +374,7 @@ fn content_url_for(
     origin: &str,
     raw: &str,
     allow_http_content: bool,
-    cab: bool,
+    kind: &str,
 ) -> Result<String, &'static str> {
     const REJECTED: &str = "SOURCE_REJECTED";
     let (host, port) = origin_parts(origin).ok_or(REJECTED)?;
@@ -371,7 +382,7 @@ fn content_url_for(
     let (authority, path) = suffix.split_once('/').ok_or(REJECTED)?;
     let canonical = format!("{prefix}://{}/{path}", authority.to_ascii_lowercase());
     let (source, source_port, path) = parse_url(&canonical).ok_or(REJECTED)?;
-    if host != source || path.to_ascii_lowercase().ends_with(".cab") != cab {
+    if host != source || package_kind(path) != Some(kind) {
         return Err(REJECTED);
     }
     let tls = origin.starts_with("https://");
@@ -476,7 +487,21 @@ impl Plan<'_> {
         let package = find(self.data, kb);
         let mut state = self.inventory.get(kb).copied().unwrap_or("REVIEW");
         let mut evidence = kb;
+        let mut required_ssu = false;
         if let Some(p) = package {
+            // A registration alone cannot override a conflicting active version.
+            if p.build == 14393
+                && state == "INSTALLED"
+                && (p
+                    .minimum_ubr
+                    .zip(self.data["UBR"].as_u64())
+                    .is_some_and(|(minimum, actual)| actual < minimum)
+                    || p.minimum_ssu
+                        .zip(self.ssu)
+                        .is_some_and(|(minimum, actual)| actual < minimum))
+            {
+                state = "REVIEW";
+            }
             if depth > 0 && state == "ABSENT" {
                 for (minimum, actual) in [
                     (p.minimum_ubr, self.data["UBR"].as_u64()),
@@ -506,20 +531,31 @@ impl Plan<'_> {
                 if depth < 8 {
                     // A row shortcut requests the selected KB and its mandatory
                     // dependencies only. The full plan also stages recommendations.
-                    if self.data.get("RequestedKB").is_none() {
+                    required_ssu = p.build == 14393
+                        && matches!(kb, "KB5143581" | "KB5134786")
+                        && self.data["ProductType"]
+                            .as_u64()
+                            .and_then(super::decision::ssu_floor_14393)
+                            .zip(self.ssu)
+                            .is_some_and(|(minimum, actual)| actual < minimum);
+                    if required_ssu || self.data.get("RequestedKB").is_none() {
                         for dependency in &p.recommended {
-                            self.visit(dependency, depth + 1, true);
+                            self.visit(dependency, depth + 1, !required_ssu);
                         }
                     }
                     for dependency in &p.prerequisites {
                         self.visit(dependency, depth + 1, false);
                     }
-                    if p.prerequisites.iter().all(|dep| {
-                        self.items.iter().any(|i| {
-                            i["ForKB"] == *dep
-                                && matches!(i["State"].as_str(), Some("PLANNED" | "INSTALLED"))
+                    if p.prerequisites
+                        .iter()
+                        .chain(p.recommended.iter().filter(|_| required_ssu))
+                        .all(|dep| {
+                            self.items.iter().any(|i| {
+                                i["ForKB"] == *dep
+                                    && matches!(i["State"].as_str(), Some("PLANNED" | "INSTALLED"))
+                            })
                         })
-                    }) {
+                    {
                         for item in candidates(self.data, kb) {
                             if !self.needs.contains(&item.digest) {
                                 self.needs.push(item.digest.clone());
@@ -532,7 +568,11 @@ impl Plan<'_> {
         } else if state == "ABSENT" {
             state = "UNSUPPORTED";
         }
-        self.items.push(json!({"ForKB":kb,"KB":evidence,"Prerequisite":depth>0,"Recommended":recommended,"State":state,"File":"","SHA256":""}));
+        let mut row = json!({"ForKB":kb,"KB":evidence,"Prerequisite":depth>0,"Recommended":recommended,"State":state,"File":"","SHA256":""});
+        if required_ssu {
+            row["RequiredSSU"] = json!("KB5134638");
+        }
+        self.items.push(row);
     }
     fn prepare(&mut self, mut announce: impl FnMut(String)) {
         let missing = list(&self.data["Decision"]["Plan"]["MissingKBs"]);
@@ -586,6 +626,14 @@ impl Plan<'_> {
 fn result(state: &str, server: &str, items: &[Value], directory: &str) -> Value {
     json!({"State":state,"Server":server,"Items":items,"Directory":directory})
 }
+fn dependencies_met(p: &Package, row: &Value, prior: &[Value]) -> bool {
+    p.prerequisites
+        .iter()
+        .map(String::as_str)
+        .chain(row["RequiredSSU"].as_str())
+        .all(|kb| prior.iter().any(|i| i["ForKB"] == kb && success(i)))
+}
+
 fn success(item: &Value) -> bool {
     matches!(
         item["State"].as_str(),
@@ -620,7 +668,7 @@ fn retrieve(
     loop {
         let (url, package) = selected;
         let kb = &package.kb;
-        let kind = if package.is_cab() { "CAB" } else { "MSU" };
+        let kind = package.kind();
         announce(format!(
             "正在获取并校验 {kb} {kind} / Retrieving and verifying {kb} {kind}"
         ));
@@ -701,7 +749,11 @@ pub(crate) fn manual_package_path(row: &Value, dir: &Path) -> Option<String> {
     let hash = row["SHA256"].as_str()?;
     let file = row["File"].as_str()?;
     let kind = row["PackageType"].as_str()?;
-    if !matches!(kind, "MSU" | "CAB")
+    if !matches!(kind, "MSU" | "CAB" | "EXE")
+        || (kind == "EXE"
+            && !CATALOG
+                .iter()
+                .any(|p| p.kind() == "EXE" && row["KB"] == p.kb && p.sha256 == hash))
         || hash.len() != 64
         || !hash.bytes().all(|c| c.is_ascii_hexdigit())
         || file != format!("{hash}.{}", kind.to_ascii_lowercase())
@@ -740,9 +792,11 @@ fn add_commands(row: &mut Value, dir: &Path) {
         row["PrecheckCommand"] = json!(format!(
             "Get-FileHash -LiteralPath '{path}' -Algorithm SHA256"
         ));
-        row["InstallCommand"] = json!(format!(
-            r#"& "$env:SystemRoot\System32\wusa.exe" '{path}' /quiet /norestart"#
-        ));
+        row["InstallCommand"] = json!(if row["PackageType"] == "EXE" {
+            format!("& '{path}'")
+        } else {
+            format!(r#"& "$env:SystemRoot\System32\wusa.exe" '{path}' /quiet /norestart"#)
+        });
     }
 }
 
@@ -891,11 +945,7 @@ fn stage_session(
                         items[n]["State"] = json!("UNSUPPORTED");
                         continue;
                     };
-                    if !package
-                        .prerequisites
-                        .iter()
-                        .all(|dep| items[..n].iter().any(|i| i["ForKB"] == *dep && success(i)))
-                    {
+                    if !dependencies_met(package, &items[n], &items[..n]) {
                         items[n]["State"] = json!("BLOCKED");
                         continue;
                     }
@@ -1327,7 +1377,7 @@ mod tests {
     use std::collections::HashSet;
 
     fn content_url(origin: &str, url: &str, allow: bool) -> Result<String, &'static str> {
-        content_url_for(origin, url, allow, false)
+        content_url_for(origin, url, allow, "MSU")
     }
     fn advertised(pkgs: &[&Package], url: &str) -> Offers {
         Offers::mock(
@@ -1474,6 +1524,9 @@ mod tests {
                 assert!(label.contains("MiB"));
                 if p.kb == "KB5137299" {
                     assert!(label.contains("CAB "));
+                }
+                if p.kb == "KB5138063" {
+                    assert!(label.contains("EXE ") && label.contains(".NET 3.5"));
                 }
                 if p.kb == "KB5143580" {
                     assert!(label.contains("MSU "));
@@ -2147,6 +2200,38 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn build_14393_shortcut_requires_the_stack_only_below_the_product_floor() {
+        for (product, floor) in [(1, 9503), (2, 7692), (3, 7692)] {
+            for kb in ["KB5134786", "KB5143581"] {
+                let data = json!({"Build":14393,"ProductType":product,"UBR":8246,"RequestedKB":kb});
+                for actual in [floor - 1, floor] {
+                    let mut test = plan(&data);
+                    test.ssu = Some(actual);
+                    test.visit(kb, 0, false);
+                    let last = test.items.len() - 1;
+                    let (prior, row) = test.items.split_at_mut(last);
+                    assert_eq!(row[0]["State"], "PLANNED");
+                    assert_eq!(last, if actual < floor { 2 } else { 1 });
+                    if actual < floor {
+                        assert_eq!(prior[0]["Recommended"], false);
+                        assert_eq!(prior[0]["ForKB"], "KB5134638");
+                        prior[0]["State"] = json!("FAILED");
+                        assert!(!dependencies_met(find(&data, kb).unwrap(), &row[0], prior));
+                        prior[0]["State"] = json!("VERIFIED");
+                    }
+                    assert!(dependencies_met(find(&data, kb).unwrap(), &row[0], prior));
+                }
+                let mut conflict = plan(&data);
+                conflict.ssu = Some(floor - 1);
+                conflict.inventory.insert("KB5134638".into(), "INSTALLED");
+                conflict.visit(kb, 0, false);
+                assert_eq!(conflict.items[0]["State"], "REVIEW");
+                assert_eq!(conflict.items[2]["State"], "BLOCKED");
             }
         }
     }

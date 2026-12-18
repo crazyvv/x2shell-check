@@ -2,15 +2,15 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.8.6 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.8.7 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.8.6 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.8.7 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
 The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LAB-01 data. The current version adds a second CVE, separates **Download settings** and **Download patches**, and changes the report button. The native Win32 window has a different layout.
 
-### 2.8.6 本机复验 / Verify remediation
+### 2.8.7 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -43,7 +43,7 @@ If the IIS web service is absent, .NET is verified or inapplicable and there are
 - **环境检测 / Environment**　核对系统识别依据、两个注册表视图、各站点与应用池依赖。Check build evidence, both registry views and site-to-pool dependencies.
 - **入侵排查 / Investigation**　分别查看主机风险与漏洞归因。Verify the affected host and the suspected entry point separately.
 - **修复方案 / Remediation**　每个 KB 只列一次。核对实际版本、目标版本、替代更新和重启时间。Check the deduplicated KBs, version floors, supersedence and reboot timeline.
-- **下载配置 / Downloads**　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- **下载配置 / Downloads**　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU、EXE 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU, EXE or folder. Only verified packages needed by this machine can be imported.
 - **复验报告 / Verification**　选择同名主机较早的双漏洞 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 **桌面版按 KB 下载 / Download by KB in the desktop app**
@@ -63,9 +63,9 @@ After scanning, open **Remediation** and check each KB. Follow the manual instal
 
 The desktop app waits for **Start scan** on each launch. When preparing the local patch plan, it checks `Packages` in read-only mode. To avoid duplicate downloads, it recognizes verified full packages matching this system and the built-in catalog. **Installed** takes priority over **Downloaded**.
 
-**复制安装命令** 生成单行 PowerShell 命令，行首没有 `#`。CAB 使用 DISM，MSU 使用 WUSA，均含 `/NoRestart`。程序只复制，不执行。请先核实适用性并安装必要的前置包。全局 **复制命令** 仍提供每行以 `#` 开头的多行指引。
+**复制安装命令** 生成单行 PowerShell 命令，行首没有 `#`。CAB 使用 DISM，MSU 使用 WUSA，均含 `/NoRestart`。EXE 命令仅包含调用符和核验后的路径，手动运行时会打开安装向导。程序只复制，不执行。请先核实适用性并安装必要的前置包。全局 **复制命令** 仍提供每行以 `#` 开头的多行指引。
 
-**Copy install command** copies one PowerShell line without a leading `#`. It uses DISM for CAB or WUSA for MSU with `/NoRestart`. The app never runs the command. Check applicability and install prerequisites first. The global **Copy commands** action still prefixes each line with `#`.
+**Copy install command** copies one PowerShell line without a leading `#`. It uses DISM for CAB or WUSA for MSU with `/NoRestart`. The EXE command contains only the call operator and verified path. Running it manually starts the installation wizard. The app never runs the command. Check applicability and install prerequisites first. The global **Copy commands** action still prefixes each line with `#`.
 
 主窗口可切换中文、英文和双语。报告始终双语。下列命令行选项只用于脚本及完整版 CLI，各行是独立的示例。
 The main window supports Chinese, English and bilingual views. Reports stay bilingual. These independent examples apply to the script and the full CLI.
@@ -84,9 +84,9 @@ The screenshots below show an earlier bilingual layout. Use the six tabs in this
 
 ## 开始扫描 / Start scan
 
-解压 `nemes-local-v2.8.6-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
+解压 `nemes-local-v2.8.7-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
 
-Extract `nemes-local-v2.8.6-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
+Extract `nemes-local-v2.8.7-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
 
 窗口以当前权限打开，等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
 
@@ -99,6 +99,16 @@ Choose a lookback of 7, 14, 30 or 90 days. Click **Start scan** or press Enter i
 GPUI 和 Win32 窗口空闲时，**下载补丁** 始终可用。无需先扫描。即使本机未检出漏洞或上次已显示 `READY`，也可以为其他服务器下载补丁。
 
 In GPUI and Win32, **Download patches** is available whenever the window is idle. You can prepare packages for another server before scanning, after a clean scan or after a previous download returned `READY`.
+
+### EXE 补丁 / EXE updates
+
+当前[内置目录](../../src/nemes_local/wsus-catalog.json)支持的 EXE 为 [KB5138063](https://support.microsoft.com/en-us/servicing/dotnetframework/windows-11/3-5/december-8-2026-5138063)，对应 **Windows 11 26H1 x64（Build 28000）已安装的 .NET Framework 3.5**。未安装 3.5 时，“下载缺项”会跳过此包。.NET 4.8.1 和 IIS 的更新单独核对。
+
+The EXE supported by the current catalog is **KB5138063 for an existing .NET Framework 3.5 installation on Windows 11 26H1 x64 (build 28000)**. **Download missing** skips this file when 3.5 is absent. Check .NET Framework 4.8.1 and IIS updates separately.
+
+可通过 OSS、WSUS 或离线导入取得同一安装包。将 `.exe` 链接写入 CSV 后，其他机器也能加载整张表。下载或导入仍须匹配内置目录的 KB、目标系统、格式和文件摘要，并通过微软签名校验。若需其他 EXE，须先核实对应微软更新和文件信息并更新内置目录。[查看文件信息和复核方法](REVIEW.md#kb5138063)。
+
+Use OSS, WSUS or local import for the same installer. Other hosts can load a shared CSV containing `.exe` links. Downloads and imports require a matching catalog entry, target, format, digest and Microsoft signature. Additional EXEs need verified Microsoft update and file details in the built-in catalog. [See verification details](REVIEW.md#kb5138063).
 
 ### OSS
 
@@ -120,15 +130,16 @@ If the file is missing, fails validation or has a custom name, choose a CSV manu
 
    Edit [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) from the ZIP or create a local CSV. Provide a full URL for each KB and prerequisite. Save as `oss-packages.csv` beside `IIS-check.exe` on a local fixed drive. Replace the fictional addresses below.
 
-   默认表头为 `KB,Arch,URL,URL2`。A 列为 KB，B 列为架构，C 列为完整下载地址，D 列留空或填写同一完整 CAB 或 MSU 的备用地址。每个前置包单独一行。以下地址和文件名仅作格式示例。表中可保留其他架构，当前版本只下载 x64 包。
+   默认表头为 `KB,Arch,URL,URL2`。A 列为 KB，B 列为架构，C 列为完整下载地址，D 列留空或填写同一完整 CAB、MSU 或 EXE 文件的另一地址。每个前置包单独一行。以下地址和文件名仅作格式示例。表中可保留其他架构，当前版本只下载 x64 包。
 
-   The default header is `KB,Arch,URL,URL2`. Enter the KB in A, the architecture in B and the full download URL in C. Leave D blank or supply a mirror for the same complete CAB or MSU. List each prerequisite separately. The sample URLs and filenames are fictional. This release downloads only x64 packages, even if the CSV lists other architectures.
+   The default header is `KB,Arch,URL,URL2`. Enter the KB in A, the architecture in B and the full download URL in C. Leave D blank or supply a different URL for the same complete CAB, MSU or EXE. List each prerequisite separately. The sample URLs and filenames are fictional. This release downloads only x64 packages, even if the CSV lists other architectures.
 
    ```csv
    KB,Arch,URL,URL2
    kb5134638,x64,https://patches.corp.example/x64/KB5134638.msu,
    KB5134638,x86,https://patches.corp.example/x86/KB5134638.msu,
    KB5137299,x64,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
+   KB5138063,x64,https://patches.corp.example/updates/DotNet35Setup.exe,https://mirror.corp.example/DotNet35Setup.exe
    ```
 
    `Arch` 可写作 `Architecture`，可放在任意位置。去掉这一列后，其余表头须符合旧格式，例如 `KB,URL`、`KB,URL,URL2` 或 `KB,URL,URL2,Build,Product`。可省略整列 `URL2`，`URL` 也可写作 `URL1`。未指定架构的旧表和架构值留空的行均可用。表头、KB 和架构值不区分大小写。
@@ -290,9 +301,9 @@ Selecting HTTP disables both HTTPS options. Only HTTP files on the same host and
 
    Registration sends the actual local DNS name, OS and version, architecture, hardware manufacturer and model, BIOS details and Windows Update client version. Changing the target for package selection does not change the registered host. WSUS may retain the record. Prefer certificate-validated HTTPS because HTTP traffic can be intercepted or altered.
 
-**如何理解 `Windows 0.0` 和“尚未上报状态”。** 普通查询或下载的身份验证就可能在 WSUS 留下不完整的计算机记录。允许登记后，身份验证可能使用本机完整 DNS 名称。登记提供主机信息。程序不上报补丁安装状态或自查结果，不更改 Windows 更新源。登记成功后仍可能没有状态报告。能否下载完整 MSU 还取决于服务器实际返回的文件。
+**如何理解 `Windows 0.0` 和“尚未上报状态”。** 普通查询或下载的身份验证就可能在 WSUS 留下不完整的计算机记录。允许登记后，身份验证可能使用本机完整 DNS 名称。登记提供主机信息。程序不上报补丁安装状态或自查结果，不更改 Windows 更新源。登记成功后仍可能没有状态报告。能否下载完整补丁包还取决于服务器实际返回的文件。
 
-**What `Windows 0.0` and “Not yet reported” mean.** Authentication for a query or download can leave a partial computer record in WSUS. Once registration is allowed, authentication may use the local fully qualified DNS name. Registration supplies host information. The tool never reports patch installation status or scan results and leaves the Windows Update source unchanged. Status may remain unreported even after successful registration. Full MSU availability depends on the files actually offered.
+**What `Windows 0.0` and “Not yet reported” mean.** Authentication for a query or download can leave a partial computer record in WSUS. Once registration is allowed, authentication may use the local fully qualified DNS name. Registration supplies host information. The tool never reports patch installation status or scan results and leaves the Windows Update source unchanged. Status may remain unreported even after successful registration. Package availability depends on the files actually offered.
 
 下载后导出 `result.json`，可在 `Downloads` 中分别核对是否授权（`AllowWsusRegistration`）、是否尝试过登记（`RegistrationAttempted`）和服务器是否确认接受（`Registered`）。
 
@@ -336,21 +347,33 @@ For OSS, choose **Review CSV** to check mappings and sources for the target syst
 
 **If Server 2019 reports that KB5143582 is inapplicable**, open **Remediation**. For example, on `17763.107`, check for KB5005112 or a superseding servicing stack update, then install KB5062557 or a later applicable cumulative update if needed. Reboot and rescan. Verify that Windows is at least `17763.7558` and the installed servicing stack is at least `17763.7557`. Have Windows reassess KB5143582 or a verified replacement. A WSUS download cannot establish applicability. If Windows rejects the update, do not force it or mark the fix complete.
 
-**为其他机器备包。** 在“下载所选”中选择目标系统。例如，Server 2016 和 Windows 10 1607 x64 共用 Build 14393 的 [KB5134638](https://support.microsoft.com/help/5134638)。为 KB5134786 或 KB5143581 备包时，按需先选该服务堆栈更新，再选 KB5062560，最后选目标包。前置包本身不能证明漏洞已修复。
+**Server 2016 和 Windows 10 1607 的安装顺序 / Installation order for build 14393**
 
-**Staging for another machine.** Choose its OS under **Download selected**. Server 2016 and Windows 10 1607 x64 share [KB5134638](https://support.microsoft.com/help/5134638) on build 14393. For KB5134786 or KB5143581, select missing prerequisites in order, first the servicing stack update and then KB5062560, followed by the target package. Prerequisites alone do not establish remediation.
+安装 [KB5134786](https://support.microsoft.com/help/5134786) 或 [KB5143581](https://support.microsoft.com/help/5143581) 前，在“修复方案”核对系统版本和当前生效的服务堆栈（SSU）。为其他机器备包时，在“下载所选”中按目标机的情况手动勾选缺项。
 
-**通过 WSUS 下载时，优先选择完整 x64 CAB。** Rust 和 PowerShell 都会优先获取内置清单中已核验的 CAB。WSUS 只提供匹配的完整 MSU 时，直接下载 MSU。如果首次请求 CAB 返回 HTTP 404/410，程序会尝试同一更新的可用 MSU。续传失败、来源被拒或校验失败均不改取 MSU。下载成功不代表文件适用于本机，也不会触发安装。
+Before installing KB5134786 or KB5143581, check the OS build and active servicing stack (SSU) in **Remediation**. When staging for another machine, use **Download selected** to choose its missing packages manually.
 
-**WSUS downloads prefer full x64 CABs.** Rust and PowerShell select a verified CAB from the built-in catalog first. If WSUS offers only a matching full MSU, the client downloads that MSU directly. If the initial CAB request returns HTTP 404/410, the client tries an available MSU for the same update. Failed range requests, source rejections and failed verification never trigger a switch to MSU. A successful download neither establishes local applicability nor starts installation.
+| x64 目标系统 / Target | Windows 最低版本 / Minimum OS | 最低 SSU / Minimum SSU | 推荐 SSU / Recommended SSU |
+| --- | --- | --- | --- |
+| Windows Server 2016 | `14393.8246` | `10.0.14393.7692` | [KB5134638](https://support.microsoft.com/help/5134638) · `10.0.14393.9773` |
+| Windows 10 1607 | `14393.8246` | `10.0.14393.9503` | KB5134638 · `10.0.14393.9773` |
+
+1. 先按需更新 SSU。微软建议使用 KB5134638 或适用的后续版本。系统低于 `14393.8246` 时，再安装 [KB5062560](https://support.microsoft.com/help/5062560) 或适用的后续累积更新，整机重启后复查。
+   Update the servicing stack as needed. Microsoft recommends KB5134638 or a later applicable SSU. On systems below `14393.8246`, then install KB5062560 or a later applicable cumulative update, reboot and rescan.
+2. 由 Windows 确认目标包适用后再安装。两项都需要时，KB5143581 可覆盖 KB5134786。[.NET Framework 4.8 的 KB5137295](https://support.microsoft.com/help/5137295) 仍须单独核对。仅缺该 .NET 包时，无需追加上表的 Windows 前置包。
+   Have Windows confirm applicability before installing the target. When both updates are needed, KB5143581 covers KB5134786. Check KB5137295 for .NET Framework 4.8 separately. If only that .NET package is missing, the Windows prerequisites above do not apply.
+
+**通过 WSUS 下载时，KB5138063 使用 EXE。** 其他更新优先获取内置目录中已核验的完整 x64 CAB。WSUS 只提供匹配的完整 MSU 时，直接下载 MSU。如果首次请求 CAB 返回 HTTP 404/410，程序会尝试同一更新的可用 MSU。续传失败、来源被拒或校验失败均不改取 MSU。下载成功不代表文件适用于本机，也不会触发安装。
+
+**WSUS downloads use an EXE for KB5138063.** For other updates, both clients prefer a verified full x64 CAB from the built-in catalog. If WSUS offers only a matching full MSU, the client downloads that MSU directly. If the initial CAB request returns HTTP 404/410, the client tries an available MSU for the same update. Failed range requests, source rejections and failed verification never trigger a switch to MSU. A successful download neither establishes local applicability nor starts installation.
 
 **WSUS 下载时重新查询。** 下载所选和下载缺项都会重新查询 WSUS。WSUS 可能记录主机名和客户端 ID。服务器的客户端分组、审批和查询上限会影响可见内容。实时发现的直接替代更新仅作提示，不会自动代替所选 KB，也不计入本机修复判定。除测试连接、实时查询和确认下载外，图形版操作均无需联系 WSUS。
 
 **Both WSUS download actions use a fresh query.** WSUS may log the hostname and client ID. Client groups, approvals and query limits affect the results. Newly observed direct successors are advisory only. They do not replace a selected KB or affect local remediation decisions. Only connection tests, live queries and confirmed downloads contact WSUS.
 
-**WSUS 文件来源与校验。** 只采用 WSUS 实际返回且符合连接设置的同机地址。每个文件只向对应的主机请求，禁止自动降级和重定向。只接受预先核验的完整 x64 WSUS CAB。请按企业流程核实部署条件。其他 CAB 和差分文件不接受。若完整 MSU 修订发生变化，须通过证书验证的 HTTPS 连接获取元数据，确认 UpdateID、KB 一致且文件信息有效。所有文件均须通过大小、SHA-256 和微软签名校验。
+**WSUS 文件来源与校验。** 只采用 WSUS 实际返回且符合连接设置的同机地址。每个文件只向对应的主机请求，禁止自动降级和重定向。CAB 和 EXE 仅接受预先核验的完整 x64 目标包。请按企业流程核实部署条件。差分文件不接受。若完整 MSU 修订发生变化，须通过证书验证的 HTTPS 连接获取元数据，确认 UpdateID、KB 一致且文件信息有效。所有文件均须通过大小、SHA-256 和微软签名校验。
 
-**WSUS sources and verification.** Only same-host file locations returned by WSUS and permitted by the connection settings qualify. Requests stay on the designated host for that file. The client blocks automatic downgrades and redirects. Only preverified full x64 WSUS CABs qualify. Verify deployment requirements through your enterprise process. Other CABs and deltas are excluded. A different revision of a full MSU requires metadata over validated HTTPS, a matching UpdateID and KB, and verified file details. All files must pass size, SHA-256 and Microsoft signature checks.
+**WSUS sources and verification.** Only same-host file locations returned by WSUS and permitted by the connection settings qualify. Requests stay on the designated host for that file. The client blocks automatic downgrades and redirects. For CABs and EXEs, only preverified full packages for x64 targets qualify. Verify deployment requirements through your enterprise process. Deltas are excluded. A different revision of a full MSU requires metadata over validated HTTPS, a matching UpdateID and KB, and verified file details. All files must pass size, SHA-256 and Microsoft signature checks.
 
 点击 **下载补丁** 旁的 **打开补丁目录** 可查看 EXE 旁的 `Packages`。首次打开时按需在安全路径下创建目录。程序不调用 Windows 更新代理（WUA），不改更新源、不自动重启或导出报告。详见[操作指南](../../release/nemes-local/START-HERE.txt)。
 
@@ -364,17 +387,21 @@ Select **Open packages** beside **Download patches** to view `Packages` next to 
 
 | 按钮 / Button | 用途 | Action |
 | --- | --- | --- |
-| **手动安装 / Manual install** | 无需下载成功即可查看并滚动阅读双语步骤和 CAB、MSU 命令模板。 | View scrollable bilingual steps and CAB and MSU command templates before downloading or after a failure. |
+| **手动安装 / Manual install** | 无需下载成功即可查看并滚动阅读双语步骤和 CAB、MSU、EXE 命令模板。 | View scrollable bilingual steps and command templates for CAB, MSU and EXE packages before downloading or after a failure. |
 | **复制命令 / Copy commands** | 每包只写一次路径。在新的管理员 PowerShell 会话中逐行核实，去掉行首 `#`。先设置该包的路径变量，再预检，核实适用性后再决定是否安装。报告中的各条命令仍带完整路径。 | Each package path appears once. In a fresh elevated PowerShell session, review and uncomment one line at a time. Assign the package path, run its precheck, then decide whether to install it. Each report command retains the full path. |
-| **复制 MSU 地址 / Copy MSU link** | 仅复制去重的微软更新目录条目链接，每行一个。复制时不访问公网。 | Copy unique Microsoft Update Catalog links, one per line. Copying makes no internet request. |
+| **复制 MSU 地址 / Copy MSU link** | 只复制 MSU 的微软更新目录条目链接，去重后每行一个。复制时不访问公网。 | Copy unique Microsoft Update Catalog links for MSUs only, one per line. Copying makes no internet request. |
 
-**未下载或下载失败。** 请联系安全团队取得完整包，或用获准联网的设备从 Microsoft Update Catalog 获取适用的完整 MSU。请勿使用临时文件或校验失败的文件。先核对系统版本、架构、前置包、SHA-256 和微软签名，再将模板中的路径替换为核验后的实际路径。
+**未下载或下载失败。** 请联系安全团队取得完整包，或用获准联网的设备从 Microsoft Update Catalog 获取适用的完整包。请勿使用临时文件或校验失败的文件。先核对系统版本、架构、前置包、SHA-256 和微软签名，再将模板中的路径替换为核验后的实际路径。
 
-**Before a download or after a failure.** Ask the security team for a full package or use an approved internet-connected device to obtain a matching full MSU from Microsoft Update Catalog. Avoid temporary files and packages that failed verification. Check Windows version, architecture, prerequisites, SHA-256 and Microsoft signature before substituting the verified path in a template.
+**Before a download or after a failure.** Ask the security team for a full package or use an approved internet-connected device to obtain a matching full package from Microsoft Update Catalog. Avoid temporary files and packages that failed verification. Check Windows version, architecture, prerequisites, SHA-256 and Microsoft signature before substituting the verified path in a template.
 
 **手动安装。** 对 `VERIFIED` 或 `CACHED` 的文件，如有 `PrecheckCommand` 请先预检，再核对 `InstallCommand`。先安装必要前置包。在管理员 PowerShell 中用 DISM `/Get-PackageInfo` 预检 CAB。仅预检成功、`Applicable` 为 `Yes`、尚未安装且无挂起状态时才运行 `/Add-Package`。也可双击已核验的完整 MSU。同一更新只选一种方式。[查看命令示例](../../README.md#补丁安装--install-packages)。剪贴板可能包含本机路径。
 
 **Manual installation.** For `VERIFIED` or `CACHED` files, check `PrecheckCommand` where available before using `InstallCommand`. Install prerequisites first. In elevated PowerShell, check the CAB with DISM `/Get-PackageInfo`. Use `/Add-Package` only if that check succeeds, `Applicable` is `Yes`, the package is absent and nothing is pending. You can also double-click a verified full MSU. Use one method per update. [See example commands](../../README.md#补丁安装--install-packages). The clipboard may contain local paths.
+
+**EXE 安装向导。** 对已核验的 KB5138063，核对 `PrecheckCommand` 的 SHA-256 输出与[目录记录](REVIEW.md#kb5138063)一致后，可手动打开 `Packages` 下对应的 `.exe` 或执行 `InstallCommand`。按安装向导的提示处理重启并复扫。EXE 命令没有静默或禁止重启参数。
+
+**EXE installer.** For verified KB5138063, compare the SHA-256 returned by `PrecheckCommand` with the [catalog record](REVIEW.md#kb5138063). Open the matching `.exe` in `Packages` or manually run `InstallCommand`. Follow the wizard’s restart instructions and rescan. The EXE command includes no silent or restart suppression options.
 
 ### 定位下载失败 / Locate a download failure
 
@@ -432,9 +459,9 @@ If you need the KB5137299 MSU and WSUS does not provide it, use an approved inte
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.8.6 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.8.7 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.8.6 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.8.7 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

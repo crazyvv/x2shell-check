@@ -33,6 +33,11 @@ function Get-CbsInventory($Inventory,$StackRevision) {
     if ($null -ne $StackRevision) { $StackRevision.Value=$testStack }
     if ($failCbs) { throw 'synthetic CBS access denial' }
 }
+function Get-NemesSSU($Build) {
+    $reads.SSU++
+    if ($Build -ne 14393 -or $failStack) { throw 'synthetic Winners access denial' }
+    $testStack
+}
 function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
     if (19 -notin $FilterHashtable.Id) { return }
     $reads.WU++
@@ -50,7 +55,7 @@ function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
 }
 function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='2026-12-12',$line='4.8.1',$eventKB='',
                           [switch]$failCbs,[switch]$NoIis,[switch]$ComponentsOnly,[switch]$NoNet35,[switch]$NoFramework) {
-    $reads=@{QFE=0; CBS=0; WU=0}
+    $reads=@{QFE=0; CBS=0; WU=0; SSU=0}
     $r=New-Check
     $r.BootUtc='2026-12-14T13:00:00Z'
     $r.StartUtc='2026-12-15T12:00:00Z'
@@ -67,8 +72,96 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     Get-UpdateEvidence
     $expectedReads=[int](!$NoIis -or $ComponentsOnly -or $null -ne $r.Baseline)
     Assert-OsUpdate ($reads.QFE -eq $expectedReads -and $reads.CBS -eq $expectedReads -and $reads.WU -eq $expectedReads) 'only read inventory once when updates apply'
+    Assert-OsUpdate ($reads.SSU -eq [int]($build -eq 14393 -and (!$NoIis -or 'KB5134786' -in $r.Baseline.KBs))) 'read native Winners only for a 14393 OS package'
     Assert-OsUpdate ($r.IISUpdates.Count -eq [int](!$NoIis)) 'select a Windows update only with IIS'
     $r
+}
+
+& {
+    $hive=[pscustomobject]@{Path='';Value='10.0.14393.7692'}
+    $hive | Add-Member ScriptMethod OpenSubKey {
+        param($path,$write)
+        if ($write) { throw 'unexpected registry write' }
+        $this.Path=$path
+        $key=[pscustomobject]@{Value=$this.Value}
+        $key | Add-Member ScriptMethod GetValueKind { if ($args[0] -eq '') { [Microsoft.Win32.RegistryValueKind]::String } }
+        $key | Add-Member ScriptMethod GetValue { if ($args[0] -eq '') { $this.Value } }
+        $key | Add-Member ScriptMethod Dispose {}
+        $key
+    }
+    Assert-OsUpdate ((Get-Nemes14393Winner $hive 9) -eq 7692 -and
+        $hive.Path -eq 'SOFTWARE\Microsoft\Windows\CurrentVersion\SideBySide\Winners\amd64_microsoft-windows-servicingstack_31bf3856ad364e35_none_4a207b402ad93a1c\10.0') 'detectoid uses native amd64 default value'
+    Assert-OsUpdate ((Get-Nemes14393Winner $hive 0) -eq 7692 -and
+        $hive.Path -eq 'SOFTWARE\Microsoft\Windows\CurrentVersion\SideBySide\Winners\x86_microsoft-windows-servicingstack_31bf3856ad364e35_none_ee01dfbc727bc8e6\10.0') 'x86 reads its own winner'
+    Assert-OsUpdate ($null -eq (Get-Nemes14393Winner $hive 12)) 'unknown architecture never borrows the amd64 winner'
+    Assert-OsUpdate ($null -eq (Get-Nemes14393Readiness 8246 7692 0)) 'unknown product never assumes the lower Server threshold'
+    foreach ($value in '10.0.17763.9773','10.0.14393.65536','10.0.14393.0','10.0.14393.9773.1','10.0.14393.9773x',9773,$null) {
+        $hive.Value=$value
+        Assert-OsUpdate ($null -eq (Get-Nemes14393Winner $hive 9)) "reject malformed active stack $value"
+    }
+    foreach ($case in @(
+        @(3,8245,9773,'NEEDS_LCU','14393\.7692.*KB5134638.*KB5062560.*Reboot'),
+        @(3,8245,$null,'NEEDS_LCU','14393\.8246'),
+        @(3,8246,7691,'NEEDS_SSU','below 14393\.7692'),
+        @(3,8246,7692,'SSU_RECOMMENDED','14393\.7692.*recommends.*KB5134638'),
+        @(2,8246,9772,'SSU_RECOMMENDED','14393\.7692'),
+        @(3,8246,9773,'PREREQS_MET','applicability'),
+        @(3,9783,$null,'UNKNOWN','14393\.7692'),
+        @(3,$null,9773,'UNKNOWN','14393\.8246'),
+        @(1,8245,9502,'NEEDS_LCU','14393\.7692.*KB5062560'),
+        @(1,8246,9502,'NEEDS_SSU','below 14393\.9503'),
+        @(1,8246,9503,'SSU_RECOMMENDED','14393\.9503.*recommends'),
+        @(1,8246,$null,'UNKNOWN','14393\.9503')
+    )) {
+        $testStack=$case[2]
+        $hostData=Read-TestUpdates @() $case[1] 14393 $case[0] -NoFramework
+        $hostData.Decision=Get-Decision $hostData
+        $iis=$hostData.Decision.IIS
+        $item=Get-NemesRemediation $hostData
+        Assert-OsUpdate ($hostData.ServicingStackRevision -eq $testStack -and $iis.InstallReadiness -eq $case[3] -and
+            $iis.AdviceEn -match $case[4] -and $item.StatusEn.Contains($iis.AdviceEn) -and
+            $item.StatusZh.Contains($iis.Advice)) "KB5143581 prerequisites $case"
+        if ($null -eq $case[1]) {
+            Assert-OsUpdate ($iis.PatchState -eq 'UNKNOWN' -and $item.State -eq 'REVIEW') '14393 unknown UBR stays unverified'
+        } else {
+            Assert-OsUpdate ($iis.PatchState -eq 'VULNERABLE_UNPATCHED' -and $hostData.Decision.ExitCode -eq 1 -and
+                $hostData.Decision.Plan.MissingKBs -eq 'KB5143581' -and $item.State -eq 'MISSING') '14393 readiness never clears vulnerability'
+        }
+    }
+    foreach ($product in 1,3) {
+        $floor=if ($product -eq 1) { 9503 } else { 7692 }
+        $downloadData=@{ ProductType=$product; Downloads=@{ State='READY'; Items=@(
+            @{KB='KB5062560'; State='VERIFIED'; PackageType='MSU'; PrecheckCommand='check'; InstallCommand='install'},
+            @{KB='KB5143581'; State='CACHED'; PackageType='CAB'; PrecheckCommand='check'; InstallCommand='install'}
+        )}}
+        $zh=@{}; $en=@{}
+        Add-DownloadSummary $downloadData $zh
+        Add-DownloadSummary $downloadData $en -English
+        Assert-OsUpdate ($zh.补丁包结果 -match "KB5143581 前[^\n]+14393\.$floor" -and
+            $en.PackageResults -match "Before installing KB5143581[^\n]+14393\.$floor" -and
+            $en.PackageResults -match 'Before installing KB5062560[^\n]+14393\.7692') "14393 product $product manual instructions"
+    }
+    $testStack=9773
+    $failStack=$true
+    $hostData=Read-TestUpdates @() 9783 14393 3 -NoFramework
+    Assert-OsUpdate ((Get-IisDecision $hostData).InstallReadiness -eq 'UNKNOWN') 'no UBR fallback on denied access'
+    $failStack=$false
+    $hostData=Read-TestUpdates 'KB5143581' 9784 14393 3 -NoFramework
+    Assert-OsUpdate (!(Get-IisDecision $hostData).InstallReadiness) 'registered IIS patch has no prerequisite warning'
+    $hostData=Read-TestUpdates @() 8245 14393 3 -line '4.8' -NoIis
+    $hostData.Disk.Add([pscustomobject]@{CLR='2';Version='2.0.50727.1';State='OLD'})
+    $hostData.Disk.Add([pscustomobject]@{CLR='4';Version='4.8.1.0';State='OLD'})
+    $hostData.Decision=Get-Decision $hostData
+    $net=$hostData.Decision.Framework
+    $items=Get-NemesRemediation $hostData
+    Assert-OsUpdate ($net.InstallReadiness -eq 'NEEDS_LCU' -and $net.AdviceEn -match 'KB5062560' -and
+        ($items | Where-Object KB -eq 'KB5134786').StatusZh.Contains($net.Advice) -and
+        ($items | Where-Object KB -eq 'KB5137295').StatusZh -notmatch 'KB5062560') 'without IIS apply prerequisites only to 3.5 and in-box 4.x'
+    $hostData.Disk[0].State='FIXED'
+    Assert-OsUpdate (!(Get-Decision $hostData).Framework.InstallReadiness) 'outdated 4.8 alone does not require the OS package'
+    $hostData.Disk[0].State='OLD'
+    ($hostData.Updates | Where-Object KB -eq 'KB5134786').Incomplete=$true
+    Assert-OsUpdate (!(Get-Decision $hostData).Framework.InstallReadiness) 'incomplete registration is not a missing package'
 }
 
 & {

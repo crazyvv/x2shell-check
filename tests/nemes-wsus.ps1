@@ -201,7 +201,7 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
 # 使用真实的目录摘要和模拟的服务端修订编号，不访问网络或创建补丁目录。
 & {
     function Test-NemesX64 { $true }
-    function Get-PackageStates([string[]]$KBs) { @{KB5137299='ABSENT'; KB5143579='ABSENT'; KB5143899='ABSENT'; KB5043080='INSTALLED'; KB5124010='INSTALLED'} }
+    function Get-PackageStates([string[]]$KBs) { @{KB5138063='ABSENT'; KB5137299='ABSENT'; KB5143579='ABSENT'; KB5143899='ABSENT'; KB5043080='INSTALLED'; KB5124010='INSTALLED'} }
     $globalPkg=$NemesCatalog | Where-Object { $_.Build -eq 26300 -and $_.KB -eq 'KB5137299' }
     $child=$globalPkg.WsusPayload
     $globalId=$globalPkg.UpdateID
@@ -255,7 +255,13 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
         $wire='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><'+$op+'Response xmlns="'+$ns+'"><'+$op+'Result>'+$reply+'</'+$op+'Result></'+$op+'Response></s:Body></s:Envelope>'
         return ,[Text.Encoding]::UTF8.GetBytes($wire)
     }
-    function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$SkipCertificateCheck,[switch]$Cab) {
+    function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$SkipCertificateCheck,[switch]$Cab,[switch]$Exe) {
+        if ($Exe) {
+            $calls.Add('GET-EXE')
+            if ($Cab -or $Sha256 -cne $exePin.SHA256 -or $Url -cne 'https://10.20.30.40:8531/Content/AB/pinned.exe' -or
+                $Size -ne $exePin.Size -or $Sha1 -cne '898F7F3A4AF771EAE8EBD8B24FDBAA28D6EBB20B') { throw 'unexpected EXE transfer' }
+            return @{State='VERIFIED';File=$Sha256+'.exe';SHA256=$Sha256}
+        }
         if (!$Cab) {
             $calls.Add('GET-MSU')
             if ($Sha256 -cne $globalPkg.SHA256 -or $Url -cne 'https://10.20.30.40:8531/Content/exact.msu') { throw 'unexpected MSU transfer' }
@@ -272,6 +278,21 @@ foreach ($badPage in '<html><body><title>not an error heading</title></body></ht
         $probe.Lookup=@()
         Get-NemesDownloads $syncMachine 'https://10.20.30.40:8531' $PSScriptRoot -QueryOnly:(!$Download) -AllowCab:$AllowCab -SkipCertificateCheck:$Skip 3>$null 6>$null
     }
+    $exePin=($NemesCatalog | Where-Object KB -eq 'KB5138063').WsusPayload
+    $syncMachine.Build=28000
+    $syncMachine.Decision.Plan.MissingKBs='KB5138063'
+    $wsusResults.GetExtendedUpdateInfo2='<Updates/>'
+    $wsusResults.GetFileLocations="<FileLocations><FileLocation><FileDigest>$($exePin.Digest)</FileDigest><Url>https://10.20.30.40:8531/Content/AB/pinned.exe</Url></FileLocation></FileLocations>"
+    $result=Test-WsusLive -Download
+    $row=$result.Items[0]
+    Assert-Wsus ($result.State -ceq 'READY' -and $row.ExeOffered -and !$row.MsuOffered -and !$row.CabOffered -and !$row.MsuCatalogUrl -and
+        $probe.GetExtendedUpdateInfo2.Contains($exePin.UpdateID) -and $probe.Lookup.Count -eq 1 -and $probe.Lookup[0].Contains($exePin.Digest) -and
+        $row.PackageType -ceq 'EXE' -and $row.File -ceq ($exePin.SHA256+'.exe') -and $calls[-1] -ceq 'GET-EXE') 'WSUS exact EXE digest and child update identity'
+    $wsusResults.GetFileLocations=$wsusResults.GetFileLocations.Replace('pinned.exe','pinned.msu')
+    $result=Test-WsusLive -Download
+    Assert-Wsus ($result.Items[0].State -ceq 'SOURCE_REJECTED' -and $calls -notcontains 'GET-EXE') 'WSUS extension mismatch rejected'
+    $syncMachine.Build=26300
+    $syncMachine.Decision.Plan.MissingKBs='KB5137299'
     $wsusResults.GetFileLocations='<FileLocations/>'
     $wsusResults.GetExtendedUpdateInfo2='<Updates/>'
     $wsusResults.SyncUpdates="<NewUpdates><UpdateInfo><ID>21</ID><IsLeaf>true</IsLeaf><Xml><![CDATA[$parentCore]]></Xml></UpdateInfo><UpdateInfo><ID>31</ID><IsLeaf>true</IsLeaf><Xml><![CDATA[$childCore]]></Xml></UpdateInfo></NewUpdates><Truncated>false</Truncated>"

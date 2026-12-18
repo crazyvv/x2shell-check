@@ -48,7 +48,7 @@ try {
         $entry=$map["$($group.Name)/x64"]
         if (!$entry) { $entry=$map[$group.Name] }
         $pkg=$group.Group[0]
-        Assert-Oss ($entry.Url -ceq "https://patches.example.com/patches/$($pkg.Name)" -and !$entry.Backup) 'shared MSU and optional backup'
+        Assert-Oss ($entry.Url -ceq "https://patches.example.com/patches/$($pkg.Name)" -and !$entry.Backup) 'shared package and optional backup'
         foreach ($row in $group.Group) {
             Assert-Oss ($row.Name -ceq $pkg.Name -and $row.SHA256 -ceq $pkg.SHA256) 'generic row maps the same file on every target'
         }
@@ -92,11 +92,15 @@ try {
         Set-OssMap "KB,URL,URL2`nKB5137299,$primary,$bad"
         Assert-OssRejected
     }
+    foreach ($backup in $primary,'https://oss.corp.test/archive.msu') {
+        Set-OssMap "KB,Arch,URL,URL2`nKB5138063,x64,https://oss.corp.test/setup.exe,$backup"
+        Assert-OssRejected
+    }
     Set-OssMap "KB,URL,URL2,Build,Product`nKB5137299,$primary,26300,Client"
     Assert-OssRejected
     foreach ($badPath in '//host/path.cab','/./abc.msu','/dir/../pkg.cab','/dir//pkg.msu',
         '/x%2fy.msu','/x\y.msu','/dir/pkg.msu#query','/file.cab?','/file.cab?x=%','/file.cab?x=%0A','/file.cab?x=%7F',
-        '/file.cab?x=abc~#other','/file.cab?a=1,b=2','/file.cab?a=%hg','/file.cab?a=1?b=2','/file.exe','/x .msu','/file.zip','/.msu',
+        '/file.cab?x=abc~#other','/file.cab?a=1,b=2','/file.cab?a=%hg','/file.cab?a=1?b=2','/file.exe.cmd?name=ok.exe','/.exe','/x .msu','/file.zip','/.msu',
         '"/file.cab"',('/'+('a'*1596)+'.cab'),('/file.cab?a='+('a'*2048))) {
         Set-OssMap "KB,URL`nKB5137299,http://a.b$badPath"
         Assert-OssRejected
@@ -118,6 +122,11 @@ try {
     Set-OssMap (($rows+@('KB1001024,http://a.b/a.msu')) -join "`n")
     Assert-OssRejected
 
+    $exeUrl='https://oss.corp.test/setup.EXE?token=Private1&name=other.msu'
+    $exeBackup='http://10.11.12.13/archive/setup.exe?token=Private2'
+    Assert-Oss ((Test-NemesTransferUrl $exeUrl 203.0.113.3 -Oss -Exe) -and
+        !(Test-NemesTransferUrl $exeUrl 203.0.113.3 -Oss) -and !(Test-NemesTransferUrl $exeUrl 203.0.113.3 -Oss -Exe -Cab)) 'EXE requires explicit policy'
+
     # Real transfer pipeline, no socket or trust-store calls.
     # 走实际的下载校验流程，不打开网络连接，不接触系统信任库。
     & {
@@ -127,6 +136,8 @@ try {
             $Destination.WriteByte(65)
         }
         $sha='A'*64
+        $v=Invoke-NemesTransfer $folder $exeUrl $sha 1 '203.0.113.3' ('B'*40) -Oss -Exe
+        Assert-Oss ($v.State -eq 'FAILED' -and !$calls.Count) 'unregistered EXE digest cannot trigger a download'
         $v=Invoke-NemesTransfer $folder 'https://oss.example.test/a.msu' $sha 1 '203.0.113.3' '' -Oss
         Assert-Oss ($v.State -eq 'HASH_ERROR' -and $calls.Count -eq 1 -and [IO.Directory]::GetFiles($folder).Length -eq 1) 'OSS transfer retains hash checks and clears partial files'
         $v=Invoke-NemesTransfer $folder 'https://oss.example.test/a.msu' $sha 1 '203.0.113.3' '' -Oss -SkipCertificateCheck
@@ -173,12 +184,12 @@ try {
         if ($test.FailDns -or $Name -cne 'oss.corp.test') { throw 'DNS' }
         '203.0.113.3'
     }
-    function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$Cab,[switch]$Oss,[switch]$SkipCertificateCheck) {
-        $test.Sent+=@([pscustomobject]@{Url=$Url;Size=$Size;Sha256=$Sha256;Sha1=$Sha1;Pin=$PinnedIp;Cab=[bool]$Cab})
-        if (!$Oss -or $SkipCertificateCheck -or !(Test-NemesTransferUrl $Url $PinnedIp -Cab:$Cab -Oss)) { throw 'unsafe transfer' }
+    function Invoke-NemesTransfer($Directory,$Url,$Sha256,$Size,$PinnedIp,$Sha1,[switch]$Cab,[switch]$Oss,[switch]$SkipCertificateCheck,[switch]$Exe) {
+        $test.Sent+=@([pscustomobject]@{Url=$Url;Size=$Size;Sha256=$Sha256;Sha1=$Sha1;Pin=$PinnedIp;Cab=[bool]$Cab;Exe=[bool]$Exe})
+        if (!$Oss -or $SkipCertificateCheck -or !(Test-NemesTransferUrl $Url $PinnedIp -Cab:$Cab -Oss -Exe:$Exe)) { throw 'unsafe transfer' }
         if ($test.First -and $test.Sent.Count -eq 1) { return $test.First }
         if ($test.Second -and $test.Sent.Count -eq 2) { return $test.Second }
-        $ext=if ($Cab) { '.cab' } else { '.msu' }
+        $ext=if ($Cab) { '.cab' } elseif ($Exe) { '.exe' } else { '.msu' }
         @{State=$test.State;File=$Sha256+$ext;SHA256=$Sha256}
     }
     function Invoke-OssPlan([string]$Csv=$file) {
@@ -317,6 +328,30 @@ try {
     Set-OssMap "KB,URL`nKB5137299,http://oss.corp.test:80/net.msu"
     $v=Invoke-OssPlan
     Assert-Oss ($v.Items[0].PackageType -ceq 'MSU' -and !$test.Sent[0].Cab -and $v.Items[0].SHA256 -ne $pkg.SHA256) 'MSU uses a separate pin'
+    Set-OssMap "KB,Arch,URL,URL2`nKB5137299,x64,$exeUrl,"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[0].State -eq 'UNSUPPORTED' -and !$test.Dns -and !$test.Sent) 'EXE cannot reuse the pin of another format'
+    Set-OssMap "KB,Arch,URL,URL2`nKB5137299,x64,$primary,`nKB5138063,x64,$exeUrl,$exeBackup`nKB5138063,arm64,$exeBackup,`nKB5999999,x64,$exeUrl,"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'READY' -and $test.Sent.Count -eq 1 -and $test.Sent[0].Cab) 'unrelated EXE rows do not block CAB'
+    $data.Build=28000
+    $data.Decision.Plan.MissingKBs='KB5138063'
+    $test.First=@{State='MISSING';TransferDiagnostic=@{Stage='Response';Code='HTTP_404'}}
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'READY' -and $test.Sent.Count -eq 2 -and $test.Sent[0].Exe -and $test.Sent[0].Url -ceq $exeUrl -and
+        $test.Sent[1].Exe -and $test.Sent[1].Url -ceq $exeBackup -and $v.Items[0].PackageType -ceq 'EXE' -and
+        $v.Items[0].File -ceq '5DDD304A7D1CEB5F0D5DF3BA0D954EA1A356A546A50D3C3EC7E120D99014765A.exe' -and
+        ($v | ConvertTo-Json -Depth 8) -notmatch 'Private1|Private2|setup.exe') 'EXE mirror binds the pinned x64 payload and protects signed queries'
+    $test.First=$null
+    Set-OssMap "KB,Arch,URL,URL2`nKB5138063,x64,https://oss.corp.test/mislabeled.msu,"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[0].State -eq 'UNSUPPORTED' -and !$test.Sent) 'EXE cannot be staged as MSU'
+    $detail=@{}
+    Add-DownloadSummary @{Downloads=$v} $detail -English
+    Assert-Oss ($detail.PackageResults -match 'KB5138063.*package format.*EXE') 'explain package format mismatch'
+    $data.Build=26300
+    $data.Decision.Plan.MissingKBs='KB5137299'
+    Set-OssMap "KB,URL`nKB5137299,http://oss.corp.test:80/net.msu"
     foreach ($state in 'INSTALLED','PENDING','REVIEW') {
         $test.Inventory.KB5137299=$state
         $v=Invoke-OssPlan

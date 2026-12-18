@@ -1700,6 +1700,15 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
     );
     if build == 17763 && scope == "APPLICABLE" {
         s.data["ServicingStackRevision"] = Value::Null;
+    } else if build == 14393
+        && (!s.data["IISBaseline"].is_null()
+            || net
+                .as_ref()
+                .is_some_and(|base| base.kbs.contains(&"KB5134786")))
+    {
+        // Only the Windows rollups require this check. KB5137295 services
+        // .NET 4.8 separately, including when IIS is absent.
+        s.data["ServicingStackRevision"] = json!(super::package_inventory::ssu(14393));
     }
     if net.is_some() || iis.is_some() {
         if s.expired() {

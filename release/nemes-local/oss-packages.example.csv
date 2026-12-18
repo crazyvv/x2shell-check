@@ -17,6 +17,7 @@ KB5137288,x64,https://patches.example.com/patches/windows10.0-kb5137288-x64-ndp4
 KB5137289,x64,https://patches.example.com/patches/windows10.0-kb5137289-x64-ndp48_5d3b4f017d57280abb45c0854871a2cf447a75b4.msu,
 KB5137290,x64,https://patches.example.com/patches/windows10.0-kb5137290-x64_b2bf6dc14335be77b22e703848812954a6cdca6c.msu,
 KB5137295,x64,https://patches.example.com/patches/windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu,
+KB5138063,x64,https://patches.example.com/patches/dotnet35setup_898f7f3a4af771eae8ebd8b24fdbaa28d6ebb20b.exe,
 KB5137297,x64,https://patches.example.com/patches/windows11.0-kb5137297-x64-ndp481_c80237d04a5b3b1dd9ca6b962f0ce8dbe9594d82.msu,
 KB5137299,x64,https://patches.example.com/patches/windows11.0-kb5137299-x64-ndp481_39076c826f79cf5f914c7765254f17ee244de294.msu,
 KB5143578,x64,https://patches.example.com/patches/windows11.0-kb5143578-x64_c368d50fa3c48896fb2f81c44af8537b8d271f5c.msu,

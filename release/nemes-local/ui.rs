@@ -19,8 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const IMPORT_HELP: &str = "选择本地 CAB、MSU 或文件夹，检查文件摘要及微软签名。请先扫描本机，再核对适用性。\n\
-    Select a local CAB, MSU or folder to verify digests and Microsoft signatures. Scan this device first to check applicability.";
+const IMPORT_HELP: &str = "选择本地 CAB、MSU、EXE 或文件夹，检查文件摘要及微软签名。请先扫描本机，再核对适用性。\n\
+    Select a local CAB, MSU, EXE or folder to verify digests and Microsoft signatures. Scan this device first to check applicability.";
 pub(super) fn scan_help(lang: Lang) -> &'static str {
     tr(
         lang,
@@ -2368,15 +2368,14 @@ impl Dashboard {
                             id,
                             text(&update["Components"]),
                             text(&update["EvidenceKB"]),
-                            if update["KB"] == "KB5143582" && prerequisites.is_some() {
-                                match data["Decision"]["IIS"]["InstallReadiness"].as_str() {
-                                    Some("NEEDS_LCU") => {
-                                        lang.pair("先补累积更新", "LCU needed first")
+                            if let Some(readiness) = desk::readiness_for(data, &update["KB"]) {
+                                match readiness {
+                                    "SSU_RECOMMENDED" => {
+                                        lang.pair("建议更新服务堆栈", "SSU recommended")
                                     }
-                                    Some("NEEDS_SSU") => {
-                                        lang.pair("先更新服务堆栈", "SSU needed first")
-                                    }
-                                    Some("PREREQS_MET") => lang.pair(
+                                    "NEEDS_LCU" => lang.pair("先补累积更新", "LCU needed first"),
+                                    "NEEDS_SSU" => lang.pair("先更新服务堆栈", "SSU needed first"),
+                                    "PREREQS_MET" => lang.pair(
                                         "前置版本达标，核对适用性",
                                         "Version checks passed. Check applicability",
                                     ),

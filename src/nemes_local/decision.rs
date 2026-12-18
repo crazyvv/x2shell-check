@@ -85,6 +85,19 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
         _ => "核对 .NET 分支、各版本 System.Web.dll 和补丁后整机启动时间。",
     };
     let base = &data["Baseline"];
+    let readiness = (state == "VULNERABLE_UNPATCHED"
+        && data["Elevated"] == true
+        && rows(&base["KBs"]).iter().any(|kb| kb == "KB5134786")
+        && old_branch(data, "KB5134786")
+        && rows(&data["Updates"]).iter().any(|row| {
+            row["KB"] == "KB5134786"
+                && row["Found"] == false
+                && row["Incomplete"] == false
+                && row["EvidenceConflict"] == false
+        }))
+    .then(|| prerequisites_14393(data))
+    .flatten();
+    let advice = readiness.map_or(advice, |(_, guidance)| guidance);
     let mut result = patch_result(
         "CVE-2026-142748",
         state,
@@ -93,6 +106,9 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
         base,
         rows(&data["Updates"]),
     );
+    if let Some((code, _)) = readiness {
+        result["InstallReadiness"] = json!(code);
+    }
     let mut versions = Vec::new();
     let mut minima = Vec::new();
     for d in rows(&data["Disk"]) {
@@ -114,6 +130,64 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
     result["Version"] = json!(versions.join(", "));
     result["Minimum"] = json!(minima.join(", "));
     result
+}
+
+// The December Windows rollups on 14393 use different WSUS stack detectoids
+// on Server (8b031147) and Client (865e1f0e). KB5062560 itself uses 7692 on
+// both products. The December SSU revision 9773 is a recommendation only.
+pub(super) fn ssu_floor_14393(product: u64) -> Option<u64> {
+    match product {
+        1 => Some(9503),
+        2 | 3 => Some(7692),
+        _ => None,
+    }
+}
+
+fn prerequisites_14393(data: &Value) -> Option<(&'static str, &'static str)> {
+    if data["Build"] != 14393 {
+        return None;
+    }
+    let product = data["ProductType"].as_u64()?;
+    let floor = ssu_floor_14393(product)?;
+    let client = product == 1;
+    let ubr = data["UBR"].as_u64().filter(|n| *n <= u32::MAX as u64);
+    let stack = data["ServicingStackRevision"]
+        .as_u64()
+        .filter(|n| (1..=u16::MAX as u64).contains(n));
+    Some(match (ubr, stack) {
+        (Some(0..=8245), _) => (
+            "NEEDS_LCU",
+            "Windows 版本低于 14393.8246。先确认服务堆栈至少为 14393.7692（推荐 KB5134638 或更新的 SSU），再安装 KB5062560 或适用的后续累积更新，整机重启并复查后再安装目标补丁。",
+        ),
+        (_, Some(ssu)) if ssu < floor => (
+            "NEEDS_SSU",
+            if client {
+                "服务堆栈低于 14393.9503。请先安装适用的服务堆栈更新（推荐 KB5134638 或更新的 SSU），核对 Windows 版本至少为 14393.8246 后再安装目标补丁。"
+            } else {
+                "服务堆栈低于 14393.7692。请先安装适用的服务堆栈更新（推荐 KB5134638 或更新的 SSU），核对 Windows 版本至少为 14393.8246 后再安装目标补丁。"
+            },
+        ),
+        (None, _) | (_, None) => (
+            "UNKNOWN",
+            if client {
+                "前置条件待核实。请确认服务堆栈至少为 14393.9503（推荐 KB5134638 或更新的 SSU），Windows 版本至少为 14393.8246（KB5062560 或后续累积更新）。"
+            } else {
+                "前置条件待核实。请确认服务堆栈至少为 14393.7692（推荐 KB5134638 或更新的 SSU），Windows 版本至少为 14393.8246（KB5062560 或后续累积更新）。"
+            },
+        ),
+        (_, Some(0..=9772)) => (
+            "SSU_RECOMMENDED",
+            if client {
+                "已达到 14393.8246 和服务堆栈 14393.9503 的最低要求。微软建议先安装 KB5134638 或更新的服务堆栈更新（SSU）。"
+            } else {
+                "已达到 14393.8246 和服务堆栈 14393.7692 的最低要求。微软建议先安装 KB5134638 或更新的服务堆栈更新（SSU）。"
+            },
+        ),
+        _ => (
+            "PREREQS_MET",
+            "已达到 14393.8246，服务堆栈已达到推荐版本。请核对适用性，安装目标补丁后整机重启并复查。",
+        ),
+    })
 }
 
 // KB5143582 has a separate applicability floor. The July 2025 LCU and
@@ -261,12 +335,22 @@ fn iis_result(data: &Value) -> Value {
             "核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。",
         )
     };
-    let readiness = (build == 17763
-        && kb == "KB5143582"
-        && data["Elevated"] == true
+    let readiness = if data["Elevated"] == true
         && missing
-        && (state == "VULNERABLE_UNPATCHED" || ubr.is_none()))
-    .then(|| prerequisites_17763(ubr, data["ServicingStackRevision"].as_u64()));
+        && row["KB"] == kb
+        && (state == "VULNERABLE_UNPATCHED" || ubr.is_none())
+    {
+        match (build, kb) {
+            (14393, "KB5143581") => prerequisites_14393(data),
+            (17763, "KB5143582") => Some(prerequisites_17763(
+                ubr,
+                data["ServicingStackRevision"].as_u64(),
+            )),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let advice = readiness.map_or(advice, |(_, guidance)| guidance);
     let mut result = patch_result("CVE-2026-105519", state, restart, advice, base, updates);
     if let Some((code, _)) = readiness {
@@ -1030,6 +1114,68 @@ mod tests {
     }
 
     #[test]
+    fn windows_14393_rollups_require_both_the_lcu_and_the_product_stack() {
+        let mut d = verified();
+        d["Build"] = json!(14393);
+        d["IISBaseline"] = json!({"KBs":["KB5143581"],"Minimum":"10.0.14393.9784"});
+        d["IISUpdates"] =
+            json!([{"KB":"KB5143581","Found":false,"Incomplete":false,"EvidenceConflict":false}]);
+        d["Baseline"]["KBs"] = json!(["KB5134786"]);
+        d["Updates"] =
+            json!([{"KB":"KB5134786","Found":false,"Incomplete":false,"EvidenceConflict":false}]);
+        d["Disk"][1]["State"] = json!("OLD");
+        for (product, floor) in [(3, 7692), (2, 7692), (1, 9503)] {
+            d["ProductType"] = json!(product);
+            for (ubr, ssu, expected) in [
+                (Some(8245), None, "NEEDS_LCU"),
+                (Some(8245), Some(9773), "NEEDS_LCU"),
+                (Some(8246), Some(floor - 1), "NEEDS_SSU"),
+                (Some(8246), Some(floor), "SSU_RECOMMENDED"),
+                (Some(8246), Some(9772), "SSU_RECOMMENDED"),
+                (Some(8246), Some(9773), "PREREQS_MET"),
+                (Some(9000), Some(9774), "PREREQS_MET"),
+                (Some(9000), None, "UNKNOWN"),
+                (None, Some(9773), "UNKNOWN"),
+            ] {
+                d["UBR"] = json!(ubr);
+                d["ServicingStackRevision"] = json!(ssu);
+                let decision = decide(&d);
+                for area in ["IIS", "Framework"] {
+                    let result = &decision[area];
+                    assert_eq!(
+                        result["InstallReadiness"], expected,
+                        "{area} {product} {ubr:?} {ssu:?}"
+                    );
+                    let text = result["AdviceEn"].as_str().unwrap();
+                    assert!(text.is_ascii() && text.contains("14393.8246"));
+                    if expected == "NEEDS_SSU" || expected == "SSU_RECOMMENDED" {
+                        assert!(text.contains(&format!("14393.{floor}")));
+                    }
+                    if expected == "NEEDS_LCU" {
+                        assert!(text.contains("KB5062560") && text.contains("KB5134638"));
+                    }
+                }
+                if ubr.is_some() {
+                    assert_eq!(decision["Plan"]["MissingKBs"], "KB5143581");
+                    assert_eq!(decision["IIS"]["PatchState"], "VULNERABLE_UNPATCHED");
+                }
+            }
+        }
+        d["UBR"] = json!(9784);
+        d["IISUpdates"] = json!([{"KB":"KB5143581","Found":true,"CurrentState":"INSTALLED",
+            "EvidenceKB":"KB5143581","Incomplete":false,"EvidenceConflict":false,"BootRelation":"AFTER_BOOT"}]);
+        d["IISRestart"] = json!("PENDING");
+        d["Updates"][0]["Found"] = json!(true);
+        d["Disk"][1]["State"] = json!("FIXED");
+        d["Restart"] = json!("PENDING");
+        let pending = decide(&d);
+        for area in ["IIS", "Framework"] {
+            assert!(pending[area]["InstallReadiness"].is_null());
+            assert_eq!(pending[area]["PatchState"], "PATCHED_PENDING_RESTART");
+        }
+    }
+
+    #[test]
     fn missing_packages_need_matching_old_versions_and_complete_installation_evidence() {
         let mut d = verified();
         d["Build"] = json!(14393);
@@ -1043,14 +1189,20 @@ mod tests {
             d[k] = json!(false);
         }
         let only_net = decide(&d);
+        assert_eq!(only_net["Framework"]["InstallReadiness"], "UNKNOWN");
+        assert!(only_net["IIS"]["InstallReadiness"].is_null());
         assert_eq!(only_net["Plan"]["KBs"], "KB5137295, KB5134786");
         assert_eq!(only_net["Plan"]["MissingKBs"], "KB5134786");
         assert_eq!(only_net["Plan"]["UnverifiedKBs"], "KB5137295");
         assert!(only_net["Plan"]["MissingCount"].is_null());
         d["Updates"][1]["Incomplete"] = json!(true);
         assert_eq!(decide(&d)["Plan"]["MissingKBs"], "");
+        assert!(decide(&d)["Framework"]["InstallReadiness"].is_null());
         d["Updates"][1]["Incomplete"] = json!(false);
         d["Disk"][0]["State"] = json!("OLD");
+        d["Disk"][1]["State"] = json!("FIXED");
+        assert!(decide(&d)["Framework"]["InstallReadiness"].is_null());
+        d["Disk"][1]["State"] = json!("OLD");
         d["WebServiceInstalled"] = json!(true);
         d["IISBaseline"] = json!({"KBs":["KB5143581"],"Minimum":"10.0.14393.9784"});
         d["IISUpdates"] =
@@ -1061,6 +1213,7 @@ mod tests {
         assert_eq!(both["Plan"]["MissingCount"], 2);
         d["IISUpdates"][0]["EvidenceConflict"] = json!(true);
         let conflict = decide(&d);
+        assert!(conflict["IIS"]["InstallReadiness"].is_null());
         assert_eq!(conflict["Plan"]["MissingKBs"], "KB5137295");
         assert_eq!(conflict["Plan"]["UnverifiedKBs"], "KB5143581");
         assert!(conflict["Plan"]["MissingCount"].is_null());

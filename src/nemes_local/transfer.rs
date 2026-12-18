@@ -10,7 +10,7 @@ pub(crate) use progress::cancelled;
 pub(crate) use progress::{cancel_download, download_progress, pause_download, reset_download};
 mod recovery;
 use super::{
-    downloads::{FetchResult, parse_oss_url, parse_url, valid_oss_address},
+    downloads::{FetchResult, package_kind, parse_oss_url, parse_url, valid_oss_address},
     safe_path,
     wsus::{TransportError, TransportSecurity},
 };
@@ -80,7 +80,7 @@ struct Expected<'a> {
 }
 
 impl Expected<'_> {
-    fn filename(self, cab: bool) -> Option<String> {
+    fn filename(self, kind: &str) -> Option<String> {
         if !(1..=MAX_SIZE).contains(&self.size) || self.sha256.is_empty() {
             return None;
         }
@@ -91,7 +91,12 @@ impl Expected<'_> {
                 return None;
             }
         }
-        let ext = if cab { "cab" } else { "msu" };
+        let ext = match kind {
+            "CAB" => "cab",
+            "MSU" => "msu",
+            "EXE" if !self.sha1.is_empty() => "exe",
+            _ => return None,
+        };
         Some(format!("{}.{ext}", self.sha256.to_ascii_uppercase()))
     }
 }
@@ -167,7 +172,7 @@ fn fetch_file(
         return failure(Issue::new("Request", "URL_POLICY"), None);
     };
     let object = path.split_once('?').map_or(path, |(key, _)| key);
-    let Some(name) = expected.filename(object.to_ascii_lowercase().ends_with(".cab")) else {
+    let Some(name) = package_kind(object).and_then(|kind| expected.filename(kind)) else {
         return failure(Issue::new("Request", "PACKAGE_METADATA"), None);
     };
     let https = url.starts_with("https://");
@@ -386,6 +391,7 @@ fn acquire_inner(
         .map_err(|e| Issue::io("Directory", "OPEN_DIRECTORY", e))?;
     check_handle(&guard, true).map_err(|_| Issue::new("Directory", "UNSAFE_FILE"))?;
 
+    let kind = package_kind(name).ok_or_else(|| Issue::new("Cache", "PACKAGE_METADATA"))?;
     let target = safe_path(&dir.join(name), true).map_err(|e| Issue::path("Cache", e))?;
     match OpenOptions::new()
         .read(true)
@@ -394,14 +400,20 @@ fn acquire_inner(
         .open(&target)
     {
         Ok(mut file) => {
-            let measured = verify(&mut file, &target, expected)?;
+            let measured = verify(&mut file, &target, expected, kind)?;
             return Ok(("CACHED", measured));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(Issue::io("Cache", "OPEN_CACHE", e)),
     }
 
-    let ext = if name.ends_with(".cab") { "cab" } else { "msu" };
+    // An EXE gets its executable extension only on publication, after the
+    // on-disk digests, Authenticode chain, publisher and PE have all passed.
+    let ext = match kind {
+        "CAB" => "cab",
+        "MSU" => "msu",
+        _ => "tmp",
+    };
     let path = dir.join(format!(".{:032x}.partial.{ext}", rand::random::<u128>()));
     let open = |suffix: &str| -> Transfer<Staged> {
         let key = key.expect("network-only checkpoint");
@@ -449,7 +461,7 @@ fn acquire_inner(
         .sync_all()
         .map_err(|e| Issue::io("Write", "FLUSH_FILE", e))?;
     // Validate the bytes on disk, through the original open handle.
-    let measured = verify(&mut temp.file, &path, expected)?;
+    let measured = verify(&mut temp.file, &path, expected, kind)?;
     if key.is_some() && cancelled() {
         return Err(Issue::cancelled().bytes(expected.size));
     }
@@ -466,10 +478,16 @@ pub(super) fn local_package(
     sha1: &str,
     sha256: &str,
     size: u64,
-    cab: bool,
+    kind: &str,
 ) -> FetchResult {
     let run = || -> Transfer<(&str, String, String)> {
         let path = safe_path(source, false).map_err(|e| Issue::path("Verify", e))?;
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(kind))
+        {
+            return Err(Issue::new("Verify", "PACKAGE_FORMAT"));
+        }
         let mut input = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
@@ -478,9 +496,9 @@ pub(super) fn local_package(
             .map_err(|e| Issue::io("Verify", "READ_FILE", e))?;
         let expected = Expected { sha1, sha256, size };
         let name = expected
-            .filename(cab)
+            .filename(kind)
             .ok_or_else(|| Issue::new("Verify", "PACKAGE_METADATA"))?;
-        let hash = verify(&mut input, &path, expected)?;
+        let hash = verify(&mut input, &path, expected, kind)?;
         let Some(dir) = destination else {
             return Ok(("VERIFIED", String::new(), hash));
         };
@@ -605,7 +623,7 @@ fn check_digests(source: &mut impl Read, expected: Expected<'_>) -> Outcome<Stri
     Ok(measured)
 }
 
-fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<String> {
+fn verify(file: &mut File, path: &Path, expected: Expected<'_>, kind: &str) -> Transfer<String> {
     check_handle(file, false).map_err(|_| Issue::new("Verify", "UNSAFE_FILE"))?;
     let length = file
         .metadata()
@@ -629,17 +647,23 @@ fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<Stri
     })?;
     file.rewind().map_err(read_error)?;
     microsoft_signature(file, path).map_err(|err| err.bytes(length))?;
-    // Reject signed executables renamed to .msu. Legacy packages use a
-    // cabinet, whereas recent cumulative updates can use a WIM container.
+    // Check the catalog format even when the file is signed by Microsoft.
+    // The temporary filename deliberately carries no EXE extension.
     file.rewind().map_err(read_error)?;
-    let mut magic = [0u8; 8];
-    file.read_exact(&mut magic).map_err(read_error)?;
-    if !package_header(&magic)
-        || (path
-            .extension()
-            .is_some_and(|v| v.eq_ignore_ascii_case("cab"))
-            && !magic.starts_with(b"MSCF"))
-    {
+    let valid = match kind {
+        "EXE" => executable_header(file, length).map_err(read_error)?,
+        "CAB" | "MSU" => {
+            let mut magic = [0u8; 8];
+            file.read_exact(&mut magic).map_err(read_error)?;
+            if kind == "CAB" {
+                magic.starts_with(b"MSCF")
+            } else {
+                package_header(&magic)
+            }
+        }
+        _ => false,
+    };
+    if !valid {
         return Err(Issue::new("Verify", "PACKAGE_FORMAT").bytes(length));
     }
     Ok(measured)
@@ -647,6 +671,33 @@ fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<Stri
 
 fn package_header(magic: &[u8; 8]) -> bool {
     magic.starts_with(b"MSCF") || magic == b"MSWIM\0\0\0"
+}
+
+// Read just the DOS stub and COFF header through the locked handle. The
+// bootstrapper may be PE32 even for a package targeting an x64 system.
+fn executable_header(file: &mut (impl Read + Seek), length: u64) -> io::Result<bool> {
+    if length < 64 {
+        return Ok(false);
+    }
+    let mut dos = [0u8; 64];
+    file.read_exact(&mut dos)?;
+    let offset = u64::from(u32::from_le_bytes(dos[60..64].try_into().unwrap()));
+    if !dos.starts_with(b"MZ") || offset < 64 || offset + 26 > length {
+        return Ok(false);
+    }
+    file.seek(io::SeekFrom::Start(offset))?;
+    let mut pe = [0u8; 26];
+    file.read_exact(&mut pe)?;
+    let sections = u64::from(u16::from_le_bytes([pe[6], pe[7]]));
+    let optional = u64::from(u16::from_le_bytes([pe[20], pe[21]]));
+    let flags = u16::from_le_bytes([pe[22], pe[23]]);
+    let magic = u16::from_le_bytes([pe[24], pe[25]]);
+    Ok(pe.starts_with(b"PE\0\0")
+        && flags & 0x0002 != 0 // IMAGE_FILE_EXECUTABLE_IMAGE
+        && flags & 0x2000 == 0 // exclude IMAGE_FILE_DLL
+        && (1..=96).contains(&sections)
+        && matches!((magic, optional), (0x10b, 96..) | (0x20b, 112..))
+        && offset + 24 + optional + sections * 40 <= length)
 }
 
 // Publication, renaming and cleanup act only on the original handles.
@@ -1652,7 +1703,7 @@ mod tests {
             sha256: &"0".repeat(64),
             size: 4,
         };
-        let name = expected.filename(true).unwrap();
+        let name = expected.filename("CAB").unwrap();
         let mut message = None;
         let err = acquire(&dir, &name, expected, |file| {
             receive_package(
@@ -1982,6 +2033,66 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the pinned Microsoft EXE from the optional Windows verification workflow"]
+    fn kb5138063_real_exe_transfer() {
+        const TARGET: &str = "/Patches/DotNet35Setup.EXE?Signature=Mock%2BValue";
+        let expected = Expected {
+            sha1: "898F7F3A4AF771EAE8EBD8B24FDBAA28D6EBB20B",
+            sha256: "5DDD304A7D1CEB5F0D5DF3BA0D954EA1A356A546A50D3C3EC7E120D99014765A",
+            size: 105_534_808,
+        };
+        let mut exe = File::open(std::env::var_os("NEMES_TEST_EXE").unwrap()).unwrap();
+        check_digests(&mut exe, expected).unwrap();
+        exe.rewind().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Packages");
+        let name = expected.filename("EXE").unwrap();
+        let (port, server) = serve_object(TARGET, None, move |stream| chunked(stream, exe));
+        let result = acquire(&dir, &name, expected, |file| {
+            receive_package(
+                file,
+                expected.size,
+                &mut None,
+                &mut Recovery::default(),
+                || open_request("127.0.0.1", port, TARGET, "", false, mode(false, false)),
+            )?;
+            assert!(fs::read_dir(&dir).unwrap().all(|entry| {
+                entry
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|v| v == "tmp")
+            }));
+            Ok(())
+        });
+        server.join().unwrap();
+        assert_eq!(result.unwrap(), ("VERIFIED", expected.sha256.to_owned()));
+        let cached = acquire(&dir, &name, expected, |_| panic!("unexpected GET")).unwrap();
+        assert_eq!(cached, ("CACHED", expected.sha256.to_owned()));
+        let original = dir.join(&name);
+        let verify_local = |kind| {
+            local_package(
+                &original,
+                None,
+                expected.sha1,
+                expected.sha256,
+                expected.size,
+                kind,
+            )
+        };
+        assert_eq!(verify_local("EXE").0, "VERIFIED");
+        assert_eq!(verify_local("MSU").0, FAILED);
+        // A mismatch on either pin invalidates the cache, without a GET.
+        let mismatch = Expected {
+            sha1: "0000000000000000000000000000000000000000",
+            ..expected
+        };
+        let err = acquire(&dir, &name, mismatch, |_| panic!("unexpected GET")).unwrap_err();
+        assert_eq!(err.state, HASH_ERROR);
+        println!("Rust EXE VERIFIED and CACHED, rejected a mismatched digest. No execution.");
+    }
+
+    #[test]
     #[ignore = "requires a pinned Microsoft CAB from the optional Windows verification workflow"]
     fn kb5137299_real_cab_transfer() {
         let expected = Expected {
@@ -1994,7 +2105,7 @@ mod tests {
         cab.rewind().unwrap();
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("Packages");
-        let name = expected.filename(true).unwrap();
+        let name = expected.filename("CAB").unwrap();
         let (port, server) = serve_get(None, move |stream| {
             // Simulate a cold WSUS content service beyond the old 30-second timeout.
             std::thread::sleep(Duration::from_secs(35));
@@ -2129,6 +2240,32 @@ mod tests {
     }
 
     #[test]
+    fn exe_header_requires_an_executable_pe_and_bounded_section_table() {
+        let mut header = [0u8; 512];
+        let valid =
+            |data: &[u8]| executable_header(&mut io::Cursor::new(data), data.len() as u64).unwrap();
+        assert!(!valid(b"MSCF"));
+        assert!(!valid(b"MSWIM\0\0\0"));
+        header[..2].copy_from_slice(b"MZ");
+        header[60] = 64;
+        assert!(!valid(&header));
+        header[64..68].copy_from_slice(b"PE\0\0");
+        header[70] = 1;
+        header[84] = 224;
+        header[86] = 2;
+        for magic in [0x10bu16, 0x20b] {
+            header[88..90].copy_from_slice(&magic.to_le_bytes());
+            assert!(valid(&header));
+            assert!(!valid(&header[..90]));
+        }
+        header[87] = 0x20; // DLL
+        assert!(!valid(&header));
+        header[87] = 0;
+        header[63] = 0xff; // out-of-bounds e_lfanew
+        assert!(!valid(&header));
+    }
+
+    #[test]
     fn wsus_catalog_sha1_is_checked_alongside_sha256() {
         let sha1 = "a9993e364706816aba3e25717850c26c9cd0d89d";
         let sha256 = hex::encode_upper(Sha256::digest(b"abc"));
@@ -2138,10 +2275,14 @@ mod tests {
             size: 3,
         };
         let sha1_only = Expected { sha256: "", ..both };
-        assert_eq!(both.filename(true), Some(format!("{sha256}.cab")));
-        assert_eq!(both.filename(false), Some(format!("{sha256}.msu")));
-        assert!(sha1_only.filename(false).is_none());
-        assert!(Expected { size: 0, ..both }.filename(false).is_none());
+        assert_eq!(both.filename("CAB"), Some(format!("{sha256}.cab")));
+        assert_eq!(both.filename("MSU"), Some(format!("{sha256}.msu")));
+        assert_eq!(both.filename("EXE"), Some(format!("{sha256}.exe")));
+        assert!(both.filename("DLL").is_none());
+        assert!(Expected { sha1: "", ..both }.filename("EXE").is_none());
+        assert!(sha1_only.filename("EXE").is_none());
+        assert!(sha1_only.filename("MSU").is_none());
+        assert!(Expected { size: 0, ..both }.filename("MSU").is_none());
         assert_eq!(check_digests(&mut &b"abc"[..], sha1_only), Err(HASH_ERROR));
         for expected in [both, Expected { sha1: "", ..both }] {
             assert_eq!(
@@ -2175,7 +2316,7 @@ mod tests {
                 sha1: "123",
                 ..both
             }
-            .filename(false)
+            .filename("MSU")
             .is_none()
         );
     }
@@ -2412,7 +2553,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename(true).unwrap();
+        let name = expected.filename("CAB").unwrap();
         let key = checkpoint::key(URL, &name, size, false, false);
         let interrupted = acquire_inner(&dir, &name, expected, Some(&key), |file, log| {
             let mut sink = Sink {
@@ -2455,7 +2596,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename(true).unwrap();
+        let name = expected.filename("CAB").unwrap();
         let key = checkpoint::key(URL, &name, size, false, false);
         let other = root.path().join("user-file");
         fs::write(&other, b"unchanged").unwrap();
@@ -2491,7 +2632,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename(false).unwrap();
+        let name = expected.filename("MSU").unwrap();
         let target = dir.join(&name);
         let bad = "0".repeat(64);
         for (expected, state) in [
@@ -2615,7 +2756,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename(false).unwrap();
+        let name = expected.filename("MSU").unwrap();
         let root = tempfile::tempdir().unwrap();
         // Verify with exactly the same sharing mode and access rights as a
         // download. This catches providers that require a second file open.
@@ -2626,7 +2767,7 @@ mod tests {
         staged.file.rewind().unwrap();
         assert!(microsoft_signed(&staged.file, &staging_path));
         assert_eq!(
-            verify(&mut staged.file, &staging_path, expected).map_err(|issue| issue.state),
+            verify(&mut staged.file, &staging_path, expected, "MSU").map_err(|issue| issue.state),
             Err(FAILED)
         );
         drop(staged);

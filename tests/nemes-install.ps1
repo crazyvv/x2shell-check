@@ -64,6 +64,15 @@
         Assert-Manual ($lines.Contains($msu.InstallCommand) -and $lines.Contains($cab.InstallCommand) -and
             $lines.IndexOf('Applicable') -lt $lines.IndexOf($cab.InstallCommand)) 'precheck before commands'
 
+        $exe=New-TestRow KB5138063 EXE VERIFIED
+        $manual=@{State='READY';Directory=$directory;Items=@($exe)}
+        Add-NemesPackageCommands $manual
+        Assert-Manual ($exe.PrecheckCommand -match 'Get-FileHash.*SHA256' -and $exe.InstallCommand -ceq
+            ("& '"+(Join-Path $directory $exe.File).Replace("'","''")+"'") -and
+            (Get-TestSummary $manual) -match 'EXE setup wizard') 'verified EXE opens interactively with no guessed switches'
+        $exe.State='HASH_ERROR'
+        Add-NemesPackageCommands $manual
+        Assert-Manual (!$exe.InstallCommand) 'no command after an EXE verification failure'
         [IO.File]::Delete((Join-Path $directory $msu.File))
         $cab.PackageSize=5
         Add-NemesPackageCommands $downloads

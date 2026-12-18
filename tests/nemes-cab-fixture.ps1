@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-# Optional GitHub-hosted check. Fetch one pinned Microsoft file, never contact WSUS or install updates.
+# Optional GitHub-hosted check. Fetch pinned Microsoft files, never contact WSUS or install updates.
 # 仅用于手动触发的 GitHub 托管测试。只读取固定的微软样本，不连接 WSUS，不安装补丁。
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
@@ -10,9 +10,16 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dis
 }
 . (Join-Path $PSScriptRoot '../scripts/check-nemesiis.ps1')
 
-function Save-PinnedMicrosoftSample([string]$Path) {
-    $uri='https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/51f1bd05-8077-4c13-910d-ec8425783132/public/windows11.0-kb5137299-x64-ndp481_39076c826f79cf5f914c7765254f17ee244de294.msu'
-    $length=106604901
+function Save-PinnedMicrosoftSample([string]$Path,[switch]$DotNet35) {
+    if ($DotNet35) {
+        $uri='https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/949f6a2c-8202-4802-aa9f-d48c114b34e7/public/dotnet35setup_898f7f3a4af771eae8ebd8b24fdbaa28d6ebb20b.exe'
+        $length=105534808
+        $sha256='5DDD304A7D1CEB5F0D5DF3BA0D954EA1A356A546A50D3C3EC7E120D99014765A'
+    } else {
+        $uri='https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/51f1bd05-8077-4c13-910d-ec8425783132/public/windows11.0-kb5137299-x64-ndp481_39076c826f79cf5f914c7765254f17ee244de294.msu'
+        $length=106604901
+        $sha256='CE24BA9600F2CBE80ECFB77F62B7ACE19F65B5FA4AFC8C0B93C26909716FB111'
+    }
     $request=[Net.HttpWebRequest]::CreateHttp($uri)
     $request.AllowAutoRedirect=$false
     $request.Proxy=$null
@@ -25,23 +32,23 @@ function Save-PinnedMicrosoftSample([string]$Path) {
         $response=$request.GetResponse()
         if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -ne $length -or
             $response.Headers['Transfer-Encoding'] -or $response.ContentEncoding -or $response.Headers['Content-Range']) {
-            throw 'Unexpected MSU status, length or encoding.'
+            throw 'Unexpected sample status, length or encoding.'
         }
         $source=$response.GetResponseStream()
         $outputFile=[IO.File]::Open($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
         $block=[byte[]]::new(1MB)
         while (($n=$source.Read($block,0,$block.Length)) -gt 0) {
-            if ($outputFile.Position+$n -gt $length) { throw 'Oversized MSU.' }
+            if ($outputFile.Position+$n -gt $length) { throw 'Oversized sample.' }
             $outputFile.Write($block,0,$n)
         }
-        if ($outputFile.Position -ne $length) { throw 'Incomplete MSU.' }
+        if ($outputFile.Position -ne $length) { throw 'Incomplete sample.' }
     } finally {
         if ($outputFile) { $outputFile.Dispose() }
         if ($source) { $source.Dispose() }
         if ($response) { $response.Dispose() }
     }
-    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -cne 'CE24BA9600F2CBE80ECFB77F62B7ACE19F65B5FA4AFC8C0B93C26909716FB111') {
-        throw 'MSU hash mismatch. Extraction refused.'
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -cne $sha256) {
+        throw 'Microsoft sample hash mismatch.'
     }
 }
 
@@ -192,6 +199,16 @@ try {
     }
     if ($psFailure) { throw $psFailure }
 
+    # Read only as data. Never launch or extract the installer.
+    $sample=Join-Path $root 'KB5138063.part'
+    Save-PinnedMicrosoftSample $sample -DotNet35
+    $env:NEMES_TEST_EXE=Join-Path $root 'KB5138063.exe'
+    [IO.File]::Move($sample,$env:NEMES_TEST_EXE)
+    & (Join-Path $PSScriptRoot 'nemes-exe-fixture.ps1') -ExePath $env:NEMES_TEST_EXE
+    $lines=@(& cargo test --offline --locked --bin x2shell-check kb5138063_real_exe_ -- --ignored --nocapture)
+    $lines | Write-Host
+    if ($LASTEXITCODE -ne 0 -or !($lines -match '^test result: ok\. 2 passed;')) { throw 'Rust EXE verification failed or did not run.' }
+
     # Repeat native transfer tests in fresh processes. Keep unsigned and signed
     # cases in the same suite to catch provider startup races under concurrency.
     for ($pass=1; $pass -le 5; $pass++) {
@@ -203,6 +220,7 @@ try {
     }
     Write-Host 'Native transfer checks passed in five fresh processes.'
 } finally {
+    $env:NEMES_TEST_EXE=$null
     $env:NEMES_TEST_CAB=$null
     [IO.Directory]::Delete($root,$true)
 }

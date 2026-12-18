@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       test_cab:
-        description: 'Verify the real KB5137299 CAB from Microsoft without installing it'
+        description: 'Verify real KB5137299 CAB and KB5138063 EXE from Microsoft without installing them'
         type: boolean
         required: false
         default: false
@@ -54,7 +54,7 @@ jobs:
           cargo build --locked --bin x2shell-check || exit /b 1
           cargo test --locked --bin x2shell-check nemes_local || exit /b 1
           move "%RUNNER_TEMP%\standalone.ps1" scripts\check-nemesiis.ps1 || exit /b 1
-      - name: Verify the Microsoft CAB and cache with PowerShell and Rust
+      - name: Verify Microsoft CAB, EXE and cache with PowerShell and Rust
         if: github.event_name == 'workflow_dispatch' && inputs.test_cab && github.ref == 'refs/heads/main' && runner.environment == 'github-hosted'
         shell: powershell
         timeout-minutes: 8

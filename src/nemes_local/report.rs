@@ -211,8 +211,8 @@ pub(super) const MANUAL_STEPS: &[(&str, &str)] = &[
         "2. For a CAB, open elevated PowerShell on the target. Use DISM /Online /Get-PackageInfo with /PackagePath pointing to the actual CAB. Run DISM /Online /Add-Package /NoRestart on that file only if preflight succeeds, Applicable is Yes, prerequisites are met, the package is not installed and no reboot is pending.",
     ),
     (
-        "3. MSU 可在目标机双击已核验的文件，按安装向导操作。无需为同一更新重复安装 CAB 和 MSU。",
-        "3. For an MSU, double-click the verified file on the target and follow the installer. Do not install both formats for the same update.",
+        "3. MSU 和 KB5138063 的 EXE 可在目标机双击已核验的文件，按安装向导操作。无需为同一更新重复安装 CAB 和 MSU。",
+        "3. For an MSU or the KB5138063 EXE, double-click the verified file on the target and follow the installer. Do not install both formats for the same update.",
     ),
     (
         "4. 按更新要求整机重启，然后重新扫描，核实补丁是否生效。",
@@ -346,6 +346,17 @@ pub(crate) const KB5143582_PRECHECK: [&str; 2] = [
     "安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。",
     "Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later.",
 ];
+
+pub(crate) fn package_precheck(kb: &str) -> Option<[&'static str; 2]> {
+    match kb {
+        "KB5143582" => Some(KB5143582_PRECHECK),
+        "KB5134786" | "KB5143581" => Some([
+            "先核实 Windows 至少为 14393.8246。最低 SSU 版本为 Server 2016 的 14393.7692 或 Windows 10 1607 的 14393.9503。",
+            "Verify Windows 14393.8246 or later. The minimum SSU is 14393.7692 on Server 2016 or 14393.9503 on Windows 10 1607.",
+        ]),
+        _ => None,
+    }
+}
 
 fn package_values(data: &Value, english: bool) -> [String; 4] {
     let download = &data["Downloads"];
@@ -531,18 +542,24 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
             && let Some(command) = item["InstallCommand"].as_str()
             && let Some(precheck) = item["PrecheckCommand"].as_str()
         {
-            if item["KB"] == "KB5143582" {
-                results.push(KB5143582_PRECHECK[usize::from(english)].to_owned());
+            if let Some(note) = item["KB"].as_str().and_then(package_precheck) {
+                results.push(note[usize::from(english)].to_owned());
             }
-            let hint = match (item["PackageType"] == "MSU", english) {
-                (true, true) => {
+            let hint = match (item["PackageType"].as_str(), english) {
+                (Some("EXE"), true) => {
+                    "Compare the SHA-256 hash with the filename. Open the verified .NET 3.5 installer manually on Windows 11 26H1 x64."
+                }
+                (Some("EXE"), false) => {
+                    "核对 SHA-256 与文件名一致后，在 Windows 11 26H1 x64 上手动打开已核验的 .NET 3.5 安装程序。"
+                }
+                (Some("MSU"), true) => {
                     "Compare the SHA-256 hash with the filename before installing the MSU."
                 }
-                (true, false) => "安装 MSU 前，请核对 SHA-256 是否与文件名一致。",
-                (false, true) => {
+                (Some("MSU"), false) => "安装 MSU 前，请核对 SHA-256 是否与文件名一致。",
+                (_, true) => {
                     "Run CAB preflight in elevated PowerShell. Install only if DISM succeeds, Applicable is Yes, prerequisites are met and the package is neither installed nor pending. If uncertain, obtain a full MSU."
                 }
-                (false, false) => {
+                (_, false) => {
                     "在管理员 PowerShell 中预检 CAB。仅在 DISM 成功、Applicable 为 Yes、前置条件满足、尚未安装且无挂起状态时安装。无法核实时请获取完整 MSU。"
                 }
             };

@@ -144,7 +144,7 @@ pub fn browse(report: bool, folder: bool) -> Result<Option<PathBuf>> {
                 lpstrFilter: if report {
                     w!("JSON\0*.json\0")
                 } else {
-                    w!("CAB / MSU\0*.cab;*.msu\0")
+                    w!("CAB / MSU / EXE\0*.cab;*.msu;*.exe\0")
                 },
                 nFilterIndex: 1,
                 lpstrTitle: if report {
@@ -399,7 +399,7 @@ pub fn finish_patch_copy(
             "Clipboard unavailable. Try again.",
         );
     }
-    if check.data["Remediation"][index]["KB"] == "KB5143582"
+    if readiness_for(&check.data, &check.data["Remediation"][index]["KB"]).is_some()
         && let Some(details) = windows_prerequisites(&check.data, lang)
     {
         return format!(
@@ -413,17 +413,43 @@ pub fn finish_patch_copy(
     )
 }
 
+fn windows_targets(data: &Value) -> [(&'static str, &Value); 2] {
+    let win = if data["Build"] == 14393 {
+        "KB5143581"
+    } else {
+        "KB5143582"
+    };
+    [
+        (win, &data["Decision"]["IIS"]),
+        ("KB5134786", &data["Decision"]["Framework"]),
+    ]
+}
+
+pub fn readiness_for<'a>(data: &'a Value, kb: &Value) -> Option<&'a str> {
+    windows_targets(data)
+        .into_iter()
+        .find(|(target, _)| kb == *target)?
+        .1["InstallReadiness"]
+        .as_str()
+}
+
 pub fn windows_prerequisites(data: &Value, l: Lang) -> Option<String> {
-    let iis = &data["Decision"]["IIS"];
-    iis["InstallReadiness"].as_str()?;
+    let targets = windows_targets(data);
+    let (kb, guidance) = targets
+        .into_iter()
+        .find(|(_, v)| v["InstallReadiness"].is_string())?;
+    let build = data["Build"].as_u64().unwrap_or(17763);
     let stack = data["ServicingStackRevision"]
         .as_u64()
-        .map(|rev| format!("17763.{rev}"))
+        .map(|rev| format!("{build}.{rev}"))
         .unwrap_or_else(|| l.pair("未核实", "Unverified"));
+    let version = data["UBR"].as_u64().map_or_else(
+        || val(&data["Decision"]["IIS"]["Version"]),
+        |ubr| format!("10.0.{build}.{ubr}"),
+    );
     Some(format!(
-        "KB5143582    Windows {}    SSU {stack}\n{}",
-        val(&iis["Version"]),
-        l.pair(&val(&iis["Advice"]), &val(&iis["AdviceEn"]))
+        "{kb}    Windows {version}    SSU {stack}\n{}",
+        l.pair(&val(&guidance["Advice"]), &val(&guidance["AdviceEn"]))
     ))
 }
 
@@ -527,6 +553,25 @@ mod tests {
         data["ServicingStackRevision"] = 7557.into();
         let note = windows_prerequisites(&data, Lang::En).unwrap();
         assert!(note.is_ascii() && note.contains("SSU 17763.7557"));
+    }
+
+    #[test]
+    fn server_2016_uses_windows_versions_for_the_standalone_framework_rollup() {
+        let data = serde_json::json!({"Build":14393,"UBR":8246,"ServicingStackRevision":7691,
+            "Decision":{"Framework":{"Version":"2.0.50727.9192","InstallReadiness":"NEEDS_SSU",
+                "Advice":"先安装 KB5134638","AdviceEn":"Install KB5134638 first"}}});
+        let note = windows_prerequisites(&data, Lang::Both).unwrap();
+        assert!(
+            note.contains("KB5134786")
+                && note.contains("14393.8246")
+                && note.contains("SSU 14393.7691")
+        );
+        assert!(!note.contains("17763") && !note.contains("2.0.50727"));
+        assert_eq!(
+            readiness_for(&data, &Value::from("KB5134786")),
+            Some("NEEDS_SSU")
+        );
+        assert_eq!(readiness_for(&data, &Value::from("KB5137295")), None);
     }
 
     #[test]

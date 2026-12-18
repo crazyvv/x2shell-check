@@ -31,7 +31,7 @@ pub(super) use registration::{RegistrationDraft, RegistrationField};
 
 #[cfg(feature = "desktop")]
 pub(super) use report::{
-    KB5143582_PRECHECK, download_lines, oss_item_message, package_lines, server_response,
+    download_lines, oss_item_message, package_lines, package_precheck, server_response,
     summarize_downloads, transfer_lines,
 };
 
@@ -91,7 +91,7 @@ pub(super) struct Options {
     #[cfg(not(feature = "desktop"))]
     #[arg(long, conflicts_with_all = ["wsus_url", "skip_wsus_certificate_check", "allow_wsus_http_content", "allow_wsus_registration"])]
     pub(super) oss_csv: Option<String>,
-    /// 核验本地 CAB、MSU 或目录，仅导入本机所需的已验证包 / Verify a local CAB, MSU or directory and import verified missing packages
+    /// 核验本地 CAB、MSU、EXE 或目录，仅导入本机所需的已验证包 / Verify a local CAB, MSU, EXE or directory and import verified missing packages
     #[cfg(not(feature = "desktop"))]
     #[arg(long, value_parser = local_path, conflicts_with_all = ["oss_csv", "wsus_url", "skip_wsus_certificate_check", "allow_wsus_http_content", "allow_wsus_registration"])]
     pub(super) local_package_path: Option<PathBuf>,
@@ -571,7 +571,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.6","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.7","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,

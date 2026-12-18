@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.6
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.7
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -22,18 +22,18 @@ baselines. A missing baseline does not establish safety. Do not apply KBs or
 version thresholds from newer systems. Limit exposure, review application
 dependencies and plan migration.
 
-当前公开版 EXE 未使用 Authenticode 签名。如果 SmartScreen 提示无法识别的应用，
+当前公开版 IIS-check.exe 未使用 Authenticode 签名。如果 SmartScreen 提示无法识别的应用，
 请暂停运行，核对官方来源及可信渠道取得的 SHA-256，交安全团队复核。
 摘要一致不能证明发布者身份。请保留 SmartScreen 和现有安全策略。
-The current public EXE lacks an Authenticode signature. If SmartScreen flags
+The public IIS-check.exe lacks an Authenticode signature. If SmartScreen flags
 an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.6-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.7-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.6-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.7-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -54,7 +54,7 @@ configuration lookup beside the EXE. Use the administrator window to select
 an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
-2.8.6 本机复验 / Verify remediation
+2.8.7 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -85,7 +85,7 @@ The main window has six tabs. Changes to Days take effect on the next scan.
 - 环境检测 / Environment　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - 入侵排查 / Investigation　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - 修复方案 / Remediation　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
-- 下载配置 / Downloads　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- 下载配置 / Downloads　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU、EXE 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU, EXE or folder. Only verified packages needed by this machine can be imported.
 - 复验报告 / Verification　选择同名主机较早的双漏洞 result.json，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 主窗口可切换中文、英文和双语。报告始终双语。
@@ -149,7 +149,8 @@ download, even if this host already has the update.
 IIS-check.exe 旁的 Packages。只有匹配本机系统和内置目录且通过校验的完整包才会被识别，避免重复下载。
 “已安装”优先于“已下载”。点击“已下载”打开 Packages。下载完成后仍需另行安装。
 点击右侧“复制安装命令”，程序会在后台复核本地包，成功后仅复制该 KB 的单行 PowerShell 命令。
-命令不带行首 #，CAB 使用 DISM，MSU 使用 WUSA，均含 /NoRestart。程序不会执行命令。
+命令不带行首 #，CAB 使用 DISM，MSU 使用 WUSA，均含 /NoRestart。
+EXE 命令打开交互式安装向导，不附加静默安装或重启参数。程序不会执行命令。
 请先核实适用性并安装必要前置包。全局“复制命令”仍提供每行以 # 开头的多行指引。
 The desktop app waits for Start scan on each launch. When building the local
 patch plan, it checks Packages beside IIS-check.exe in read-only mode. Only
@@ -159,7 +160,8 @@ Click Downloaded to open Packages. Downloaded updates still need installation.
 Click Copy install command on the right to recheck the local package in the
 background. On success the app copies one PowerShell line for this KB only.
 It has no leading # and uses DISM for CAB or WUSA for MSU with /NoRestart.
-The app never runs it. Check applicability and install prerequisites first.
+The EXE command opens the interactive installer without silent or restart options.
+The app never runs the command. Check applicability and install prerequisites first.
 The global Copy commands action still prefixes each line with #.
 
 扫描后可在“修复方案”中按 KB 下载。
@@ -191,11 +193,11 @@ then click Download selected.
 
 使用 OSS 直接下载 / Direct downloads from OSS
 ---------------------------------------------
-用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。四列模板含 29 个 KB，覆盖 52 个系统与补丁组合。
+用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。四列模板含 30 个 KB，覆盖 53 个系统与补丁组合。
 请把 https://patches.example.com/patches/ 换成自己的地址前缀。为每个 KB 填写完整下载 URL，删除没有对应文件的行。
 在本机固定盘上的 IIS-check.exe 旁另存为 oss-packages.csv。避免网络共享、符号链接和目录联接。
 Edit oss-packages.example.csv from the ZIP or create your own CSV.
-The 29 KB rows cover 52 system and update combinations. Replace the placeholder URL prefix. Enter full download URLs for
+The 30 KB rows cover 53 system and update combinations. Replace the placeholder URL prefix. Enter full download URLs for
 the KBs you supply and remove other rows. Save as oss-packages.csv beside
 IIS-check.exe on a local fixed drive outside network shares, symlinks and junctions.
 
@@ -210,14 +212,29 @@ choose a file manually in Download settings → OSS. Both paths use the same
 file location, content and digest checks. Startup applies valid settings
 locally without network requests or downloads. Restrict write access to the file.
 
-默认表头为 KB,Arch,URL,URL2。A 列为 KB，B 列为架构，C 列为完整下载地址，D 列留空或填写同一完整 CAB 或 MSU 的备用地址。每个前置包单独一行。以下地址和文件名仅作格式示例。表中可保留其他架构，当前版本只下载 x64 包。
+默认表头为 KB,Arch,URL,URL2。A 列为 KB，B 列为架构，C 列为完整下载地址，D 列留空或填写同一完整 CAB、MSU 或 EXE 的备用地址。每个前置包单独一行。以下地址仅作格式示例。表中可保留其他架构，当前版本只下载 x64 包。
 
-The default header is KB,Arch,URL,URL2. Enter the KB in A, the architecture in B and the full download URL in C. Leave D blank or supply a mirror for the same complete CAB or MSU. List each prerequisite separately. The sample URLs and filenames are fictional. This release downloads only x64 packages, even if the CSV lists other architectures.
+The default header is KB,Arch,URL,URL2. Enter the KB in A, the architecture in B and the full download URL in C. Leave D blank or supply a mirror for the same complete CAB, MSU or EXE. List each prerequisite separately. The sample hosts are placeholders. This release downloads only x64 packages, even if the CSV lists other architectures.
 
 KB,Arch,URL,URL2
 kb5134638,x64,https://patches.corp.example/x64/KB5134638.msu,
 KB5134638,x86,https://patches.corp.example/x86/KB5134638.msu,
 KB5137299,x64,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
+KB5138063,x64,https://patches.corp.example/updates/dotnet35setup_898f7f3a4af771eae8ebd8b24fdbaa28d6ebb20b.exe,
+
+EXE 适用范围 / EXE support
+当前仅支持微软原版 DotNet35Setup.exe（KB5138063），适用于已安装 .NET Framework 3.5
+的 Windows 11 26H1 x64（Build 28000）。其他系统的 EXE 行可保留在 CSV 中。
+主备地址须指向同一文件。程序核对内置目录中的文件类型、大小和摘要，并校验 PE 格式
+和微软签名。请勿使用自行封装的 EXE。
+The only supported EXE is Microsoft's original DotNet35Setup.exe (KB5138063)
+for Windows 11 26H1 x64 (build 28000) with .NET Framework 3.5 installed.
+You can keep EXE rows for other systems in the CSV. Both URLs must serve
+identical bytes. The app checks catalog type, size, digests, PE format and
+Microsoft signature. Repackaged installers fail verification.
+
+KB5138063 x64    105,534,808 B
+SHA-256    5DDD304A7D1CEB5F0D5DF3BA0D954EA1A356A546A50D3C3EC7E120D99014765A
 
 Arch 可写作 Architecture，可放在任意位置。去掉这一列后，其余表头须符合旧格式，例如 KB,URL、KB,URL,URL2 或 KB,URL,URL2,Build,Product。可省略整列 URL2，URL 也可写作 URL1。未指定架构的旧表和架构值留空的行均可用。表头、KB 和架构值不区分大小写。
 
@@ -265,9 +282,9 @@ KB5143584,x64,https://patches.corp.example/server/20348/KB5143584.cab,https://mi
   Use at most 2,048 ASCII characters. Omit user info and fragments. Optional
   signed queries allow letters, digits, -._~=&+/: and valid %HH escapes.
   Control characters are excluded.
-- 路径从 / 开始，以 .msu 或 .cab 结尾，最长 1,600 个字符。每段可用英文字母、
+- 路径从 / 开始，以 .msu、.cab 或 .exe 结尾，最长 1,600 个字符。每段可用英文字母、
   数字、点、下划线及连字符。不能有空段或单独的 . 和 ..
-  Use a path starting with / and ending in .msu or .cab, up to 1,600 characters.
+  Use a path starting with / and ending in .msu, .cab or .exe, up to 1,600 characters.
   Each segment may contain letters, digits, dots, underscores and hyphens.
   Exclude empty segments and standalone . or ..
 
@@ -528,12 +545,13 @@ step 4, Review files and results, and step 6, Manual install.
    have a URL available by known digest. No matching URL means no eligible
    location was returned.
 
-   固定优先下载完整 CAB / Full CABs have priority
-   图形版和 PowerShell 对每项更新优先下载清单内已核验的完整 x64 WSUS CAB。
+   WSUS 包选择 / WSUS package selection
+   KB5138063 直接查询与内置摘要匹配的 EXE。其余更新优先下载已核验的完整 x64 CAB。
    若 WSUS 只提供匹配的完整 MSU，则直接下载 MSU。首次 CAB 请求返回 HTTP 404/410 时，
    程序尝试获取同一更新的可用 MSU。续传失败、来源被拒或校验失败均不会触发
    改取 MSU。下载成功不能证明文件适用于本机。
-   Both editions prefer a verified full x64 WSUS CAB from the built-in list.
+   For KB5138063, both editions request the EXE matching the pinned digest.
+   For other updates they prefer a verified full x64 CAB.
    If WSUS offers only a matching full MSU, the client downloads it directly.
    If the initial CAB request returns HTTP 404/410, the client tries an MSU
    for the same update. Failed range requests, rejected sources and
@@ -691,13 +709,13 @@ step 4, Review files and results, and step 6, Manual install.
    Test and flight roots remain excluded. The Microsoft signer organization
    and SHA-256 must still match.
 
-   Downloads.Items[] 中的 MsuOffered 和 CabOffered 表示是否返回相应文件地址。
+   Downloads.Items[] 中的 MsuOffered、CabOffered 和 ExeOffered 表示是否返回相应文件地址。
    若仅匹配到 CAB，可通过 MsuCatalogUrl 人工核对微软目录中的完整 MSU 条目。
-   PowerShell 仅查询时，两类文件的合规地址都记为 QUERY_ONLY。
-   In Downloads.Items[], MsuOffered and CabOffered indicate whether WSUS
+   PowerShell 仅查询时，三类文件的合规地址均记为 QUERY_ONLY。
+   In Downloads.Items[], MsuOffered, CabOffered and ExeOffered indicate whether WSUS
    returned matching locations. When only a CAB matches, MsuCatalogUrl
    identifies the full MSU in Microsoft Update Catalog for manual review.
-   PowerShell query-only mode reports QUERY_ONLY for eligible URLs of either type.
+   PowerShell query-only mode reports QUERY_ONLY for all eligible package URLs.
 
    PLANNED      已列入计划，尚未下载 / Awaiting download
    READY        所选项已满足或包已备好 / Requirements met or files ready
@@ -721,12 +739,12 @@ step 4, Review files and results, and step 6, Manual install.
    SOURCE_REJECTED means the file URL is outside the allowed scope.
    Check the protocol, host, port and path of the file.
 
-   只接受内置清单中已核验的完整 x64 WSUS CAB。其他 CAB、差分文件或
+   CAB 和 EXE 必须匹配内置清单中的完整包。未收录的包、差分文件或
    跨主机来源请走企业更新流程。若完整 MSU 修订发生变化，须通过证书验证的 HTTPS
    连接获取元数据，核对相同的 UpdateID、KB 和文件信息。所有文件均须通过大小、
    SHA-256 和微软签名校验。
-   Only known full x64 WSUS CABs on the built-in list qualify. Use your
-   enterprise process for other CABs, deltas or cross-host sources.
+   CAB and EXE files must match a full package in the built-in catalog. Use your
+   enterprise process for unlisted files, deltas or cross-host sources.
    A revised full MSU requires metadata over
    validated HTTPS, a matching UpdateID and KB, and verified file details.
    All files must pass size, SHA-256 and Microsoft signature checks.
@@ -905,16 +923,21 @@ the update source or policy, or reboots automatically.
 
 离线导入 / Offline package import
 
-   在本机固定盘上选择一个 CAB、MSU 或目录。只读取目录第一层，最多 4096 项、
+   在本机固定盘上选择一个 CAB、MSU、EXE 或目录。只读取目录第一层，最多 4096 项、
    128 个包。请先将移动介质上的文件复制到受保护的本机目录。跳过重解析点。
-   Select a CAB, an MSU or a folder on a fixed local disk. Only the top level
+   Select a CAB, MSU, EXE or folder on a fixed local disk. Only the top level
    is read, up to 4096 entries and 128 packages. Copy removable media files to
    a protected local folder first. Reparse points are excluded.
 
+   选择目录时，程序跳过大小与内置目录记录不符的 EXE，避免把 IIS-check.exe 当作补丁。
+   单独选择大小不匹配的 EXE 会显示 UNSUPPORTED。
    文件名不决定 KB。程序按内置目录核对类型、大小、摘要和微软签名，拒绝未知包。
    未扫描或无可用的管理员补丁计划时只验包。导入时请先完成管理员检查，
    将前置包和主包放在同一目录后选择该目录。仅本机缺项及相应前置包会复制到
    程序同级 Packages。复制后再次核验。失败、缺少前置包或已有更新时不提供安装命令。
+   Folder imports skip executables whose size matches no EXE in the catalog,
+   keeping unrelated tools such as IIS-check.exe out of the batch. Selecting an
+   EXE of an unlisted size directly returns UNSUPPORTED.
    The file name never determines the KB. The built-in catalog pins the format,
    length and digests. Microsoft signature verification is mandatory. Without a
    usable administrator scan plan only the files are checked. For import, scan
@@ -937,10 +960,10 @@ the update source or policy, or reboots automatically.
    有缺失的适用更新时，也可查看报告中的“补丁包结果”。
    For missing applicable updates, see Package results in the report as well.
    向安全团队索取适用的完整包，或用获准联网的设备从 Microsoft Update Catalog
-   获取匹配的完整 MSU。核实系统版本、架构、KB、前置包、大小、SHA-256 和微软签名，
+   获取匹配的完整安装包。核实系统版本、架构、KB、前置包、大小、SHA-256 和微软签名，
    将模板中的路径换成已核验的实际路径。请勿安装临时文件或校验失败的文件。
    Ask your security team for a suitable full package or get the matching full
-   MSU from Microsoft Update Catalog on an approved internet-connected device.
+   installer from Microsoft Update Catalog on an approved internet-connected device.
    Verify Windows version, architecture, KB, prerequisites, size, SHA-256 and
    Microsoft signature. Substitute the verified path in the template. Do not
    install temporary files or packages that failed verification.
@@ -966,12 +989,12 @@ the update source or policy, or reboots automatically.
 
    命令示例 / Example commands
    导出后在 Downloads.Items[] 查看可用的 PrecheckCommand 和 InstallCommand。下列为模板，
-   将 <CAB> 或 <MSU> 换成已核验文件的完整路径（含扩展名），保留引号，逐条去掉行首 #。
+   将 <CAB>、<MSU> 或 <EXE> 换成已核验文件的完整路径（含扩展名），保留引号，逐条去掉行首 #。
    先安装必要前置包。仅当 DISM 预检成功、Applicable 为 Yes、
    CAB 尚未安装且无挂起状态时，才对同一文件运行 /Add-Package。也可双击已核验的
    完整 MSU。同一更新只选一种安装方式。
    Check Downloads.Items[] for any PrecheckCommand and InstallCommand after export.
-   Replace <CAB> or <MSU> with the verified full path including its extension.
+   Replace <CAB>, <MSU> or <EXE> with the verified full path including its extension.
    Keep the quotes. Uncomment one command at a time. Install prerequisites first.
    Use /Add-Package on the same CAB only if the DISM precheck succeeds,
    Applicable is Yes, the package is absent and nothing is pending. You can also
@@ -988,6 +1011,13 @@ the update source or policy, or reboots automatically.
 
    # MSU 手动安装 / Manual MSU installation
    # & "$env:SystemRoot\System32\wusa.exe" '<MSU>' /quiet /norestart
+
+   # KB5138063 核对摘要和微软签名 / Check the digest and Microsoft signature
+   # Get-FileHash -LiteralPath '<EXE>' -Algorithm SHA256
+   # Get-AuthenticodeSignature -LiteralPath '<EXE>'
+
+   # 确认适用后手动打开安装向导 / Open the installer after confirming applicability
+   # & '<EXE>'
 
    安装可能中断服务，请在获批的维护窗口操作。前置包缺失、安装失败或需重启时请暂停。
    按要求安排整机重启，再重新扫描并导出新报告。
@@ -1350,21 +1380,27 @@ Windows 常规 IIS 版本基线 / Standard IIS OS version floors (Build.UBR)
     Server 2022                 20348.6019     Win 11 26H1          28000.3782
     Server 2025                 26100.34034    Win 11 26H2          26300.10251
 
-Build 14393 的安装顺序 / Installation order for build 14393
-上表数量仅统计漏洞修复包。Server 2016 和 Windows 10 1607 x64 共用 KB5134638。
-安装 KB5134786 或 KB5143581 前，微软建议先装服务堆栈更新 KB5134638（2026-12-08）
-或更新版本。再确认已装 KB5062560 或后续系统累积更新，最后安装目标包。
-若需补装 KB5062560，必须先满足服务堆栈要求。若系统已达 14393.8246 或更高版本，
-缺少 KB5134638 地址或服务堆栈版本不明仍可下载目标包，安装前请核实。
-已满足的前置项可跳过。仅需 .NET 4.8 的 KB5137295 时不追加这两项。
-Counts above cover only CVE fixes. Server 2016 and Windows 10 1607 x64 share
-KB5134638. Before KB5134786 or KB5143581, Microsoft recommends servicing stack
-update KB5134638 (December 8, 2026) or later. Ensure KB5062560 or a later
-cumulative OS update is installed, then install the target package. KB5062560
-itself requires the servicing stack update. On 14393.8246 or later, a missing
-KB5134638 URL or an unknown stack version still allows the target download.
-Verify the stack before installation. Skip satisfied prerequisites. KB5137295
-for .NET 4.8 alone does not add these steps.
+Server 2016 前置检查 / Server 2016 prerequisites (build 14393)
+安装 KB5134786 或 KB5143581 前，请分别核对 Windows 和服务堆栈（SSU）的版本。
+两个系统均要求 Windows 至少为 14393.8246（KB5062560 或适用的后续累积更新）。
+Before installing KB5134786 or KB5143581, check both Windows and the servicing
+stack update (SSU). Both systems require Windows 14393.8246 or later from
+KB5062560 or a later applicable cumulative update.
+
+系统 / System                  目标补丁最低 SSU / Minimum SSU for the target
+Server 2016                     14393.7692
+Windows 10 1607 x64             14393.9503
+
+微软推荐 KB5134638（14393.9773）或更新的 SSU。若需补装 KB5062560，
+两个系统均须先满足 SSU 14393.7692。先更新缺失的 SSU，再装所需累积更新，
+整机重启并复查两项版本，最后安装目标包。若版本未知或与登记冲突，请先核实。
+上表修复包数量不含前置包。仅需 .NET 4.8 的 KB5137295 时不追加这两项。
+Microsoft recommends KB5134638 (14393.9773) or a later SSU. KB5062560 itself
+requires SSU 14393.7692 or later on both systems. Update the stack if needed,
+install any required cumulative update, reboot and recheck both versions
+before installing the target package. Resolve missing or conflicting version
+evidence first. Patch counts exclude prerequisites. These two checks do not
+apply to KB5137295 for .NET Framework 4.8 alone.
 
 Server 2019 提示 KB5143582 不适用 / KB5143582 inapplicable on Server 2019
 上表中的 KB5143582 是 IIS 的目标更新。系统为 17763.107 时不能直接安装。
@@ -1535,6 +1571,9 @@ and retain IIS access logs, restrict exposure and schedule updates promptly.
 参考资料 / References
 微软更新清单 / Microsoft update catalogue (MSRC)
 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
+Windows 11 26H1 的 .NET 3.5 安装包 / .NET 3.5 installer for Windows 11 26H1
+https://support.microsoft.com/help/5138063
+https://www.catalog.update.microsoft.com/Search.aspx?q=KB5138063
 Build 14393 服务堆栈与安装前提 / Servicing stack and prerequisites for build 14393
 https://support.microsoft.com/help/5134638
 https://support.microsoft.com/help/5062560
