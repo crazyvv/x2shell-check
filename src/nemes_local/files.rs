@@ -813,6 +813,17 @@ fn read_log(
     let mut skip = tail;
     let mut number = 0u64;
     let http = area == "HTTPERR";
+    let site = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|v| v.to_str())
+        .and_then(|dir| {
+            dir.to_ascii_lowercase()
+                .strip_prefix("w3svc")?
+                .parse::<u32>()
+                .ok()
+        })
+        .filter(|&n| !http && n > 0);
     let (since, until) = (s.since.naive_utc(), s.until.naive_utc());
     while !s.expired() {
         line.clear();
@@ -874,6 +885,9 @@ fn read_log(
         let hit = classify_request(row.uri, row.query, true);
         if let Some(rule) = hit.rule {
             let mut details = json!({"Status":row.status,"SubStatus":row.substatus,"Source":area,"Signal":hit.signal});
+            if let Some(site_id) = site {
+                details["SiteId"] = json!(site_id);
+            }
             match hit.signal {
                 "RequestIIS" => details["CVE"] = json!(IIS),
                 "RequestFramework" => details["CVE"] = json!(FRAMEWORK),
@@ -1248,6 +1262,7 @@ mod tests {
             assert_eq!(scan.data["Gaps"] != json!({}), has_empty_site);
             assert_eq!(scan.data["Logs"].as_array().unwrap().len(), expected_rows);
             assert_eq!(scan.data["Counts"]["Request"], 1);
+            assert_eq!(scan.data["Findings"][0]["Details"]["SiteId"], 1);
             assert_eq!(scan.data["FileCoverage"]["MissingQueryField"], 1);
             assert_eq!(scan.data["Findings"][0]["Details"]["SubStatus"], "3");
             assert!(!scan.data["Findings"].to_string().contains("redact-me"));

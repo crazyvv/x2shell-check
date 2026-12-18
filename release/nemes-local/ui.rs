@@ -3,6 +3,8 @@
 pub(super) mod install_actions;
 use crate::{
     DownloadUpdate, EXIT, Update,
+    desk::{self, Lang},
+    nemes_local::transfer,
     nemes_local::{Assessment, Options, WsusOptions, download_lines, package_lines},
     open_report, stage_name, start_check,
 };
@@ -16,6 +18,38 @@ use std::{
     sync::{atomic::Ordering, mpsc::TryRecvError},
     time::{Duration, Instant},
 };
+
+const DEEP_WINDOW: &str =
+    "请在管理员窗口查看深度检查。 / Follow the deep scan in the administrator window.";
+const IMPORT_HELP: &str = "选择本地 CAB、MSU 或文件夹，检查文件摘要及微软签名。请先扫描本机，再核对适用性。\n\
+    Select a local CAB, MSU or folder to verify digests and Microsoft signatures. Scan this device first to check applicability.";
+const SCAN_HELP: &str = "快速检查核对 IIS、.NET 和补丁。管理员深度检查还会排查请求、进程和文件。检查全程离线，按需导出。\n\
+    Quick scan checks IIS, .NET and updates. Admin deep scan also reviews requests, processes and files. Scans stay offline. Export on demand.";
+const STAGING_HELP: &str = "无需扫描即可备包。通过「下载配置」设置 WSUS、OSS 或选择本地文件。\n\
+    Stage packages without a scan. Use Downloads for WSUS, OSS or local files.";
+const QUICK_SCOPE: &str = "快速检查未排查入侵。请选择管理员深度检查，采集历史请求、进程和文件证据。\n\
+    Quick scan skips intrusion checks. Select Admin deep scan to review requests, processes and files.";
+const ATTRIBUTION_NOTE: &str = "两项可能共享证据。可疑请求本身无法确认利用成功。\n\
+    Evidence may overlap. A suspicious request alone cannot establish exploitation.";
+const FINDING_LIMIT: &str = "优先展示紧急线索，最多 20 条。 / Up to 20 findings, urgent items first. See the full report for details.";
+const UNKNOWN_SCOPE: &str = "适用范围尚未核实。请先检查环境证据。\n\
+    Applicability is incomplete. Review environment evidence first.";
+const PATCH_GUIDE: &str = "先核实前置包和适用性。手动安装所需更新，按要求重启并复扫。时间证据缺失不代表需要再次重启。\n\
+    Check prerequisites and applicability. Manually install required updates, reboot as directed and rescan. Missing timestamps alone do not justify a second reboot.";
+const APP_LIMIT: &str = "仅显示前 100 项。请导出报告核对其余记录。\n\
+    Showing the first 100 applications. Export a report for the remaining entries.";
+const NO_APPLICATION_DATA: &str = "没有可展示的应用记录，请核对 IIS 安装状态和采集范围。\n\
+    No application records to show. Check IIS installation and coverage.";
+const POOL_NOTE: &str = "停用的应用池或暂时没有工作进程均不能排除业务依赖。调整 .NET 3.5 前还要核实服务和计划任务。\n\
+    A stopped pool or absent worker cannot rule out dependencies. Check services and tasks before changing .NET 3.5.";
+const COMPARISON_NOTE: &str = "按主机名匹配。请核实基线、时段和覆盖范围。线索减少不能证明入侵已清除。\n\
+    Matched by host name. Verify baseline, dates and scope. Fewer findings do not prove eradication.";
+const COMPARE_HELP: &str = "选择同一台主机之前导出的 result.json。对比不会改变当前检测结论。\n\
+    Select a prior result.json for this host. The comparison does not change the current verdict.";
+const SCAN_FIRST: &str = "请先检查本机。需要完整的历史事件和文件证据时，请选择管理员深度检查。\n\
+    Scan this device first. Select Admin deep scan for event and file evidence.";
+const CHECK_ACCESS: &str = "请检查管理员权限和系统访问权限。\n\
+    Check administrator access and system permissions.";
 
 const LOOKBACKS: [u32; 4] = [7, 14, 30, 90];
 
@@ -36,25 +70,58 @@ const ICE: u32 = 0xe1f4f1;
 const RED: u32 = 0xa52c36;
 const OCHRE: u32 = 0x955500;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
+    Overview,
     Host,
-    Updates,
     Findings,
-    Gaps,
+    Updates,
+    Downloads,
+    Reports,
+    About,
+}
+
+const TABS: [(Tab, &str, &str); 7] = [
+    (Tab::Overview, "综合概览", "Overview"),
+    (Tab::Host, "环境检测", "Environment"),
+    (Tab::Findings, "入侵排查", "Investigation"),
+    (Tab::Updates, "修复方案", "Remediation"),
+    (Tab::Downloads, "下载配置", "Downloads"),
+    (Tab::Reports, "复验报告", "Verification"),
+    (Tab::About, "关于", "About"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Job {
+    Download,
+    Missing,
+    ImportFile,
+    ImportFolder,
+}
+
+impl Job {
+    fn local(self) -> bool {
+        matches!(self, Self::ImportFile | Self::ImportFolder)
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Action {
     View(Tab),
+    Language,
     Days,
     Lookback(u32),
     Wsus,
-    Download,
+    Packages(Job),
+    Pause,
+    Cancel,
     Manual,
     CopyPackage(CopyKind),
     OpenPackages,
-    Scan,
+    Quick,
+    Deep,
+    Compare,
+    CopyReferences,
     Open(bool),
     Copy,
 }
@@ -87,8 +154,16 @@ impl Phase {
 // The transfer can finish normally while one package fails. Lead with a
 // concrete cause, ahead of dependent packages, warnings and verified files.
 // A scan preview is never passed here, even if its plan is incomplete.
-fn download_problem(value: &Value, details: &mut String) -> Option<String> {
+fn download_problem(lang: Lang, value: &Value, details: &mut String) -> Option<String> {
     let state = value["State"].as_str().unwrap_or("UNKNOWN");
+    if value["Source"] == "Local" {
+        return (state != "READY" && state != "NOT_NEEDED").then(|| {
+            lang.pair(
+                "离线文件或前置补丁未就绪。请查看逐项校验结果。",
+                "Offline files or prerequisites are not ready. Review individual checks.",
+            )
+        });
+    }
     let diagnostic = &value["Diagnostic"];
     let item = value["Items"]
         .as_array()
@@ -160,33 +235,50 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
         // The focused panel carries this excerpt. Leave subsequent KBs and
         // the complete on-disk report untouched.
         *details = details.replacen(&format!("\n{response}"), "", 1);
-        lines.push(response);
-        lines.push("客户端提示 / Client guidance".to_owned());
+        lines.push(
+            if let Some(message) = response.strip_prefix("服务端原文 / Server response    ") {
+                format!("{}    {message}", tr(lang, "服务端原文 / Server response"))
+            } else if response == "未收到服务端错误原文 / No server error text received" {
+                tr(lang, "未收到服务端错误原文 / No server error text received").to_owned()
+            } else {
+                response
+            },
+        );
+        lines.push(tr(lang, "客户端提示 / Client guidance").to_owned());
     }
     if let Some([_, zh, en]) = transfer {
-        for message in [zh, en].into_iter().filter(|s| !s.is_empty()) {
+        for message in [&zh, &en].into_iter().filter(|s| !s.is_empty()) {
             *details = details.replacen(&format!("\n{message}"), "", 1);
-            lines.push(message);
         }
+        lines.push(translated_lines(lang, &zh, &en));
     } else if let Some(message) = diagnostic["Message"].as_str().filter(|s| !s.is_empty()) {
-        lines.push(message.to_owned());
-        if let Some(en) = diagnostic["MessageEn"].as_str() {
-            lines.push(en.to_owned());
-        }
+        lines.push(translated_lines(
+            lang,
+            message,
+            diagnostic["MessageEn"].as_str().unwrap_or_default(),
+        ));
     } else if let Some((_, _, code)) = item {
         if let Some((zh, en)) = crate::nemes_local::oss_item_message(value, code) {
-            lines.push(format!("{zh}\n{en}"));
+            lines.push(translated_lines(lang, zh, en));
         } else {
-            lines.push(crate::nemes_local::download_label("DownloadItem", code));
+            lines.push(
+                tr(
+                    lang,
+                    &crate::nemes_local::download_label("DownloadItem", code),
+                )
+                .to_owned(),
+            );
         }
     } else {
-        lines.push(crate::nemes_local::download_label("Download", state));
+        lines.push(tr(lang, &crate::nemes_local::download_label("Download", state)).to_owned());
     }
     // A matched location is supporting evidence, not a successful transfer.
     // Keep the concrete failure above even a long metadata explanation.
     if let Some((_, row, _)) = item {
         for key in ["Metadata", "MetadataEn"] {
-            if let Some(detail) = row[key].as_str() {
+            if (lang == Lang::Both || (key == "MetadataEn") == (lang == Lang::En))
+                && let Some(detail) = row[key].as_str()
+            {
                 *details = details.replacen(&format!("\n{detail}"), "", 1);
                 lines.push(detail.to_owned());
             }
@@ -201,33 +293,91 @@ fn download_problem(value: &Value, details: &mut String) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+fn translated_lines(lang: Lang, zh: &str, en: &str) -> String {
+    if lang == Lang::Both && !en.is_empty() && !zh.is_empty() && en != zh {
+        format!("{zh}\n{en}")
+    } else {
+        lang.pair(zh, en)
+    }
+}
+
+// The existing bilingual formatter retains raw HTTP/SOAP excerpts and original
+// API error codes. For a single language, use the corresponding summary fields
+// instead of trying to strip translations from filenames or remote responses.
+fn download_summary(data: &Value, lang: Lang) -> String {
+    let en = &data["SummaryEn"];
+    let packages = match lang {
+        Lang::Both => return download_lines(data),
+        Lang::Zh => &data["Summary"]["补丁包结果"],
+        Lang::En => &en["PackageResults"],
+    };
+    let status = en["DownloadState"].as_str().unwrap_or("OFFLINE");
+    let mut lines = vec![format!("{}    {}", tr(lang, "补丁包 / Packages"), status)];
+    for (key, title) in [
+        ("PrerequisiteKBs", "前置包 / Prerequisites"),
+        ("PackageDirectory", "补丁包目录 / Package folder"),
+    ] {
+        if let Some(value) = en[key].as_str().filter(|v| !v.is_empty()) {
+            lines.push(format!("{}    {value}", tr(lang, title)));
+        }
+    }
+    if let Some(s) = packages.as_str() {
+        lines.push(s.to_owned())
+    }
+    lines.join("\n")
+}
+
 pub(super) struct DownloadResult {
     pub problem: Option<String>,
     pub details: String,
     pub actions: Actions,
+    localized: Option<[(Option<String>, String); 2]>,
 }
 
 impl DownloadResult {
+    pub fn display(&self, lang: Lang) -> (Option<&str>, &str) {
+        if let Some(variants) = &self.localized
+            && lang != Lang::Both
+        {
+            let (problem, details) = &variants[usize::from(lang == Lang::En)];
+            (problem.as_deref(), details.as_str())
+        } else {
+            (self.problem.as_deref(), self.details.as_str())
+        }
+    }
+
     pub fn finish(result: anyhow::Result<Value>, check: Option<&mut Assessment>) -> Self {
         match result {
             Err(err) => Self {
                 problem: Some(format!("{err:#}")),
                 details: String::new(),
                 actions: Actions::default(),
+                localized: None,
             },
             Ok(value) => {
-                let (outcome, mut details) = if let Some(check) = check {
+                let mut preview;
+                let (data, mut details) = if let Some(check) = check {
                     check.apply_downloads(value);
-                    (&check.data["Downloads"], download_lines(&check.data))
+                    (&check.data, download_lines(&check.data))
                 } else {
-                    (&value, crate::standalone_status(&value))
+                    let details = crate::standalone_status(&value);
+                    preview = serde_json::json!({});
+                    preview["Downloads"] = value;
+                    crate::nemes_local::summarize_downloads(&mut preview);
+                    (&preview, details)
                 };
-                let problem = download_problem(outcome, &mut details);
-                let actions = Actions::new(outcome);
+                let outcome = &data["Downloads"];
+                let problem = download_problem(Lang::Both, outcome, &mut details);
+                let localized = Some([Lang::Zh, Lang::En].map(|lang| {
+                    let mut text = download_summary(data, lang);
+                    let problem = download_problem(lang, outcome, &mut text);
+                    (problem, text)
+                }));
                 Self {
                     problem,
                     details,
-                    actions,
+                    actions: Actions::new(outcome),
+                    localized,
                 }
             }
         }
@@ -239,6 +389,10 @@ pub(super) const DOWNLOAD_PROBLEM: &str = "下载未完成 / Download incomplete
 pub(super) struct Dashboard {
     phase: Phase,
     tab: Tab,
+    lang: Lang,
+    elevated: bool,
+    deep: bool,
+    job: Job,
     days: u32,
     wsus_url: String,
     wsus_options: WsusOptions,
@@ -283,30 +437,60 @@ fn text(value: &Value) -> String {
         _ => "—".into(),
     }
 }
-fn pair(a: &Value, b: &Value) -> String {
-    if a == b || b.is_null() {
-        text(a)
-    } else {
-        format!("{} / {}", text(a), text(b))
+// Only use on author-supplied labels. Evidence, filenames and server messages
+// are opaque and must never be split on the UI translations' separator.
+fn tr(lang: Lang, literal: &str) -> &str {
+    match literal
+        .split_once(" / ")
+        .or_else(|| literal.split_once('\n'))
+    {
+        Some((zh, en)) => match lang {
+            Lang::Zh => zh,
+            Lang::En => en,
+            Lang::Both => literal,
+        },
+        None => literal,
     }
 }
-fn summary(data: &Value, zh: &str, en: &str) -> String {
-    pair(&data["Summary"][zh], &data["SummaryEn"][en])
+
+fn pair(lang: Lang, a: &Value, b: &Value) -> String {
+    if a == b || b.is_null() {
+        text(a)
+    } else if a.is_null() {
+        text(b)
+    } else {
+        lang.pair(&text(a), &text(b))
+    }
 }
+
+fn summary(lang: Lang, data: &Value, zh: &str, en: &str) -> String {
+    pair(lang, &data["Summary"][zh], &data["SummaryEn"][en])
+}
+
 pub(super) fn host_timeline(data: &Value) -> Option<String> {
+    timeline(Lang::Both, data)
+}
+
+pub(super) fn timeline(lang: Lang, data: &Value) -> Option<String> {
     let zh = data["Summary"]["主机关联"].as_str().unwrap_or_default();
     let en = data["SummaryEn"]["HostLinks"].as_str().unwrap_or_default();
     if zh.is_empty() && en.is_empty() {
         return None;
     }
-    let lines = if zh.is_empty() || zh == en { en } else { zh };
-    let mut content = lines.replace(" | ", "\n");
-    if !en.is_empty() && en != lines {
-        content.push('\n');
-        content.push_str(&en.replace(" | ", "\n"));
-    }
-    content.push_str("\n时间相近不能单独归因。 / Timing alone cannot establish attribution.");
-    Some(content)
+    let lines = match (lang, zh, en) {
+        (_, "", _) | (Lang::En, _, _) if !en.is_empty() => en.to_owned(),
+        (_, _, "") | (Lang::Zh, _, _) => zh.to_owned(),
+        _ if zh == en => zh.to_owned(),
+        _ => format!("{zh}\n{en}"),
+    };
+    Some(format!(
+        "{}\n{}",
+        lines.replace(" | ", "\n"),
+        tr(
+            lang,
+            "时间相近不能单独归因。 / Timing alone cannot establish attribution."
+        )
+    ))
 }
 
 fn finding_count(data: &Value) -> u64 {
@@ -329,14 +513,15 @@ fn item(name: impl Into<String>, value: impl Into<String>) -> Div {
         .child(label(name, 13., MUTED).w(px(198.)).flex_shrink_0())
         .child(label(value, 14., INK).flex_1().min_w_0().overflow_hidden())
 }
-fn decision_text(data: &Value, field: &str) -> String {
+fn decision_text(lang: Lang, data: &Value, field: &str) -> String {
     let d = &data["Decision"];
-    pair(&d[format!("{field}Zh")], &d[format!("{field}En")])
+    pair(lang, &d[format!("{field}Zh")], &d[format!("{field}En")])
 }
 
 // The native window and GPUI must use the same per-CVE evidence. In particular,
 // top-level Restart and Updates belong to the Framework check only.
 pub(super) struct CveView<'a> {
+    lang: Lang,
     pub title: &'static str,
     assessment: &'a Value,
     updates: &'a Value,
@@ -345,11 +530,13 @@ pub(super) struct CveView<'a> {
 pub(super) fn cve_views(data: &Value) -> [CveView<'_>; 2] {
     [
         CveView {
+            lang: Lang::Both,
             title: "CVE-2026-142748   ·   .NET Framework",
             assessment: &data["Decision"]["Framework"],
             updates: &data["Updates"],
         },
         CveView {
+            lang: Lang::Both,
             title: "CVE-2026-105519   ·   Windows IIS",
             assessment: &data["Decision"]["IIS"],
             updates: &data["IISUpdates"],
@@ -358,45 +545,64 @@ pub(super) fn cve_views(data: &Value) -> [CveView<'_>; 2] {
 }
 
 impl CveView<'_> {
+    fn localized(mut self, lang: Lang) -> Self {
+        self.lang = lang;
+        self
+    }
+
     pub fn patch(&self) -> String {
         pair(
+            self.lang,
             &self.assessment["PatchStateZh"],
             &self.assessment["PatchStateEn"],
         )
     }
 
     pub fn reboot(&self) -> String {
-        pair(&self.assessment["RestartZh"], &self.assessment["RestartEn"])
+        pair(
+            self.lang,
+            &self.assessment["RestartZh"],
+            &self.assessment["RestartEn"],
+        )
     }
 
     pub fn applicable(&self) -> String {
         format!(
-            "基线 KB / Baseline    {}",
+            "{}    {}",
+            tr(self.lang, "基线 KB / Baseline"),
             text(&self.assessment["ApplicableKBs"])
         )
     }
 
     pub fn evidence(&self) -> String {
         format!(
-            "已安装 / Installed    {}",
+            "{}    {}",
+            tr(self.lang, "已安装 / Installed"),
             text(&self.assessment["EvidenceKBs"])
         )
     }
 
     pub fn versions(&self) -> String {
         format!(
-            "本机 / Current    {}     ·     基线 / Minimum    {}",
+            "{}    {}     ·     {}    {}",
+            tr(self.lang, "本机 / Current"),
             text(&self.assessment["Version"]),
+            tr(self.lang, "基线 / Minimum"),
             text(&self.assessment["Minimum"])
         )
     }
 
     pub fn advice(&self) -> String {
-        pair(&self.assessment["Advice"], &self.assessment["AdviceEn"])
+        pair(
+            self.lang,
+            &self.assessment["Advice"],
+            &self.assessment["AdviceEn"],
+        )
     }
 
     pub fn incident(&self) -> String {
         pair(
+            self.lang,
             &self.assessment["IncidentStateZh"],
             &self.assessment["IncidentStateEn"],
         )
@@ -404,6 +610,7 @@ impl CveView<'_> {
 
     pub fn coverage(&self) -> String {
         pair(
+            self.lang,
             &self.assessment["CoverageStateZh"],
             &self.assessment["CoverageStateEn"],
         )
@@ -411,26 +618,28 @@ impl CveView<'_> {
 
     pub fn requests(&self) -> String {
         format!(
-            "可疑请求 / Requests  {}    关联 / Correlations  {}",
+            "{}  {}    {}  {}",
+            tr(self.lang, "可疑请求 / Requests"),
             text(&self.assessment["RequestCount"]),
+            tr(self.lang, "关联 / Correlations"),
             text(&self.assessment["CorrelationCount"])
         )
     }
 
     pub fn indicators(&self) -> String {
-        let n = |key: &str| text(&self.assessment[key]);
+        let field = |title: &str, key: &str| {
+            format!("{}  {}", tr(self.lang, title), text(&self.assessment[key]))
+        };
         format!(
-            "异常进程 / Processes  {}    IIS 异常退出 / IIS failures  {}    Defender  {}\n\
-            外联 / Network  {}    授权异常 / Authorization anomalies  {}    密钥风险 / Key exposure  {}\n\
-            后续行为 / Follow-on activity  {}    低置信度线索 / Low-confidence signals  {}",
-            n("ProcessCount"),
-            n("CrashCount"),
-            n("DefenderCount"),
-            n("NetworkCount"),
-            n("AuthCount"),
-            n("KeyExposureCount"),
-            n("FollowOnCount"),
-            n("WeakCount")
+            "{}    {}    {}\n{}    {}    {}\n{}    {}",
+            field("异常进程 / Processes", "ProcessCount"),
+            field("IIS 异常退出 / IIS failures", "CrashCount"),
+            field("Defender", "DefenderCount"),
+            field("外联 / Network", "NetworkCount"),
+            field("授权异常 / Authorization anomalies", "AuthCount"),
+            field("密钥风险 / Key exposure", "KeyExposureCount"),
+            field("后续行为 / Follow-on activity", "FollowOnCount"),
+            field("低置信度线索 / Low-confidence signals", "WeakCount"),
         )
     }
 
@@ -440,12 +649,13 @@ impl CveView<'_> {
 
     pub fn investigation(&self) -> String {
         pair(
+            self.lang,
             &self.assessment["IncidentAdvice"],
             &self.assessment["IncidentAdviceEn"],
         )
     }
 
-    fn column(&self) -> Div {
+    fn column(&self, quick: bool) -> Div {
         let tone = status_tone(&self.assessment["PatchState"]);
         col()
             .flex_1()
@@ -455,31 +665,31 @@ impl CveView<'_> {
             .border_l_1()
             .border_color(rgb(LINE))
             .child(bold(self.title, 13., INK))
-            .child(label("利用线索 / Exploitation indicators", 12., MUTED))
+            .child(label(
+                tr(self.lang, "利用线索 / Exploitation indicators"),
+                12.,
+                MUTED,
+            ))
             .child(bold(
                 self.incident(),
                 15.,
                 status_tone(&self.assessment["IncidentState"]),
             ))
-            .child(label(self.requests(), 13., INK))
+            .when(!quick, |v| v.child(label(self.requests(), 13., INK)))
             .child(label(
-                format!("审计 / Audit    {}", self.coverage()),
+                format!("{}    {}", tr(self.lang, "审计 / Audit"), self.coverage()),
                 13.,
                 status_tone(&self.assessment["CoverageState"]),
             ))
             .child(
-                label("补丁状态 / Patch status", 12., MUTED)
+                label(tr(self.lang, "补丁状态 / Patch status"), 12., MUTED)
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .pt_1(),
             )
             .child(bold(self.patch(), 14., tone))
             .child(label(
-                format!(
-                    "重启    {}\nReboot    {}",
-                    text(&self.assessment["RestartZh"]),
-                    text(&self.assessment["RestartEn"])
-                ),
+                format!("{}    {}", tr(self.lang, "重启 / Reboot"), self.reboot()),
                 13.,
                 status_tone(&self.assessment["Restart"]),
             ))
@@ -575,10 +785,14 @@ fn metric_row() -> Div {
         .bg(rgb(0xf8fafc))
 }
 
-fn update_text(data: &Value, update: &Value) -> String {
+fn update_text(lang: Lang, data: &Value, update: &Value) -> String {
     let label = |group: &str| {
         let key = update[group].as_str().unwrap_or("UNKNOWN");
-        pair(&data["LabelsZh"][group][key], &data["LabelsEn"][group][key])
+        pair(
+            lang,
+            &data["LabelsZh"][group][key],
+            &data["LabelsEn"][group][key],
+        )
     };
     let mut lines = vec![label("CurrentState"), label("BootRelation")];
     for (key, title) in [
@@ -594,10 +808,31 @@ fn update_text(data: &Value, update: &Value) -> String {
             continue;
         }
         if let Some(value) = update[key].as_str() {
-            lines.push(format!("{title}    {value}"));
+            lines.push(format!("{}    {value}", tr(lang, title)));
         }
     }
     lines.join("\n")
+}
+
+fn localized_packages(lang: Lang, value: String) -> String {
+    // Keep the leading count or KB list in every language.
+    if lang != Lang::Both {
+        let (prefix, suffix) = value
+            .rsplit_once(" · ")
+            .map_or(("", value.as_str()), |(a, b)| {
+                (&value[..a.len() + " · ".len()], b)
+            });
+        if matches!(
+            suffix,
+            "无 / None"
+                | "数量待核实 / Count unverified"
+                | "未确认 / Unconfirmed"
+                | "范围待核实 / Scope unverified"
+        ) {
+            return format!("{prefix}{}", tr(lang, suffix));
+        }
+    }
+    value
 }
 
 fn color(code: i32) -> u32 {
@@ -625,9 +860,13 @@ impl Dashboard {
         // Opening the window must not collect evidence or create a report.
         window.focus(&focus, cx);
         window.set_window_title(&Phase::Idle.title());
-        Self {
+        let mut view = Self {
             phase: Phase::Idle,
-            tab: Tab::Host,
+            tab: Tab::Overview,
+            lang: Lang::Both,
+            elevated: desk::elevated(),
+            deep: false,
+            job: Job::Download,
             days: Options::default().days,
             wsus_url: String::new(),
             wsus_options: WsusOptions::default(),
@@ -639,21 +878,33 @@ impl Dashboard {
             notice: String::new(),
             focus,
             scroll: ScrollHandle::new(),
+        };
+        if view.elevated
+            && let Some(days) = desk::requested_deep_days()
+        {
+            view.days = days;
+            view.begin(true, window, cx);
         }
+        view
     }
 
-    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin(&mut self, deep: bool, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.scroll.set_offset(Default::default());
         self.started = Instant::now();
         self.seconds = 0;
         self.phase = Phase::Running(0);
+        self.deep = deep;
         self.download_result = None;
-        self.tab = Tab::Host;
+        self.tab = Tab::Overview;
         self.notice.clear();
         EXIT.store(3, Ordering::Relaxed);
         window.set_window_title(&self.phase.title());
-        let updates = start_check(self.days);
+        let updates = if deep {
+            start_check(self.days)
+        } else {
+            crate::start_quick(self.days)
+        };
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -706,6 +957,7 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) {
         self.downloading = false;
+        self.tab = Tab::Downloads;
         self.notice.clear();
         window.set_window_title(&self.phase.title());
         let check = match &mut self.phase {
@@ -720,7 +972,8 @@ impl Dashboard {
             window.focus(&self.focus, cx);
         } else if matches!(self.phase, Phase::Complete(_)) {
             self.notice = outcome
-                .details
+                .display(self.lang)
+                .1
                 .lines()
                 .next()
                 .unwrap_or_default()
@@ -731,7 +984,7 @@ impl Dashboard {
         self.download_result = Some(outcome);
     }
 
-    fn start_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_download(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.phase.download_input();
         let mut url = self.wsus_url.clone();
         let mut settings = self.wsus_options;
@@ -740,7 +993,11 @@ impl Dashboard {
         // Native dialogs pump window messages. Release GPUI borrows before opening
         // the address prompt or package picker, including for a pre-scan download.
         cx.spawn_in(window, async move |this, cx| {
-            let choice = crate::choose_download(input, &mut url, &mut settings);
+            let choice = match job {
+                Job::Download => crate::choose_download(input, &mut url, &mut settings),
+                Job::Missing => crate::choose_missing(input, &mut url, &mut settings),
+                Job::ImportFile | Job::ImportFolder => crate::choose_offline(input, job == Job::ImportFolder),
+            };
             let Ok(Some(updates)) = this.update_in(cx, |this, window, cx| {
                 this.in_dialog = false;
                 // Applying an address takes effect even if the package picker is cancelled.
@@ -749,14 +1006,22 @@ impl Dashboard {
                 cx.notify();
                 match choice {
                     Ok(Some(updates)) => {
+                        this.scroll.set_offset(Default::default());
+                        this.tab = Tab::Downloads;
+                        this.job = job;
                         this.downloading = true;
                         this.download_result = None;
-                        this.notice = "正在准备补丁包 / Preparing packages".into();
+                        this.notice = tr(this.lang, if job.local() {
+                            "正在离线验包 / Verifying local packages"
+                        } else {
+                            "正在准备补丁包 / Preparing packages"
+                        }).into();
                         window.set_window_title("NemesIIS Local | Downloading");
                         Some(updates)
                     }
                     Ok(None) => None,
                     Err(err) => {
+                        this.job = job;
                         this.finish_download(Err(err), window, cx);
                         None
                     }
@@ -766,9 +1031,18 @@ impl Dashboard {
             };
             loop {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
+                // A local directory may produce hundreds of progress messages
+                // between frames. Render only the latest pending event.
                 let update = match updates.try_recv() {
-                    Ok(update) => update,
-                    Err(TryRecvError::Empty) => continue,
+                    Ok(update) => updates.try_iter().last().unwrap_or(update),
+                    Err(TryRecvError::Empty) => {
+                        // A transfer only sends channel updates on phase/KB changes.
+                        // Redraw the byte counter from the job atomics while reading.
+                        if !job.local() && this.update_in(cx, |_,_,cx| cx.notify()).is_err() {
+                            break;
+                        }
+                        continue;
+                    },
                     Err(TryRecvError::Disconnected) => DownloadUpdate::Finished(Err(anyhow::anyhow!(
                         "下载线程意外退出，请重试 / Download worker stopped unexpectedly. Retry."
                     ))),
@@ -791,15 +1065,30 @@ impl Dashboard {
     }
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        // Only these two actions may affect an active transfer. They are not
+        // available during a local verification or while a modal loop is open.
+        if self.downloading && !self.in_dialog && !self.job.local() {
+            match action {
+                Action::Pause => transfer::pause_download(!transfer::download_progress().paused),
+                Action::Cancel => transfer::cancel_download(),
+                _ => return,
+            }
+            cx.notify();
+            return;
+        }
         if self.busy() {
             return;
         }
-        if !matches!(action, Action::Download) {
-            self.notice.clear();
-        }
+        self.notice.clear();
         match action {
+            Action::Pause | Action::Cancel => return,
+            Action::Language => {
+                self.lang = self.lang.next();
+                window.focus(&self.focus, cx);
+            }
             Action::View(tab) => {
                 self.tab = tab;
+                self.scroll.set_offset(Default::default());
                 window.focus(&self.focus, cx);
             }
             Action::Lookback(days) => {
@@ -808,9 +1097,9 @@ impl Dashboard {
             }
             Action::Days => {
                 self.days = next_lookback(self.days);
-                self.notice = format!(
-                    "下次检查回溯 {} 天 / Next scan covers {} days",
-                    self.days, self.days
+                self.notice = self.lang.pair(
+                    &format!("下次检查回溯 {} 天", self.days),
+                    &format!("Next scan covers {} days", self.days),
                 );
             }
             Action::Wsus => {
@@ -837,8 +1126,68 @@ impl Dashboard {
                 })
                 .detach();
             }
-            Action::Scan => self.begin(window, cx),
-            Action::Download => self.start_download(window, cx),
+            Action::Quick => self.begin(false, window, cx),
+            Action::Deep if self.elevated => self.begin(true, window, cx),
+            Action::Deep => {
+                self.in_dialog = true;
+                let days = self.days;
+                cx.spawn(async move |this, cx| {
+                    let result = desk::deep_scan(days);
+                    let _ = this.update(cx, |view, cx| {
+                        view.in_dialog = false;
+                        view.notice = match result {
+                            Ok(()) => tr(view.lang, DEEP_WINDOW).to_owned(),
+                            Err(e) => format!("{e:#}"),
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Action::Packages(job) => self.start_download(job, window, cx),
+            Action::CopyReferences => {
+                // These are built-in references. No downloaded text, local path or
+                // imported report can supply a link. Never open a browser implicitly.
+                let refs = desk::about(self.lang)
+                    .lines()
+                    .filter(|line| line.starts_with("https://"))
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                if !refs.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(refs));
+                    self.notice = tr(
+                        self.lang,
+                        "已复制资料链接，未访问网络。 / Links copied. No network request was sent.",
+                    )
+                    .to_owned();
+                }
+            }
+            Action::Compare => {
+                if let Phase::Complete(check) = &self.phase {
+                    self.in_dialog = true;
+                    let data = check.data.clone();
+                    cx.spawn(async move |this, cx| {
+                        let comparison = desk::compare(&data);
+                        let _ = this.update(cx, |view, cx| {
+                            view.in_dialog = false;
+                            match comparison {
+                                Ok(Some(diff)) => {
+                                    if let Phase::Complete(check) = &mut view.phase {
+                                        check.data["Comparison"] = diff;
+                                        // Never silently re-open a pre-comparison snapshot.
+                                        check.folder = None;
+                                        view.scroll.set_offset(Default::default());
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(err) => view.notice = format!("{err:#}"),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
             Action::Manual => {
                 self.in_dialog = true;
                 window.focus(&self.focus, cx);
@@ -863,7 +1212,7 @@ impl Dashboard {
                         let notice = install_actions::copy(kind, &value);
                         let _ = this.update(cx, |view, cx| {
                             view.in_dialog = false;
-                            view.notice = notice.into();
+                            view.notice = tr(view.lang, notice).into();
                             cx.notify();
                         });
                     })
@@ -914,7 +1263,7 @@ impl Dashboard {
                     && let Some(folder) = &check.folder
                 {
                     cx.write_to_clipboard(ClipboardItem::new_string(folder.display().to_string()));
-                    self.notice = "已复制报告目录 / Report path copied".into();
+                    self.notice = tr(self.lang, "已复制报告目录 / Report path copied").into();
                 }
             }
         }
@@ -928,39 +1277,54 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let name = name.into();
-        let start = matches!(action, Action::Scan) && matches!(self.phase, Phase::Idle);
-        let primary = start
-            || matches!(action, Action::Open(false))
-            || (matches!(action, Action::Scan) && matches!(self.phase, Phase::Failed(_)));
+        let start =
+            matches!(action, Action::Quick | Action::Deep) && matches!(self.phase, Phase::Idle);
+        let primary = match action {
+            Action::Deep => self.elevated,
+            Action::Quick => !self.elevated,
+            Action::Open(false) | Action::Packages(Job::Missing) => true,
+            _ => false,
+        };
         let selected = matches!(action, Action::View(tab) if self.tab == tab)
             || matches!(action, Action::Lookback(days) if self.days == days);
-        let enabled = !self.busy()
-            && match action {
-                Action::CopyPackage(kind) => self
-                    .download_result
-                    .as_ref()
-                    .is_some_and(|r| !r.actions.text(kind).is_empty()),
-                _ => true,
-            };
+        let enabled = match action {
+            Action::Pause | Action::Cancel => {
+                self.downloading
+                    && !self.in_dialog
+                    && !self.job.local()
+                    && !transfer::download_progress().cancelled
+            }
+            Action::CopyPackage(kind) => {
+                !self.busy()
+                    && self
+                        .download_result
+                        .as_ref()
+                        .is_some_and(|r| !r.actions.text(kind).is_empty())
+            }
+            _ => !self.busy(),
+        };
         let (fg, bg, edge, hover) = if !enabled {
             (MUTED, 0xeff3f6, LINE, 0xeff3f6)
         } else if primary {
             (PAPER, TEAL, TEAL, 0x005b59)
-        } else if selected || matches!(action, Action::Download) {
+        } else if selected || matches!(action, Action::Packages(Job::Download)) {
             (TEAL, ICE, 0xa9dcd6, 0xd6eeec)
         } else {
             (INK, PAPER, LINE, 0xeff5f8)
         };
         let id: gpui::ElementId = match action {
             Action::Lookback(days) => ("lookback", days).into(),
-            Action::View(Tab::Host) => "host".into(),
-            Action::View(Tab::Updates) => "updates".into(),
-            Action::View(Tab::Findings) => "findings".into(),
-            Action::View(Tab::Gaps) => "gaps".into(),
+            Action::View(tab) => ("nav", tab as u32).into(),
+            Action::Language => "language".into(),
+            Action::Deep => "deep".into(),
+            Action::Quick => "quick".into(),
+            Action::Compare => "compare".into(),
+            Action::CopyReferences => "copy-refs".into(),
+            Action::Pause => "pause".into(),
+            Action::Cancel => "cancel".into(),
+            Action::Packages(job) => ("packages-job", job as u32).into(),
             Action::Days => "days".into(),
             Action::Wsus => "wsus".into(),
-            Action::Scan => "scan".into(),
-            Action::Download => "download".into(),
             Action::Manual => "manual-install".into(),
             Action::CopyPackage(CopyKind::Commands) => "copy-commands".into(),
             Action::CopyPackage(CopyKind::Links) => "copy-msu".into(),
@@ -972,13 +1336,28 @@ impl Dashboard {
         row()
             .id(id)
             .when(enabled, |v| v.focusable().tab_stop(true).cursor_pointer())
-            .role(Role::Button)
+            .role(if matches!(action, Action::View(_)) {
+                Role::Tab
+            } else {
+                Role::Button
+            })
+            .when(matches!(action, Action::View(_)), |v| {
+                v.aria_selected(selected)
+            })
             .aria_label(name.clone())
             .justify_center()
-            .h(px(if start { 46. } else { 36. }))
+            .min_h(px(
+                if matches!(action, Action::View(_)) && self.lang == Lang::Both {
+                    48.
+                } else {
+                    36.
+                },
+            ))
             .px_2()
-            .when(start, |v| v.w(px(205.)).flex_shrink_0())
-            .when(matches!(action, Action::Lookback(_)), |v| v.flex_1())
+            .when(
+                matches!(action, Action::Lookback(_) | Action::View(_)),
+                |v| v.flex_1().min_w_0(),
+            )
             .rounded_md()
             .bg(rgb(bg))
             .border_1()
@@ -996,150 +1375,344 @@ impl Dashboard {
                         }
                     }))
             })
-            .child(bold(name, if start { 16. } else { 13. }, fg))
+            .child(
+                bold(
+                    name,
+                    if matches!(action, Action::View(_)) {
+                        12.
+                    } else if start {
+                        14.
+                    } else {
+                        13.
+                    },
+                    fg,
+                )
+                .text_center(),
+            )
     }
 
-    fn wsus_settings(&self, compact: bool, cx: &mut Context<Self>) -> Div {
-        let value = source_status(&self.wsus_url, self.wsus_options.oss);
-        let hint = match &self.phase {
-            Phase::Running(_) => "正在离线扫描 / Offline scan in progress",
-            _ if self.downloading => "正在下载并校验 / Downloading and verifying",
-            _ if self
-                .download_result
-                .as_ref()
-                .is_some_and(|r| r.problem.is_some()) =>
-            {
-                "核对详情后可重试 / Check details and retry"
-            }
-            Phase::Complete(check) => match check.data["Downloads"]["State"].as_str() {
-                Some("PLANNED") => WSUS_NOTE,
-                Some("READY") => "补丁已备好，可另选 / Ready. Choose more packages.",
-                Some("INCOMPLETE" | "CONFIG_ERROR" | "WSUS_ERROR") => {
-                    "核对详情后可重试 / Check details and retry"
-                }
-                _ => "可手动选包下载 / Choose packages manually",
-            },
-            _ => "可直接选包 / No scan required",
-        };
-        let address = bold(value, 14., INK).truncate();
-        let warning = wsus_warning(&self.wsus_url, self.wsus_options);
-        let wsus = self.button(WSUS_BUTTON, Action::Wsus, cx).flex_shrink_0();
-        let download = self
-            .button(
-                if self.downloading {
-                    "下载中 / Downloading"
-                } else {
-                    DOWNLOAD_BUTTON
-                },
-                Action::Download,
-                cx,
-            )
-            .flex_shrink_0();
-        let manual = self
-            .button(install_actions::MANUAL, Action::Manual, cx)
-            .flex_shrink_0();
-        let packages = self
-            .button(PACKAGES_BUTTON, Action::OpenPackages, cx)
-            .flex_shrink_0();
-        if compact {
-            // Keep the three package actions together on small desktops.
-            return col()
-                .w_full()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    row()
-                        .gap_2()
-                        .child(wsus)
-                        .child(address.min_w_0().flex_1())
-                        .child(label(hint, 13., MUTED).flex_shrink_0()),
-                )
-                .when_some(warning, |v, message| v.child(bold(message, 13., RED)))
-                .child(
-                    row()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(download.flex_1())
-                        .child(packages.flex_1())
-                        .child(manual.flex_1()),
-                );
-        }
-        row()
+    fn navigation(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut nav = row()
+            .id("dashboard-tabs")
+            .role(Role::TabList)
             .w_full()
-            .min_w_0()
+            .gap_1()
+            .bg(rgb(PAPER))
+            .px_3()
+            .py_2()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(LINE));
+        for (tab, zh, en) in TABS {
+            let label = if self.lang == Lang::Both {
+                format!("{zh}\n{en}")
+            } else {
+                self.lang.pair(zh, en)
+            };
+            nav = nav.child(self.button(label, Action::View(tab), cx));
+        }
+        nav
+    }
+
+    fn scans(&self, cx: &mut Context<Self>) -> Div {
+        row()
             .gap_2()
-            .child(wsus)
+            .flex_wrap()
+            .child(self.button(tr(self.lang, "快速检查 / Quick scan"), Action::Quick, cx))
+            .child(self.button(
+                tr(self.lang, "管理员深度检查 / Admin deep scan"),
+                Action::Deep,
+                cx,
+            ))
+    }
+
+    fn package_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let mut buttons = row().gap_2().flex_wrap();
+        if matches!(&self.phase,Phase::Complete(check) if check.download_input()["MissingPlanAvailable"]==true)
+        {
+            buttons = buttons.child(self.button(
+                tr(self.lang, "下载全部缺失补丁 / Download all missing"),
+                Action::Packages(Job::Missing),
+                cx,
+            ));
+        }
+        buttons = buttons
+            .child(self.button(
+                tr(self.lang, DOWNLOAD_BUTTON),
+                Action::Packages(Job::Download),
+                cx,
+            ))
+            .child(self.button(tr(self.lang, PACKAGES_BUTTON), Action::OpenPackages, cx))
+            .child(self.button(tr(self.lang, install_actions::MANUAL), Action::Manual, cx));
+        if self.tab == Tab::Updates {
+            buttons = buttons.child(self.button(
+                tr(self.lang, "导入本地包 / Import package"),
+                Action::Packages(Job::ImportFile),
+                cx,
+            ));
+        }
+        if self.tab == Tab::Downloads || self.wsus_url.is_empty() {
+            return buttons;
+        }
+        col()
+            .gap_1()
+            .child(buttons)
+            .child(
+                label(
+                    source_status(&self.wsus_url, self.wsus_options.oss),
+                    13.,
+                    MUTED,
+                )
+                .truncate(),
+            )
+            .when_some(wsus_warning(&self.wsus_url, self.wsus_options), |v, msg| {
+                v.child(bold(tr(self.lang, msg), 13., RED))
+            })
+    }
+
+    fn sources(&self, cx: &mut Context<Self>) -> Div {
+        let lang = self.lang;
+        let address = if self.wsus_url.is_empty() {
+            tr(lang, "尚未配置 / Not configured").to_owned()
+        } else {
+            source_status(&self.wsus_url, self.wsus_options.oss)
+        };
+        panel()
+            .overflow_hidden()
             .child(
                 col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(address)
-                    .child(match warning {
-                        Some(message) => bold(message, 13., RED),
-                        None => label(hint, 13., MUTED),
-                    }),
+                    .p_4()
+                    .gap_2()
+                    .child(bold(tr(lang, "下载来源 / Download source"), 17., INK))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(self.button(
+                                tr(lang, "配置 WSUS 或 OSS / Configure WSUS or OSS"),
+                                Action::Wsus,
+                                cx,
+                            ))
+                            .child(label(address, 14., INK).flex_1().min_w_0().truncate()),
+                    )
+                    .when_some(
+                        wsus_warning(&self.wsus_url, self.wsus_options),
+                        |v, message| v.child(bold(tr(lang, message), 13., RED)),
+                    )
+                    .child(self.package_buttons(cx))
+                    .child(label(tr(lang, WSUS_NOTE), 13., MUTED)),
             )
-            .child(download)
-            .child(packages)
-            .child(manual)
+            .child(
+                col()
+                    .bg(rgb(0xf8fafc))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .p_4()
+                    .gap_2()
+                    .child(bold(tr(lang, "离线验包 / Verify local packages"), 17., INK))
+                    .child(label(tr(lang, IMPORT_HELP), 14., MUTED))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.button(
+                                tr(lang, "选择补丁文件 / Choose file"),
+                                Action::Packages(Job::ImportFile),
+                                cx,
+                            ))
+                            .child(self.button(
+                                tr(lang, "选择补丁目录 / Choose folder"),
+                                Action::Packages(Job::ImportFolder),
+                                cx,
+                            )),
+                    ),
+            )
     }
 
     fn welcome(&self, cx: &mut Context<Self>) -> Div {
+        let lang = self.lang;
         let mut choices = row().gap_2();
         for days in LOOKBACKS {
+            let selected = if self.days == days { "✓  " } else { "" };
             choices = choices.child(self.button(
                 format!(
-                    "{}{} 天 / {} days",
-                    if self.days == days { "✓  " } else { "" },
-                    days,
-                    days
+                    "{selected}{}",
+                    lang.pair(&format!("{days} 天"), &format!("{days} days"))
                 ),
                 Action::Lookback(days),
                 cx,
             ));
         }
-        let intro = col().px_6().py_4().gap_2()
-            .child(row().justify_between()
-                .child(bold("本机安全自查 / Local security check", 23., INK))
-                .child(row().rounded_full().px_3().py_1().gap_2().bg(rgb(ICE))
-                    .child(div().size(px(7.)).bg(rgb(TEAL)).rounded_full())
-                    .child(bold("就绪 / Ready", 13., TEAL))))
-            .child(label("分别核对 .NET Framework 和 Windows IIS 的补丁与重启记录，排查可疑请求、进程和文件。", 15., INK))
-            .child(label("Check .NET Framework and Windows IIS updates and reboots separately. Review suspicious requests, processes and files.", 14., MUTED));
-        let scope = col()
-            .px_6()
-            .pb_3()
-            .gap_2()
-            .child(bold("日志与文件回溯范围 / Log and file lookback", 14., INK))
-            .child(choices)
-            .child(self.wsus_settings(true, cx));
-        let actions = row()
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(0xf8fafc))
-            .px_6()
+        let intro = col()
+            .px_5()
             .py_4()
-            .gap_3()
+            .gap_2()
             .child(
-                label(
-                    "扫描全程离线，报告按需导出。\nScans stay offline. Export reports on demand.",
-                    13.,
-                    MUTED,
-                )
-                .flex_1()
-                .min_w_0(),
+                row()
+                    .justify_between()
+                    .child(bold(
+                        tr(lang, "本机安全自查 / Local security check"),
+                        21.,
+                        INK,
+                    ))
+                    .child(
+                        row()
+                            .rounded_full()
+                            .px_3()
+                            .py_1()
+                            .gap_2()
+                            .bg(rgb(ICE))
+                            .child(div().size(px(7.)).bg(rgb(TEAL)).rounded_full())
+                            .child(bold(tr(lang, "就绪 / Ready"), 13., TEAL)),
+                    ),
             )
-            .child(self.button("开始扫描 / Start scan", Action::Scan, cx));
+            .child(label(tr(lang, SCAN_HELP), 14., INK))
+            .child(bold(
+                tr(lang, "日志与文件回溯范围 / Log and file lookback"),
+                13.,
+                MUTED,
+            ))
+            .child(choices)
+            .child(self.scans(cx))
+            .child(label(
+                tr(
+                    lang,
+                    if self.elevated {
+                        "按 Enter 开始深度检查。 / Press Enter for an administrator scan."
+                    } else {
+                        "按 Enter 开始快速检查。 / Press Enter for a quick scan."
+                    },
+                ),
+                13.,
+                MUTED,
+            ));
         col().items_center().child(
             panel()
                 .w_full()
-                .max_w(px(740.))
+                .max_w(px(780.))
                 .overflow_hidden()
                 .child(intro)
-                .child(scope)
-                .child(actions),
+                .child(
+                    col()
+                        .bg(rgb(0xf8fafc))
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .px_5()
+                        .py_3()
+                        .gap_2()
+                        .child(label(tr(lang, STAGING_HELP), 13., MUTED))
+                        .child(self.package_buttons(cx)),
+                ),
         )
+    }
+
+    fn transfer_card(&self, cx: &mut Context<Self>) -> Div {
+        let lang = self.lang;
+        let mut card = panel()
+            .p_4()
+            .gap_3()
+            .child(bold(
+                tr(
+                    lang,
+                    if self.job.local() {
+                        "离线校验 / Offline verification"
+                    } else {
+                        "下载与校验 / Download and verification"
+                    },
+                ),
+                18.,
+                INK,
+            ))
+            .child(label(&self.notice, 14., MUTED));
+        if self.job.local() {
+            return card;
+        }
+        card = card
+            .child(
+                label(
+                    source_status(&self.wsus_url, self.wsus_options.oss),
+                    13.,
+                    INK,
+                )
+                .truncate(),
+            )
+            .when_some(
+                wsus_warning(&self.wsus_url, self.wsus_options),
+                |v, message| v.child(bold(tr(lang, message), 13., RED)),
+            );
+        let p = transfer::download_progress();
+        if p.total > 0 {
+            let fraction = (p.received.min(p.total) as f64 / p.total as f64) as f32;
+            let mib = 1048576.0;
+            let remaining = if p.eta == 0 {
+                "—".into()
+            } else {
+                format!("{} s", p.eta)
+            };
+            card = card
+                .child(
+                    row()
+                        .gap_2()
+                        .child(bold(format!("{:.1}%", 100. * fraction), 19., TEAL))
+                        .child(label(
+                            format!(
+                                "{:.1} / {:.1} MiB",
+                                p.received as f64 / mib,
+                                p.total as f64 / mib
+                            ),
+                            14.,
+                            INK,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("transfer-progress")
+                        .role(Role::ProgressIndicator)
+                        .aria_label(p.label())
+                        .w_full()
+                        .h(px(8.))
+                        .bg(rgb(LINE))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .child(div().h_full().w(gpui::relative(fraction)).bg(rgb(TEAL))),
+                )
+                .child(label(
+                    format!(
+                        "{:.1} MiB/s     ·     {}  {remaining}     ·     {}  {}",
+                        p.speed as f64 / mib,
+                        tr(lang, "预计剩余 / ETA"),
+                        tr(lang, "重试 / Retries"),
+                        p.retries
+                    ),
+                    14.,
+                    INK,
+                ));
+        }
+        let status = if p.cancelled {
+            "正在取消，等待当前操作结束。 / Cancelling after the current operation."
+        } else if p.paused {
+            "已请求暂停。再次点击继续接收。 / Pause requested. Select Resume to continue."
+        } else {
+            "暂停或取消将在当前读写结束后生效。 / Pause or cancel takes effect after the current I/O operation."
+        };
+        card.child(
+            row()
+                .gap_2()
+                .flex_wrap()
+                .child(self.button(
+                    tr(
+                        lang,
+                        if p.paused {
+                            "继续 / Resume"
+                        } else {
+                            "暂停 / Pause"
+                        },
+                    ),
+                    Action::Pause,
+                    cx,
+                ))
+                .child(self.button(tr(lang, "取消下载 / Cancel download"), Action::Cancel, cx)),
+        )
+        .child(label(tr(lang, status), 13., MUTED))
     }
 
     fn progress(&self, current: u8) -> Div {
@@ -1147,14 +1720,19 @@ impl Dashboard {
         list = list.child(
             row()
                 .justify_between()
-                .child(bold("正在检查本机 / Checking this device", 21., INK))
+                .child(bold(
+                    tr(self.lang, "正在检查本机 / Checking this device"),
+                    21.,
+                    INK,
+                ))
                 .child(bold(
                     format!("{:02}:{:02}", self.seconds / 60, self.seconds % 60),
                     17.,
                     TEAL,
                 )),
         );
-        for stage in 1..=4 {
+        let stages: &[u8] = if self.deep { &[1, 2, 3, 4] } else { &[1, 2, 4] };
+        for (index, &stage) in stages.iter().enumerate() {
             let active = stage == current;
             let done = stage < current;
             list = list.child(
@@ -1174,20 +1752,27 @@ impl Dashboard {
                                 if done {
                                     "✓".into()
                                 } else {
-                                    stage.to_string()
+                                    (index + 1).to_string()
                                 },
                                 14.,
                                 if active || done { PAPER } else { MUTED },
                             )),
                     )
                     .child(label(
-                        stage_name(stage),
+                        tr(
+                            self.lang,
+                            if !self.deep && stage == 2 {
+                                "IIS 与适用更新 / IIS and applicable updates"
+                            } else {
+                                stage_name(stage)
+                            },
+                        ),
                         15.,
                         if active { TEAL } else { INK },
                     )),
             );
         }
-        let source = "扫描全程离线 / Scans stay offline";
+        let source = tr(self.lang, "扫描全程离线 / Scans stay offline");
         col()
             .items_center()
             .pt_4()
@@ -1196,6 +1781,8 @@ impl Dashboard {
 
     fn overview(&self, check: &Assessment) -> Div {
         let data = &check.data;
+        let lang = self.lang;
+        let metric = |title: &str, value: String, tone| metric(tr(lang, title), value, tone);
         let decision = &data["Decision"];
         let tone = color(check.code);
         let [(missing, required), _, _, (review, uncertain)] = package_lines(&data["SummaryEn"]);
@@ -1215,16 +1802,34 @@ impl Dashboard {
                             .p_3()
                             .flex_shrink_0()
                             .gap_1()
-                            .child(label("综合结论 / Overall", 13., MUTED))
-                            .child(bold(text(&decision["Risk"]), 30., tone))
-                            .child(bold(text(&decision["RiskEn"]), 17., tone)),
+                            .child(label(tr(lang, "综合结论 / Overall"), 13., MUTED))
+                            .when(lang != Lang::En, |v| {
+                                v.child(bold(text(&decision["Risk"]), 27., tone))
+                            })
+                            .when(lang != Lang::Zh, |v| {
+                                v.child(bold(text(&decision["RiskEn"]), 17., tone))
+                            })
+                            .when(data["CheckMode"] == "QUICK", |v| {
+                                let text = tr(
+                                    lang,
+                                    "快速检查未排查入侵。\nIntrusion checks skipped in quick mode.",
+                                );
+                                v.child(label(text, 13., OCHRE))
+                            }),
                     )
-                    .children(cve_views(data).map(|view| view.column())),
+                    .children(
+                        cve_views(data)
+                            .map(|view| view.localized(lang).column(data["CheckMode"] == "QUICK")),
+                    ),
             )
             .child(
                 metric_row()
-                    .child(metric(missing, required, missing_color))
-                    .child(metric(review, uncertain, INK)),
+                    .child(metric(
+                        missing,
+                        localized_packages(lang, required),
+                        missing_color,
+                    ))
+                    .child(metric(review, localized_packages(lang, uncertain), INK)),
             )
             .child(
                 col()
@@ -1233,15 +1838,19 @@ impl Dashboard {
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .gap_1()
-                    .child(bold("处置建议 / Next steps", 13., MUTED))
-                    .child(label(text(&decision["Advice"]), 15., INK))
-                    .child(label(text(&decision["AdviceEn"]), 14., MUTED)),
+                    .child(bold(tr(lang, "处置建议 / Next steps"), 13., MUTED))
+                    .when(lang != Lang::En, |v| {
+                        v.child(label(text(&decision["Advice"]), 15., INK))
+                    })
+                    .when(lang != Lang::Zh, |v| {
+                        v.child(label(text(&decision["AdviceEn"]), 14., MUTED))
+                    }),
             )
             .child(
                 metric_row()
                     .child(metric(
                         "IIS Web 服务 / Web service",
-                        summary(data, "Web服务安装", "WebServiceInstalled"),
+                        summary(lang, data, "Web服务安装", "WebServiceInstalled"),
                         if data["WebServiceInstalled"].is_boolean() {
                             INK
                         } else {
@@ -1250,45 +1859,41 @@ impl Dashboard {
                     ))
                     .child(metric(
                         "入侵线索 / Incident assessment",
-                        decision_text(data, "IncidentState"),
+                        decision_text(lang, data, "IncidentState"),
                         status_tone(&decision["IncidentState"]),
                     ))
                     .child(metric(
                         "采集覆盖 / Coverage",
-                        decision_text(data, "CoverageState"),
+                        decision_text(lang, data, "CoverageState"),
                         status_tone(&decision["CoverageState"]),
                     )),
             )
     }
 
-    fn evidence(&self, data: &Value, cx: &mut Context<Self>) -> Div {
-        let mut tabs = row().flex_wrap().gap_2().p_3();
-        for (tab, title) in [
-            (Tab::Host, "本机 / Host".to_owned()),
-            (Tab::Updates, "修复证据 / Updates".to_owned()),
-            (
-                Tab::Findings,
-                format!("线索 / Findings   {}", finding_count(data)),
-            ),
-            (
-                Tab::Gaps,
-                format!("缺口 / Gaps   {}", text(&data["SummaryEn"]["GapTypes"])),
-            ),
-        ] {
-            tabs = tabs.child(self.button(title, Action::View(tab), cx));
+    fn evidence(&self, data: &Value) -> Div {
+        let lang = self.lang;
+        let metric = |title: &str, value: String, tone| metric(tr(lang, title), value, tone);
+        let mut cards = panel().overflow_hidden();
+        if self.tab == Tab::Findings && data["CheckMode"] == "QUICK" {
+            cards = cards.child(bold(tr(lang, QUICK_SCOPE), 15., OCHRE).p_4());
+            return self.gaps(cards, data);
         }
-        let mut cards = panel().child(tabs);
+        if self.tab == Tab::Findings {
+            cards = cards.child(item(
+                tr(lang, "需复核线索 / Findings"),
+                finding_count(data).to_string(),
+            ));
+        }
         if self.tab == Tab::Updates {
             let [_, (applicable, kbs), (covered, installed), _] = package_lines(&data["SummaryEn"]);
             cards = cards.child(
                 metric_row()
-                    .child(metric(applicable, kbs, INK))
-                    .child(metric(covered, installed, INK)),
+                    .child(metric(applicable, localized_packages(lang, kbs), INK))
+                    .child(metric(covered, localized_packages(lang, installed), INK)),
             );
         }
         let fields: &[(&str, &str, &str)] = match self.tab {
             Tab::Host => &[
-                ("系统 / OS", "操作系统", "OperatingSystem"),
                 ("IIS 组件 / Components", "IIS组件", "IISComponents"),
                 ("W3SVC", "W3SVC说明", "ServiceDescription"),
                 ("W3C 日志 / W3C logging", "W3C日志配置", "W3CLogging"),
@@ -1324,10 +1929,10 @@ impl Dashboard {
                 ),
                 ("普通清单 / Inventory", "普通清单条数", "Inventory"),
             ],
-            Tab::Gaps => &[],
+            _ => &[],
         };
         for (title, zh, en) in fields {
-            cards = cards.child(item(*title, summary(data, zh, en)));
+            cards = cards.child(item(tr(lang, title), summary(lang, data, zh, en)));
         }
         if self.tab == Tab::Host {
             let defender = |key: &str| {
@@ -1335,9 +1940,9 @@ impl Dashboard {
                 let zh = &data["LabelsZh"][key][code];
                 let en = &data["LabelsEn"][key][code];
                 if zh.is_string() && en.is_string() {
-                    pair(zh, en)
+                    pair(lang, zh, en)
                 } else {
-                    "未采集 / Not collected".to_owned()
+                    tr(lang, "未采集 / Not collected").to_owned()
                 }
             };
             cards = cards.child(
@@ -1354,51 +1959,66 @@ impl Dashboard {
                     ))
                     .child(metric(
                         "Defender 历史日志 / Defender event history",
-                        "单独检查 / Checked separately".to_owned(),
+                        tr(
+                            lang,
+                            if data["CheckMode"] == "QUICK" {
+                                "已跳过 / Skipped"
+                            } else {
+                                "单独检查 / Checked separately"
+                            },
+                        )
+                        .to_owned(),
                         INK,
                     )),
             );
         }
         if self.tab == Tab::Updates {
-            for view in cve_views(data) {
+            for view in cve_views(data).map(|v| v.localized(lang)) {
                 cards = cards
                     .child(metric_row().child(metric(
                         view.title,
                         view.patch(),
                         status_tone(&view.assessment["PatchState"]),
                     )))
-                    .child(item("版本 / Versions", view.versions()))
+                    .child(item(tr(lang, "版本 / Versions"), view.versions()))
                     .child(item(
-                        "补丁 / Updates",
+                        tr(lang, "补丁 / Updates"),
                         format!("{}\n{}", view.applicable(), view.evidence()),
                     ))
-                    .child(item("整机重启 / Reboot", view.reboot()))
-                    .child(item("处置建议 / Next steps", view.advice()));
+                    .child(item(tr(lang, "整机重启 / Reboot"), view.reboot()))
+                    .child(item(tr(lang, "处置建议 / Next steps"), view.advice()));
                 for update in view.updates.as_array().into_iter().flatten() {
-                    cards = cards.child(item(text(&update["KB"]), update_text(data, update)));
+                    cards = cards.child(item(text(&update["KB"]), update_text(lang, data, update)));
                 }
             }
             cards = cards.child(
                 metric_row()
                     .child(metric(
                         ".NET 磁盘组件 / On-disk components",
-                        decision_text(data, "ComponentState"),
+                        decision_text(lang, data, "ComponentState"),
                         status_tone(&data["Decision"]["ComponentState"]),
                     ))
                     .child(metric(
                         ".NET 加载版本 / Loaded version",
-                        decision_text(data, "RuntimeState"),
+                        decision_text(lang, data, "RuntimeState"),
                         status_tone(&data["Decision"]["RuntimeState"]),
                     )),
             );
             for dll in data["Disk"].as_array().into_iter().flatten() {
                 let key = dll["State"].as_str().unwrap_or("UNKNOWN");
                 cards = cards.child(item(
-                    format!("CLR {}     System.Web.dll", text(&dll["CLR"])),
                     format!(
-                        "{}    ·    {}\n{}",
+                        "CLR {} · {}-bit\nSystem.Web.dll",
+                        text(&dll["CLR"]),
+                        text(&dll["Bits"])
+                    ),
+                    format!(
+                        "{}    ·    {} {}    ·    {}\n{}",
                         text(&dll["Version"]),
+                        tr(lang, "最低 / Minimum"),
+                        text(&dll["Minimum"]),
                         pair(
+                            lang,
                             &data["LabelsZh"]["State"][key],
                             &data["LabelsEn"]["State"][key]
                         ),
@@ -1407,11 +2027,86 @@ impl Dashboard {
                 ));
             }
         }
-        if self.tab == Tab::Gaps {
+        if self.tab == Tab::Findings {
+            for view in cve_views(data).map(|v| v.localized(lang)) {
+                cards = cards
+                    .child(
+                        metric_row()
+                            .child(metric(
+                                view.title,
+                                view.incident(),
+                                status_tone(&view.assessment["IncidentState"]),
+                            ))
+                            .child(metric(
+                                "审计覆盖 / Audit coverage",
+                                view.coverage(),
+                                status_tone(&view.assessment["CoverageState"]),
+                            )),
+                    )
+                    .child(item(
+                        tr(lang, "线索 / Indicators"),
+                        format!("{}\n{}", view.requests(), view.indicators()),
+                    ))
+                    .child(item(
+                        tr(lang, "归因 / Attribution"),
+                        pair(
+                            lang,
+                            &view.assessment["AttributionZh"],
+                            &view.assessment["AttributionEn"],
+                        ),
+                    ))
+                    .child(item(tr(lang, "证据索引 / References"), view.refs()))
+                    .child(item(
+                        tr(lang, "排查建议 / Investigation"),
+                        view.investigation(),
+                    ));
+            }
+            cards = cards.child(label(tr(lang, ATTRIBUTION_NOTE), 13., MUTED).p_3());
+            if let Some(links) = timeline(lang, data) {
+                cards = cards.child(item(
+                    tr(lang, "主机行为时间线 / Host activity timeline"),
+                    links,
+                ));
+            }
+            cards = cards.child(item(
+                tr(lang, "恶意哈希 / Hash matches"),
+                text(&data["Counts"]["MaliciousFile"]),
+            ));
+            let mut findings: Vec<_> = data["Findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry["Kind"] != "Inventory")
+                .collect();
+            // A flood of low-confidence request matches must not obscure urgent findings.
+            findings.sort_by_key(|entry| match entry["Kind"].as_str() {
+                Some("Incident" | "MaliciousFile") => 0,
+                Some("Request") => 2,
+                _ => 1,
+            });
+            for entry in findings.into_iter().take(20) {
+                cards = cards.child(item(
+                    pair(lang, &entry["KindZh"], &entry["KindEn"]),
+                    format!(
+                        "{}\n{}",
+                        pair(lang, &entry["Rule"], &entry["RuleEn"]),
+                        pair(lang, &entry["Evidence"], &entry["EvidenceEn"])
+                    ),
+                ));
+            }
+            cards = cards.child(label(tr(lang, FINDING_LIMIT), 12., MUTED).p_3());
+        }
+        if self.tab == Tab::Findings {
+            cards = cards.child(metric_row().child(metric(
+                "采集缺口 / Coverage gaps",
+                text(&data["SummaryEn"]["GapTypes"]),
+                OCHRE,
+            )));
             let coverage = |key: &str, title: &str| {
-                let count = data["FileCoverage"][key]
-                    .as_u64()
-                    .map_or_else(|| "未采集 / Not collected".to_owned(), |n| n.to_string());
+                let count = data["FileCoverage"][key].as_u64().map_or_else(
+                    || tr(lang, "未采集 / Not collected").to_owned(),
+                    |n| n.to_string(),
+                );
                 metric(title, count, INK)
             };
             cards = cards
@@ -1439,293 +2134,581 @@ impl Dashboard {
                         ))
                         .child(metric(
                             "日志覆盖\nLog coverage",
-                            summary(data, "日志覆盖", "LogCoverage"),
+                            summary(lang,data, "日志覆盖", "LogCoverage"),
                             INK,
                         )),
                 );
-            for gap in data["GapGuide"].as_array().into_iter().flatten() {
-                cards = cards.child(item(
-                    pair(&gap["AreaZh"], &gap["AreaEn"]),
-                    format!(
-                        "{}\n{}",
-                        pair(&gap["Reason"], &gap["ReasonEn"]),
-                        pair(&gap["NextStepZh"], &gap["NextStepEn"])
-                    ),
-                ));
-            }
+            cards = self.gaps(cards, data);
         }
-        if self.tab == Tab::Findings {
-            for view in cve_views(data) {
-                cards = cards
-                    .child(
-                        metric_row()
-                            .child(metric(
-                                view.title,
-                                view.incident(),
-                                status_tone(&view.assessment["IncidentState"]),
-                            ))
-                            .child(metric(
-                                "审计覆盖 / Audit coverage",
-                                view.coverage(),
-                                status_tone(&view.assessment["CoverageState"]),
-                            )),
-                    )
-                    .child(item(
-                        "线索 / Indicators",
-                        format!("{}\n{}", view.requests(), view.indicators()),
-                    ))
-                    .child(item("证据索引 / References", view.refs()))
-                    .child(item("排查建议 / Investigation", view.investigation()));
-            }
-            cards = cards.child(label("两项可能共享证据。可疑请求本身无法确认利用成功。\nEvidence may overlap. A suspicious request alone cannot establish exploitation.",13.,MUTED).p_3());
-            if let Some(links) = host_timeline(data) {
-                cards = cards.child(item("主机行为时间线 / Host activity timeline", links));
-            }
+        cards
+    }
+
+    fn gaps(&self, mut cards: Div, data: &Value) -> Div {
+        let lang = self.lang;
+        for gap in list(&data["GapGuide"]) {
             cards = cards.child(item(
-                "恶意哈希 / Hash matches",
-                text(&data["Counts"]["MaliciousFile"]),
+                field(lang, gap, "Area"),
+                format!(
+                    "{}\n{}",
+                    pair(lang, &gap["Reason"], &gap["ReasonEn"]),
+                    field(lang, gap, "NextStep")
+                ),
             ));
-            let mut findings: Vec<_> = data["Findings"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|entry| entry["Kind"] != "Inventory")
-                .collect();
-            // A flood of low-confidence request matches must not obscure urgent findings.
-            findings.sort_by_key(|entry| match entry["Kind"].as_str() {
-                Some("Incident" | "MaliciousFile") => 0,
-                Some("Request") => 2,
-                _ => 1,
-            });
-            for entry in findings.into_iter().take(20) {
-                cards = cards.child(item(
-                    pair(&entry["KindZh"], &entry["KindEn"]),
-                    format!(
-                        "{}\n{}",
-                        pair(&entry["Rule"], &entry["RuleEn"]),
-                        pair(&entry["Evidence"], &entry["EvidenceEn"])
-                    ),
-                ));
-            }
-            cards = cards.child(label("优先展示紧急线索，最多 20 条。 / Up to 20 findings, urgent items first. See the full report for details.", 12., MUTED).p_3());
         }
         cards
     }
 }
 
-impl Render for Dashboard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = row()
-            .w_full()
-            .bg(rgb(NAVY))
-            .px_5()
-            .py_3()
-            .gap_3()
-            .flex_shrink_0()
-            .child(
-                row()
-                    .justify_center()
-                    .size(px(34.))
-                    .rounded_md()
-                    .bg(rgb(0x32d3be))
-                    .child(bold("N", 23., NAVY)),
-            )
-            .child(bold("NemesIIS Local", 19., PAPER))
-            .child(label(
-                "CVE-2026-142748   ·   CVE-2026-105519",
-                13.,
-                0xb6cbd9,
+// Compact, read-only views of the same structured evidence used by the report.
+// No UI-side inference of package applicability, exposure or reboot order.
+fn field(lang: Lang, data: &Value, key: &str) -> String {
+    pair(lang, &data[format!("{key}Zh")], &data[format!("{key}En")])
+}
+
+fn list(data: &Value) -> impl Iterator<Item = &Value> {
+    data.as_array().into_iter().flatten()
+}
+
+fn section_title(lang: Lang, title: &str) -> Div {
+    bold(tr(lang, title), 17., INK).px_4().py_3()
+}
+
+fn table<const N: usize>(cells: [String; N], tone: u32, header: bool) -> Div {
+    let mut line = row()
+        .items_start()
+        .w_full()
+        .px_4()
+        .py_2()
+        .gap_3()
+        .border_t_1()
+        .border_color(rgb(LINE));
+    if header {
+        line = line.bg(rgb(0xf1f5f8));
+    }
+    for (index, value) in cells.into_iter().enumerate() {
+        let color = if header {
+            MUTED
+        } else if index + 1 == N {
+            tone
+        } else {
+            INK
+        };
+        let cell = if header || index == 0 || index + 1 == N {
+            bold(value, 13., color)
+        } else {
+            label(value, 13., color)
+        };
+        line = line.child(cell.flex_1().min_w_0().overflow_hidden());
+    }
+    line
+}
+
+impl Dashboard {
+    fn timeline_card(&self, data: &Value) -> Div {
+        let lang = self.lang;
+        let mut timeline = panel()
+            .child(section_title(
+                lang,
+                "补丁生效时间线 / Update and boot timeline",
             ))
-            .child(div().flex_1())
-            .child(label("本机自查 / Local check", 13., 0xb8ede9))
-            .child(label(
-                format!("v{}", env!("CARGO_PKG_VERSION")),
-                12.,
-                0xb6cbd9,
+            .child(item(
+                tr(lang, "整机启动 UTC / Last boot UTC"),
+                text(&data["BootUtc"]),
             ));
-        let compact = window.viewport_size().width < px(850.);
-        let mut footer = row()
-            .flex_wrap()
-            .gap(px(if compact { 4. } else { 8. }))
-            .px_4()
-            .py_3()
-            .flex_shrink_0()
-            .bg(rgb(PAPER))
-            .border_t_1()
-            .border_color(rgb(LINE));
-        let mut content = col().gap_3().p_4();
-        // Manual downloads have a scrollable result, but no security verdict or report.
-        let welcome = matches!(self.phase, Phase::Idle)
-            && self.download_result.is_none()
-            && !self.downloading;
-        if let Some(problem) = self
-            .download_result
-            .as_ref()
-            .and_then(|r| r.problem.as_deref())
-        {
-            content = content.child(
-                panel()
-                    .p_3()
-                    .gap_1()
-                    .border_color(rgb(0xe7a9a4))
-                    .bg(rgb(0xfff6f5))
-                    .child(bold(DOWNLOAD_PROBLEM, 16., RED))
-                    .child(label(problem, 14., INK)),
+        for update in list(&data["PatchTimeline"]) {
+            timeline = timeline.child(item(text(&update["CVE"]), field(lang, update, "Reason")));
+        }
+        timeline
+    }
+
+    fn plan_table(&self, data: &Value) -> Div {
+        let lang = self.lang;
+        let mut plan = panel().overflow_hidden().child(section_title(
+            lang,
+            "本机修复方案 / Remediation for this device",
+        ));
+        let count = &data["Decision"]["Plan"]["Count"];
+        if count.is_null() {
+            plan = plan.child(label(tr(lang, UNKNOWN_SCOPE), 14., OCHRE).px_4().pb_3());
+        } else if count == 0 {
+            plan = plan.child(
+                label(tr(lang, "无适用补丁 / No applicable updates"), 14., INK)
+                    .px_4()
+                    .pb_3(),
             );
         }
-        if let Some(result) = &self.download_result
-            && result.actions.available()
-        {
-            let actions = &result.actions;
-            let mut card = panel().p_3().gap_2();
-            if !actions.verified.is_empty() {
-                card = card.child(bold(
-                    format!("已校验 / Verified    {}", actions.verified),
-                    14.,
-                    TEAL,
+        if list(&data["Remediation"]).next().is_some() {
+            plan = plan.child(table(
+                [
+                    "补丁 / Update",
+                    "覆盖组件 / Components",
+                    "安装记录 / Detected KB",
+                    "状态 / Status",
+                ]
+                .map(|t| tr(lang, t).to_owned()),
+                MUTED,
+                true,
+            ));
+            for update in list(&data["Remediation"]) {
+                let mut id = text(&update["KB"]);
+                if let Some(kb) = update["Includes"].as_str().filter(|s| !s.is_empty()) {
+                    id.push_str(&format!("\n{} {kb}", tr(lang, "包含 / Includes")));
+                }
+                let tone = match update["State"].as_str() {
+                    Some("MISSING") => RED,
+                    Some("REGISTERED") => INK,
+                    _ => OCHRE,
+                };
+                plan = plan.child(table(
+                    [
+                        id,
+                        text(&update["Components"]),
+                        text(&update["EvidenceKB"]),
+                        field(lang, update, "Status"),
+                    ],
+                    tone,
+                    false,
                 ));
             }
-            content = content.child(
-                card.child(
+        }
+        plan.child(label(tr(lang, PATCH_GUIDE), 13., MUTED).p_4())
+    }
+
+    fn system_card(&self, data: &Value) -> Div {
+        let lang = self.lang;
+        let profile = &data["HostProfile"];
+        let mut card = panel()
+            .child(section_title(lang, "系统识别依据 / System identification"))
+            .child(item(
+                tr(lang, "操作系统 / Operating system"),
+                format!("{}   ·   x64", text(&data["OS"])),
+            ))
+            .child(item(
+                tr(lang, "版本 / Version"),
+                format!(
+                    "{}   ·   Build {}.{}   ·   ProductType {}",
+                    text(&profile["DisplayVersion"]),
+                    text(&data["Build"]),
+                    text(&data["UBR"]),
+                    text(&data["ProductType"])
+                ),
+            ))
+            .child(item(
+                tr(lang, "识别依据 / Evidence"),
+                field(lang, profile, "Reason"),
+            ))
+            .child(item(".NET Framework", field(lang, profile, "Framework")))
+            .child(section_title(
+                lang,
+                "站点与应用程序池 / Sites and application pools",
+            ));
+        let mut rows = list(&data["Applications"]).peekable();
+        if rows.peek().is_some() {
+            card = card.child(table(
+                [
+                    "应用 / App",
+                    "应用程序池 / Pool",
+                    "运行时 / Runtime",
+                    "映射 / Mapping",
+                ]
+                .map(|k| tr(lang, k).to_owned()),
+                MUTED,
+                true,
+            ));
+            for app in rows.take(100) {
+                card = card.child(table(
+                    [
+                        format!(
+                            "#{}   {}{}",
+                            text(&app["SiteId"]),
+                            text(&app["Site"]),
+                            text(&app["Path"])
+                        ),
+                        format!("{}\n{}", text(&app["Pool"]), field(lang, app, "State")),
+                        format!("CLR {}\n{} bit", text(&app["CLR"]), text(&app["Bits"])),
+                        field(lang, app, "Mapping"),
+                    ],
+                    INK,
+                    false,
+                ));
+                if let Some(note) = app["AdviceZh"].as_str().filter(|s| !s.is_empty()) {
+                    card = card.child(
+                        label(
+                            lang.pair(note, app["AdviceEn"].as_str().unwrap_or_default()),
+                            13.,
+                            MUTED,
+                        )
+                        .px_4()
+                        .pb_2(),
+                    );
+                }
+            }
+            if list(&data["Applications"]).count() > 100 {
+                card = card.child(label(tr(lang, APP_LIMIT), 13., OCHRE).p_3());
+            }
+        } else {
+            card = card.child(label(tr(lang, NO_APPLICATION_DATA), 14., MUTED).px_4());
+        }
+        card.child(label(tr(lang, POOL_NOTE), 13., MUTED).p_4())
+    }
+
+    fn diff_table(&self, diff: &Value) -> Div {
+        let lang = self.lang;
+        let mut panel = col()
+            .child(item(
+                tr(lang, "上次检查 UTC / Previous scan UTC"),
+                text(&diff["PreviousUtc"]),
+            ))
+            .child(label(tr(lang, COMPARISON_NOTE), 13., MUTED).py_3())
+            .child(table(
+                ["指标 / Metric", "整改前 / Previous", "本次 / Current"]
+                    .map(|t| tr(lang, t).to_owned()),
+                MUTED,
+                true,
+            ));
+        let mut rows: Vec<_> = list(&diff["Rows"]).collect();
+        rows.sort_by_key(|r| r["Changed"] != true);
+        for entry in rows {
+            let changed = entry["Changed"] == true;
+            let marker = if changed { "Δ  " } else { "" };
+            panel = panel.child(table(
+                [
+                    format!("{marker}{}", field(lang, entry, "Metric")),
+                    text(&entry["Before"]),
+                    text(&entry["After"]),
+                ],
+                if changed { OCHRE } else { INK },
+                false,
+            ));
+        }
+        panel
+    }
+}
+
+impl Dashboard {
+    fn task_results(&self, cx: &mut Context<Self>) -> Div {
+        let mut group = col().gap_3();
+        let lang = self.lang;
+        if self.downloading {
+            return group.child(self.transfer_card(cx));
+        }
+        if let Some(result) = &self.download_result {
+            let (issue, details) = result.display(lang);
+            if let Some(problem) = issue {
+                let title = if self.job.local() {
+                    "离线校验未完成 / Offline verification incomplete"
+                } else {
+                    DOWNLOAD_PROBLEM
+                };
+                group = group.child(
+                    panel()
+                        .p_3()
+                        .gap_1()
+                        .border_color(rgb(0xe7a9a4))
+                        .bg(rgb(0xfff6f5))
+                        .child(bold(tr(lang, title), 16., RED))
+                        .child(label(problem, 14., INK)),
+                );
+            }
+            let actions = &result.actions;
+            if actions.available() {
+                group = group.child(
+                    panel()
+                        .p_3()
+                        .gap_2()
+                        .when(!actions.verified.is_empty(), |v| {
+                            v.child(bold(
+                                format!(
+                                    "{}    {}",
+                                    tr(lang, "已校验 / Verified"),
+                                    actions.verified
+                                ),
+                                14.,
+                                TEAL,
+                            ))
+                        })
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(self.button(
+                                    tr(lang, install_actions::COMMANDS),
+                                    Action::CopyPackage(CopyKind::Commands),
+                                    cx,
+                                ))
+                                .child(self.button(
+                                    tr(lang, install_actions::LINKS),
+                                    Action::CopyPackage(CopyKind::Links),
+                                    cx,
+                                )),
+                        )
+                        .child(label(tr(lang, actions.hint()), 13., MUTED)),
+                );
+            }
+            if !details.is_empty() {
+                // Keep retry controls above a potentially long package inventory.
+                // The prioritized error is always the first scrollable child.
+                return group.child(self.sources(cx)).child(
+                    panel()
+                        .child(section_title(lang, "任务明细 / Task details"))
+                        .child(label(details, 14., INK).px_4().pb_3()),
+                );
+            }
+        }
+        group.child(self.sources(cx))
+    }
+
+    fn reports(&self, check: &Assessment, cx: &mut Context<Self>) -> Div {
+        let lang = self.lang;
+        let mut body = panel()
+            .p_4()
+            .gap_3()
+            .child(bold(
+                tr(lang, "整改前后对比 / Compare before and after"),
+                18.,
+                INK,
+            ))
+            .child(label(tr(lang, COMPARE_HELP), 14., MUTED))
+            .child(row().child(self.button(
+                tr(lang, "选择历史报告 / Select prior report"),
+                Action::Compare,
+                cx,
+            )));
+        if check.data["Comparison"].is_object() {
+            body = body.child(self.diff_table(&check.data["Comparison"]));
+        }
+        let mut save = panel()
+            .p_4()
+            .gap_2()
+            .child(bold(tr(lang, "报告文件 / Report files"), 17., INK))
+            .child(label(lang.pair(GUIDE_ZH, GUIDE_EN), 14., MUTED));
+        if let Some(folder) = &check.folder {
+            save = save
+                .child(label(folder.display().to_string(), 14., INK))
+                .child(
                     row()
                         .flex_wrap()
                         .gap_2()
+                        .child(self.button(tr(lang, "复制路径 / Copy path"), Action::Copy, cx))
                         .child(self.button(
-                            install_actions::COMMANDS,
-                            Action::CopyPackage(CopyKind::Commands),
-                            cx,
-                        ))
-                        .child(self.button(
-                            install_actions::LINKS,
-                            Action::CopyPackage(CopyKind::Links),
+                            tr(lang, "打开报告目录 / Open report folder"),
+                            Action::Open(true),
                             cx,
                         )),
-                )
-                .child(label(actions.hint(), 13., MUTED)),
-            );
+                );
+        } else {
+            save = save.child(bold(
+                tr(lang, "当前结果尚未导出 / This result has not been saved"),
+                14.,
+                OCHRE,
+            ));
         }
-        let controls = !welcome && !matches!(self.phase, Phase::Running(_));
-        if controls {
-            footer = footer
-                .child(self.button(
-                    if compact {
-                        format!("回溯 / Days {}", self.days)
-                    } else {
-                        format!("回溯 / Days    {}    ↻", self.days)
-                    },
-                    Action::Days,
-                    cx,
-                ))
-                .child(self.button(
-                    if matches!(self.phase, Phase::Idle) {
-                        "开始扫描 / Start scan"
-                    } else if compact {
-                        "复扫 / Rescan"
-                    } else {
-                        "重新检查 / Rescan"
-                    },
-                    Action::Scan,
-                    cx,
-                ))
-                .child(div().flex_1());
-        }
-        match &self.phase {
-            Phase::Idle if welcome => {
-                let top = ((window.viewport_size().height - px(480.)) * 0.35).max(px(16.));
-                content = content.pt(top).child(self.welcome(cx));
-            }
-            Phase::Idle => {
-                content = content.child(label(
-                    "本机尚未扫描。点击“开始扫描”检查本机。 / Not scanned. Select Start scan to check this device.",
-                    14., MUTED,
-                ));
-            }
-            Phase::Running(stage) => {
-                content = content.child(self.progress(*stage));
-                footer = footer.child(label(
-                    format!(
-                        "回溯 {} 天，请等待检查完成。 / Checking {} days. Keep this window open.",
-                        self.days, self.days
-                    ),
-                    14.,
-                    MUTED,
-                ));
-            }
-            Phase::Failed(error) => {
-                content = content.child(panel().p_6().gap_3()
-                    .child(bold("自查失败 / Check failed", 24., RED))
-                    .child(label(error, 15., INK))
-                    .child(label("请检查管理员权限和系统访问权限。\nCheck administrator access and system permissions.", 14., MUTED)));
-            }
-            Phase::Complete(check) => {
-                let data = &check.data;
-                content = content
+        col().gap_3().child(body).child(save)
+    }
+
+    fn page(&self, check: &Assessment, cx: &mut Context<Self>) -> Div {
+        let data = &check.data;
+        let lang = self.lang;
+        let body = col().gap_3();
+        let section = |title: &str, description: String| {
+            panel()
+                .p_4()
+                .gap_2()
+                .child(bold(tr(lang, title), 17., INK))
+                .child(label(description, 14., INK))
+        };
+        match self.tab {
+            Tab::Overview => {
+                let header = row()
+                    .gap_3()
+                    .child(bold(
+                        tr(
+                            lang,
+                            if data["CheckMode"] == "QUICK" {
+                                "快速检查 / Quick scan"
+                            } else {
+                                "深度检查 / Deep scan"
+                            },
+                        ),
+                        14.,
+                        TEAL,
+                    ))
                     .child(
-                        row()
-                            .justify_between()
-                            .child(bold(text(&data["Host"]), 16., INK))
-                            .child(label(
-                                format!(
-                                    "{} 天 / days     ·     {} s     ·     结果码 / Code   {}",
-                                    data["Days"], self.seconds, check.code
-                                ),
-                                13.,
-                                MUTED,
-                            )),
+                        bold(text(&data["Host"]), 16., INK)
+                            .truncate()
+                            .flex_1()
+                            .min_w_0(),
                     )
-                    .child(self.overview(check));
-                // Only the current attempt may supply transfer details. A
-                // startup error must not revive the previous successful result.
-                if let Some(result) = &self.download_result {
-                    if !result.details.is_empty() {
-                        content =
-                            content.child(panel().p_3().child(label(&result.details, 14., INK)));
-                    }
-                } else if !self.downloading
+                    .child(label(
+                        format!(
+                            "{} {}     ·     {} s     ·     {}   {}",
+                            data["Days"],
+                            tr(lang, "天 / days"),
+                            self.seconds,
+                            tr(lang, "结果码 / Code"),
+                            check.code
+                        ),
+                        13.,
+                        MUTED,
+                    ));
+                body.child(header)
+                    .child(self.overview(check))
+                    .child(self.package_buttons(cx))
+                    .child(self.timeline_card(data))
+            }
+            Tab::Host => body
+                .child(self.system_card(data))
+                .child(self.evidence(data)),
+            Tab::Findings => body.child(self.evidence(data)),
+            Tab::Updates => {
+                let mut page = body
+                    .child(self.plan_table(data))
+                    .child(self.package_buttons(cx))
+                    .child(self.timeline_card(data));
+                // The latest action can describe different packages. Never show
+                // a stale success in place of a failed download or local import.
+                if self.download_result.is_none()
                     && !matches!(
                         data["Downloads"]["State"].as_str(),
                         None | Some("OFFLINE" | "DISABLED")
                     )
                 {
-                    content =
-                        content.child(panel().p_3().child(label(download_lines(data), 14., INK)));
-                }
-                content = content
-                    .child(label(format!("{GUIDE_ZH}  {GUIDE_EN}"), 13., MUTED))
-                    .child(self.evidence(data, cx));
-                if let Some(folder) = &check.folder {
-                    content = content.child(label(
-                        format!("报告目录 / Report folder    {}", folder.display()),
-                        13.,
-                        MUTED,
+                    page = page.child(section(
+                        "补丁与前置包 / Packages and prerequisites",
+                        download_summary(data, lang),
                     ));
-                    footer = footer
-                        .child(self.button(
-                            if compact {
-                                "复制 / Copy"
-                            } else {
-                                "复制路径 / Copy path"
-                            },
-                            Action::Copy,
-                            cx,
-                        ))
-                        .child(self.button("目录 / Folder", Action::Open(true), cx));
-                } else {
-                    footer = footer.child(label("尚未保存 / Not saved", 13., MUTED));
                 }
-                footer = footer.child(self.button(REPORT_BUTTON, Action::Open(false), cx));
+                page.child(self.evidence(data))
+            }
+            Tab::Reports => self.reports(check, cx),
+            Tab::Downloads | Tab::About => {
+                unreachable!("global pages are available before scanning")
             }
         }
-        if let Some(result) = &self.download_result
-            && !result.details.is_empty()
-            && !matches!(self.phase, Phase::Complete(_))
-        {
+    }
+}
+
+impl Render for Dashboard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = self.lang;
+        let compact = window.viewport_size().width < px(850.);
+        let header = row()
+            .w_full()
+            .bg(rgb(NAVY))
+            .px_4()
+            .py_2()
+            .gap_3()
+            .flex_shrink_0()
+            .child(
+                row()
+                    .justify_center()
+                    .size(px(32.))
+                    .rounded_md()
+                    .bg(rgb(0x32d3be))
+                    .child(bold("N", 22., NAVY)),
+            )
+            .child(bold("NemesIIS Local", 18., PAPER))
+            .when(!compact, |v| {
+                v.child(label(
+                    "CVE-2026-142748   ·   CVE-2026-105519",
+                    13.,
+                    0xb6cbd9,
+                ))
+            })
+            .child(div().flex_1())
+            .child(label(
+                tr(
+                    lang,
+                    if self.elevated {
+                        "管理员 / Administrator"
+                    } else {
+                        "普通权限 / Standard user"
+                    },
+                ),
+                13.,
+                0xb8ede9,
+            ))
+            .child(label(
+                format!("v{}", env!("CARGO_PKG_VERSION")),
+                12.,
+                0xb6cbd9,
+            ))
+            .child(self.button(format!("{}  ↻", lang.label()), Action::Language, cx));
+        let nav = self.navigation(cx);
+        let welcome = self.tab == Tab::Overview && matches!(self.phase, Phase::Idle);
+        let mut footer = row()
+            .flex_wrap()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .flex_shrink_0()
+            .bg(rgb(PAPER))
+            .border_t_1()
+            .border_color(rgb(LINE));
+        if !self.busy() && !welcome {
+            footer = footer
+                .child(self.button(
+                    format!("{}   {}  ↻", tr(lang, "回溯 / Days"), self.days),
+                    Action::Days,
+                    cx,
+                ))
+                .child(self.scans(cx))
+                .child(div().flex_1());
+            if matches!(self.phase, Phase::Complete(_)) {
+                footer = footer.child(self.button(
+                    tr(
+                        lang,
+                        if compact {
+                            "导出报告 / Export (F8)"
+                        } else {
+                            REPORT_BUTTON
+                        },
+                    ),
+                    Action::Open(false),
+                    cx,
+                ));
+            }
+        }
+        let mut content = col().gap_3().p_4();
+        if let Phase::Running(stage) = &self.phase {
+            content = content.child(self.progress(*stage));
+        } else if self.tab == Tab::Downloads {
+            content = content.child(self.task_results(cx));
+        } else if self.tab == Tab::About {
             content = content.child(
                 panel()
-                    .p_4()
+                    .p_5()
                     .gap_3()
-                    .child(bold("手动下载 / Manual download", 18., INK))
-                    .child(label(&result.details, 14., INK)),
+                    .child(bold(tr(lang, "关于 IIS-check / About IIS-check"), 20., INK))
+                    .child(label(desk::about(lang), 14., INK))
+                    .child(row().child(self.button(
+                        tr(lang, "复制资料链接 / Copy reference links"),
+                        Action::CopyReferences,
+                        cx,
+                    ))),
+            );
+        } else if let Phase::Complete(check) = &self.phase {
+            content = content.child(self.page(check, cx));
+        } else if let Phase::Failed(error) = &self.phase {
+            content = content.child(
+                panel()
+                    .p_5()
+                    .gap_3()
+                    .child(bold(tr(lang, "自查失败 / Check failed"), 22., RED))
+                    .child(label(error, 15., INK))
+                    .child(label(tr(lang, CHECK_ACCESS), 14., MUTED)),
+            );
+        } else if welcome {
+            let top = ((window.viewport_size().height - px(520.)) * 0.25).max(px(12.));
+            content = content.pt(top).child(self.welcome(cx));
+        } else {
+            let (_, zh, en) = TABS[self.tab as usize];
+            content = content.child(
+                panel()
+                    .p_5()
+                    .gap_3()
+                    .child(bold(lang.pair(zh, en), 19., INK))
+                    .child(label(tr(lang, SCAN_FIRST), 14., MUTED)),
             );
         }
         col()
@@ -1735,12 +2718,22 @@ impl Render for Dashboard {
                 let mut offset = this.scroll.offset();
                 let page = this.scroll.bounds().size.height * 0.88;
                 match event.keystroke.key.as_str() {
-                    "enter"
-                        if matches!(this.phase, Phase::Idle)
+                    "enter" | "f5"
+                        if (event.keystroke.key == "f5"
+                            || (this.tab == Tab::Overview
+                                && matches!(this.phase, Phase::Idle)))
                             && !event.is_held
                             && event.keystroke.modifiers == Default::default() =>
                     {
-                        this.act(Action::Scan, window, cx);
+                        this.act(
+                            if this.elevated {
+                                Action::Deep
+                            } else {
+                                Action::Quick
+                            },
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                         return;
                     }
@@ -1767,6 +2760,7 @@ impl Render for Dashboard {
             .font_family("Segoe UI")
             .bg(rgb(0xf1f5f8))
             .child(header)
+            .child(nav)
             .child(
                 div()
                     .id("content")
@@ -1776,22 +2770,10 @@ impl Render for Dashboard {
                     .overflow_y_scroll()
                     .child(content),
             )
-            .when(!self.notice.is_empty(), |view| {
+            .when(!self.notice.is_empty() && !self.downloading, |view| {
                 view.child(label(&self.notice, 13., INK).bg(rgb(ICE)).px_4().py_2())
             })
-            .when(!welcome, |v| {
-                v.child(
-                    row()
-                        .flex_shrink_0()
-                        .bg(rgb(0xf8fafc))
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .px_4()
-                        .py_2()
-                        .child(self.wsus_settings(window.viewport_size().width < px(980.), cx)),
-                )
-            })
-            .when(!welcome, |v| v.child(footer))
+            .when(!self.busy() && !welcome, |v| v.child(footer))
     }
 }
 
@@ -1799,6 +2781,65 @@ impl Render for Dashboard {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn seven_tabs_and_localized_evidence_keep_raw_identifiers() {
+        for (i, (tab, zh, en)) in TABS.iter().enumerate() {
+            assert_eq!(*tab as usize, i);
+            assert!(!zh.is_empty() && !en.is_empty());
+        }
+        let data = json!({"Decision":{"Framework":{"RequestCount":2,"CorrelationCount":3,"PatchStateZh":"已修复","PatchStateEn":"Patched","EvidenceRefs":"x / y"}}});
+        let zh = cve_views(&data)
+            .into_iter()
+            .next()
+            .unwrap()
+            .localized(Lang::Zh);
+        let en = cve_views(&data)
+            .into_iter()
+            .next()
+            .unwrap()
+            .localized(Lang::En);
+        assert_eq!(zh.patch(), "已修复");
+        assert_eq!(en.patch(), "Patched");
+        assert!(!en.requests().contains('请'));
+        assert!(zh.requests().contains("关联  3"));
+        assert_eq!(en.refs(), "x / y");
+        assert_eq!(
+            localized_packages(Lang::En, "0 · 无 / None".into()),
+            "0 · None"
+        );
+        assert_eq!(
+            localized_packages(Lang::Zh, "KB1 · 数量待核实 / Count unverified".into()),
+            "KB1 · 数量待核实"
+        );
+        let mut detail = String::new();
+        let failure = download_problem(
+            Lang::Both,
+            &json!({"Source":"Local","State":"INCOMPLETE"}),
+            &mut detail,
+        )
+        .unwrap();
+        assert!(failure.contains("Offline files") && !failure.contains("WSUS"));
+        assert!(
+            download_problem(
+                Lang::Both,
+                &json!({"Source":"Local","State":"READY"}),
+                &mut detail
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn transfer_translation_preserves_untrusted_quoting_and_server_text() {
+        let outcome = json!({"State":"INCOMPLETE","Source":"OSS","Items":[{"KB":"KB1","State":"ACCESS_DENIED","ServerMessage":"HTTP 403 / static / body"}]});
+        let result = DownloadResult::finish(Ok(outcome), None);
+        let (zh, _) = result.display(Lang::Zh);
+        let (en, _) = result.display(Lang::En);
+        assert!(zh.unwrap().contains("OSS 拒绝访问"));
+        assert!(en.unwrap().contains("OSS denied access"));
+        assert!(!en.unwrap().contains("OSS 拒绝访问"));
+        assert!(en.unwrap().contains("HTTP 403 / static / body"));
+        assert!(!en.unwrap().contains("服务端原文"));
+    }
     #[test]
     fn per_cve_evidence_never_uses_the_global_incident_or_fills_missing_counts() {
         let data = json!({"Decision":{
@@ -1993,6 +3034,7 @@ mod tests {
     fn update_cards_distinguish_dates_from_event_times() {
         let data = json!({"LabelsZh":{"BootRelation":{"SAME_DAY":"同一天"}},"LabelsEn":{"BootRelation":{"SAME_DAY":"Same day"}}});
         let view = update_text(
+            Lang::Both,
             &data,
             &json!({"BootRelation":"SAME_DAY","QfeDate":"2026-12-16","InstalledUtc":null}),
         );
@@ -2007,7 +3049,7 @@ mod tests {
             "Summary":{"Web服务安装":"未安装"}, "SummaryEn":{"WebServiceInstalled":"Absent"}});
         assert_eq!(finding_count(&data), 3);
         assert_eq!(
-            summary(&data, "Web服务安装", "WebServiceInstalled"),
+            summary(Lang::Both, &data, "Web服务安装", "WebServiceInstalled"),
             "未安装 / Absent"
         );
         assert_ne!(color(2), color(0));

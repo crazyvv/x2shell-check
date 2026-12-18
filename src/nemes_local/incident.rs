@@ -1,5 +1,5 @@
 //! Keep a bounded, independent timeline before the report's detail cap.
-//! Only source codes, worker IDs and timestamps enter the index. A temporal
+//! Keep site IDs and worker identities but no URLs or command lines. A temporal
 //! match is corroboration to review, never proof of a request's identity.
 use super::{en, labels};
 use serde_json::{Value, json};
@@ -19,6 +19,37 @@ struct Mark {
     ms: i64,
     utc: String,
     worker: u64,
+    guid: Option<String>,
+    site: u32,
+    // Only a specific W3C request can strengthen CVE attribution. Shared,
+    // rejected, status-less and HTTPERR records remain review evidence.
+    specific: bool,
+    chain_duration: i64,
+}
+
+fn number(value: &Value) -> u32 {
+    value
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| value.as_u64()?.try_into().ok())
+        .unwrap_or_default()
+}
+
+impl Mark {
+    fn compatible(&self, other: &Self) -> bool {
+        (self.site == 0 || other.site == 0 || self.site == other.site)
+            && (self.worker == 0 || other.worker == 0 || self.worker == other.worker)
+            && (self.guid.is_none() || other.guid.is_none() || self.guid == other.guid)
+    }
+}
+
+// Keep exact sites separate even in densely interleaved W3C logs.
+fn site_requests(requests: &[Mark]) -> BTreeMap<u32, Vec<&Mark>> {
+    let mut sites = BTreeMap::<u32, Vec<&Mark>>::new();
+    for request in requests.iter().filter(|r| r.site != 0 && r.specific) {
+        sites.entry(request.site).or_default().push(request);
+    }
+    sites
 }
 
 impl Evidence {
@@ -43,6 +74,25 @@ impl Evidence {
                         ms: *ms,
                         utc: utc.clone(),
                         worker: pid,
+                        guid: details["WorkerGuid"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                        site: number(&details["SiteId"]),
+                        specific: match signal {
+                            "RequestIIS" => {
+                                details["AuthAnomaly"] == true
+                                    && details["Source"] == "IISLog"
+                                    && matches!(number(&details["Status"]), 200 | 206)
+                            }
+                            "RequestFramework" => {
+                                details["Source"] == "IISLog"
+                                    && matches!(number(&details["Status"]), 200..=299 | 500)
+                            }
+                            "NetworkIOC" => details["EventId"] == 3,
+                            _ => false,
+                        },
+                        chain_duration: details["ChainDurationMs"].as_i64().unwrap_or_default(),
                     });
                 } else {
                     self.limited = true;
@@ -75,7 +125,40 @@ impl Evidence {
     }
 
     pub(crate) fn sort(&mut self) {
+        // Sysmon 3 carries the worker GUID but no pool. Transfer the site only
+        // for a consistent instance. PID reuse never identifies a worker.
+        let mut workers = BTreeMap::new();
+        for mark in self
+            .times("Child")
+            .iter()
+            .chain(self.times("CompileChain"))
+            .chain(self.times("Connection"))
+        {
+            if let Some(guid) = &mark.guid
+                && mark.worker > 0
+            {
+                let pair = (mark.worker, mark.site);
+                let entry = workers.entry(guid.clone()).or_insert(pair);
+                if entry.0 != mark.worker || (entry.1 > 0 && mark.site > 0 && entry.1 != mark.site)
+                {
+                    *entry = (0, 0);
+                } else if mark.site > 0 {
+                    entry.1 = mark.site;
+                }
+            }
+        }
         for track in self.tracks.values_mut() {
+            for mark in &mut track.times {
+                if let Some((worker, site)) = mark.guid.as_ref().and_then(|id| workers.get(id)) {
+                    if *worker == 0 {
+                        // Keep the finding but never correlate a conflicting identity.
+                        mark.guid = None;
+                        mark.worker = 0;
+                    } else if mark.site == 0 && *worker == mark.worker {
+                        mark.site = *site;
+                    }
+                }
+            }
             track.times.sort_by_key(|mark| mark.ms);
         }
     }
@@ -91,14 +174,27 @@ impl Evidence {
     fn join(&self, start: &str, end: &str, seconds: i64, links: &mut Vec<Value>) -> u64 {
         let anchors = self.times(start);
         let mut count = 0;
+        let mut latest = BTreeMap::new();
+        let mut i = 0;
         for event in self.times(end) {
-            let i = anchors.partition_point(|a| a.ms <= event.ms);
-            if i == 0 || event.ms - anchors[i - 1].ms > seconds * 1000 {
-                continue;
+            while i < anchors.len() && anchors[i].ms <= event.ms {
+                latest.insert(anchors[i].site, &anchors[i]);
+                i += 1;
             }
+            let anchor = if event.site == 0 {
+                i.checked_sub(1).map(|j| &anchors[j])
+            } else {
+                latest.get(&event.site).or_else(|| latest.get(&0)).copied()
+            };
+            let Some(anchor) =
+                anchor.filter(|a| a.compatible(event) && event.ms - a.ms <= seconds * 1000)
+            else {
+                continue;
+            };
             if count == 0 {
                 links.push(
-                    json!({"From":start,"To":end,"FromUtc":anchors[i-1].utc,"ToUtc":event.utc}),
+                    json!({"From":start,"To":end,"FromUtc":anchor.utc,"ToUtc":event.utc,
+                        "SiteId":anchor.site,"SameSite":anchor.site > 0 && event.site == anchor.site}),
                 );
             }
             count += 1;
@@ -116,18 +212,36 @@ impl Evidence {
         links
     }
 
-    // IIS access to a sensitive resource, a family-specific alert and both
-    // a suspicious child and a listed outbound destination on the same worker.
-    // A DNS lookup, access status, PID alone or a crash can never qualify.
+    fn framework_chain(&self) -> Option<Value> {
+        let requests = site_requests(self.times("RequestFramework"));
+        for chain in self.times("CompileChain") {
+            let Some(site) = requests.get(&chain.site) else {
+                continue;
+            };
+            let i = site.partition_point(|r| r.ms <= chain.ms - chain.chain_duration);
+            if i > 0
+                && chain.guid.is_some()
+                && chain.ms - site[i - 1].ms <= 120000
+                && site[i - 1].compatible(chain)
+            {
+                return Some(json!({"From":"RequestFramework","To":"CompileChain",
+                    "SiteId":chain.site,"WorkerGuid":chain.guid,"FromUtc":site[i-1].utc,"ToUtc":chain.utc}));
+            }
+        }
+        None
+    }
+
+    // An exact Sysmon identity, a pool unique to the W3C site, a sensitive
+    // anonymous response, an unusual child and a listed outbound connection
+    // can corroborate one another without an antivirus product. With only a
+    // PID the family-specific alert can still trigger urgent host review.
     fn iis_chain(&self) -> Option<Value> {
         let detects = self.times("DefenderIIS");
-        let children = self.times("Child");
         let auth = self.times("AuthAnomalyIIS");
-        if detects.is_empty() || children.is_empty() || auth.is_empty() {
-            return None;
-        }
+        let sites = site_requests(auth);
+        let mut fallback = None;
         let mut by_pid: BTreeMap<u64, Vec<&Mark>> = BTreeMap::new();
-        for child in children.iter().filter(|m| m.worker != 0) {
+        for child in self.times("Child").iter().filter(|m| m.worker != 0) {
             by_pid.entry(child.worker).or_default().push(child);
         }
         for conn in self.times("Connection") {
@@ -139,20 +253,46 @@ impl Evidence {
                 continue;
             }
             let child = group[j - 1];
-            let k = auth.partition_point(|m| m.ms <= child.ms);
-            if k == 0 || conn.ms - auth[k - 1].ms > 120000 {
+            if !child.compatible(conn) || conn.ms - child.ms > 120000 {
                 continue;
             }
-            let req = &auth[k - 1];
-            let t = detects.partition_point(|m| m.ms < req.ms - 2000);
-            if let Some(d) = detects.get(t).filter(|m| m.ms <= req.ms + 120000) {
-                return Some(
-                    json!({"From":"AuthAnomalyIIS","To":"Connection","WorkerPID":conn.worker,
-                    "FromUtc":req.utc,"AlertUtc":d.utc,"ChildUtc":child.utc,"ToUtc":conn.utc}),
-                );
+            let site = child.site.max(conn.site);
+            let linked = sites.get(&site).and_then(|items| {
+                let i = items.partition_point(|m| m.ms <= child.ms);
+                i.checked_sub(1).map(|k| items[k])
+            });
+            let Some(req) = linked.or_else(|| {
+                let i = auth.partition_point(|m| m.ms <= child.ms);
+                i.checked_sub(1).map(|k| &auth[k])
+            }) else {
+                continue;
+            };
+            if conn.ms - req.ms > 120000 || !req.compatible(child) || !req.compatible(conn) {
+                continue;
             }
+            let t = detects.partition_point(|m| m.ms < req.ms - 2000);
+            let alert = detects.get(t).filter(|m| {
+                m.ms <= req.ms + 120000
+                    && m.compatible(req)
+                    && m.compatible(child)
+                    && m.compatible(conn)
+            });
+            let strong = linked.is_some()
+                && conn.specific
+                && child.guid.is_some()
+                && child.guid == conn.guid;
+            if !strong && alert.is_none() {
+                continue;
+            }
+            let chain = json!({"From":"AuthAnomalyIIS","To":"Connection","WorkerPID":conn.worker,
+                "WorkerGuid":conn.guid, "SiteId":site, "SameSite":strong,
+                "FromUtc":req.utc,"AlertUtc":alert.map(|a| &a.utc),"ChildUtc":child.utc,"ToUtc":conn.utc});
+            if strong {
+                return Some(chain);
+            }
+            fallback = Some(chain);
         }
-        None
+        fallback
     }
 
     pub(super) fn assess(&self, framework: bool, gaps: &[Value]) -> Value {
@@ -177,11 +317,17 @@ impl Evidence {
         let alert_matches = self.join(&req, &def, 120, &mut links);
         let mut matched = process + network + alert_matches;
         let mut strong = false;
+        let mut host_only = false;
         let mut lead = 0;
         let mut crash = 0;
         let mut direct = vec![req.clone(), def];
         if framework {
-            strong = self.n("CompileChain") > 0;
+            if let Some(chain) = self.framework_chain() {
+                strong = true;
+                links.push(chain);
+            } else {
+                host_only = self.n("CompileChain") > 0;
+            }
             lead = self.n("CompileLead") + self.n("Compiled");
             for signal in ["CompileChain", "CompileLead", "Compiled"] {
                 direct.push(signal.into());
@@ -191,7 +337,8 @@ impl Evidence {
             crash = self.n("Crash");
             matched += self.join(&req, "Crash", 120, &mut links);
             if let Some(chain) = self.iis_chain() {
-                strong = true;
+                strong = chain["SameSite"] == true;
+                host_only = !strong;
                 links.push(chain);
             }
         }
@@ -201,7 +348,7 @@ impl Evidence {
         }
         let state = if strong {
             "CORRELATED"
-        } else if auth + keys + defender + lead + matched + follow > 0 {
+        } else if host_only || auth + keys + defender + lead + matched + follow > 0 {
             "REVIEW"
         } else if requests > 0 {
             "ATTEMPT"
@@ -210,7 +357,32 @@ impl Evidence {
         } else {
             "NO_INDICATORS"
         };
-        let advice = if strong {
+        let (attribution, explanation, english) = if strong {
+            (
+                "SITE_LINKED",
+                "同一站点与工作进程的证据相关，仍需核实历史配置和实际入口。",
+                "Site and worker evidence align. Verify the historical configuration and entry point.",
+            )
+        } else if host_only {
+            (
+                "HOST_ONLY",
+                "主机行为高度可疑，未能将请求与同一站点和工作进程关联。",
+                "High host suspicion. The request could not be tied to the same site and worker.",
+            )
+        } else if matches!(state, "ATTEMPT" | "REVIEW") {
+            (
+                "UNVERIFIED",
+                "线索不足以确定利用入口。",
+                "The available indicators cannot establish the entry point.",
+            )
+        } else {
+            (
+                "NONE",
+                "未建立漏洞利用关联。",
+                "No exploit correlation established.",
+            )
+        };
+        let advice = if strong || host_only {
             "多项主机证据相关。立即保全日志、进程与文件，核实入侵路径及密钥影响。"
         } else if keys > 0 {
             "异常请求涉及配置资源。核实响应内容、授权及密钥影响，不能据此确认密钥泄露。"
@@ -242,6 +414,7 @@ impl Evidence {
         let desc = labels()["IncidentState"][state].as_str().unwrap();
         let cover = labels()["CoverageState"][coverage].as_str().unwrap();
         json!({"IncidentState":state,"IncidentStateZh":desc,"IncidentStateEn":en(desc),
+            "Attribution":attribution, "AttributionZh":explanation, "AttributionEn":english,
             "CoverageState":coverage,"CoverageStateZh":cover,"CoverageStateEn":en(cover),
             "RequestCount":requests,"DefenderCount":defender,"WeakCount":weak,"CrashCount":crash,
             "AuthCount":auth,"KeyExposureCount":keys,"NetworkCount":network,
@@ -289,7 +462,12 @@ mod tests {
                 for (key, expected) in case[side].as_object().unwrap() {
                     assert_eq!(&result[side][key], expected, "{name} {side} {key}");
                 }
-                for key in ["IncidentStateEn", "IncidentAdviceEn", "CoverageStateEn"] {
+                for key in [
+                    "IncidentStateEn",
+                    "IncidentAdviceEn",
+                    "CoverageStateEn",
+                    "AttributionEn",
+                ] {
                     let text = result[side][key].as_str().unwrap();
                     assert!(!text.is_empty() && text.is_ascii(), "{name} {side} {text}");
                 }

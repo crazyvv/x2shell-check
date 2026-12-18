@@ -1,0 +1,102 @@
+{
+  "host": "<configuration>\n <system.applicationHost>\n  <applicationPools>\n   <add name=\"Old Pool\" managedRuntimeVersion=\"v2.0\" enable32BitAppOnWin64=\"true\"/>\n   <add name=\"Modern\"/>\n   <add name=\"Native\" managedRuntimeVersion=\"\"/>\n   <add name=\"Legacy\" managedPipelineMode=\"Classic\"/>\n   <applicationPoolDefaults managedRuntimeVersion=\"v4.0\"/>\n  </applicationPools>\n  <sites>\n   <applicationDefaults applicationPool=\"Modern\"/>\n   <site id=\"3\" name=\"Blue\">\n     <applicationDefaults applicationPool=\"Old Pool\"/>\n     <application path=\"/\"><virtualDirectory path=\"/\" physicalPath=\"BlueRoot\"/></application>\n     <application path=\"/api\" applicationPool=\"Native\"><virtualDirectory path=\"/\" physicalPath=\"Api\"/></application>\n     <application path=\"/modern\" applicationPool=\"Modern\"><virtualDirectory path=\"/\" physicalPath=\"Child\"/></application>\n     <application path=\"/unknown\" applicationPool=\"Missing\"><virtualDirectory path=\"/\" physicalPath=\"Other\"/></application>\n     <application path=\"/config\" applicationPool=\"Modern\"><virtualDirectory path=\"/\" physicalPath=\"External\"/></application>\n     <application path=\"/legacy\" applicationPool=\"Legacy\"><virtualDirectory path=\"/\" physicalPath=\"Old\"/></application>\n     <application path=\"/denied\" applicationPool=\"Modern\"><virtualDirectory path=\"/\" physicalPath=\"Denied\"/></application>\n     <application path=\"/broken\" applicationPool=\"Modern\"><virtualDirectory path=\"/\" physicalPath=\"Broken\"/></application>\n     <logFile enabled=\"false\"/>\n   </site>\n   <site id=\"5\" name=\"Green\">\n     <application path=\"/\"><virtualDirectory path=\"/\" physicalPath=\"GreenRoot\"/></application>\n     <application path=\"/child\"><virtualDirectory path=\"/\" physicalPath=\"GreenChild\"/></application>\n   </site>\n  </sites>\n </system.applicationHost>\n <system.webServer><handlers>\n   <add name=\"Old\" type=\"System.Web.PageHandlerFactory\" preCondition=\"integratedMode,runtimeVersionv2.0,bitness32\"/>\n   <add name=\"Managed\" type=\"System.Web.Handler\" preCondition=\"runtimeVersionv4.0,bitness64,integratedMode\"/>\n   <add name=\"Classic\" scriptProcessor=\"%windir%\\aspnet_isapi.dll\" preCondition=\"classicMode,bitness64\"/>\n </handlers></system.webServer>\n <location path=\"Green\" inheritInChildApplications=\"false\"><system.webServer><handlers><clear/></handlers></system.webServer></location>\n</configuration>",
+  "config": {
+    "BlueRoot": "<configuration><system.web><machineKey validationKey=\"NEVER_EXPORT\"/></system.web></configuration>",
+    "Api": "<configuration><system.webServer><handlers><clear/><add name=\"ASP.NET Core\" modules=\"AspNetCoreModuleV2\"/></handlers></system.webServer></configuration>",
+    "Child": "<configuration><system.webServer><handlers><remove name=\"Managed\"/></handlers></system.webServer></configuration>",
+    "External": "<configuration><system.webServer><handlers configSource=\"unopened\"/></system.webServer></configuration>",
+    "Broken": "<!DOCTYPE configuration [<!ENTITY test \"NEVER_EXPORT\">]><configuration/>"
+  },
+  "rows": [
+    {
+      "SiteId": "3",
+      "Path": "/",
+      "Pool": "Old Pool",
+      "CLR": "v2.0",
+      "Bits": "32",
+      "Mapping": "CONFIGURED",
+      "State": "WORKER"
+    },
+    {
+      "SiteId": "3",
+      "Path": "/api",
+      "Pool": "Native",
+      "CLR": "None",
+      "Bits": "64",
+      "Mapping": "NOT_OBSERVED",
+      "State": "UNKNOWN"
+    },
+    {
+      "SiteId": "3",
+      "Path": "/modern",
+      "Pool": "Modern",
+      "CLR": "v4.0",
+      "Bits": "64",
+      "Mapping": "NOT_OBSERVED",
+      "State": "WORKER"
+    },
+    {
+      "SiteId": "3",
+      "Path": "/unknown",
+      "Pool": "Missing",
+      "CLR": "Unknown",
+      "Bits": "Unknown",
+      "Mapping": "UNKNOWN",
+      "State": "UNKNOWN"
+    },
+    {
+      "SiteId": "3",
+      "Path": "/config",
+      "Pool": "Modern",
+      "CLR": "v4.0",
+      "Bits": "64",
+      "Mapping": "UNKNOWN",
+      "State": "WORKER"
+    },
+    {
+      "SiteId": "3",
+      "Path": "/legacy",
+      "Pool": "Legacy",
+      "CLR": "v4.0",
+      "Bits": "64",
+      "Mapping": "CONFIGURED",
+      "State": "UNKNOWN"
+    },
+    {
+      "SiteId": "3",
+      "Path": "/denied",
+      "Pool": "Modern",
+      "CLR": "v4.0",
+      "Bits": "64",
+      "Mapping": "UNKNOWN",
+      "State": "WORKER"
+    },
+    {
+      "SiteId": "3",
+      "Path": "/broken",
+      "Pool": "Modern",
+      "CLR": "v4.0",
+      "Bits": "64",
+      "Mapping": "UNKNOWN",
+      "State": "WORKER"
+    },
+    {
+      "SiteId": "5",
+      "Path": "/",
+      "Pool": "Modern",
+      "CLR": "v4.0",
+      "Bits": "64",
+      "Mapping": "NOT_OBSERVED",
+      "State": "WORKER"
+    },
+    {
+      "SiteId": "5",
+      "Path": "/child",
+      "Pool": "Modern",
+      "CLR": "v4.0",
+      "Bits": "64",
+      "Mapping": "CONFIGURED",
+      "State": "WORKER"
+    }
+  ]
+}

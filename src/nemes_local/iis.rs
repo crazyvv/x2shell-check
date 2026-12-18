@@ -1,4 +1,6 @@
 //! Local IIS inventory. A stopped service or missing W3C logs do not imply an absent role.
+mod dependencies;
+
 use super::{Scan, expand_env, reg_dword, reg_exists, reg_string, safe_path};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::json;
@@ -262,7 +264,14 @@ fn installation(s: &mut Scan) {
     }
     if components == Some(true) {
         let installed = |name| reg_dword(COMPONENTS, name) == Some(1);
-        let asp = installed("ASPNET45") || installed("ASPNET");
+        let features = [
+            reg_dword(COMPONENTS, "ASPNET45"),
+            reg_dword(COMPONENTS, "ASPNET"),
+        ];
+        let asp = features.contains(&Some(1));
+        if asp || features == [Some(0), Some(0)] {
+            s.data["AspNetFeature"] = json!(asp);
+        }
         if asp || installed("W3SVC") || installed("WebServer") {
             s.push("IISEvidence", json!("InetStp 组件"));
         }
@@ -504,6 +513,9 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
         let mut apps = 0;
         for app in site.children().filter(|n| n.has_tag_name("application")) {
             apps += 1;
+            if s.options.quick {
+                continue;
+            }
             for dir in app
                 .children()
                 .filter(|n| n.has_tag_name("virtualDirectory"))
@@ -550,7 +562,9 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
             s.gap("IISLog", "站点缺少有效 ID");
             continue;
         }
-        add_root(s, &format!(r"{directory}\W3SVC{id}"), "IISLog");
+        if !s.options.quick {
+            add_root(s, &format!(r"{directory}\W3SVC{id}"), "IISLog");
+        }
     }
     if count == 0 {
         s.gap("IIS", "没有可核对的站点配置");
@@ -602,6 +616,10 @@ fn read_sites(s: &mut Scan, xml: &Document<'_>) {
         "未检出全局 ASP.NET 注册，需核对应用配置"
     });
     sites(s, host);
+    dependencies::collect(s, host);
+    if s.options.quick {
+        return;
+    }
     if let Some(modules) = child(root, "system.webServer").and_then(|n| child(n, "globalModules")) {
         for entry in modules.children().filter(|n| n.has_tag_name("add")) {
             if s.expired() {
@@ -646,6 +664,8 @@ fn configuration(s: &mut Scan) -> anyhow::Result<()> {
 }
 
 pub(super) fn collect(s: &mut Scan) {
+    s.data["Applications"] = json!([]);
+    s.data["AspNetFeature"] = json!(null);
     installation(s);
     if configuration(s).is_err() {
         s.gap_en(
@@ -786,6 +806,23 @@ mod tests {
         assert_eq!(scan.data["Sites"][0]["LogFormat"], ETW_ONLY);
         assert_eq!(scan.data["GapGuide"][0]["Area"], "IISLog");
         assert!(scan.log_roots.is_empty());
+    }
+
+    #[test]
+    fn quick_inventory_does_not_visit_application_roots_or_query_live_workers() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/nemes-applications.json")).unwrap();
+        let doc = parse_xml(fixture["host"].as_str().unwrap()).unwrap();
+        let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+        scan.options.quick = true;
+        scan.data["Applications"] = json!([]);
+        scan.data["IISInstalled"] = json!(true);
+        scan.data["W3SVC"] = json!("Running");
+        read_sites(&mut scan, &doc);
+        assert!(scan.web_roots.is_empty() && scan.log_roots.is_empty());
+        assert_eq!(scan.data["Applications"][0]["CLR"], "v2.0");
+        assert_eq!(scan.data["Applications"][0]["Mapping"], "UNKNOWN");
+        assert_eq!(scan.data["Applications"][0]["State"], "UNKNOWN");
     }
 
     #[test]

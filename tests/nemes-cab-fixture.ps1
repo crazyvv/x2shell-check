@@ -132,6 +132,27 @@ function Test-LocalCabTransfer([string]$CabPath,[string]$Directory,[string]$CabS
     Write-Host "PowerShell CAB $($states -join ', ') / $gets GETs, $($fixture.Bytes) bytes, no installation"
 }
 
+# Keep the pinned source and real WinTrust path. Only simulate the target
+# OS and inventory so that a Server runner can exercise the Win11 CAB plan.
+function Test-OfflineCabImport([string]$CabPath,[string]$Parent,[string]$Sha) {
+    $copy=Join-Path $Parent 'check-nemesiis.ps1'
+    [IO.File]::Copy((Join-Path $PSScriptRoot '../scripts/check-nemesiis.ps1'),$copy)
+    . $copy
+    function Get-PackageStates($KBs) { @{KB5137299='ABSENT'} }
+    function Receive-NemesPackage { throw 'Offline verification must not use transport.' }
+    $fixtureHost=@{Elevated=$true;ProductType=1;Build=26300;Decision=@{Plan=@{MissingKBs='KB5137299'}}}
+    foreach ($expected in 'VERIFIED','CACHED') {
+        $output=Get-NemesLocalPackages $fixtureHost $CabPath $Parent
+        Add-NemesPackageCommands $output
+        $item=$output.Items[0]
+        if ($output.State -cne 'READY' -or $output.Source -cne 'Local' -or $output.LocalChecks[0].Scope -cne 'IMPORTED' -or
+            $item.State -cne $expected -or $item.KB -cne 'KB5137299' -or $item.PackageType -cne 'CAB' -or
+            $item.File -cne ($Sha+'.cab') -or $item.PrecheckCommand -notmatch 'Get-PackageInfo' -or
+            $item.InstallCommand -notmatch 'NoRestart') { throw "PowerShell offline CAB import failed at $expected." }
+    }
+    Write-Host 'PowerShell offline CAB verified, imported and rechecked. Manual commands were not executed.'
+}
+
 $root=Join-Path (Resolve-LocalPath $env:RUNNER_TEMP) ('nemes-cab-'+[guid]::NewGuid().ToString('N'))
 $msu=Join-Path $root 'KB5137299.msu'
 $name='Windows11.0-KB5137299-x64-NDP481.cab'
@@ -149,6 +170,9 @@ try {
     # After validating the sample, run both engines even when one test fails.
     $psFailure=$null
     try {
+        $offline=Join-Path $root 'Offline'
+        [void][IO.Directory]::CreateDirectory($offline)
+        Test-OfflineCabImport $cab $offline $cabSha256
         Test-LocalCabTransfer $cab (Join-Path $root 'Packages') $cabSha256 $cabSha1
         Test-LocalCabTransfer $cab (Join-Path $root 'Resumed') $cabSha256 $cabSha1 -Resume
         Test-LocalCabTransfer $cab (Join-Path $root 'Tampered') $cabSha256 $cabSha1 -Resume -Tamper
@@ -159,9 +183,9 @@ try {
     }
     $env:NEMES_TEST_CAB=$cab
     try {
-        $lines=@(& cargo test --offline --locked --bin x2shell-check kb5137299_real_cab_transfer -- --ignored --nocapture)
+        $lines=@(& cargo test --offline --locked --bin x2shell-check kb5137299_real_cab_ -- --ignored --nocapture)
         $lines | Write-Host
-        if ($LASTEXITCODE -ne 0 -or !($lines -match '^test result: ok\. 1 passed;')) { throw 'Rust CAB verification failed or did not run.' }
+        if ($LASTEXITCODE -ne 0 -or !($lines -match '^test result: ok\. 2 passed;')) { throw 'Rust CAB verification failed or did not run.' }
     } catch {
         if (!$psFailure) { throw }
         Write-Warning $_.Exception.Message

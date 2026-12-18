@@ -1,0 +1,211 @@
+//! Project evidence into an operator plan. Imported history never enters the decision engine.
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{fs::File, io::Read, path::Path};
+
+fn words(v: &Value) -> impl Iterator<Item = &str> {
+    v.as_str()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+}
+
+pub(super) fn add_remediation(data: &mut Value) {
+    let d = &data["Decision"];
+    let p = &d["Plan"];
+    let mut lines = Vec::new();
+    for kb in words(&p["KBs"]) {
+        let merged = kb == "KB5143581"
+            && data["Build"] == 14393
+            && words(&d["Framework"]["ApplicableKBs"]).any(|k| k == "KB5134786");
+        let mut parts = Vec::new();
+        if merged || words(&d["Framework"]["ApplicableKBs"]).any(|k| k == kb) {
+            let split = words(&d["Framework"]["ApplicableKBs"]).count() > 1;
+            if data["Net35"] == true
+                && (!split || matches!(kb, "KB5143581" | "KB5134786" | "KB5138063"))
+            {
+                parts.push(".NET 3.5");
+            }
+            if data["Net4Installed"] == true && (!split || matches!(kb, "KB5137295" | "KB5137297"))
+            {
+                parts.push(".NET 4.x");
+            }
+        }
+        if words(&d["IIS"]["ApplicableKBs"]).any(|k| k == kb) {
+            parts.push("Windows IIS");
+        }
+        let (state, zh, en) = if words(&p["MissingKBs"]).any(|k| k == kb) {
+            ("MISSING", "需补装", "Missing")
+        } else if words(&p["UnverifiedKBs"]).any(|k| k == kb) {
+            ("REVIEW", "待核实", "Review")
+        } else {
+            (
+                "REGISTERED",
+                "已登记，另核对生效状态",
+                "Registered. Check activation separately",
+            )
+        };
+        let evidence = ["Updates", "IISUpdates"]
+            .iter()
+            .flat_map(|k| data[*k].as_array().into_iter().flatten())
+            .find(|u| u["KB"] == kb && u["Found"] == true)
+            .and_then(|u| u["EvidenceKB"].as_str());
+        lines.push(json!({"KB":kb,"Components":parts.join(" + "),"State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":if merged {"KB5134786"} else {""}}));
+    }
+    data["Remediation"] = json!(lines);
+}
+
+pub(crate) fn compare_report(data: &Value, path: &Path) -> Result<Value> {
+    let path = super::safe_path(path, false)?;
+    ensure!(
+        path.is_file()
+            && path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("json")),
+        "请选择本机 JSON 文件 / Choose a local JSON file"
+    );
+    const MAX: u64 = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX,
+        "报告超过 16 MiB / Report exceeds 16 MiB"
+    );
+    let prior: Value =
+        serde_json::from_slice(bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes))
+            .map_err(|_| anyhow::anyhow!("报告不是有效的 JSON / Invalid report JSON"))?;
+    diff(data, &prior)
+}
+
+fn diff(data: &Value, prior: &Value) -> Result<Value> {
+    let host = data["Host"].as_str().unwrap_or_default();
+    ensure!(
+        !host.trim().is_empty()
+            && !host.eq_ignore_ascii_case("localhost")
+            && prior["Host"]
+                .as_str()
+                .is_some_and(|p| p.eq_ignore_ascii_case(host)),
+        "主机名不同或不可核实 / Host names differ or cannot be verified"
+    );
+    let stamp = |r: &Value| -> Result<_> {
+        chrono::DateTime::parse_from_rfc3339(r["StartUtc"].as_str().unwrap_or_default())
+            .ok()
+            .context("报告时间无效 / Invalid report timestamp")
+    };
+    let time = stamp(prior)?;
+    ensure!(
+        time < stamp(data)?,
+        "请选择较早的报告 / Select an earlier report"
+    );
+    for key in ["IIS", "Framework"] {
+        let d = &prior["Decision"][key];
+        ensure!(
+            d["CVE"] == data["Decision"][key]["CVE"]
+                && d["CVE"].is_string()
+                && d["PatchState"].is_string(),
+            "请选择双漏洞自查报告 / Select a dual-CVE assessment"
+        );
+    }
+    // Allow-list scalar data. Never copy server URLs, paths, advice or command text.
+    let mut out = vec![];
+    for (zh, en, path) in [
+        ("工具版本", "Tool version", "/ToolVersion"),
+        ("基线日期", "Baseline", "/BaselineDate"),
+        ("扫描模式", "Scan mode", "/CheckMode"),
+        ("回溯天数", "Days", "/Days"),
+        ("系统内部版本", "Build", "/Build"),
+        ("系统修订号", "UBR", "/UBR"),
+        ("综合退出码", "Overall exit code", "/Decision/ExitCode"),
+        (
+            "142748 补丁",
+            "142748 patch",
+            "/Decision/Framework/PatchState",
+        ),
+        (
+            "142748 重启",
+            "142748 reboot",
+            "/Decision/Framework/Restart",
+        ),
+        (
+            "142748 线索",
+            "142748 indicators",
+            "/Decision/Framework/IncidentState",
+        ),
+        ("105519 补丁", "105519 patch", "/Decision/IIS/PatchState"),
+        ("105519 重启", "105519 reboot", "/Decision/IIS/Restart"),
+        (
+            "105519 线索",
+            "105519 indicators",
+            "/Decision/IIS/IncidentState",
+        ),
+        (
+            "缺失补丁数",
+            "Missing packages",
+            "/Decision/Plan/MissingCount",
+        ),
+        ("缺失补丁", "Missing KBs", "/Decision/Plan/MissingKBs"),
+        (
+            "待核实补丁",
+            "Unverified KBs",
+            "/Decision/Plan/UnverifiedKBs",
+        ),
+        ("可疑请求", "Requests", "/Counts/Request"),
+        ("可疑脚本", "Web shells", "/Counts/WebShell"),
+        ("异常进程", "Processes", "/Counts/Process"),
+        ("审计覆盖", "Coverage", "/Decision/CoverageState"),
+    ] {
+        let val = |r: &Value| -> String {
+            match r.pointer(path) {
+                Some(Value::Number(n)) => n.to_string(),
+                Some(Value::String(s))
+                    if s.len() <= 192
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || " _.,-".contains(c)) =>
+                {
+                    if s.is_empty() {
+                        "—".into()
+                    } else {
+                        s.clone()
+                    }
+                }
+                _ => "UNKNOWN".into(),
+            }
+        };
+        let before = val(prior);
+        let after = val(data);
+        out.push(json!({"MetricZh":zh,"MetricEn":en,"Before":before,"After":after,"Changed":before!=after}));
+    }
+    Ok(json!({"PreviousUtc":time.to_utc().to_rfc3339(),"Rows":out}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example() -> Value {
+        json!({"Host":"SERV","StartUtc":"2026-12-14T00:00:00Z","Build":14393,"Net35":true,"Net4Installed":true,
+            "Decision":{"Framework":{"CVE":"CVE-2026-142748","PatchState":"UNKNOWN","ApplicableKBs":"KB5134786,KB5137295"},
+            "IIS":{"CVE":"CVE-2026-105519","PatchState":"UNKNOWN","ApplicableKBs":"KB5143581"},
+            "Plan":{"KBs":"KB5137295, KB5143581","UnverifiedKBs":"KB5143581","MissingKBs":"KB5137295"}}})
+    }
+    #[test]
+    fn merge_leaves_48_separate() {
+        let mut d = example();
+        add_remediation(&mut d);
+        assert_eq!(d["Remediation"][0]["Components"], ".NET 4.x");
+        assert_eq!(d["Remediation"][1]["Components"], ".NET 3.5 + Windows IIS");
+        assert_eq!(d["Remediation"][1]["State"], "REVIEW");
+    }
+    #[test]
+    fn previous_report_is_scoped_and_untrusted() {
+        let d = example();
+        let mut p = d.clone();
+        assert!(diff(&d, &p).is_err());
+        p["StartUtc"] = json!("2026-12-12T00:00:00Z");
+        p["Decision"]["IIS"]["PatchState"] = json!("<bad>");
+        let v = diff(&d, &p).unwrap();
+        assert!(!v.to_string().contains("bad"));
+        p["Host"] = json!("other");
+        assert!(diff(&d, &p).is_err());
+    }
+}

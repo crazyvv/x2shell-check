@@ -465,6 +465,10 @@ fn stage(
         if row["State"] != "PLANNED" {
             continue;
         }
+        if transfer::cancelled() {
+            row["State"] = json!("CANCELLED");
+            continue;
+        }
         if automatic
             && packages.last().is_some_and(|p| {
                 !p.prerequisites.iter().all(|dep| {

@@ -157,12 +157,19 @@ const INCIDENT_FIELDS: &[(&str, &str, &str)] = &[
         "IncidentAdvice",
         "排查建议 / Investigation steps",
     ),
+    ("入口关联", "Attribution", ""),
+    (
+        "入口关联说明",
+        "AttributionDescription",
+        "入口关联 / Entry point attribution",
+    ),
 ];
 
 fn incident_properties(field: &str) -> (&str, &str) {
     match field {
         "IncidentDescription" => ("IncidentStateZh", "IncidentStateEn"),
         "CoverageDescription" => ("CoverageStateZh", "CoverageStateEn"),
+        "AttributionDescription" => ("AttributionZh", "AttributionEn"),
         "IncidentAdvice" => ("IncidentAdvice", "IncidentAdviceEn"),
         _ => (field, field),
     }
@@ -304,6 +311,13 @@ pub(crate) fn oss_item_message(
     download: &Value,
     code: &str,
 ) -> Option<(&'static str, &'static str)> {
+    if download["Source"] == "Local" {
+        return match code {
+            "VERIFIED" => Some(("已校验并导入", "Verified and imported")),
+            "MISSING" => Some(("未找到通过校验的本地包", "No verified local package found")),
+            _ => None,
+        };
+    }
     if download["Source"] != "OSS" {
         return None;
     }
@@ -336,7 +350,41 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         let zh = text(&super::labels()[group][key]);
         if english { super::en(&zh) } else { zh }
     };
-    if download["Source"] == "OSS" {
+    if download["Source"] == "Local" {
+        results.push(if english {
+            "Offline verification. Only required packages with a verified identity are copied. No installation.".into()
+        } else {
+            "离线校验。仅将本机计划所需且核验通过的包复制到补丁目录，不执行安装。".into()
+        });
+        for check in rows(&download["LocalChecks"]) {
+            let (zh, en) = match check["Scope"].as_str() {
+                Some("IMPORTED") => ("已校验并导入", "Verified and imported"),
+                Some("OTHER_SYSTEM") => ("适用于其他系统", "Other system"),
+                Some("COVERED") => ("本机已覆盖，无需导入", "Already covered on this host"),
+                Some("REVIEW") => (
+                    "本机适用性待核实，仅校验",
+                    "Verification only, host applicability unconfirmed",
+                ),
+                Some("BLOCKED") => ("前置包未就绪", "Missing prerequisite"),
+                _ => (
+                    "不在本机可执行计划内，仅校验",
+                    "Verification only, outside the current plan",
+                ),
+            };
+            let state = text(&check["State"]);
+            let status = if matches!(state.as_str(), "CACHED" | "VERIFIED") {
+                format!(
+                    "{} {} · {}",
+                    text(&check["KB"]),
+                    text(&check["PackageType"]),
+                    if english { en } else { zh }
+                )
+            } else {
+                format!("{state} · {}", localized("DownloadItem", &state))
+            };
+            results.push(format!("• {}    {status}", text(&check["Name"])));
+        }
+    } else if download["Source"] == "OSS" {
         results.push(format!("OSS · CSV    {}", text(&download["Server"])));
         if rows(&download["Items"])
             .iter()
@@ -389,7 +437,7 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
     if let Some(response) = server_response(detail, download["State"] == "WSUS_ERROR") {
         results.push(response);
     }
-    if download["Mode"] == "MANUAL" {
+    if download["Mode"] == "MANUAL" && download["Source"] != "Local" {
         let title = if english {
             "Manual selection"
         } else {
@@ -531,6 +579,13 @@ pub(crate) fn download_lines(data: &Value) -> String {
         .unwrap_or_else(|| {
             let code = en["DownloadState"].as_str().unwrap_or("OFFLINE");
             let status = text(&super::labels()["Download"][code]);
+            if data["Downloads"]["Source"] == "Local" {
+                return if code == "READY" {
+                    "离线校验完成 / Offline verification complete".to_owned()
+                } else {
+                    "离线校验或导入未完成 / Offline verification or import incomplete".to_owned()
+                };
+            }
             let title = if data["Downloads"]["Source"] == "OSS" {
                 "OSS 补丁包 / OSS packages"
             } else {
@@ -1094,6 +1149,10 @@ fn cell(data: &Value, table: &str, row: &Value, key: &str) -> String {
         (_, "Area" | "Type") | ("Channels", "Name") => labeled(data, "Area", &raw),
         (_, "State") if table == "Disk" || table == "Workers" => labeled(data, "State", &raw),
         (_, "Kind" | "Precision" | "BootRelation" | "CurrentState") => labeled(data, key, &raw),
+        (_, "MetricZh" | "ReasonZh" | "StatusZh" | "StateZh" | "MappingZh" | "AdviceZh") => pair(
+            &raw,
+            &text(&row[format!("{}En", key.trim_end_matches("Zh"))]),
+        ),
         (_, "NextStepZh") => pair(&raw, &text(&row["NextStepEn"])),
         (_, "Reason" | "State" | "LogFormat" | "Rule" | "Evidence") => {
             pair(&raw, &text(&row[format!("{key}En")]))
@@ -1468,6 +1527,66 @@ fn check_details(data: &Value) -> String {
     out
 }
 
+fn review_html(data: &Value) -> String {
+    let mut out = String::new();
+    if data["CheckMode"] == "QUICK" {
+        out.push_str("<p class='note'>快速检查未排查入侵。请用管理员权限深度检查。<span lang='en'>Quick mode omits intrusion checks. Run a deep scan as administrator.</span></p>");
+    }
+    let p = &data["HostProfile"];
+    if p.is_object() {
+        out.push_str(&format!(
+            "<h2>版本识别依据 / System identification</h2><p>{}</p><p>{}</p>",
+            pair(&text(&p["ReasonZh"]), &text(&p["ReasonEn"])),
+            pair(&text(&p["FrameworkZh"]), &text(&p["FrameworkEn"]))
+        ));
+    }
+    if !rows(&data["Remediation"]).is_empty() {
+        out.push_str(&table(
+            data,
+            "Remediation",
+            "本机修复方案 / Local remediation",
+            rows(&data["Remediation"]),
+            &[
+                ("KB", "补丁", "Update"),
+                ("Components", "组件", "Components"),
+                ("Includes", "合并覆盖", "Includes"),
+                ("EvidenceKB", "已登记", "Registered"),
+                ("StatusZh", "操作", "Action"),
+            ],
+        ));
+    }
+    if !rows(&data["PatchTimeline"]).is_empty() {
+        out.push_str(&table(
+            data,
+            "PatchTimeline",
+            "补丁生效时间线 / Patch timeline",
+            rows(&data["PatchTimeline"]),
+            &[
+                ("CVE", "漏洞", "CVE"),
+                ("Source", "类型", "Source"),
+                ("ReasonZh", "安装与启动顺序", "Installation and boot order"),
+            ],
+        ));
+    }
+    let diff = &data["Comparison"];
+    if diff.is_object() {
+        out.push_str(&format!("<p class='note'>{} · 按主机名匹配，请核对基线、时段及覆盖范围。线索减少不能证明入侵已清除。<span lang='en'>Matched by host name. Check baseline, period and coverage. Fewer findings do not prove eradication.</span></p>",escape(&text(&diff["PreviousUtc"]))));
+        out.push_str(&table(
+            data,
+            "Comparison",
+            "整改前后对比 / Before and after",
+            rows(&diff["Rows"]),
+            &[
+                ("MetricZh", "项目", "Check"),
+                ("Before", "上次", "Previous"),
+                ("After", "本次", "Current"),
+                ("Changed", "有变化", "Changed"),
+            ],
+        ));
+    }
+    out
+}
+
 fn html(data: &Value) -> String {
     let summary = &data["SummaryEn"];
     let exit = summary["ExitCode"].as_u64().unwrap_or(3);
@@ -1584,7 +1703,7 @@ fn html(data: &Value) -> String {
                 .map_or_else(|| pair("未采集", "Not collected"), |n| n.to_string())
         }),
         gap_guide = section("GapGuide", "采集缺口 / Coverage gaps", GAP_GUIDE),
-        check_details = check_details(data),
+        check_details = format_args!("{}{}", review_html(data), check_details(data)),
         updates = update_tables(
             data,
             "Updates",
@@ -1600,6 +1719,24 @@ fn html(data: &Value) -> String {
         logs = section("Logs", "日志回溯 / Request logs", LOGS),
         channels = section("Channels", "审计通道 / Audit channels", CHANNELS),
         sites = section("Sites", "站点 / Sites", SITES),
+        applications = if rows(&data["Applications"]).is_empty() {
+            String::new()
+        } else {
+            section(
+                "Applications",
+                "站点依赖 / Application dependencies",
+                &[
+                    ("Site", "站点", "Site"),
+                    ("Path", "路径", "Path"),
+                    ("Pool", "应用程序池", "Pool"),
+                    ("CLR", "运行时", "CLR"),
+                    ("Bits", "位数", "Bitness"),
+                    ("StateZh", "运行证据", "Activity"),
+                    ("MappingZh", "映射", "Mapping"),
+                    ("AdviceZh", "依赖核实", "Dependency check"),
+                ],
+            )
+        },
         modules = section("Modules", "IIS 全局模块 / IIS global modules", MODULES),
     )
 }
@@ -1723,6 +1860,37 @@ pub(super) fn console(data: &Value) -> String {
         "Defender 历史日志单独检查。 / Defender event history is checked separately.".to_owned(),
     ];
     let mut output = lines.join("\n");
+    if data["CheckMode"] == "QUICK" {
+        output.push_str("\n快速检查未排查入侵 / Quick mode omits intrusion checks.");
+    }
+    for r in rows(&data["Remediation"]) {
+        output.push_str(&format!(
+            "\n{}   {}   {} / {}",
+            text(&r["KB"]),
+            text(&r["Components"]),
+            text(&r["StatusZh"]),
+            text(&r["StatusEn"])
+        ));
+    }
+    for r in rows(&data["PatchTimeline"]) {
+        output.push_str(&format!(
+            "\n{}   {}",
+            text(&r["ReasonZh"]),
+            text(&r["ReasonEn"])
+        ));
+    }
+    for r in rows(&data["Comparison"]["Rows"])
+        .iter()
+        .filter(|r| r["Changed"] == true)
+    {
+        output.push_str(&format!(
+            "\n{} / {}   {} → {}",
+            text(&r["MetricZh"]),
+            text(&r["MetricEn"]),
+            text(&r["Before"]),
+            text(&r["After"])
+        ));
+    }
     if !rows(&data["Decision"]["HostLinks"]).is_empty() {
         output.push_str("\n主机行为时间线 / Host activity timeline\n");
         output.push_str(&value("主机关联", "HostLinks"));

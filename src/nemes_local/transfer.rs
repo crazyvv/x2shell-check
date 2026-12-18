@@ -2,7 +2,12 @@
 //! No proxy discovery, executable invocation, certificate downloads by WinTrust
 //! or updates to servicing policy. Diagnostic excerpts never affect decisions.
 
+mod checkpoint;
 mod diagnostic;
+mod progress;
+pub(crate) use progress::cancelled;
+#[cfg(feature = "desktop")]
+pub(crate) use progress::{cancel_download, download_progress, pause_download, reset_download};
 mod recovery;
 use super::{
     downloads::{FetchResult, parse_oss_url, parse_url, valid_oss_address},
@@ -96,6 +101,10 @@ enum Source {
     Oss,
 }
 
+pub(super) fn accepting_requests() -> bool {
+    progress::ready().is_some()
+}
+
 pub(super) fn fetch(
     dir: &Path,
     url: &str,
@@ -179,8 +188,18 @@ fn fetch_file(
     };
     let mut message = None;
     let mut progress = Recovery::default();
-    let result = acquire(dir, &name, expected, |file| {
-        receive_package(file, size, &mut message, &mut progress, || {
+    if !accepting_requests() {
+        return failure(Issue::cancelled(), None);
+    }
+    let key = checkpoint::key(
+        url,
+        &name,
+        size,
+        matches!(source, Source::Oss),
+        skip_certificate_check,
+    );
+    let result = acquire_inner(dir, &name, expected, Some(&key), |file, log| {
+        receive_checked(file, log, size, &mut message, &mut progress, || {
             open_request(host, port, path, pinned_ip, false, security)
         })
     });
@@ -190,10 +209,43 @@ fn fetch_file(
     }
 }
 
-// Never reuse a partial file from a prior run. Each request reopens the
-// same validated location, IP pin and security settings inside this one GET loop.
+// Direct test calls have no journal and must always use a new file.
+#[cfg(test)]
 fn receive_package(
     file: &mut File,
+    size: u64,
+    message: &mut Option<String>,
+    progress: &mut Recovery,
+    open: impl FnMut() -> HttpResult<Prepared>,
+) -> Transfer<()> {
+    receive_checked(file, None, size, message, progress, open)
+}
+
+struct Sink<'a> {
+    file: &'a mut File,
+    log: Option<&'a mut File>,
+    journal: checkpoint::Journal,
+}
+impl Write for Sink<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(data)?;
+        if let Some(log) = self.log.as_mut() {
+            self.journal.append(log, &data[..written])?;
+        }
+        progress::advanced(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+// The prefix is bound to a pinned catalog identity and selected endpoint.
+// Keep the same validated location, IP pin and security mode on each GET.
+fn receive_checked(
+    file: &mut File,
+    log: Option<&mut File>,
     size: u64,
     message: &mut Option<String>,
     progress: &mut Recovery,
@@ -203,12 +255,16 @@ fn receive_package(
     if !(1..=MAX_SIZE).contains(&size) {
         return Err(Issue::new("Request", "PACKAGE_METADATA"));
     }
-    let deadline = started + recovery::timeout(size);
-    let mut offset = 0;
-    if saved_length(file)? != 0 {
+    let mut deadline = started + recovery::timeout(size);
+    let mut offset = saved_length(file)?;
+    if offset > size || (offset > 0 && log.is_none()) {
         return Err(Issue::new("Write", "NONEMPTY_STAGE"));
     }
+    progress::begin(size, offset);
+    let journal = checkpoint::Journal::default();
+    let mut sink = Sink { file, log, journal };
     while offset < size {
+        deadline += progress::ready().ok_or_else(|| Issue::cancelled().bytes(offset))?;
         if Instant::now() >= deadline {
             return Err(
                 Issue::http(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT)).bytes(offset),
@@ -245,13 +301,23 @@ fn receive_package(
                 // Range ignored. Only a valid full 200 can replace the prefix.
                 // A failure during this restart is final, even after progress.
                 restarted = true;
-                file.rewind()
-                    .and_then(|_| file.set_len(0))
+                sink.file
+                    .rewind()
+                    .and_then(|_| sink.file.set_len(0))
                     .map_err(|e| Issue::io("Write", "RESET_FILE", e))?;
+                if let Some(log) = sink.log.as_mut() {
+                    sink.journal
+                        .restart(log)
+                        .map_err(|e| Issue::io("Write", "RESET_FILE", e))?;
+                }
+                progress::begin(size, 0);
             }
-            read_data(request, kind, length, file, deadline).map_err(Issue::http)
+            read_data(request, kind, length, &mut sink, &mut deadline).map_err(Issue::http)
         })();
-        let saved = saved_length(file)?;
+        let saved = saved_length(sink.file)?;
+        if cancelled() {
+            return Err(Issue::cancelled().bytes(saved));
+        }
         match result {
             Ok(()) if saved == target => progress.completed(),
             Ok(()) => return Err(Issue::new("Write", "FILE_LENGTH").bytes(saved)),
@@ -260,7 +326,10 @@ fn receive_package(
                     && (offset..target).contains(&saved)
                     && issue.recoverable_get(saved > 0 || target < size)
                     && Instant::now() < deadline
-                    && progress.retry(offset, saved) => {}
+                    && progress.retry(offset, saved) =>
+            {
+                progress::retry()
+            }
             Err(issue) => return Err(issue.bytes(saved)),
         }
         offset = saved;
@@ -288,6 +357,16 @@ fn acquire(
     name: &str,
     expected: Expected<'_>,
     receive: impl FnOnce(&mut File) -> Transfer<()>,
+) -> Transfer<(&'static str, String)> {
+    acquire_inner(dir, name, expected, None, |file, _| receive(file))
+}
+
+fn acquire_inner(
+    dir: &Path,
+    name: &str,
+    expected: Expected<'_>,
+    key: Option<&str>,
+    receive: impl FnOnce(&mut File, Option<&mut File>) -> Transfer<()>,
 ) -> Transfer<(&'static str, String)> {
     // Create only the leaf under the administrator-provisioned directory.
     let dir = safe_path(dir, true).map_err(|e| Issue::path("Directory", e))?;
@@ -324,16 +403,106 @@ fn acquire(
 
     let ext = if name.ends_with(".cab") { "cab" } else { "msu" };
     let path = dir.join(format!(".{:032x}.partial.{ext}", rand::random::<u128>()));
-    let mut temp = Staged::create(&path).map_err(|e| Issue::io("Create", "TEMP_CREATE", e))?;
-    receive(&mut temp.file)?;
+    let open = |suffix: &str| -> Transfer<Staged> {
+        let key = key.expect("network-only checkpoint");
+        let leaf = safe_path(&dir.join(format!(".{key}.{suffix}")), true)
+            .map_err(|e| Issue::path("Cache", e))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&leaf)
+            .map_err(|e| Issue::io("Create", "TEMP_CREATE", e))?;
+        check_handle(&file, false).map_err(|_| Issue::new("Cache", "UNSAFE_FILE"))?;
+        Ok(Staged {
+            file,
+            published: false,
+        })
+    };
+    let mut temp = if key.is_some() && expected.size > checkpoint::BLOCK {
+        let mut data = open("part")?;
+        let mut log = open("checksums")?;
+        checkpoint::restore(&mut data.file, &mut log.file, expected.size)
+            .map_err(|e| Issue::io("Cache", "OPEN_CACHE", e))?;
+        if let Err(issue) = receive(&mut data.file, Some(&mut log.file)) {
+            if issue.retain_prefix() && log.file.metadata().is_ok_and(|m| m.len() >= 32) {
+                data.published = true;
+                log.published = true;
+            }
+            return Err(issue);
+        }
+        // WinTrust may inspect the file extension. Use a random, non-final
+        // file name for that check, still holding the original, locked file.
+        data.rename(&path)
+            .map_err(|e| Issue::io("Publish", "RENAME_FILE", e))?;
+        data
+    } else {
+        let mut temp = Staged::create(&path).map_err(|e| Issue::io("Create", "TEMP_CREATE", e))?;
+        receive(&mut temp.file, None)?;
+        temp
+    };
     temp.file
         .sync_all()
         .map_err(|e| Issue::io("Write", "FLUSH_FILE", e))?;
     // Validate the bytes on disk, through the original open handle.
     let measured = verify(&mut temp.file, &path, expected)?;
+    if key.is_some() && cancelled() {
+        return Err(Issue::cancelled().bytes(expected.size));
+    }
     temp.publish(&target)
         .map_err(|e| Issue::io("Publish", "RENAME_FILE", e).bytes(expected.size))?;
     Ok(("VERIFIED", measured))
+}
+
+// Keep the original handle locked during validation and copying. Always verify
+// the staged bytes or the existing pinned cache separately before use.
+pub(super) fn local_package(
+    source: &Path,
+    destination: Option<&Path>,
+    sha1: &str,
+    sha256: &str,
+    size: u64,
+    cab: bool,
+) -> FetchResult {
+    let run = || -> Transfer<(&str, String, String)> {
+        let path = safe_path(source, false).map_err(|e| Issue::path("Verify", e))?;
+        let mut input = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+            .map_err(|e| Issue::io("Verify", "READ_FILE", e))?;
+        let expected = Expected { sha1, sha256, size };
+        let name = expected
+            .filename(cab)
+            .ok_or_else(|| Issue::new("Verify", "PACKAGE_METADATA"))?;
+        let hash = verify(&mut input, &path, expected)?;
+        let Some(dir) = destination else {
+            return Ok(("VERIFIED", String::new(), hash));
+        };
+        let (state, measured) = acquire(dir, &name, expected, |target| {
+            input
+                .rewind()
+                .map_err(|e| Issue::io("Verify", "READ_FILE", e))?;
+            io::copy(&mut input, target).map_err(|e| Issue::io("Write", "WRITE_FILE", e))?;
+            Ok(())
+        })?;
+        Ok((state, name, measured))
+    };
+    match run() {
+        Ok((state, name, hash)) => (state, name, hash, None, None),
+        Err(issue) => (
+            issue.state,
+            String::new(),
+            String::new(),
+            None,
+            Some(issue.detail(size)),
+        ),
+    }
 }
 
 fn check_handle(file: &File, directory: bool) -> Outcome<()> {
@@ -466,7 +635,10 @@ fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<Stri
     let mut magic = [0u8; 8];
     file.read_exact(&mut magic).map_err(read_error)?;
     if !package_header(&magic)
-        || (path.extension().is_some_and(|v| v == "cab") && !magic.starts_with(b"MSCF"))
+        || (path
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("cab"))
+            && !magic.starts_with(b"MSCF"))
     {
         return Err(Issue::new("Verify", "PACKAGE_FORMAT").bytes(length));
     }
@@ -477,8 +649,8 @@ fn package_header(magic: &[u8; 8]) -> bool {
     magic.starts_with(b"MSCF") || magic == b"MSWIM\0\0\0"
 }
 
-// Both publication and cleanup act on the handle that was opened with
-// CREATE_NEW. No pathname-based replacement, deletion or copying is used.
+// Publication, renaming and cleanup act only on the original handles.
+// A checkpoint is never opened with truncation, or written through a link.
 struct Staged {
     file: File,
     published: bool,
@@ -501,6 +673,12 @@ impl Staged {
     }
 
     fn publish(mut self, target: &Path) -> io::Result<()> {
+        self.rename(target)?;
+        self.published = true;
+        Ok(())
+    }
+
+    fn rename(&self, target: &Path) -> io::Result<()> {
         let name: Vec<u16> = target.as_os_str().encode_wide().collect();
         // FILE_RENAME_INFO has a flexible UTF-16 tail. Allocate aligned storage.
         let bytes = name.len() * size_of::<u16>();
@@ -526,7 +704,6 @@ impl Staged {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        self.published = true;
         Ok(())
     }
 }
@@ -1292,7 +1469,7 @@ fn receive_body(
         Response::Package(size) => recovery::timeout(size),
         Response::ErrorText => Duration::from_millis(1500),
     };
-    read_data(request, kind, length, output, started + timeout)
+    read_data(request, kind, length, output, &mut (started + timeout))
 }
 
 fn response_length(
@@ -1342,13 +1519,16 @@ fn read_data(
     kind: Response,
     length: Option<u64>,
     output: &mut impl Write,
-    deadline: Instant,
+    deadline: &mut Instant,
 ) -> HttpResult<()> {
     let mut remaining = length.unwrap_or(MAX_SOAP);
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let mut count = 0;
-        if Instant::now() >= deadline {
+        if matches!(kind, Response::Package(_)) {
+            *deadline += progress::ready().ok_or(TransportError("Cancelled", 0))?;
+        }
+        if Instant::now() >= *deadline {
             return Err(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT));
         }
         // SAFETY: each read is synchronous and bounded by the live buffer.
@@ -1363,7 +1543,7 @@ fn read_data(
         {
             return Err(last_error("WinHttpReadData"));
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= *deadline {
             return Err(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT));
         }
         if count == 0 {
@@ -2176,6 +2356,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cancelled_stage_resumes_at_checked_boundary_and_rejects_bad_final_digest() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Packages");
+        let size = checkpoint::BLOCK + 4;
+        let digest = "0".repeat(64);
+        let expected = Expected {
+            sha1: "",
+            sha256: &digest,
+            size,
+        };
+        let name = expected.filename(true).unwrap();
+        let key = checkpoint::key(URL, &name, size, false, false);
+        let interrupted = acquire_inner(&dir, &name, expected, Some(&key), |file, log| {
+            let mut sink = Sink {
+                file,
+                log,
+                journal: checkpoint::Journal::default(),
+            };
+            sink.write_all(&vec![0x41; checkpoint::BLOCK as usize + 1])
+                .unwrap();
+            Err(Issue::cancelled())
+        });
+        assert_eq!(interrupted.unwrap_err().state, "CANCELLED");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert!(!dir.join(&name).exists());
+
+        let resumed = acquire_inner(&dir, &name, expected, Some(&key), |file, log| {
+            assert_eq!(saved_length(file)?, checkpoint::BLOCK);
+            let (port, worker) = serve_get(Some((checkpoint::BLOCK, size - 1)), |mut stream| {
+                stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1048576-1048579/1048580\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntail").unwrap();
+            });
+            receive_checked(file, log, size, &mut None, &mut Recovery::default(), || {
+                loopback(port)
+            })?;
+            worker.join().unwrap();
+            Ok(())
+        });
+        assert_eq!(resumed.unwrap_err().state, HASH_ERROR);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn hard_linked_recovery_data_is_never_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Packages");
+        fs::create_dir(&dir).unwrap();
+        let size = checkpoint::BLOCK + 1;
+        let digest = "0".repeat(64);
+        let expected = Expected {
+            sha1: "",
+            sha256: &digest,
+            size,
+        };
+        let name = expected.filename(true).unwrap();
+        let key = checkpoint::key(URL, &name, size, false, false);
+        let other = root.path().join("user-file");
+        fs::write(&other, b"unchanged").unwrap();
+        let partial = dir.join(format!(".{key}.part"));
+        fs::hard_link(&other, &partial).unwrap();
+        assert!(
+            acquire_inner(&dir, &name, expected, Some(&key), |_, _| panic!(
+                "must not receive"
+            ))
+            .is_err()
+        );
+        assert_eq!(fs::read(&other).unwrap(), b"unchanged");
+        assert_eq!(fs::read(&partial).unwrap(), b"unchanged");
     }
 
     #[test]

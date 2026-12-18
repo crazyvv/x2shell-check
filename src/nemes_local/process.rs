@@ -374,7 +374,44 @@ struct Trace {
     role: Role,
 }
 
-fn worker_guid(text: &str) -> Option<String> {
+pub(super) fn worker_pool(text: &str) -> Option<&str> {
+    // Restrict parsing to the first IIS launch option. Never retain the rest
+    // of the command line or infer the worker from an arbitrary argument.
+    static POOL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r#"(?i)^\s*(?:"(?:[^"\r\n]*[\\/])?w3wp\.exe"|(?:\S*[\\/])?w3wp\.exe)\s+-ap\s+(?:"([^"\r\n]{1,128})"|([^\s"]{1,128}))(?:\s|$)"#
+    ).unwrap()
+    });
+    let found = POOL.captures(text)?;
+    Some(found.get(1).or_else(|| found.get(2))?.as_str())
+}
+
+// A shared pool or a partial inventory cannot identify the originating site.
+// Never join a historical record to a current PID, which Windows may reuse.
+fn pool_sites(data: &Value) -> HashMap<String, u32> {
+    let mut unique = HashMap::new();
+    if !data["Gaps"]["IIS | 应用依赖检查达到数量或时间上限"].is_null()
+        || !data["Gaps"]["IIS | 配置引用外部文件，未展开"].is_null()
+    {
+        return unique;
+    }
+    for app in data["Applications"].as_array().into_iter().flatten() {
+        let Some(pool) = app["Pool"].as_str().filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        let site = app["SiteId"]
+            .as_str()
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or_default();
+        let slot = unique.entry(pool.to_lowercase()).or_insert(site);
+        if *slot != site {
+            *slot = 0;
+        }
+    }
+    unique
+}
+
+pub(super) fn worker_guid(text: &str) -> Option<String> {
     static GUID: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$").unwrap()
     });
@@ -394,6 +431,7 @@ struct History<'a> {
     seen: HashSet<(bool, u64)>,
     // A zero value marks a conflicting worker identity for this entire scan.
     worker_pids: HashMap<String, u32>,
+    worker_pools: HashMap<String, String>,
     traces: BTreeMap<String, Vec<Trace>>,
     children: Vec<Child>,
 }
@@ -438,6 +476,16 @@ impl<'a> History<'a> {
                     *known = 0;
                     self.traces.remove(key);
                     s.gap(&e.channel, "工作进程审计记录缺少有效的进程标识或记录号");
+                }
+            }
+            if !e.get("WorkerPool").is_empty() {
+                let pool = e.get("WorkerPool").to_lowercase();
+                let slot = self
+                    .worker_pools
+                    .entry(key.clone())
+                    .or_insert_with(|| pool.clone());
+                if *slot != pool {
+                    slot.clear();
                 }
             }
             if self.worker_pids.get(key) == Some(&0) {
@@ -533,6 +581,7 @@ fn correlated(events: &mut [Trace]) -> Option<(DateTime<Utc>, Value)> {
                             "CVE": "CVE-2026-142748",
                             "ChildPID": event.pid,
                             "WindowStartUtc": sources[0].at,
+                            "ChainDurationMs": (event.at - sources[0].at).num_milliseconds(),
                             "CompilerRecords": sources.map(|e| format!("Sysmon1 #{}", e.record)).join(", "),
                             "ImageRecord": format!("Sysmon7 #{image}"),
                             "ChildRecord": format!("Sysmon1 #{}", event.record),
@@ -872,9 +921,21 @@ pub(super) fn collect(s: &mut Scan, events: &[Event]) {
 }
 
 fn report(s: &mut Scan, history: History<'_>) {
+    let sites = pool_sites(&s.data);
+    let tag = |details: &mut Value, guid: &str| {
+        if let Some(&site) = history
+            .worker_pools
+            .get(guid)
+            .and_then(|pool| sites.get(pool))
+            && site > 0
+        {
+            details["SiteId"] = json!(site);
+        }
+    };
     for (guid, mut traces) in history.traces {
         if let Some((at, mut details)) = correlated(&mut traces) {
             details["WorkerGuid"] = json!(guid);
+            tag(&mut details, &guid);
             if let Some(pid) = history.worker_pids.get(&guid) {
                 details["WorkerPID"] = json!(pid);
             }
@@ -910,6 +971,7 @@ fn report(s: &mut Scan, history: History<'_>) {
                     .filter(|id| history.worker_pids.get(id) != Some(&0))
                 {
                     details["WorkerGuid"] = json!(guid);
+                    tag(&mut details, &guid);
                 }
                 if let Some(child_pid) = obs.pid {
                     details["ChildPID"] = json!(child_pid);
@@ -925,6 +987,23 @@ fn report(s: &mut Scan, history: History<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_unique_application_pool_can_identify_a_site() {
+        assert_eq!(
+            worker_pool(r#""C:\Windows\System32\inetsrv\w3wp.exe" -ap "My Pool" -v private"#),
+            Some("My Pool")
+        );
+        assert_eq!(worker_pool("w3wp.exe -ap Demo"), Some("Demo"));
+        assert_eq!(worker_pool("other.exe -ap Demo"), None);
+        let mut data =
+            json!({"Applications":[{"Pool":"Demo","SiteId":"2"},{"Pool":"demo","SiteId":"2"}]});
+        assert_eq!(pool_sites(&data)["demo"], 2);
+        data["Applications"][1]["SiteId"] = json!("3");
+        assert_eq!(pool_sites(&data)["demo"], 0);
+        data["Gaps"] = json!({"IIS | 应用依赖检查达到数量或时间上限":1});
+        assert!(pool_sites(&data).is_empty());
+    }
 
     #[test]
     fn a_loaded_module_overrides_absence_but_does_not_supply_a_release() {
