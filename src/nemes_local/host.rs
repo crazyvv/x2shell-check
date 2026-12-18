@@ -716,8 +716,31 @@ impl ServicingStack {
         }
     }
 
-    fn installed(&self) -> Option<u32> {
+    pub(super) fn installed(&self) -> Option<u32> {
         self.highest.filter(|_| !self.incomplete)
+    }
+}
+
+// Exact neutral x64 CBS identities from the signed offline update catalog.
+// Map only the three prerequisite LCUs and two SSUs. Neither a partial version nor the identity
+// of a different cumulative update establishes its registration or state.
+fn prerequisite_kb(identity: &str, suffix: &str) -> Option<&'static str> {
+    if identity != "PACKAGE_FOR_ROLLUPFIX" {
+        return match (identity, suffix) {
+            ("PACKAGE_FOR_KB5005112", "31bf3856ad364e35~amd64~~17763.2111.1.0") => {
+                Some("KB5005112")
+            }
+            ("PACKAGE_FOR_KB5134638", "31bf3856ad364e35~amd64~~14393.9773.1.4") => {
+                Some("KB5134638")
+            }
+            _ => None,
+        };
+    }
+    match suffix {
+        "31bf3856ad364e35~amd64~~14393.8246.1.20" => Some("KB5062560"),
+        "31bf3856ad364e35~amd64~~17763.7558.1.16" => Some("KB5062557"),
+        "31bf3856ad364e35~amd64~~20348.3932.1.11" => Some("KB5062572"),
+        _ => None,
     }
 }
 
@@ -725,7 +748,7 @@ pub(super) fn visit_cbs<T>(
     inventory: &mut HashMap<String, T>,
     mut stack: Option<(u32, &mut ServicingStack)>,
     expired: impl Fn() -> bool,
-    mut visit: impl FnMut(&mut T, u32, &RegKey),
+    mut visit: impl FnMut(&mut T, u32, &RegKey, bool),
 ) -> Result<()> {
     // Exact Microsoft package identities only. InstallTime is never read as
     // installation evidence for a staged, pending or superseded package.
@@ -752,14 +775,27 @@ pub(super) fn visit_cbs<T>(
             stack.record(revision, state.ok());
             continue;
         }
-        let Some(item) = upper
-            .strip_prefix("PACKAGE_FOR_")
+        let prerequisite = prerequisite_kb(&upper, &suffix);
+        let Some(item) = prerequisite
+            .or_else(|| {
+                upper.strip_prefix("PACKAGE_FOR_").filter(|code| {
+                    !matches!(
+                        *code,
+                        "KB5005112" | "KB5134638" | "KB5062560" | "KB5062557" | "KB5062572"
+                    )
+                })
+            })
             .and_then(|code| inventory.get_mut(code))
         else {
             continue;
         };
         let package = packages.open_subkey_with_flags(&key, KEY_READ | KEY_WOW64_64KEY)?;
-        visit(item, package.get_value("CurrentState")?, &package);
+        visit(
+            item,
+            package.get_value("CurrentState")?,
+            &package,
+            prerequisite.is_some(),
+        );
     }
     Ok(())
 }
@@ -773,7 +809,7 @@ fn cbs_records(
         inventory,
         stack,
         || s.expired(),
-        |item, state, package| {
+        |item, state, package, _| {
             let installed = state == 0x70;
             let hi = package.get_value::<u32, _>("InstallTimeHigh").ok();
             let lo = package.get_value::<u32, _>("InstallTimeLow").ok();
@@ -1329,7 +1365,7 @@ fn updates(
         s.gap("Update", "无法读取本机 QFE 补丁清单");
     }
     let mut stack = ServicingStack::default();
-    let check_stack = build == 17763 && !s.data["IISBaseline"].is_null();
+    let check_stack = matches!(build, 17763 | 20348) && !s.data["IISBaseline"].is_null();
     if cbs_records(
         s,
         &mut inventory,
@@ -1698,7 +1734,7 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
         iis.filter(|_| scope == "APPLICABLE")
             .map(|base| base.report(build))
     );
-    if build == 17763 && scope == "APPLICABLE" {
+    if matches!(build, 17763 | 20348) && !s.data["IISBaseline"].is_null() {
         s.data["ServicingStackRevision"] = Value::Null;
     } else if build == 14393
         && (!s.data["IISBaseline"].is_null()
@@ -1708,7 +1744,7 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
     {
         // Only the Windows rollups require this check. KB5137295 services
         // .NET 4.8 separately, including when IIS is absent.
-        s.data["ServicingStackRevision"] = json!(super::package_inventory::ssu(14393));
+        s.data["ServicingStackRevision"] = json!(super::package_inventory::active_14393_ssu());
     }
     if net.is_some() || iis.is_some() {
         if s.expired() {
@@ -1734,11 +1770,60 @@ mod tests {
     use chrono::Duration;
 
     #[test]
+    fn prerequisites_require_the_full_neutral_cbs_identity() {
+        assert_eq!(
+            prerequisite_kb(
+                "PACKAGE_FOR_KB5005112",
+                "31bf3856ad364e35~amd64~~17763.2111.1.0"
+            ),
+            Some("KB5005112")
+        );
+        assert_eq!(
+            prerequisite_kb(
+                "PACKAGE_FOR_KB5134638",
+                "31bf3856ad364e35~amd64~~14393.9773.1.4"
+            ),
+            Some("KB5134638")
+        );
+        assert_eq!(
+            prerequisite_kb(
+                "PACKAGE_FOR_KB5134638",
+                "31bf3856ad364e35~x86~~14393.9773.1.4"
+            ),
+            None
+        );
+        for (version, kb) in [
+            ("14393.8246.1.20", "KB5062560"),
+            ("17763.7558.1.16", "KB5062557"),
+            ("20348.3932.1.11", "KB5062572"),
+        ] {
+            let value = format!("31bf3856ad364e35~amd64~~{version}");
+            let id = "PACKAGE_FOR_ROLLUPFIX";
+            assert_eq!(prerequisite_kb(id, &value), Some(kb));
+            assert_eq!(prerequisite_kb("PACKAGE_FOR_DOTNETROLLUP", &value), None);
+            for bad in [
+                value.replace("amd64", "x86"),
+                value.replace("~~", "~en-us~"),
+                format!("{value}0"),
+            ] {
+                assert_eq!(prerequisite_kb(id, &bad), None);
+            }
+        }
+    }
+
+    #[test]
     fn servicing_stack_uses_exact_native_microsoft_package_versions() {
         let name = "PACKAGE_FOR_SERVICINGSTACK";
         let suffix = "31bf3856ad364e35~amd64~~17763.7557.1.0";
         let revision = |id, version| ServicingStack::revision(id, version, 17763);
         assert_eq!(revision(name, suffix), Some(7557));
+        let server_2022 = "31bf3856ad364e35~amd64~~20348.3920.1.0";
+        assert_eq!(
+            ServicingStack::revision("PACKAGE_FOR_SERVICINGSTACK_3920", server_2022, 20348),
+            Some(3920)
+        );
+        assert_eq!(ServicingStack::revision(name, suffix, 20348), None);
+        assert_eq!(ServicingStack::revision(name, server_2022, 17763), None);
         assert_eq!(
             revision("PACKAGE_FOR_SERVICINGSTACK_7557", suffix),
             Some(7557)

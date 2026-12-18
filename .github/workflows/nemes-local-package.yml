@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: target
-          key: nemes-gui-static-release-${{ env.TARGET }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('release/nemes-local/Cargo.toml', 'release/nemes-local/Cargo.lock') }}
+          key: nemes-gui-static-release-${{ env.TARGET }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('release/nemes-local/Cargo.toml', 'release/nemes-local/Cargo.lock', 'release/nemes-local/vendor/windows-link/**') }}
       - name: Build only the offline checker and run its unit tests
         shell: cmd
         run: |
@@ -55,6 +55,25 @@ jobs:
           cargo test --locked --release --manifest-path "%MANIFEST%" --target "%TARGET%" || exit /b 1
           cargo build --locked --release --manifest-path "%MANIFEST%" --target "%TARGET%" || exit /b 1
           move "%RUNNER_TEMP%\standalone.ps1" scripts\check-nemesiis.ps1 || exit /b 1
+      - name: Check that the standalone PE can load without Windows ICU
+        shell: pwsh
+        run: |
+          foreach ($dll in 'icuuc.dll', 'icu.dll') {
+            $file = Join-Path ([Environment]::SystemDirectory) $dll
+            $present = Test-Path -LiteralPath $file -PathType Leaf
+            $version = if ($present) { (Get-Item -LiteralPath $file).VersionInfo.FileVersion }
+            Write-Host "Runner System32 $dll present=$present version=$version"
+          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $tools = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
+          if ($LASTEXITCODE -ne 0 -or !$tools.Count) { throw 'Cannot locate MSVC dumpbin' }
+          $dumpbin = $tools[0]
+          $imports = & $dumpbin /NOLOGO /IMPORTS "target\$env:TARGET\release\IIS-check.exe"
+          if ($LASTEXITCODE -ne 0 -or !($imports -match '^\s*kernel32\.dll\s*$') -or !($imports -match '^\s*winhttp\.dll\s*$')) {
+            throw 'Could not verify the standalone PE imports'
+          }
+          if ($imports -match '^\s*icu(uc|in)?\.dll\s*$') { throw 'Windows ICU import would prevent startup on Server 2016' }
+          Write-Host 'PASS  Standalone PE has no Windows ICU import'
       - name: Read the standalone package version from Cargo.toml
         shell: pwsh
         run: |
@@ -103,6 +122,17 @@ jobs:
         run: |
           $exe = "target\$env:TARGET\release\IIS-check.exe"
           "DEFENDER_FROM=$([DateTime]::UtcNow.ToString('o'))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # Exercise the actual GUI subsystem binary through a PowerShell pipe.
+          foreach ($case in @(@('KB5143582','TARGET_MISMATCH'), @('KB5143584','CONFIG_UNAVAILABLE'))) {
+            $kb = $case[0]
+            $text = & $exe --test-oss $kb | Out-String
+            $exit = $LASTEXITCODE
+            $check = $text | ConvertFrom-Json
+            if ($exit -ne 2 -or $check.Build -ne 20348 -or $check.Result -ne $case[1]) {
+              throw "Unexpected OSS preflight for $kb ($exit) $text"
+            }
+            Write-Host "OSS preflight $kb $($check.Result) on $($check.Build).$($check.UBR)"
+          }
           .\tests\windows-nemesiis.ps1 -ExecutablePath $exe -Standalone
       - name: Recheck Defender events and release hashes after GUI testing
         shell: powershell

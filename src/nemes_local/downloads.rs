@@ -16,7 +16,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use offers::{MsuLookup, Offers};
 pub(crate) use offline::verify_offline;
 #[cfg(feature = "desktop")]
-pub(crate) use oss::{oss_config_summary, oss_labels};
+pub(crate) use oss::{oss_config_summary, oss_labels, test_oss_download};
 pub(super) use oss::{parse_oss_url, valid_oss_address};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -475,7 +475,62 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    // Dependencies come exclusively from the finite, acyclic embedded catalog.
+    fn stack(&self) -> Option<u64> {
+        self.ssu.filter(|n| (1..=u16::MAX as u64).contains(n))
+    }
+
+    // A bridge LCU and the target it enables can have different minimum
+    // stacks. KB5062560 itself requires KB5062799 or a newer SSU.
+    fn requires_14393_ssu(&self, package: &Package) -> bool {
+        if package.build != 14393 {
+            return false;
+        }
+        let floor = match package.kb.as_str() {
+            "KB5062560" => Some(8232),
+            "KB5143581" | "KB5134786" => self.data["ProductType"]
+                .as_u64()
+                .and_then(super::decision::ssu_floor_14393),
+            _ => return false,
+        };
+        floor
+            .zip(self.stack())
+            .is_none_or(|(minimum, actual)| actual < minimum)
+    }
+
+    fn prerequisite_state(&self, p: &Package, registration: &'static str) -> &'static str {
+        let ubr = self.data["UBR"].as_u64().filter(|n| *n <= u32::MAX as u64);
+        let (minimum, actual) = if let Some(n) = p.minimum_ubr {
+            (n, ubr)
+        } else if let Some(n) = p.minimum_ssu {
+            (n, self.stack())
+        } else {
+            return registration;
+        };
+        let Some(current) = actual else {
+            return "REVIEW";
+        };
+        if current < minimum {
+            return if registration == "ABSENT" {
+                "ABSENT"
+            } else {
+                "REVIEW"
+            };
+        }
+        // A recent OS alone cannot prove the servicing stack was installed.
+        // Do not reinstall an old bridge on a newer OS with contradictory
+        // evidence. Keep manual staging independent of local applicability.
+        let floor = match (p.build, p.kb.as_str()) {
+            (17763, "KB5062557") => Some(7557),
+            (20348, "KB5062572") => Some(3920),
+            _ => None,
+        };
+        if floor.is_some_and(|minimum| self.stack().is_none_or(|actual| actual < minimum)) {
+            return "REVIEW";
+        }
+        "INSTALLED"
+    }
+
+    // Resolve dependencies only within the trusted catalog for this OS.
     fn visit(&mut self, kb: &str, depth: usize, recommended: bool) {
         if let Some(row) = self.items.iter_mut().find(|i| i["ForKB"] == kb) {
             // A missing older rollup can turn a recommended SSU into a requirement.
@@ -489,32 +544,8 @@ impl Plan<'_> {
         let mut evidence = kb;
         let mut required_ssu = false;
         if let Some(p) = package {
-            // A registration alone cannot override a conflicting active version.
-            if p.build == 14393
-                && state == "INSTALLED"
-                && (p
-                    .minimum_ubr
-                    .zip(self.data["UBR"].as_u64())
-                    .is_some_and(|(minimum, actual)| actual < minimum)
-                    || p.minimum_ssu
-                        .zip(self.ssu)
-                        .is_some_and(|(minimum, actual)| actual < minimum))
-            {
-                state = "REVIEW";
-            }
-            if depth > 0 && state == "ABSENT" {
-                for (minimum, actual) in [
-                    (p.minimum_ubr, self.data["UBR"].as_u64()),
-                    (p.minimum_ssu, self.ssu),
-                ] {
-                    if let Some(threshold) = minimum {
-                        state = match actual {
-                            Some(current) if current >= threshold => "INSTALLED",
-                            Some(_) => "ABSENT",
-                            None => "REVIEW",
-                        };
-                    }
-                }
+            if depth > 0 && matches!(state, "ABSENT" | "INSTALLED" | "SUPERSEDED") {
+                state = self.prerequisite_state(p, state);
             }
             if state == "ABSENT" {
                 for alt in candidates(self.data, kb) {
@@ -531,16 +562,12 @@ impl Plan<'_> {
                 if depth < 8 {
                     // A row shortcut requests the selected KB and its mandatory
                     // dependencies only. The full plan also stages recommendations.
-                    required_ssu = p.build == 14393
-                        && matches!(kb, "KB5143581" | "KB5134786")
-                        && self.data["ProductType"]
-                            .as_u64()
-                            .and_then(super::decision::ssu_floor_14393)
-                            .zip(self.ssu)
-                            .is_some_and(|(minimum, actual)| actual < minimum);
-                    if required_ssu || self.data.get("RequestedKB").is_none() {
+                    required_ssu = self.requires_14393_ssu(p);
+                    if required_ssu {
+                        self.visit("KB5134638", depth + 1, false);
+                    } else if self.data.get("RequestedKB").is_none() {
                         for dependency in &p.recommended {
-                            self.visit(dependency, depth + 1, !required_ssu);
+                            self.visit(dependency, depth + 1, true);
                         }
                     }
                     for dependency in &p.prerequisites {
@@ -548,10 +575,11 @@ impl Plan<'_> {
                     }
                     if p.prerequisites
                         .iter()
-                        .chain(p.recommended.iter().filter(|_| required_ssu))
+                        .map(String::as_str)
+                        .chain(required_ssu.then_some("KB5134638"))
                         .all(|dep| {
                             self.items.iter().any(|i| {
-                                i["ForKB"] == *dep
+                                i["ForKB"] == dep
                                     && matches!(i["State"].as_str(), Some("PLANNED" | "INSTALLED"))
                             })
                         })
@@ -1038,9 +1066,11 @@ fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
         .map(|p| p.kb.clone())
         .collect();
     keys.extend(missing.into_iter().map(str::to_owned));
-    let Ok(mut inventory) = package_inventory::states(&keys) else {
-        return Err("REVIEW");
-    };
+    let package_inventory::Inventory {
+        states: mut inventory,
+        stack: ssu,
+    } = package_inventory::states(&keys, data["Build"].as_u64().unwrap_or_default())
+        .map_err(|_| "REVIEW")?;
     for kb in list(&decision["CoveredKBs"]) {
         if inventory.get(kb) == Some(&"ABSENT") {
             inventory.insert(kb.into(), "INSTALLED");
@@ -1049,11 +1079,6 @@ fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
     for kb in list(&decision["UnverifiedKBs"]) {
         inventory.insert(kb.into(), "REVIEW");
     }
-    // The servicing stack has its own revision, independent of the OS UBR.
-    let ssu = CATALOG
-        .iter()
-        .find(|p| p.minimum_ssu.is_some() && data["Build"] == p.build)
-        .and_then(|p| package_inventory::ssu(p.build));
     Ok(Plan {
         data,
         inventory,
@@ -1398,7 +1423,11 @@ mod tests {
         Plan {
             data,
             inventory: CATALOG.iter().map(|p| (p.kb.clone(), "ABSENT")).collect(),
-            ssu: None,
+            ssu: if data["Build"] == 20348 {
+                Some(3920)
+            } else {
+                None
+            },
             items: vec![],
             needs: vec![],
         }
@@ -1460,12 +1489,12 @@ mod tests {
     #[cfg(feature = "desktop")]
     #[test]
     fn row_includes_an_ssu_only_when_required_by_a_missing_rollup() {
-        for (ubr, required) in [(8245, true), (8246, false)] {
+        for (ubr, ssu, required) in [(8245, 8231, true), (8245, 8232, false), (8246, 7692, false)] {
             let data = json!({"Elevated":true,"Build":14393,"ProductType":3,"UBR":ubr,
                 "Decision":{"Plan":{"KBs":"KB5137295, KB5143581","MissingKBs":"KB5143581"}}});
             let focused = remediation_input(data, 1).unwrap();
             let mut order = plan(&focused);
-            order.ssu = Some(9772);
+            order.ssu = Some(ssu);
             order.prepare(|_| {});
             let targets = order
                 .items
@@ -1475,6 +1504,8 @@ mod tests {
                 .collect::<Vec<_>>();
             if required {
                 assert_eq!(targets, ["KB5134638", "KB5062560", "KB5143581"]);
+            } else if ubr < 8246 {
+                assert_eq!(targets, ["KB5062560", "KB5143581"]);
             } else {
                 assert_eq!(targets, ["KB5143581"]);
             }
@@ -1981,7 +2012,7 @@ mod tests {
                 assert_eq!(find(&data, kb).unwrap().recommended, p.recommended);
             }
             let mut test = plan(&data);
-            test.ssu = Some(0);
+            test.ssu = Some(1);
             test.visit(&p.kb, 0, false);
             assert!(
                 test.items
@@ -2129,6 +2160,82 @@ mod tests {
     }
 
     #[test]
+    fn combined_lcus_require_corroborating_os_and_installed_ssu_versions() {
+        for (build, kb, lcu, ubr, stack) in [
+            (17763, "KB5143582", "KB5062557", 7558u64, 7557u64),
+            (20348, "KB5143584", "KB5062572", 3932, 3920),
+        ] {
+            for product in [2, 3] {
+                let input = json!({"Build":build,"ProductType":product,"UBR":ubr});
+                for registration in ["ABSENT", "SUPERSEDED", "INSTALLED"] {
+                    for revision in [
+                        None,
+                        Some(0),
+                        Some(stack - 1),
+                        Some(stack),
+                        Some(stack + 1),
+                        Some(65536),
+                    ] {
+                        let mut order = plan(&input);
+                        order.ssu = revision;
+                        order.inventory.insert(lcu.into(), registration);
+                        order.visit(kb, 0, false);
+                        let ready = matches!(revision,Some(n) if (stack..=65535).contains(&n));
+                        assert_eq!(order.items[0]["ForKB"], lcu);
+                        assert_eq!(
+                            order.items[0]["State"],
+                            if ready { "INSTALLED" } else { "REVIEW" }
+                        );
+                        assert_eq!(
+                            order.items[1]["State"],
+                            if ready { "PLANNED" } else { "BLOCKED" }
+                        );
+                        assert_eq!(order.needs.is_empty(), !ready);
+                    }
+                }
+                for (actual, registration, state) in [
+                    (Some(ubr - 1), "INSTALLED", "REVIEW"),
+                    (Some(ubr), "PENDING", "PENDING"),
+                    (Some(ubr), "REVIEW", "REVIEW"),
+                    (None, "INSTALLED", "REVIEW"),
+                    (Some(u64::MAX), "ABSENT", "REVIEW"),
+                ] {
+                    let mut data = input.clone();
+                    data["UBR"] = json!(actual);
+                    let mut order = plan(&data);
+                    order.ssu = Some(stack);
+                    order.inventory.insert(lcu.into(), registration);
+                    order.visit(kb, 0, false);
+                    assert_eq!(order.items[0]["State"], state);
+                    assert_eq!(order.items[1]["State"], "BLOCKED");
+                    assert!(order.needs.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn server_2019_old_os_needs_the_ssu_before_the_bridge_lcu() {
+        let data = json!({"Build":17763,"ProductType":3,"UBR":107});
+        for (ssu, registration, first, last) in [
+            (Some(2110), "ABSENT", "PLANNED", "PLANNED"),
+            (Some(2111), "ABSENT", "INSTALLED", "PLANNED"),
+            (Some(2110), "INSTALLED", "REVIEW", "BLOCKED"),
+            (None, "INSTALLED", "REVIEW", "BLOCKED"),
+            (Some(2111), "PENDING", "PENDING", "BLOCKED"),
+        ] {
+            let mut order = plan(&data);
+            order.ssu = ssu;
+            order.inventory.insert("KB5005112".into(), registration);
+            order.visit("KB5143582", 0, false);
+            assert_eq!(order.items[0]["ForKB"], "KB5005112");
+            assert_eq!(order.items[0]["State"], first);
+            assert_eq!(order.items[1]["State"], last);
+            assert_eq!(order.items[2]["State"], last);
+        }
+    }
+
+    #[test]
     fn server_2022_only_missing_iis_update_and_necessary_prerequisites() {
         for (ubr, first, expected) in [
             (5800, "KB5143584", "READY"),
@@ -2178,7 +2285,7 @@ mod tests {
                     (Some(9773), 8245, "INSTALLED", "PLANNED", "PLANNED"),
                     (Some(9774), 8246, "INSTALLED", "INSTALLED", "PLANNED"),
                     (None, 8245, "REVIEW", "BLOCKED", "BLOCKED"),
-                    (None, 9999, "REVIEW", "INSTALLED", "PLANNED"),
+                    (None, 9999, "REVIEW", "INSTALLED", "BLOCKED"),
                 ] {
                     let data = json!({"Build":14393,"ProductType":product,"UBR":ubr});
                     let mut test = plan(&data);
@@ -2186,7 +2293,7 @@ mod tests {
                     test.visit(target, 0, false);
                     assert_eq!(test.items.len(), 3);
                     assert_eq!(test.items[0]["Prerequisite"], true);
-                    assert_eq!(test.items[0]["Recommended"], ubr >= 8246);
+                    assert_eq!(test.items[0]["Recommended"], ssu.is_some());
                     for (item, (kb, state)) in test.items.iter().zip([
                         ("KB5134638", stack),
                         ("KB5062560", rollup),
@@ -2241,6 +2348,7 @@ mod tests {
         let data = json!({"Build":14393,"ProductType":3,"UBR":8246});
         for status in ["INSTALLED", "PENDING", "REVIEW"] {
             let mut test = plan(&data);
+            test.ssu = Some(9773);
             test.inventory.insert("KB5134638".into(), status);
             test.visit("KB5143581", 0, false);
             assert_eq!(test.items[0]["State"], status);

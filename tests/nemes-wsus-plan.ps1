@@ -49,7 +49,8 @@ foreach ($pkg in $rustCatalog) {
     function Get-QfeInventory {
         foreach ($kb in 'KB5900001','KB5900002','KB5900003','KB5900004','KB5900005') { [pscustomobject]@{HotFixID=$kb} }
     }
-    function Get-CbsInventory($Inventory) {
+    function Get-CbsInventory($Inventory,$StackRevision,$Build,[switch]$Prerequisites) {
+        Assert-WsusPlan $Prerequisites.IsPresent 'resolve exact prerequisite identities in download inventory'
         foreach ($state in 0x60,0x70) { [pscustomobject]@{KB='KB5900002';CurrentState=$state} }
         [pscustomobject]@{KB='KB5900003';CurrentState=0x05}
         [pscustomobject]@{KB='KB5900004';CurrentState=0x40}
@@ -61,6 +62,58 @@ foreach ($pkg in $rustCatalog) {
         $snapshot.KB5900007 -eq 'ABSENT') 'QFE, pending install/removal, staged, installed, unrelated and absent packages'
 }
 
+# Run the actual CBS parser with local keys. An approximate rollup match
+# must not imply a pending, superseded or installed prerequisite.
+& {
+    function Get-QfeInventory {}
+    function Open-NemesCbsPackages {
+        $registry=[pscustomobject]@{}
+        $registry | Add-Member ScriptMethod GetSubKeyNames { $fakeCbsKeys.Keys }
+        $registry | Add-Member ScriptMethod OpenSubKey {
+            param($name,$write)
+            if ($write -or !$fakeCbsKeys.ContainsKey($name)) { throw 'unexpected key' }
+            $key=[pscustomobject]@{ State=$fakeCbsKeys[$name] }
+            $key | Add-Member ScriptMethod GetValue { if ($args[0] -eq 'CurrentState') { $this.State } }
+            $key | Add-Member ScriptMethod Dispose {}
+            $key
+        }
+        $registry | Add-Member ScriptMethod Dispose {}
+        $registry
+    }
+    $fakeCbsKeys=@{
+        'Package_for_RollupFix~31bf3856ad364e35~amd64~~17763.7558.1.16'=0x50
+        'Package_for_RollupFix~31bf3856ad364e35~amd64~~17763.7558.1.17'=0x60
+        'Package_for_KB5062557~31bf3856ad364e35~amd64~~17763.7558.1.16'=0x60
+        'Package_for_KB5005112~31bf3856ad364e35~amd64~~17763.2111.1.0'=0x60
+        'Package_for_KB5143582~31bf3856ad364e35~amd64~~17763.9625.1.1'=0x50
+        'Package_for_ServicingStack_7557~31bf3856ad364e35~amd64~~17763.7557.1.0'=0x70
+    }
+    $revision=$null
+    $snapshot=Get-PackageStates @('KB5062557','KB5143582','KB5005112') ([ref]$revision) 17763
+    Assert-WsusPlan ($snapshot.KB5062557 -eq 'SUPERSEDED' -and $snapshot.KB5143582 -eq 'REVIEW' -and
+        $snapshot.KB5005112 -eq 'PENDING' -and $revision -eq 7557) 'only exact prerequisites accept supersedence subject to version checks'
+    $fakeCbsKeys=@{
+        'Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.3932.1.11'=0x60
+        'Package_for_RollupFix~31bf3856ad364e35~amd64~~14393.8246.1.20'=0x05
+        'Package_for_KB5134638~31bf3856ad364e35~amd64~~14393.9773.1.4'=0x80
+    }
+    $snapshot=Get-PackageStates @('KB5062560','KB5134638') $null 14393
+    Assert-WsusPlan ($snapshot.KB5062560 -eq 'PENDING' -and $snapshot.KB5134638 -eq 'INSTALLED') '2016 pending removal and permanent stack'
+    $snapshot=Get-PackageStates @('KB5062572') $null 20348
+    Assert-WsusPlan ($snapshot.KB5062572 -eq 'PENDING') '2022 bridge pending install'
+    Assert-WsusPlan (@(Get-CbsInventory @{ KB5062572='ABSENT' } $null 20348).Count -eq 0) 'rollup matching is restricted to the prerequisite plan'
+}
+
+# Rollup revision and architecture are part of the signed package identity.
+foreach ($case in @(
+    @(14393,'14393.8246.1.20','KB5062560'),
+    @(17763,'17763.7558.1.16','KB5062557'),
+    @(20348,'20348.3932.1.11','KB5062572')
+)) {
+    $ids=Get-NemesPrerequisiteIdentities $case[0]
+    $name='Package_for_RollupFix~31bf3856ad364e35~amd64~~'+$case[1]
+    Assert-WsusPlan ($ids[$name] -eq $case[2] -and !$ids[$name.Replace('amd64','x86')] -and !$ids[$name+'0']) "exact CBS identity $case"
+}
 $scenario=@{}
 function Start-WsusPlan([int]$Build,$Ubr,[string]$Missing,[int]$ProductType=3) {
     $scenario.Clear()
@@ -74,7 +127,11 @@ function Start-WsusPlan([int]$Build,$Ubr,[string]$Missing,[int]$ProductType=3) {
 }
 function Test-NemesX64 { !$scenario.UnsupportedCpu }
 function Get-NemesSSU($Build) { $scenario.SSU }
-function Get-PackageStates([string[]]$KBs) {
+function Get-PackageStates([string[]]$KBs,$StackRevision,$StackBuild) {
+    if ($null -ne $StackRevision) {
+        Assert-WsusPlan ($StackBuild -in 17763,20348 -and $StackBuild -eq $scenario.Data.Build) 'read matching installed stack in the same CBS snapshot'
+        $StackRevision.Value=$scenario.SSU
+    }
     if ($scenario.InventoryError) { throw 'test inventory unavailable' }
     $snapshot=@{}
     foreach ($kb in $KBs) {
@@ -178,7 +235,22 @@ foreach ($product in 1,3) {
     $scenario.SSU=9772
     Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5134638,KB5062560,KB5143581'
     Assert-WsusPlan (($scenario.Report.Items.Prerequisite -join ',') -ceq 'True,True,False') '14393 SSU precedes the OS prerequisite exactly once'
-    Assert-WsusPlan (!$scenario.Report.Items[0].Recommended) 'KB5062560 requires the SSU'
+    Assert-WsusPlan ($scenario.Report.Items[0].Recommended) 'KB5062560 minimum SSU is already met'
+    Start-WsusPlan 14393 8245 'KB5143581' $product
+    $scenario.SSU=8231
+    $scenario.FailKB='KB5134638'
+    $scenario.Failure='HASH_ERROR'
+    Test-WsusPlan INCOMPLETE 'HASH_ERROR,BLOCKED,BLOCKED' 1 'KB5134638'
+    Assert-WsusPlan (!$scenario.Report.Items[0].Recommended) 'KB5062560 requires SSU 8232 or later'
+    Start-WsusPlan 14393 8245 'KB5143581' $product
+    $scenario.SSU=8232
+    $scenario.FailKB='KB5134638'
+    $scenario.Failure='HASH_ERROR'
+    if ($product -eq 3) {
+        Test-WsusPlan INCOMPLETE 'HASH_ERROR,VERIFIED,VERIFIED' 1 'KB5134638,KB5062560,KB5143581'
+    } else {
+        Test-WsusPlan INCOMPLETE 'HASH_ERROR,VERIFIED,BLOCKED' 1 'KB5134638,KB5062560'
+    }
     Start-WsusPlan 14393 9999 'KB5143581' $product
     $scenario.SSU=9772
     Test-WsusPlan READY 'VERIFIED,INSTALLED,VERIFIED' 1 'KB5134638,KB5143581'
@@ -186,10 +258,16 @@ foreach ($product in 1,3) {
     Start-WsusPlan 14393 8245 'KB5143581' $product
     Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED,BLOCKED'
     Start-WsusPlan 14393 8246 'KB5143581' $product
-    Test-WsusPlan INCOMPLETE 'REVIEW,INSTALLED,VERIFIED' 1 'KB5143581'
+    Test-WsusPlan INCOMPLETE 'REVIEW,INSTALLED,BLOCKED'
     Start-WsusPlan 14393 8246 'KB5143581' $product
     $scenario.Inventory.KB5134638='INSTALLED'
-    Test-WsusPlan READY 'INSTALLED,INSTALLED,VERIFIED' 1 'KB5143581'
+    Test-WsusPlan INCOMPLETE 'REVIEW,INSTALLED,BLOCKED'
+    Start-WsusPlan 14393 8246 'KB5134786' $product
+    $scenario.Inventory.KB5134638='PENDING'
+    Test-WsusPlan INCOMPLETE 'PENDING,INSTALLED,BLOCKED'
+    Start-WsusPlan 14393 8246 'KB5134786' $product
+    $scenario.SSU=65536
+    Test-WsusPlan INCOMPLETE 'REVIEW,INSTALLED,BLOCKED'
     Start-WsusPlan 14393 8245 'KB5143581' $product
     $scenario.SSU=9774
     Test-WsusPlan READY 'INSTALLED,VERIFIED,VERIFIED' 1 'KB5062560,KB5143581'
@@ -235,8 +313,49 @@ Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5005112,KB5062557,KB514358
 Start-WsusPlan 17763 107 'KB5143582'
 $scenario.SSU=2111
 Test-WsusPlan READY 'INSTALLED,VERIFIED,VERIFIED' 1 'KB5062557,KB5143582'
-Start-WsusPlan 17763 7558 'KB5143582'
-Test-WsusPlan READY 'INSTALLED,VERIFIED' 1 'KB5143582'
+foreach ($stack in $null,2110) {
+    Start-WsusPlan 17763 107 'KB5143582'
+    $scenario.SSU=$stack
+    $scenario.Inventory.KB5005112='INSTALLED'
+    Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED,BLOCKED'
+}
+foreach ($case in @(
+    @(14393,8246,9773,'KB5062560','KB5143581','INSTALLED,'),
+    @(17763,7558,7557,'KB5062557','KB5143582',''),
+    @(20348,3932,3920,'KB5062572','KB5143584','')
+)) {
+    $build,$minimum,$required,$bridge,$target,$prefix=$case
+    Start-WsusPlan $build $minimum $target
+    $scenario.SSU=$required
+    Test-WsusPlan READY ($prefix+'INSTALLED,VERIFIED') 1 $target
+    Start-WsusPlan $build $minimum $target
+    $scenario.SSU=$required
+    $scenario.Inventory[$bridge]='PENDING'
+    Test-WsusPlan INCOMPLETE ($prefix+'PENDING,BLOCKED')
+    $scenario.Inventory[$bridge]='SUPERSEDED'
+    Test-WsusPlan READY ($prefix+'INSTALLED,VERIFIED') 1 $target
+    Start-WsusPlan $build ($minimum-1) $target
+    $scenario.SSU=$required
+    $scenario.Inventory[$bridge]='SUPERSEDED'
+    Test-WsusPlan INCOMPLETE ($prefix+'REVIEW,BLOCKED')
+    foreach ($ubr in $null,($minimum-1)) {
+        Start-WsusPlan $build $ubr $target
+        $scenario.SSU=$required
+        $scenario.Inventory[$bridge]='INSTALLED'
+        Test-WsusPlan INCOMPLETE ($prefix+'REVIEW,BLOCKED')
+    }
+    if ($build -ne 14393) {
+        foreach ($stack in $null,($required-1),65536) {
+            Start-WsusPlan $build $minimum $target
+            $scenario.SSU=$stack
+            Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED'
+            $scenario.Inventory[$bridge]='INSTALLED'
+            Test-WsusPlan INCOMPLETE 'REVIEW,BLOCKED'
+        }
+    }
+}
+Start-WsusPlan 20348 3932 'KB5137284, KB5143584' 2
+Test-WsusPlan INCOMPLETE 'VERIFIED,REVIEW,BLOCKED' 1 'KB5137284'
 Start-WsusPlan 20348 3931 'KB5137284, KB5143584, KB5143584' 2
 Test-WsusPlan READY 'VERIFIED,VERIFIED,VERIFIED' 1 'KB5137284,KB5062572,KB5143584'
 Assert-WsusPlan (($scenario.Report.Items.Prerequisite -join ',') -ceq 'False,True,False') 'prerequisite role and deduplication'

@@ -552,16 +552,22 @@ $NemesEnglish = @{
     'IIS 更新已核实，请复核审计缺口。' = 'The IIS update is verified. Review the audit gaps.'
     '未安装 .NET Framework。IIS 更新和 Windows 版本已核实。' = '.NET Framework is absent. The IIS update and Windows version are verified.'
     '未安装 .NET Framework 和 IIS Web 服务，两项均不适用，无需安装对应补丁。历史审计覆盖单独列示。' = 'Neither .NET Framework nor IIS Web Server is installed. Neither check requires a patch. Historical audit coverage is shown separately.'
-    'Windows 版本低于 14393.8246。先确认服务堆栈至少为 14393.7692（推荐 KB5134638 或更新的 SSU），再安装 KB5062560 或适用的后续累积更新，整机重启并复查后再安装目标补丁。' = 'Windows is below 14393.8246. First verify servicing stack 14393.7692 or later (SSU KB5134638 or later recommended), then install KB5062560 or an applicable later cumulative update. Reboot and rescan before installing the target update.'
+    'Windows 版本低于 14393.8246。安装 KB5062560 前请先确认服务堆栈至少为 14393.8232（KB5062799，推荐 KB5134638 或更新的 SSU），再安装 KB5062560 或适用的后续累积更新，整机重启并复查后再安装目标补丁。' = 'Windows is below 14393.8246. Before installing KB5062560, verify servicing stack 14393.8232 (KB5062799) or later. Microsoft recommends SSU KB5134638 or later. Then install KB5062560 or an applicable later cumulative update. Reboot and rescan before installing the target update.'
     '服务堆栈低于 14393.7692。请先安装适用的服务堆栈更新（推荐 KB5134638 或更新的 SSU），核对 Windows 版本至少为 14393.8246 后再安装目标补丁。' = 'The servicing stack is below 14393.7692. Install an applicable servicing stack update first (SSU KB5134638 or later recommended). Verify Windows is at least 14393.8246 before installing the target update.'
-    '前置条件待核实。请确认服务堆栈至少为 14393.7692（推荐 KB5134638 或更新的 SSU），Windows 版本至少为 14393.8246（KB5062560 或后续累积更新）。' = 'Prerequisites are unverified. Check for servicing stack 14393.7692 or later (SSU KB5134638 or later recommended) and Windows 14393.8246 or later (KB5062560 or a later cumulative update).'
-    '已达到 14393.8246 和服务堆栈 14393.7692 的最低要求。微软建议先安装 KB5134638 或更新的服务堆栈更新（SSU）。' = 'Windows meets the 14393.8246 requirement and the servicing stack meets the 14393.7692 minimum. Microsoft recommends installing servicing stack update (SSU) KB5134638 or later first.'
     '服务堆栈低于 14393.9503。请先安装适用的服务堆栈更新（推荐 KB5134638 或更新的 SSU），核对 Windows 版本至少为 14393.8246 后再安装目标补丁。' = 'The servicing stack is below 14393.9503. Install an applicable servicing stack update first (SSU KB5134638 or later recommended). Verify Windows is at least 14393.8246 before installing the target update.'
+    '前置条件待核实。请确认服务堆栈至少为 14393.7692（推荐 KB5134638 或更新的 SSU），Windows 版本至少为 14393.8246（KB5062560 或后续累积更新）。' = 'Prerequisites are unverified. Check for servicing stack 14393.7692 or later (SSU KB5134638 or later recommended) and Windows 14393.8246 or later (KB5062560 or a later cumulative update).'
     '前置条件待核实。请确认服务堆栈至少为 14393.9503（推荐 KB5134638 或更新的 SSU），Windows 版本至少为 14393.8246（KB5062560 或后续累积更新）。' = 'Prerequisites are unverified. Check for servicing stack 14393.9503 or later (SSU KB5134638 or later recommended) and Windows 14393.8246 or later (KB5062560 or a later cumulative update).'
+    '已达到 14393.8246 和服务堆栈 14393.7692 的最低要求。微软建议先安装 KB5134638 或更新的服务堆栈更新（SSU）。' = 'Windows meets the 14393.8246 requirement and the servicing stack meets the 14393.7692 minimum. Microsoft recommends installing servicing stack update (SSU) KB5134638 or later first.'
     '已达到 14393.8246 和服务堆栈 14393.9503 的最低要求。微软建议先安装 KB5134638 或更新的服务堆栈更新（SSU）。' = 'Windows meets the 14393.8246 requirement and the servicing stack meets the 14393.9503 minimum. Microsoft recommends installing servicing stack update (SSU) KB5134638 or later first.'
     '已达到 14393.8246，服务堆栈已达到推荐版本。请核对适用性，安装目标补丁后整机重启并复查。' = 'Windows meets the 14393.8246 requirement and the servicing stack meets the recommendation. Check applicability, install the target update, reboot and rescan.'
     'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。' = 'Windows is below build 17763.7558. Do not install KB5143582 directly yet. Install KB5005112 if needed, then KB5062557 or a later cumulative update. Reboot and rescan.'
-    '服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。' = 'The servicing stack is below 17763.7557. Before installing KB5143582, install an applicable cumulative update containing the required SSU. Reboot and rescan.'
+    'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。服务堆栈低于 17763.2111，请先安装 KB5005112 或适用的后续 SSU，再安装 KB5062557 或适用的后续累积更新，整机重启后复查。' = 'Windows is below build 17763.7558. Do not install KB5143582 directly yet. The servicing stack is below 17763.2111. Install KB5005112 or an applicable later SSU first, then KB5062557 or an applicable later cumulative update. Reboot and rescan.'
+    'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。服务堆栈已达到 KB5005112 对应版本，请先安装 KB5062557 或适用的后续累积更新，整机重启后复查。' = 'Windows is below build 17763.7558. Do not install KB5143582 directly yet. The servicing stack already meets the KB5005112 requirement. Install KB5062557 or an applicable later cumulative update first. Reboot and rescan.'
+    '服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请核对 CBS 记录和包含所需 SSU 的适用后续累积更新，避免降级或重复安装。' = 'The servicing stack is below 17763.7557. Do not install KB5143582 directly yet. Review CBS records and applicable later cumulative updates containing the required SSU. Avoid downgrading or reinstalling updates.'
+    'Windows 版本低于 20348.3932。暂勿直接安装 KB5143584。请先安装 KB5062572（含 SSU KB5062793）或适用的后续累积更新，整机重启后复查。' = 'Windows is below build 20348.3932. Do not install KB5143584 directly yet. Install KB5062572 (includes SSU KB5062793) or an applicable later cumulative update first. Reboot and rescan.'
+    '服务堆栈低于 20348.3920。暂勿直接安装 KB5143584。请核对 CBS 记录和包含所需 SSU 的适用后续累积更新，避免降级或重复安装。' = 'The servicing stack is below 20348.3920. Do not install KB5143584 directly yet. Review CBS records and applicable later cumulative updates containing the required SSU. Avoid downgrading or reinstalling updates.'
+    'KB5143584 的前置条件待核实。请核对 Windows 版本至少为 20348.3932，已安装的服务堆栈至少为 20348.3920。复核 CBS 记录和适用更新，避免降级或重复安装。' = 'KB5143584 prerequisites are unverified. Confirm Windows build 20348.3932 or later and an installed servicing stack of at least 20348.3920. Review CBS records and applicable updates. Avoid downgrading or reinstalling updates.'
+    'KB5143584 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' = 'KB5143584 version prerequisites are met. Verify applicability and superseding updates with Windows Update. A successful download does not confirm applicability. Reboot and rescan after updating.'
     'KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' = 'KB5143582 version prerequisites are met. Verify applicability and superseding updates with Windows Update. A successful download does not confirm applicability. Reboot and rescan after updating.'
     'KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。' = 'KB5143582 prerequisites are unverified. First confirm Windows build 17763.7558 or later and an installed servicing stack of at least 17763.7557.'
     'Windows 版本低于 IIS 修复基线。请安装适用的 Windows 安全更新并整机重启。' = 'The Windows version is below the IIS baseline. Install the applicable Windows security update and reboot the host.'
@@ -988,7 +994,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.7'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        ToolVersion = '2.8.8'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
         CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null; ServicingStackRevision = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
@@ -1237,6 +1243,22 @@ function Get-IisScope($Data) {
 
 # KB5143581 and KB5134786 require the July 2025 LCU and SSU 7692 (Server) or 9503 (Client).
 # 两个 14393 系统包的前置条件相同，独立的 .NET 4.8 更新 KB5137295 不沿用此条件。
+# Keep unknown revisions separate from numeric zero and reject malformed evidence.
+function Get-NemesRevision($Value,[switch]$Stack) {
+    if ($Value -isnot [int] -and $Value -isnot [long] -and $Value -isnot [uint32] -and $Value -isnot [uint64]) { return }
+    if ($Value -lt 0 -or $Value -gt [uint32]::MaxValue) { return }
+    if ($Stack -and ($Value -lt 1 -or $Value -gt 65535)) { return }
+    [long]$Value
+}
+
+function Get-NemesStackMinimum($Build,$ProductType) {
+    switch ($Build) {
+        14393 { Get-Nemes14393StackMinimum $ProductType }
+        17763 { 7557 }
+        20348 { if ($ProductType -in 2,3) { 3920 } }
+    }
+}
+
 function Get-Nemes14393StackMinimum($ProductType) {
     if ($ProductType -eq 1) { return 9503 }
     if ($ProductType -in 2,3) { return 7692 }
@@ -1245,24 +1267,24 @@ function Get-Nemes14393StackMinimum($ProductType) {
 function Get-Nemes14393Readiness($Ubr,$StackRevision,$ProductType) {
     $floor=Get-Nemes14393StackMinimum $ProductType
     if (!$floor) { return }
-    $knownUbr=[string]$Ubr -match '\A[0-9]{1,10}\z' -and [long]$Ubr -le [uint32]::MaxValue
-    $knownStack=[string]$StackRevision -match '\A[0-9]{1,5}\z' -and [long]$StackRevision -gt 0 -and [long]$StackRevision -le 65535
-    if ($knownUbr -and [long]$Ubr -lt 8246) { return 'NEEDS_LCU' }
-    if ($knownStack -and [long]$StackRevision -lt $floor) { return 'NEEDS_SSU' }
-    if (!$knownUbr -or !$knownStack) { return 'UNKNOWN' }
-    if ([long]$StackRevision -lt 9773) { return 'SSU_RECOMMENDED' }
+    $Ubr=Get-NemesRevision $Ubr
+    $StackRevision=Get-NemesRevision $StackRevision -Stack
+    if ($null -ne $Ubr -and $Ubr -lt 8246) { return 'NEEDS_LCU' }
+    if ($null -ne $StackRevision -and $StackRevision -lt $floor) { return 'NEEDS_SSU' }
+    if ($null -eq $Ubr -or $null -eq $StackRevision) { return 'UNKNOWN' }
+    if ($StackRevision -lt 9773) { return 'SSU_RECOMMENDED' }
     'PREREQS_MET'
 }
 
 function Get-Nemes14393Advice($Readiness,$ProductType) {
     $text=switch ($Readiness) {
-        NEEDS_LCU { 'Windows 版本低于 14393.8246。先确认服务堆栈至少为 14393.7692（推荐 KB5134638 或更新的 SSU），再安装 KB5062560 或适用的后续累积更新，整机重启并复查后再安装目标补丁。' }
+        NEEDS_LCU { 'Windows 版本低于 14393.8246。安装 KB5062560 前请先确认服务堆栈至少为 14393.8232（KB5062799，推荐 KB5134638 或更新的 SSU），再安装 KB5062560 或适用的后续累积更新，整机重启并复查后再安装目标补丁。' }
         NEEDS_SSU { '服务堆栈低于 14393.7692。请先安装适用的服务堆栈更新（推荐 KB5134638 或更新的 SSU），核对 Windows 版本至少为 14393.8246 后再安装目标补丁。' }
         UNKNOWN { '前置条件待核实。请确认服务堆栈至少为 14393.7692（推荐 KB5134638 或更新的 SSU），Windows 版本至少为 14393.8246（KB5062560 或后续累积更新）。' }
         SSU_RECOMMENDED { '已达到 14393.8246 和服务堆栈 14393.7692 的最低要求。微软建议先安装 KB5134638 或更新的服务堆栈更新（SSU）。' }
         PREREQS_MET { '已达到 14393.8246，服务堆栈已达到推荐版本。请核对适用性，安装目标补丁后整机重启并复查。' }
     }
-    # The intermediate KB5062560 requires SSU 7692 for both products.
+    # The intermediate KB5062560 requires SSU 8232 for both products.
     if ($Readiness -eq 'NEEDS_LCU') { return $text }
     $text.Replace('14393.7692',"14393.$(Get-Nemes14393StackMinimum $ProductType)")
 }
@@ -1293,18 +1315,46 @@ function Get-FrameworkDecision($Data,$State) {
         }
     }
     $decision=New-PatchDecision 'CVE-2026-142748' $State $restart $advice $Data.Baseline $Data.Updates ($minima -join ', ') ($versions -join ', ')
-    if ($readiness) { Add-Member -InputObject $decision -NotePropertyName InstallReadiness -NotePropertyValue $readiness }
+    if ($readiness) {
+        Add-Member -InputObject $decision -NotePropertyMembers @{
+            InstallReadiness=$readiness
+            MinimumUBR=8246
+            MinimumSSU=Get-NemesStackMinimum $Data.Build $Data.ProductType
+        }
+    }
     $decision
 }
 
 # See https://support.microsoft.com/help/5143582. Prerequisites alone do not prove applicability.
 # 前置版本仅用于指导安装顺序，不能证明补丁适用或已修复。
-function Get-Nemes17763Readiness($Ubr,$StackRevision) {
+function Get-NemesRollupReadiness($Ubr,$StackRevision,$MinimumUBR,$MinimumSSU) {
     if ($null -eq $Ubr) { return 'UNKNOWN' }
-    if ($Ubr -lt 7558) { return 'NEEDS_LCU' }
+    if ($Ubr -lt $MinimumUBR) { return 'NEEDS_LCU' }
     if ($null -eq $StackRevision) { return 'UNKNOWN' }
-    if ($StackRevision -lt 7557) { return 'NEEDS_SSU' }
+    if ($StackRevision -lt $MinimumSSU) { return 'NEEDS_SSU' }
     'PREREQS_MET'
+}
+
+function Get-NemesRollupAdvice($Build,$Readiness,$StackRevision) {
+    if ($Build -eq 20348) {
+        switch ($Readiness) {
+            NEEDS_LCU { 'Windows 版本低于 20348.3932。暂勿直接安装 KB5143584。请先安装 KB5062572（含 SSU KB5062793）或适用的后续累积更新，整机重启后复查。' }
+            NEEDS_SSU { '服务堆栈低于 20348.3920。暂勿直接安装 KB5143584。请核对 CBS 记录和包含所需 SSU 的适用后续累积更新，避免降级或重复安装。' }
+            PREREQS_MET { 'KB5143584 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' }
+            UNKNOWN { 'KB5143584 的前置条件待核实。请核对 Windows 版本至少为 20348.3932，已安装的服务堆栈至少为 20348.3920。复核 CBS 记录和适用更新，避免降级或重复安装。' }
+        }
+    } elseif ($Build -eq 17763) {
+        switch ($Readiness) {
+            NEEDS_LCU {
+                if ($null -eq $StackRevision) { 'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。' }
+                elseif ($StackRevision -lt 2111) { 'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。服务堆栈低于 17763.2111，请先安装 KB5005112 或适用的后续 SSU，再安装 KB5062557 或适用的后续累积更新，整机重启后复查。' }
+                else { 'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。服务堆栈已达到 KB5005112 对应版本，请先安装 KB5062557 或适用的后续累积更新，整机重启后复查。' }
+            }
+            NEEDS_SSU { '服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请核对 CBS 记录和包含所需 SSU 的适用后续累积更新，避免降级或重复安装。' }
+            PREREQS_MET { 'KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' }
+            UNKNOWN { 'KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。' }
+        }
+    }
 }
 
 function Get-IisDecision($Data) {
@@ -1333,7 +1383,7 @@ function Get-IisDecision($Data) {
     $successor=$row.EvidenceKB -and $row.EvidenceKB -eq $base.SupersedingKB
     $minimum=if ($hot) { $base.HotpatchMinimum } elseif ($successor) { $base.SupersedingMinimum } else { $base.Minimum }
     $build=[int]$Data.Build
-    $ubr=if ($build -gt 0 -and $null -ne $Data.UBR -and [string]$Data.UBR -match '^\d{1,10}$' -and [long]$Data.UBR -le [uint32]::MaxValue) { [long]$Data.UBR }
+    $ubr=if ($build -gt 0) { Get-NemesRevision $Data.UBR }
     $version=if ($null -ne $ubr) { "10.0.$build.$ubr" }
     $pattern="^10\.0\.$build\.(\d+)$"
     $floor=if ($minimum -match $pattern) { [long]$Matches[1] }
@@ -1368,21 +1418,26 @@ function Get-IisDecision($Data) {
     if ($build -eq 14393 -and $kb -eq 'KB5143581' -and $Data.Elevated -and
         $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
         ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
+        $minimumUBR=8246
         $readiness=Get-Nemes14393Readiness $ubr $Data.ServicingStackRevision $Data.ProductType
         if ($readiness) { $advice=Get-Nemes14393Advice $readiness $Data.ProductType }
-    } elseif ($build -eq 17763 -and $kb -eq 'KB5143582' -and $Data.Elevated -and
+    } elseif ((($build -eq 17763 -and $Data.ProductType -in 1,2,3 -and $kb -eq 'KB5143582') -or
+        ($build -eq 20348 -and $Data.ProductType -in 2,3 -and $kb -eq 'KB5143584')) -and $Data.Elevated -and
         $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
         ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
-        $readiness=Get-Nemes17763Readiness $ubr $Data.ServicingStackRevision
-        $advice=switch ($readiness) {
-            NEEDS_LCU { 'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。' }
-            NEEDS_SSU { '服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。' }
-            PREREQS_MET { 'KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' }
-            UNKNOWN { 'KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。' }
-        }
+        $minimumUBR=if ($build -eq 17763) { 7558 } else { 3932 }
+        $stack=Get-NemesRevision $Data.ServicingStackRevision -Stack
+        $readiness=Get-NemesRollupReadiness $ubr $stack $minimumUBR (Get-NemesStackMinimum $build $Data.ProductType)
+        $advice=Get-NemesRollupAdvice $build $readiness $stack
     }
     $decision=New-PatchDecision 'CVE-2026-105519' $state $restart $advice $base $Data.IISUpdates $minimum $version
-    if ($readiness) { Add-Member -InputObject $decision -NotePropertyName InstallReadiness -NotePropertyValue $readiness }
+    if ($readiness) {
+        Add-Member -InputObject $decision -NotePropertyMembers @{
+            InstallReadiness=$readiness
+            MinimumUBR=$minimumUBR
+            MinimumSSU=Get-NemesStackMinimum $Data.Build $Data.ProductType
+        }
+    }
     $decision
 }
 
@@ -1897,7 +1952,7 @@ function Read-Registry([string]$Key,[int]$NdpBits=0) {
 $NemesCatalog = @'
 [
   {"KB":"KB5134638","Build":14393,"MinimumUBR":null,"Product":"Client","Name":"windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu","UpdateID":"06a4ec28-9236-491e-a6f2-0183d6bdf169","Size":13031905,"Digest":"HFCcmscmw0nmaZ5ARnzR8wy2Vo0=","SHA256":"5B96D498CCACE67A24E9C842F989178DB157CDE47989816135F0D42714D96A24","Prerequisites":[],"MinimumSSU":9773,"WsusPayload":{"ParentID":"06a4ec28-9236-491e-a6f2-0183d6bdf169","ParentRevision":200,"ParentKB":"KB5134638","UpdateID":"8b4bd32c-7674-469e-9487-6e60ba9ca280","RevisionNumber":200,"Name":"Windows10.0-KB5134638-x64.cab","Size":12890752,"Digest":"2hOalS1goKOuFiUbKLyl8liW9kc=","SHA256":"0B6757D27F7B1AA8CF6F6A2623599FE69CC1F3A2A3DAA35302F83445DAE4B7D5"}},
-  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Client","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"93670420-dcad-46a0-a52d-d311f29a2062","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":["KB5134638"],"WsusPayload":{"ParentID":"93670420-dcad-46a0-a52d-d311f29a2062","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"2ee3c523-6fc5-469e-a030-05f8ceca8f78","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
+  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Client","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"93670420-dcad-46a0-a52d-d311f29a2062","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":[],"WsusPayload":{"ParentID":"93670420-dcad-46a0-a52d-d311f29a2062","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"2ee3c523-6fc5-469e-a030-05f8ceca8f78","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
   {"KB":"KB5134786","Build":14393,"Product":"Client","UpdateID":"1f766f25-02c7-4169-afa6-6a02aecebba5","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"],"WsusPayload":{"ParentID":"1f766f25-02c7-4169-afa6-6a02aecebba5","ParentRevision":200,"ParentKB":"KB5134786","UpdateID":"242aecac-aa48-4101-a583-7ff6439f9354","RevisionNumber":200,"Name":"windows10.0-kb5134786-x64.cab","Size":1733079917,"Digest":"4PUlnTB3qoGBtURxN7ry9YQItD0=","SHA256":"4AB845EA4A30E5562934FDBE07910C5D76C0607458E63C1675256C7216B0580E"},"Recommended":["KB5134638"]},
   {"KB":"KB5137295","Build":14393,"Product":"Client","UpdateID":"b2721612-b78b-47b2-8db5-a7dd4c76d161","Name":"windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu","Digest":"6xzP7cebirbaThCE8xOe5uccIgU=","SHA256":"C96691F96104E025DCAFF0DAFF9C1068DE467095481CA86968C2A3A772B98AFA","Size":64113632,"Prerequisites":[],"WsusPayload":{"ParentID":"b2721612-b78b-47b2-8db5-a7dd4c76d161","ParentRevision":201,"ParentKB":"KB5137295","UpdateID":"9ce94962-0528-40c7-be8b-e51d017cb675","RevisionNumber":201,"Name":"Windows10.0-KB5137295-x64-NDP48.cab","Size":63973741,"Digest":"H9Vm3Kbsw3zdfwFO10TlYjmujTk=","SHA256":"732991A0291710482A41EED1E73CCBB512105D25C50F306B9194E54444FEE9EB"}},
   {"KB":"KB5143581","Build":14393,"Product":"Client","UpdateID":"92d57017-82d3-4fce-89f9-b23d7370992c","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786","WsusPayload":{"ParentID":"92d57017-82d3-4fce-89f9-b23d7370992c","ParentRevision":200,"ParentKB":"KB5143581","UpdateID":"6ae8e21e-4243-4988-a0c3-6c1c3577eb4b","RevisionNumber":200,"Name":"windows10.0-kb5143581-x64.cab","Size":1732850038,"Digest":"sUVLFhL9Lb+jmEh6O5fsvspHFZI=","SHA256":"AB4F6CB71D930ED7550946487AD6654E6E334C2F56A586743CDC786F6FDE592D"},"Recommended":["KB5134638"]},
@@ -1933,7 +1988,7 @@ $NemesCatalog = @'
   {"KB":"KB5143578","Build":28000,"Product":"Client","UpdateID":"cb3addb1-87de-49f4-99d1-249fd3c0838f","Name":"windows11.0-kb5143578-x64_c368d50fa3c48896fb2f81c44af8537b8d271f5c.msu","Digest":"w2jVD6PEiJb7L4HESvhTe40nH1w=","SHA256":"268FBE44C096AA6EE8267F4E20AECC15F7669BD480EDD994A182E6059A471CB0","Size":4853475939,"Prerequisites":[],"WsusPayload":{"ParentID":"b6e366a5-4416-4785-84e9-6ec0589d1de8","ParentRevision":100,"ParentKB":"KB5143578","UpdateID":"dde96710-e779-49e8-948b-4ab2b50f4176","RevisionNumber":100,"Name":"Windows11.0-KB5143578-x64.msu","Size":4853475939,"Digest":"w2jVD6PEiJb7L4HESvhTe40nH1w=","SHA256":"268FBE44C096AA6EE8267F4E20AECC15F7669BD480EDD994A182E6059A471CB0"}},
   {"KB":"KB5143901","Build":28000,"Product":"Client","UpdateID":"8832a53e-2f6a-4f7b-9694-c8d33ad14e5f","Name":"windows11.0-kb5143901-x64_946187b81f51a4fc779565840e388f6801b8184c.msu","Digest":"lGGHuB9RpPx3lWWEDjiPaAG4GEw=","SHA256":"A23CFEDF6B4341195A93D57375003DE79259A7EFB8559975C341518A166AC34E","Size":4853662429,"Prerequisites":[],"Supersedes":"KB5143578"},
   {"KB":"KB5134638","Build":14393,"MinimumUBR":null,"Product":"Server","Name":"windows10.0-kb5134638-x64_1c509c9ac726c349e6699e40467cd1f30cb6568d.msu","UpdateID":"a8f37aa9-52d2-42f2-b5e6-401183c9ad6f","Size":13031905,"Digest":"HFCcmscmw0nmaZ5ARnzR8wy2Vo0=","SHA256":"5B96D498CCACE67A24E9C842F989178DB157CDE47989816135F0D42714D96A24","Prerequisites":[],"MinimumSSU":9773,"WsusPayload":{"ParentID":"a8f37aa9-52d2-42f2-b5e6-401183c9ad6f","ParentRevision":200,"ParentKB":"KB5134638","UpdateID":"2346e4c1-d451-4a15-ac80-062ea5440f1e","RevisionNumber":200,"Name":"Windows10.0-KB5134638-x64.cab","Size":12890752,"Digest":"2hOalS1goKOuFiUbKLyl8liW9kc=","SHA256":"0B6757D27F7B1AA8CF6F6A2623599FE69CC1F3A2A3DAA35302F83445DAE4B7D5"}},
-  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Server","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":["KB5134638"],"WsusPayload":{"ParentID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"5f33096b-a745-4713-97cc-838ab202c95d","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
+  {"KB":"KB5062560","Build":14393,"MinimumUBR":8246,"Product":"Server","Name":"windows10.0-kb5062560-x64_eab2ba1274fcf4fc3169e7dcfff8be1aeca1de08.msu","UpdateID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","Size":1756681042,"Digest":"6rK6EnT89Pwxaefc//i+Guyh3gg=","SHA256":"5F75072A07E36090671C945684C23C72A8F53345507048AE3CCC934E443103AB","Prerequisites":[],"WsusPayload":{"ParentID":"2071c0f7-f5d7-42b2-a704-1dd0f4ff4582","ParentRevision":200,"ParentKB":"KB5062560","UpdateID":"5f33096b-a745-4713-97cc-838ab202c95d","RevisionNumber":200,"Name":"windows10.0-kb5062560-x64.cab","Size":1754342874,"Digest":"/SpMCzuor9D19+M+6dGIuzWfMhk=","SHA256":"94465851DC343326F08CCCAC5C09C87B17558FB63B0F9F94C15E894FA36FB95B"}},
   {"KB":"KB5134786","Build":14393,"Product":"Server","UpdateID":"19968cda-e765-40c3-97a3-65ae50a8f064","Name":"windows10.0-kb5134786-x64_1498fc079b1f3c70dc69653c435792a33b606c28.msu","Digest":"FJj8B5sfPHDcaWU8Q1eSoztgbCg=","SHA256":"AB69D65887234B379F8ED43F54F2CA5D57A8187EE1AA06A6B3A4250E9A157678","Size":1735622323,"Prerequisites":["KB5062560"],"WsusPayload":{"ParentID":"19968cda-e765-40c3-97a3-65ae50a8f064","ParentRevision":200,"ParentKB":"KB5134786","UpdateID":"5360490e-ab3b-4e52-9c9c-d0f4a0980c1d","RevisionNumber":200,"Name":"windows10.0-kb5134786-x64.cab","Size":1733079917,"Digest":"4PUlnTB3qoGBtURxN7ry9YQItD0=","SHA256":"4AB845EA4A30E5562934FDBE07910C5D76C0607458E63C1675256C7216B0580E"},"Recommended":["KB5134638"]},
   {"KB":"KB5137295","Build":14393,"Product":"Server","UpdateID":"23240461-c89f-4587-b8dd-dd23ea5eefb1","Name":"windows10.0-kb5137295-x64-ndp48_eb1ccfedc79b8ab6da4e1084f3139ee6e71c2205.msu","Digest":"6xzP7cebirbaThCE8xOe5uccIgU=","SHA256":"C96691F96104E025DCAFF0DAFF9C1068DE467095481CA86968C2A3A772B98AFA","Size":64113632,"Prerequisites":[],"WsusPayload":{"ParentID":"23240461-c89f-4587-b8dd-dd23ea5eefb1","ParentRevision":200,"ParentKB":"KB5137295","UpdateID":"688242fa-1a21-4bc7-946c-3b030aed600c","RevisionNumber":200,"Name":"Windows10.0-KB5137295-x64-NDP48.cab","Size":63973741,"Digest":"H9Vm3Kbsw3zdfwFO10TlYjmujTk=","SHA256":"732991A0291710482A41EED1E73CCBB512105D25C50F306B9194E54444FEE9EB"}},
   {"KB":"KB5143581","Build":14393,"Product":"Server","UpdateID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","Name":"windows10.0-kb5143581-x64_a44a2f58c9a7b0d1d7a623987553c969d24fec47.msu","Digest":"pEovWMmnsNHXpiOYdVPJadJP7Ec=","SHA256":"5FC87B785FAD3EAA1B4D1D19978401A04BCC30533DCB220BC313EC8D7EC24667","Size":1735390582,"Prerequisites":["KB5062560"],"Supersedes":"KB5134786","WsusPayload":{"ParentID":"4f10afd9-b74f-4bf2-a41c-bba78b7188f6","ParentRevision":200,"ParentKB":"KB5143581","UpdateID":"52cee759-6f37-4154-baab-2e46305a6f28","RevisionNumber":200,"Name":"windows10.0-kb5143581-x64.cab","Size":1732850038,"Digest":"sUVLFhL9Lb+jmEh6O5fsvspHFZI=","SHA256":"AB4F6CB71D930ED7550946487AD6654E6E334C2F56A586743CDC786F6FDE592D"},"Recommended":["KB5134638"]},
@@ -1972,25 +2027,15 @@ function Get-Nemes14393Winner($Hive,$Architecture) {
     } finally { $key.Dispose() }
 }
 
+# Only 14393 uses the active SideBySide winner. On 17763 and 20348 we
+# inspect installed CBS package states during the package inventory instead.
 function Get-NemesSSU([int]$Build) {
-    if ($Build -eq 14393) {
-        $arch=@(Get-CimInstance -ClassName Win32_Processor -Property Architecture -OperationTimeoutSec 15 -ErrorAction Stop |
-            Select-Object -ExpandProperty Architecture -Unique)
-        if ($arch.Count -ne 1 -or $arch[0] -notin 0,9) { return }
-        $native=if ([Environment]::Is64BitOperatingSystem) { $arch[0] } else { 0 }
-        return Get-Nemes14393Winner ([Microsoft.Win32.Registry]::LocalMachine) $native
-    }
-    $key=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Version',$false)
-    if (!$key) { return }
-    $latest=$null
-    try {
-        foreach ($name in $key.GetValueNames()) {
-            if ($name -cmatch ('\A10\.0\.'+$Build+'\.(\d+)\z') -and [long]$Matches[1] -gt $latest) {
-                $latest=[long]$Matches[1]
-            }
-        }
-    } finally { $key.Dispose() }
-    $latest
+    if ($Build -ne 14393) { return }
+    $arch=@(Get-CimInstance -ClassName Win32_Processor -Property Architecture -OperationTimeoutSec 15 -ErrorAction Stop |
+        Select-Object -ExpandProperty Architecture -Unique)
+    if ($arch.Count -ne 1 -or $arch[0] -notin 0,9) { return }
+    $native=if ([Environment]::Is64BitOperatingSystem) { $arch[0] } else { 0 }
+    return Get-Nemes14393Winner ([Microsoft.Win32.Registry]::LocalMachine) $native
 }
 
 function Test-NemesX64 {
@@ -2000,7 +2045,7 @@ function Test-NemesX64 {
         !@($cpus | Where-Object { $_.Architecture -ne 9 }).Count)
 }
 
-function Get-PackageStates([string[]]$KBs) {
+function Get-PackageStates([string[]]$KBs,$StackRevision,[int]$Build) {
     # Refresh prerequisites and replacements using exact registrations. Fail closed on incomplete inventory.
     # 重新核对前置包和替代包的精确登记，读取失败时禁止按缺失处理。
     $states=@{}
@@ -2009,9 +2054,13 @@ function Get-PackageStates([string[]]$KBs) {
         $id=[string]$fix.HotFixID
         if ($states.ContainsKey($id)) { $states[$id]='INSTALLED' }
     }
-    foreach ($pkg in (Get-CbsInventory $states)) {
+    foreach ($pkg in (Get-CbsInventory $states $StackRevision $Build -Prerequisites)) {
         $id=$pkg.KB
+        # A superseded, exact prerequisite registration still requires the
+        # version cross-check in Add-NemesDownloadStep. Never infer a CVE fix.
+        $superseded=$pkg.CurrentState -eq 0x50 -and $pkg.PrerequisiteIdentity
         $states[$id]=if ($states[$id] -eq 'PENDING' -or $pkg.CurrentState -in 0x60,0x05) { 'PENDING' }
+            elseif ($states[$id] -ne 'REVIEW' -and $superseded) { 'SUPERSEDED' }
             elseif ($states[$id] -ne 'REVIEW' -and $pkg.CurrentState -in 0x70,0x80) { 'INSTALLED' }
             else { 'REVIEW' }
     }
@@ -4686,32 +4735,41 @@ function Add-NemesDownloadStep($Context,[string]$Target,[int]$Depth,[switch]$Rec
     $base=$Context.Catalog[$Target]
     $dependencies=$base.Prerequisites
     if ($Target -in 'KB5143581','KB5134786' -and $Context.Data.Build -eq 14393 -and
-        $null -ne $Context.StackRevision -and $Context.StackRevision -lt (Get-Nemes14393StackMinimum $Context.Data.ProductType)) {
-        # The active stack is below the hard floor. Use the pinned SSU to satisfy it before the target.
-        # 仅在低于硬性门槛时，把目录推荐的 SSU 提升为目标包的直接依赖。
+        ($null -eq $Context.StackRevision -or $Context.StackRevision -lt (Get-Nemes14393StackMinimum $Context.Data.ProductType))) {
+        # A missing or unreadable active SSU cannot satisfy the hard minimum.
+        # 未达到或无法确认最低版本时，将推荐 SSU 列入硬性前置检查。
         $dependencies=@($base.Recommended)+$dependencies
+    }
+    if ($Target -eq 'KB5062560' -and $Context.Data.Build -eq 14393 -and
+        ($null -eq $Context.StackRevision -or $Context.StackRevision -lt 8232)) {
+        # The July LCU needs KB5062799 or later. Use the newer SSU in the catalog.
+        $dependencies=@('KB5134638')
     }
     $actual=$Target
     $state=$Context.Inventory[$Target]
-    if ($Context.Data.Build -eq 14393 -and $state -eq 'INSTALLED' -and (
-        ($null -ne $base.MinimumSSU -and $null -ne $Context.StackRevision -and $Context.StackRevision -lt $base.MinimumSSU) -or
-        ($null -ne $base.MinimumUBR -and $null -ne $Context.Data.UBR -and $Context.Data.UBR -lt $base.MinimumUBR))) {
-        $state='REVIEW'
-    }
     if (!$state) { $state='REVIEW' }
     if ($state -eq 'ABSENT' -and !$base) { $state='UNSUPPORTED' }
-    if ($state -eq 'ABSENT' -and $Depth -gt 0) {
+    if (($Depth -gt 0 -and $state -eq 'ABSENT') -or
+        ($Context.Data.Build -in 14393,17763,20348 -and $state -in 'INSTALLED','SUPERSEDED')) {
+        # A KB registration cannot override a missing or conflicting version.
         if ($null -ne $base.MinimumUBR) {
-            if ($null -eq $Context.Data.UBR) { $state='REVIEW' }
-            elseif ($Context.Data.UBR -ge $base.MinimumUBR) { $state='INSTALLED' }
+            if ($null -eq $Context.UBR) { $state='REVIEW' }
+            elseif ($Context.UBR -ge $base.MinimumUBR) { $state='INSTALLED' }
+            elseif ($state -ne 'ABSENT') { $state='REVIEW' }
         }
         if ($null -ne $base.MinimumSSU) {
-            if ($Context.Data.Build -eq 14393) { $ssu=$Context.StackRevision }
-            else { try { $ssu=Get-NemesSSU $Context.Data.Build } catch { $ssu=$null } }
-            if ($null -eq $ssu) { $state='REVIEW' }
-            elseif ($ssu -ge $base.MinimumSSU) { $state='INSTALLED' }
+            if ($null -eq $Context.StackRevision) { $state='REVIEW' }
+            elseif ($Context.StackRevision -ge $base.MinimumSSU) { $state='INSTALLED' }
+            elseif ($state -ne 'ABSENT') { $state='REVIEW' }
+        }
+        # Newer LCUs can cover the July rollup. If the OS meets the floor
+        # but the installed SSU does not, do not offer the older LCU again.
+        if ($state -eq 'INSTALLED' -and $Target -in 'KB5062557','KB5062572') {
+            $required=Get-NemesStackMinimum $Context.Data.Build $Context.Data.ProductType
+            if (!$required -or $null -eq $Context.StackRevision -or $Context.StackRevision -lt $required) { $state='REVIEW' }
         }
     }
+    if ($state -eq 'SUPERSEDED') { $state='REVIEW' }
     $options=@()
     if ($state -eq 'ABSENT') {
         $options=@($base)
@@ -4782,10 +4840,13 @@ function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
         if ($pkg.Supersedes) { $ctx.Newer[$pkg.Supersedes]+=@($pkg) }
     }
     $keys=[string[]]$ctx.Inventory.Keys
-    $states=Get-PackageStates $keys
+    $stack=$null
+    $stackRef=if (($Data.Build -eq 17763 -and ('KB5143582' -in $Missing -or 'KB5062557' -in $Missing -or 'KB5005112' -in $Missing)) -or
+        ($Data.Build -eq 20348 -and ('KB5143584' -in $Missing -or 'KB5062572' -in $Missing))) { [ref]$stack }
+    $states=Get-PackageStates $keys $stackRef $Data.Build
     if ($states -isnot [Collections.IDictionary]) { throw 'Inventory unavailable' }
     foreach ($kb in $keys) {
-        if ($states[$kb] -cin 'INSTALLED','PENDING','REVIEW','ABSENT') { $ctx.Inventory[$kb]=$states[$kb] }
+        if ($states[$kb] -cin 'INSTALLED','PENDING','REVIEW','ABSENT','SUPERSEDED') { $ctx.Inventory[$kb]=$states[$kb] }
     }
     foreach ($kb in $Covered) {
         if ($ctx.Inventory[$kb] -eq 'ABSENT') { $ctx.Inventory[$kb]='INSTALLED' }
@@ -4793,8 +4854,10 @@ function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
     foreach ($kb in $Unverified) { $ctx.Inventory[$kb]='REVIEW' }
     if ($Data.Build -eq 14393 -and ('KB5143581' -in $Missing -or 'KB5134786' -in $Missing -or 'KB5062560' -in $Missing -or 'KB5134638' -in $Missing)) {
         # Refresh once for all dependent packages.
-        try { $ctx.StackRevision=Get-NemesSSU 14393 } catch { $ctx.StackRevision=$null }
+        try { $stack=Get-NemesSSU 14393 } catch { $stack=$null }
     }
+    $ctx.StackRevision=Get-NemesRevision $stack -Stack
+    $ctx.UBR=Get-NemesRevision $Data.UBR
     foreach ($kb in $Missing) { Add-NemesDownloadStep -Context $ctx -Target $kb -Depth 0 }
     $ctx
 }
@@ -5273,7 +5336,10 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
         Write-Host "需补装 / Missing KBs  $($missing -join ', ')"
         $guidance=if ($Data.Decision.IIS.InstallReadiness) { $Data.Decision.IIS }
             elseif ($Data.Decision.Framework.InstallReadiness) { $Data.Decision.Framework }
-        if ($guidance) { Write-Host "$($guidance.Advice) / $($guidance.AdviceEn)" }
+        if ($guidance) {
+            Write-Host "$(Get-NemesPrerequisiteText $Data $guidance) / $(Get-NemesPrerequisiteText $Data $guidance -English)"
+            Write-Host "$($guidance.Advice) / $($guidance.AdviceEn)"
+        }
         Write-Host "前置包 / Prerequisites  $(if ($required.Count) { $required -join ', ' } elseif ($guidance) { '见安装建议 / See installation guidance' } else { '无 / None' })"
     } catch { return $result }
 
@@ -5699,11 +5765,13 @@ function Get-QfeInventory {
 
 # Inspect installed CBS packages during the same enumeration. The Version key can include staged stacks.
 # 复用 CBS 包清单，仅读取已安装的服务堆栈。Version 键也可能包含暂存的版本。
-function Get-Nemes17763StackRevision($Packages,$Names) {
+function Get-NemesInstalledStack($Packages,$Names,[int]$Build) {
+    if ($Build -notin 17763,20348) { return }
+    $pattern='\APackage_for_ServicingStack(?:_[0-9]+)?~31bf3856ad364e35~amd64~~'+$Build+'\.([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})\z'
     $latest=$null
     try {
         foreach ($name in $Names) {
-            if ($name -notmatch '\APackage_for_ServicingStack(?:_[0-9]+)?~31bf3856ad364e35~amd64~~17763\.([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})\z') { continue }
+            if ($name -notmatch $pattern) { continue }
             $revision=[long]$Matches[1]
             if ($revision -eq 0 -or $revision -gt 65535 -or [int]$Matches[2] -gt 65535 -or [int]$Matches[3] -gt 65535) { continue }
             $key=$Packages.OpenSubKey($name,$false)
@@ -5716,19 +5784,48 @@ function Get-Nemes17763StackRevision($Packages,$Names) {
     $latest
 }
 
-function Get-CbsInventory($Inventory,$StackRevision) {
+# Use the signed package identities only in the prerequisite download plan.
+# The CVE installation check does not infer KBs from rollup version numbers.
+function Get-NemesPrerequisiteIdentities([int]$Build) {
+    $ids=@{}
+    switch ($Build) {
+        14393 {
+            $ids['Package_for_RollupFix~31bf3856ad364e35~amd64~~14393.8246.1.20']='KB5062560'
+            $ids['Package_for_KB5134638~31bf3856ad364e35~amd64~~14393.9773.1.4']='KB5134638'
+        }
+        17763 {
+            $ids['Package_for_KB5005112~31bf3856ad364e35~amd64~~17763.2111.1.0']='KB5005112'
+            $ids['Package_for_RollupFix~31bf3856ad364e35~amd64~~17763.7558.1.16']='KB5062557'
+        }
+        20348 {
+            $ids['Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.3932.1.11']='KB5062572'
+        }
+    }
+    $ids
+}
+
+function Open-NemesCbsPackages {
+    $path='SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
+    [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path,$false)
+}
+
+function Get-CbsInventory($Inventory,$StackRevision,[int]$Build,[switch]$Prerequisites) {
     # Exact Microsoft identities only. A staged package never proves installation.
     # 仅接收匹配的微软包标识，已暂存的包不能证明安装成功。
-    $path='SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
-    $packages=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path,$false)
+    $packages=Open-NemesCbsPackages
     if (!$packages) { throw 'CBS' }
     try {
         $names=$packages.GetSubKeyNames()
         if ($names.Count -gt 100000) { throw 'CBS' }
-        if ($null -ne $StackRevision) { $StackRevision.Value=Get-Nemes17763StackRevision $packages $names }
+        if ($null -ne $StackRevision) { $StackRevision.Value=Get-NemesInstalledStack $packages $names $Build }
+        $identities=if ($Prerequisites) { Get-NemesPrerequisiteIdentities $Build }
         foreach ($name in $names) {
-            if ($name -notmatch '^Package_for_(KB[0-9]{7,8})~31bf3856ad364e35~') { continue }
-            $id=$Matches[1]
+            $prerequisiteIdentity=$identities -and $identities.ContainsKey($name)
+            if ($prerequisiteIdentity) { $id=$identities[$name] }
+            elseif ($name -match '^Package_for_(KB[0-9]{7,8})~31bf3856ad364e35~') {
+                $id=$Matches[1]
+                if ($Prerequisites -and $id -in 'KB5134638','KB5005112','KB5062557','KB5062560','KB5062572') { continue }
+            } else { continue }
             if (!$Inventory.ContainsKey($id)) { continue }
             $key=$packages.OpenSubKey($name,$false)
             if (!$key) { throw 'CBS' }
@@ -5741,7 +5838,8 @@ function Get-CbsInventory($Inventory,$StackRevision) {
                     $ticks=([long]$hi -shl 32) -bor ([long]$lo -band 4294967295L)
                     if ($ticks -ge 116444736000000000L) { [datetime]::FromFileTimeUtc($ticks) }
                 }
-                [pscustomobject]@{KB=$id;CurrentState=$state;Installed=($state -eq 0x70);At=$at;Day=if ($at) { $at.ToLocalTime().Date }}
+                [pscustomobject]@{KB=$id;CurrentState=$state;Installed=($state -eq 0x70);At=$at
+                    Day=if ($at) { $at.ToLocalTime().Date };PrerequisiteIdentity=$prerequisiteIdentity}
             } finally { $key.Dispose() }
         }
     } finally { $packages.Dispose() }
@@ -5857,8 +5955,9 @@ function Get-UpdateEvidence {
     } catch { $complete=$false; Add-Gap Update '无法读取本机 QFE 补丁清单' }
     try {
         $stack=$null
-        $stackRef=if ($r.Build -eq 17763 -and 'KB5143582' -in $r.IISBaseline.KBs) { [ref]$stack }
-        foreach ($pkg in (Get-CbsInventory $inventory $stackRef)) {
+        $stackRef=if (($r.Build -eq 17763 -and 'KB5143582' -in $r.IISBaseline.KBs) -or
+            ($r.Build -eq 20348 -and 'KB5143584' -in $r.IISBaseline.KBs)) { [ref]$stack }
+        foreach ($pkg in (Get-CbsInventory $inventory $stackRef $r.Build)) {
             Add-UpdateRegistration $inventory[$pkg.KB] $true $pkg.Installed $pkg.Day $pkg.At
         }
         $r.ServicingStackRevision=$stack
@@ -7989,6 +8088,20 @@ $EvidenceNames = [ordered]@{
 # Keep .NET legacy columns unchanged. Each new block identifies the CVE explicitly.
 # 保留既有 .NET 列。新增分组明确区分两个漏洞的补丁、重启和证据。
 $CveChecks=[ordered]@{框架='Framework';IIS='IIS'}
+$PrerequisiteNames=[ordered]@{框架前置条件='FrameworkPrerequisites';IIS前置条件='IISPrerequisites'}
+
+function Get-NemesPrerequisiteText($Data,$Check,[switch]$English) {
+    if (!$Check.InstallReadiness -or !$Check.MinimumUBR -or !$Check.MinimumSSU -or !$Data.Build) { return '' }
+    $build=$Data.Build
+    $ubr=Get-NemesRevision $Data.UBR
+    $stack=Get-NemesRevision $Data.ServicingStackRevision -Stack
+    $missing=if ($English) { 'unverified' } else { '未核实' }
+    $os=if ($null -ne $ubr) { "$build.$ubr" } else { $missing }
+    $ssu=if ($null -ne $stack) { "$build.$stack" } else { $missing }
+    if ($English) { "Current Windows $os, SSU $ssu. Minimum Windows $build.$($Check.MinimumUBR), SSU $build.$($Check.MinimumSSU)." }
+    else { "本机 Windows ${os}，SSU ${ssu}。最低要求 Windows $build.$($Check.MinimumUBR)，SSU $build.$($Check.MinimumSSU)。" }
+}
+
 $CveFields=[ordered]@{
     漏洞编号='CVE';补丁状态='PatchState';补丁状态说明='PatchDescription'
     重启验证='Restart';重启验证说明='RestartDescription'
@@ -8146,15 +8259,21 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
             $shown=$true
         }
         if ($item.KB -eq 'KB5143582') {
-            if ($English) { 'Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later.' }
-            else { '安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。' }
+            if ($English) { 'Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later. If Windows is older, verify SSU 17763.2111 (KB5005112) or later before installing KB5062557 or an applicable later cumulative update. Reboot and rescan.' }
+            else { '安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。系统版本不足时，先核对 SSU 至少为 17763.2111（KB5005112），再安装 KB5062557 或适用的后续累积更新，整机重启后复查。' }
+        } elseif ($item.KB -eq 'KB5143584') {
+            if ($English) { 'Before installing KB5143584, verify Windows build 20348.3932 or later and installed SSU 20348.3920 or later. If Windows is older, install KB5062572 (includes SSU KB5062793) or an applicable later cumulative update first. Reboot and rescan.' }
+            else { '安装 KB5143584 前，确认 Windows 版本至少为 20348.3932，已安装的 SSU 至少为 20348.3920。系统版本不足时，先安装 KB5062572（含 SSU KB5062793）或适用的后续累积更新，整机重启后复查。' }
+        } elseif ($item.KB -eq 'KB5062557') {
+            if ($English) { 'Before installing KB5062557, verify servicing stack 17763.2111 or later. If it is older, install KB5005112 or an applicable later SSU first.' }
+            else { '安装 KB5062557 前，确认服务堆栈至少为 17763.2111。低于此版本时先安装 KB5005112 或适用的后续 SSU。' }
+        } elseif ($item.KB -eq 'KB5062560') {
+            if ($English) { 'Before installing KB5062560, verify servicing stack 14393.8232 (KB5062799) or later. SSU KB5134638 or later is recommended.' }
+            else { '安装 KB5062560 前，确认服务堆栈至少为 14393.8232（KB5062799）。推荐 KB5134638 或更新的 SSU。' }
         } elseif ($item.KB -in 'KB5143581','KB5134786' -and $Data.ProductType -in 1,2,3) {
             $minimum=Get-Nemes14393StackMinimum $Data.ProductType
-            if ($English) { "Before installing $($item.KB), verify Windows build 14393.8246 or later and active SSU 14393.$minimum or later. Microsoft recommends KB5134638 or later." }
-            else { "安装 $($item.KB) 前，确认 Windows 版本至少为 14393.8246，生效的 SSU 至少为 14393.$minimum。微软建议安装 KB5134638 或后续 SSU。" }
-        } elseif ($item.KB -eq 'KB5062560') {
-            if ($English) { 'Before installing KB5062560, verify active SSU 14393.7692 or later. Install the latest applicable SSU first.' }
-            else { '安装 KB5062560 前，确认生效的 SSU 至少为 14393.7692。请先安装最新适用的 SSU。' }
+            if ($English) { "Before installing $($item.KB), verify Windows build 14393.8246 or later and active SSU 14393.$minimum or later. On an older build, KB5062560 requires SSU 14393.8232 (KB5062799) or later. SSU KB5134638 or later is recommended." }
+            else { "安装 $($item.KB) 前，确认 Windows 版本至少为 14393.8246，生效的 SSU 至少为 14393.$minimum。系统版本不足时，安装 KB5062560 前需 SSU 14393.8232（KB5062799）或更新版本，推荐 KB5134638 或更新的 SSU。" }
         }
         if ($English) { "$($item.KB) $($item.PackageType) · Precheck" }
         else { "$($item.KB) $($item.PackageType) · 预检" }
@@ -8309,6 +8428,8 @@ function Add-CveSummary($Data, $OutputFields, [switch]$English) {
     $OutputFields[$name]=$links -join ' | '
     foreach ($zh in $CveChecks.Keys) {
         $check=$Data.Decision.($CveChecks[$zh])
+        $key=if ($English) { $PrerequisiteNames[$zh+'前置条件'] } else { $zh+'前置条件' }
+        $OutputFields[$key]=Get-NemesPrerequisiteText $Data $check -English:$English
         foreach ($field in $IncidentFields.Keys) {
             $name=if ($English) { $IncidentNames[$zh+$field] } else { $zh+$field }
             $prop=$IncidentFields[$field]
@@ -8336,7 +8457,7 @@ function Add-ReportLanguages($Data) {
     }
     $en=[ordered]@{}
     foreach ($field in $Data.Summary.PSObject.Properties) {
-        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name) -or $DownloadNames.Contains($field.Name) -or $IncidentNames.Contains($field.Name)) { continue }
+        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name) -or $DownloadNames.Contains($field.Name) -or $IncidentNames.Contains($field.Name) -or $PrerequisiteNames.Contains($field.Name)) { continue }
         $val=$field.Value
         if ($val -is [string] -and $field.Name -notin '主机','操作系统') { $val=Get-CheckEnglish $val }
         $key=if ($EvidenceNames.Contains($field.Name)) { $EvidenceNames[$field.Name] } else { $SummaryNames[$field.Name] }
@@ -8376,7 +8497,7 @@ function ConvertTo-SafeCsv($Row,$English) {
     $safe=[ordered]@{}
     # Append each pair of new language blocks after all existing columns.
     # 原有中英文列位置不变，新增列全部追加到末尾。
-    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames,$DownloadNames,$IncidentNames) {
+    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames,$DownloadNames,$IncidentNames,$PrerequisiteNames) {
         foreach ($record in $Row,$English) {
             if (!$record) { continue }
             $prefix=if ($record -eq $English) { 'EN_' } else { '' }
@@ -8503,11 +8624,11 @@ function Get-NemesRemediation($Data) {
         $state,$zh,$en=if ($kb -in ($plan.MissingKBs -split ',\s*')) { 'MISSING','需补装','Missing' }
             elseif ($kb -in ($plan.UnverifiedKBs -split ',\s*')) { 'REVIEW','待核实','Review' }
             else { 'REGISTERED','已登记，另核对生效状态','Registered. Check activation separately' }
-        $guidance=if ($kb -in 'KB5143581','KB5143582') { $Data.Decision.IIS }
+        $guidance=if ($kb -in 'KB5143581','KB5143582','KB5143584') { $Data.Decision.IIS }
             elseif ($kb -eq 'KB5134786') { $Data.Decision.Framework }
         if ($guidance.InstallReadiness) {
-            $zh+="。$($guidance.Advice)"
-            $en+=". $($guidance.AdviceEn)"
+            $zh+="。$(Get-NemesPrerequisiteText $Data $guidance)$($guidance.Advice)"
+            $en+=". $(Get-NemesPrerequisiteText $Data $guidance -English) $($guidance.AdviceEn)"
         }
         $row=@($Data.Updates)+@($Data.IISUpdates) | Where-Object { $_.Found -and $_.KB -eq $kb } | Select-Object -First 1
         [ordered]@{ KB=$kb; Components=$parts -join ' + '; State=$state; StatusZh=$zh; StatusEn=$en
@@ -8854,6 +8975,11 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
             $field=$zh+$suffix
             $value=Format-Pair $s.$field $en.($CveNames[$field])
             [void]$h.Append("<div><dt>$($labels[$suffix])</dt><dd>$value</dd></div>")
+        }
+        $field=$zh+'前置条件'
+        if ($s.$field) {
+            $value=Format-Pair $s.$field $en.($PrerequisiteNames[$field])
+            [void]$h.Append("<div><dt>安装前置条件 / Installation prerequisites</dt><dd>$value</dd></div>")
         }
         [void]$h.Append('</dl>')
     }

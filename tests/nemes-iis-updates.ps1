@@ -27,9 +27,9 @@ function Get-QfeInventory {
     $reads.QFE++
     foreach ($id in $inventoryIds) { [pscustomobject]@{ HotFixID=$id; InstalledOn=$qfeDay } }
 }
-function Get-CbsInventory($Inventory,$StackRevision) {
+function Get-CbsInventory($Inventory,$StackRevision,$StackBuild) {
     $reads.CBS++
-    Assert-OsUpdate (($null -ne $StackRevision) -eq ($r.Build -eq 17763 -and !$NoIis)) 'read package state only for applicable build 17763'
+    Assert-OsUpdate ($StackBuild -eq $r.Build -and ($null -ne $StackRevision) -eq ($r.Build -in 17763,20348 -and !$NoIis)) 'only query the applicable CBS stack'
     if ($null -ne $StackRevision) { $StackRevision.Value=$testStack }
     if ($failCbs) { throw 'synthetic CBS access denial' }
 }
@@ -100,25 +100,29 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
         Assert-OsUpdate ($null -eq (Get-Nemes14393Winner $hive 9)) "reject malformed active stack $value"
     }
     foreach ($case in @(
-        @(3,8245,9773,'NEEDS_LCU','14393\.7692.*KB5134638.*KB5062560.*Reboot'),
+        @(3,8245,9773,'NEEDS_LCU','14393\.8232.*KB5062799.*KB5134638.*KB5062560.*Reboot'),
         @(3,8245,$null,'NEEDS_LCU','14393\.8246'),
         @(3,8246,7691,'NEEDS_SSU','below 14393\.7692'),
         @(3,8246,7692,'SSU_RECOMMENDED','14393\.7692.*recommends.*KB5134638'),
         @(2,8246,9772,'SSU_RECOMMENDED','14393\.7692'),
         @(3,8246,9773,'PREREQS_MET','applicability'),
+        @(3,8246,65536,'UNKNOWN','14393\.7692'),
+        @(3,8246,0,'UNKNOWN','14393\.7692'),
         @(3,9783,$null,'UNKNOWN','14393\.7692'),
         @(3,$null,9773,'UNKNOWN','14393\.8246'),
-        @(1,8245,9502,'NEEDS_LCU','14393\.7692.*KB5062560'),
+        @(1,8245,9502,'NEEDS_LCU','14393\.8232.*KB5062560'),
         @(1,8246,9502,'NEEDS_SSU','below 14393\.9503'),
         @(1,8246,9503,'SSU_RECOMMENDED','14393\.9503.*recommends'),
         @(1,8246,$null,'UNKNOWN','14393\.9503')
     )) {
+        $floor=if ($case[0] -eq 1) { 9503 } else { 7692 }
         $testStack=$case[2]
         $hostData=Read-TestUpdates @() $case[1] 14393 $case[0] -NoFramework
         $hostData.Decision=Get-Decision $hostData
         $iis=$hostData.Decision.IIS
         $item=Get-NemesRemediation $hostData
         Assert-OsUpdate ($hostData.ServicingStackRevision -eq $testStack -and $iis.InstallReadiness -eq $case[3] -and
+            $iis.MinimumSSU -eq $floor -and $iis.MinimumUBR -eq 8246 -and $item.StatusEn.Contains("Minimum Windows 14393.8246, SSU 14393.$floor.") -and
             $iis.AdviceEn -match $case[4] -and $item.StatusEn.Contains($iis.AdviceEn) -and
             $item.StatusZh.Contains($iis.Advice)) "KB5143581 prerequisites $case"
         if ($null -eq $case[1]) {
@@ -139,7 +143,7 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
         Add-DownloadSummary $downloadData $en -English
         Assert-OsUpdate ($zh.补丁包结果 -match "KB5143581 前[^\n]+14393\.$floor" -and
             $en.PackageResults -match "Before installing KB5143581[^\n]+14393\.$floor" -and
-            $en.PackageResults -match 'Before installing KB5062560[^\n]+14393\.7692') "14393 product $product manual instructions"
+            $en.PackageResults -match 'Before installing KB5062560[^\n]+14393\.8232') "14393 product $product manual instructions"
     }
     $testStack=9773
     $failStack=$true
@@ -157,6 +161,13 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     Assert-OsUpdate ($net.InstallReadiness -eq 'NEEDS_LCU' -and $net.AdviceEn -match 'KB5062560' -and
         ($items | Where-Object KB -eq 'KB5134786').StatusZh.Contains($net.Advice) -and
         ($items | Where-Object KB -eq 'KB5137295').StatusZh -notmatch 'KB5062560') 'without IIS apply prerequisites only to 3.5 and in-box 4.x'
+    $zh=[ordered]@{}; $en=[ordered]@{}
+    Add-CveSummary $hostData $zh
+    Add-CveSummary $hostData $en -English
+    $csv=ConvertTo-SafeCsv $zh $en | ConvertFrom-Csv
+    Assert-OsUpdate ($net.MinimumUBR -eq 8246 -and $net.MinimumSSU -eq 7692 -and
+        $csv.框架前置条件 -match '最低要求 Windows 14393\.8246，SSU 14393\.7692。' -and
+        $csv.EN_FrameworkPrerequisites -match 'Minimum Windows 14393\.8246, SSU 14393\.7692\.' -and !$csv.IIS前置条件) 'framework-only prerequisite report'
     $hostData.Disk[0].State='FIXED'
     Assert-OsUpdate (!(Get-Decision $hostData).Framework.InstallReadiness) 'outdated 4.8 alone does not require the OS package'
     $hostData.Disk[0].State='OLD'
@@ -189,17 +200,27 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
         'Package_for_ServicingStack_9999~31bf3856ad364e35~amd64~~17763.9999.1.0.extra',
         'Package_for_ServicingStack_9999~0000000000000000~amd64~~17763.9999.1.0'
     )
-    Assert-OsUpdate ((Get-Nemes17763StackRevision $packages (@($states.Keys)+$invalid)) -eq 7556) 'only exact installed CBS packages count'
+    Assert-OsUpdate ((Get-NemesInstalledStack $packages (@($states.Keys)+$invalid) 17763) -eq 7556) 'only exact installed CBS packages count'
     $states['package_for_servicingstack~31bf3856ad364e35~amd64~~17763.7557.1.0']=0x80
-    Assert-OsUpdate ((Get-Nemes17763StackRevision $packages $states.Keys) -eq 7557) 'highest installed or permanent revision'
-    Assert-OsUpdate ($null -eq (Get-Nemes17763StackRevision $packages $invalid)) 'no matching package remains unknown'
+    Assert-OsUpdate ((Get-NemesInstalledStack $packages $states.Keys 17763) -eq 7557) 'highest installed or permanent revision'
+    Assert-OsUpdate ($null -eq (Get-NemesInstalledStack $packages $invalid 17763)) 'no matching package remains unknown'
     $unreadable='Package_for_ServicingStack_8000~31bf3856ad364e35~amd64~~17763.8000.1.0'
-    Assert-OsUpdate ($null -eq (Get-Nemes17763StackRevision $packages (@($states.Keys)+$unreadable))) 'unreadable stack inventory stays unknown'
+    Assert-OsUpdate ($null -eq (Get-NemesInstalledStack $packages (@($states.Keys)+$unreadable) 17763)) 'unreadable stack inventory stays unknown'
 
+    $states['Package_for_ServicingStack_3920~31bf3856ad364e35~amd64~~20348.3920.1.0']=0x70
+    $states['Package_for_ServicingStack_3921~31bf3856ad364e35~amd64~~20348.3921.1.0']=0x60
+    $states['Package_for_ServicingStack_3999~31bf3856ad364e35~amd64~~20348.3999.1.0']=0x50
+    $states['Package_for_ServicingStack_9999~31bf3856ad364e35~amd64~~20348.9999.65536.0']=0x70
+    Assert-OsUpdate ((Get-NemesInstalledStack $packages $states.Keys 20348) -eq 3920) '20348 excludes staged, superseded, malformed and other-build CBS packages'
+    Assert-OsUpdate ($null -eq (Get-NemesInstalledStack $packages $states.Keys 14393)) '14393 uses Winners, not CBS package revisions'
     foreach ($case in @(
-        @(107,107,'NEEDS_LCU','KB5005112.*KB5062557'),
+        @(107,107,'NEEDS_LCU','below 17763\.2111.*KB5005112.*KB5062557'),
+        @(107,2111,'NEEDS_LCU','already meets the KB5005112.*KB5062557'),
+        @(107,$null,'NEEDS_LCU','KB5005112 if needed.*KB5062557'),
         @(7557,$null,'NEEDS_LCU','KB5005112.*KB5062557'),
         @(7557,7557,'NEEDS_LCU','KB5005112.*KB5062557'),
+        @(7558,0,'UNKNOWN','17763\.7557'),
+        @(7558,65536,'UNKNOWN','17763\.7557'),
         @(7558,7556,'NEEDS_SSU','17763\.7557'),
         @(7558,$null,'UNKNOWN','17763\.7558'),
         @($null,7557,'UNKNOWN','17763\.7558'),
@@ -212,6 +233,7 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
         $iis=$hostData.Decision.IIS
         $item=Get-NemesRemediation $hostData
         Assert-OsUpdate ($hostData.ServicingStackRevision -eq $testStack -and $iis.InstallReadiness -eq $case[2] -and
+            $iis.MinimumUBR -eq 7558 -and $iis.MinimumSSU -eq 7557 -and
             $iis.AdviceEn -match $case[3] -and $item.StatusEn.Contains($iis.AdviceEn) -and
             $item.StatusZh.Contains($iis.Advice)) "KB5143582 prerequisites $case"
         if ($case[0] -eq 107) {
@@ -220,6 +242,8 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
             Add-CveSummary $hostData $en -English
             $csv=ConvertTo-SafeCsv $zh $en | ConvertFrom-Csv
             Assert-OsUpdate ($csv.需补装KB -eq 'KB5143582' -and $csv.EN_MissingKBs -eq 'KB5143582' -and
+                $csv.IIS前置条件 -match '本机 Windows 17763\.107，SSU .+。最低要求 Windows 17763\.7558，SSU 17763\.7557。' -and
+                $csv.EN_IISPrerequisites -match 'Current Windows 17763\.107, SSU .+\. Minimum Windows 17763\.7558, SSU 17763\.7557\.' -and
                 $csv.IIS建议 -match '17763\.7558.*暂勿直接安装 KB5143582.*KB5005112.*KB5062557.*重启' -and
                 $csv.EN_IISAdvice -match '17763\.7558.*Do not install KB5143582 directly.*KB5005112.*KB5062557.*Reboot') '17763.107 CSV preserves target and prerequisite order'
         }
@@ -230,6 +254,57 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
                 $hostData.Decision.Plan.MissingKBs -eq 'KB5143582' -and $item.State -eq 'MISSING') 'prerequisites never clear vulnerability'
         }
     }
+    foreach ($case in @(
+        @(3931,3920,'NEEDS_LCU','KB5062572.*KB5062793'),
+        @(3931,$null,'NEEDS_LCU','KB5062572.*KB5062793'),
+        @(3932,3919,'NEEDS_SSU','20348\.3920.*CBS'),
+        @(3932,3920,'PREREQS_MET','applicability'),
+        @(3932,$null,'UNKNOWN','unverified'),
+        @(3932,65536,'UNKNOWN','unverified'),
+        @(3932,'3920','UNKNOWN','unverified'),
+        @($null,3919,'UNKNOWN','unverified'),
+        @(-1,3920,'UNKNOWN','unverified'),
+        @(4294967296L,3920,'UNKNOWN','unverified')
+    )) {
+        $testStack=$case[1]
+        $hostData=Read-TestUpdates @() $case[0] 20348 2 -NoFramework
+        $hostData.Decision=Get-Decision $hostData
+        $iis=$hostData.Decision.IIS
+        $item=Get-NemesRemediation $hostData
+        $zh=[ordered]@{}; $en=[ordered]@{}
+        Add-CveSummary $hostData $zh
+        Add-CveSummary $hostData $en -English
+        $csv=ConvertTo-SafeCsv $zh $en | ConvertFrom-Csv
+        Assert-OsUpdate ($iis.InstallReadiness -eq $case[2] -and $iis.MinimumUBR -eq 3932 -and $iis.MinimumSSU -eq 3920 -and
+            $iis.AdviceEn -match $case[3] -and $item.StatusEn.Contains($iis.AdviceEn) -and $item.StatusZh.Contains($iis.Advice) -and
+            $csv.IIS前置条件 -match '最低要求 Windows 20348\.3932，SSU 20348\.3920。' -and !$csv.框架前置条件 -and
+            $item.StatusZh.Contains($csv.IIS前置条件) -and $item.StatusEn.Contains($csv.EN_IISPrerequisites)) "KB5143584 prerequisites $case"
+        if ($null -eq (Get-NemesRevision $case[0])) {
+            Assert-OsUpdate ($iis.PatchState -eq 'UNKNOWN' -and $item.State -eq 'REVIEW' -and
+                $csv.EN_IISPrerequisites -match '^Current Windows unverified') 'invalid 20348 UBR remains unknown'
+        } else {
+            Assert-OsUpdate ($iis.PatchState -eq 'VULNERABLE_UNPATCHED' -and $item.State -eq 'MISSING') '20348 still requires IIS remediation'
+        }
+    }
+    $testStack=3920
+    $registered=Read-TestUpdates @() 3932 20348 3 -NoFramework
+    Assert-OsUpdate ((Get-IisDecision $registered).InstallReadiness -eq 'PREREQS_MET') '20348 Server minimums met'
+    $registered.Decision=Get-Decision $registered
+    $registered.Summary=New-Summary $registered
+    Add-ReportLanguages $registered
+    $html=New-ReportHtml $registered
+    $csv=ConvertTo-SafeCsv $registered.Summary $registered.SummaryEn | ConvertFrom-Csv
+    $tail=($csv.PSObject.Properties.Name | Select-Object -Last 5) -join ','
+    Assert-OsUpdate ($tail -ceq 'EN_HostLinks,框架前置条件,IIS前置条件,EN_FrameworkPrerequisites,EN_IISPrerequisites' -and
+        $html.Contains('安装前置条件 / Installation prerequisites') -and $html.Contains($csv.IIS前置条件) -and
+        $html.Contains($csv.EN_IISPrerequisites)) 'bilingual HTML and append-only CSV headers'
+    $registered.IISUpdates[0].EvidenceConflict=$true
+    Assert-OsUpdate (!(Get-IisDecision $registered).InstallReadiness) 'unresolved KB5143584 evidence is not a missing update'
+    $absent=Read-TestUpdates @() 3932 20348 3 -NoIis -ComponentsOnly -NoFramework
+    Assert-OsUpdate (!$absent.ServicingStackRevision -and !(Get-IisDecision $absent).InstallReadiness) 'no stack query for advisory-only 20348'
+    $testStack=7557
+    $lt=Read-TestUpdates @() 7558 17763 1 -NoFramework
+    Assert-OsUpdate ((Get-IisDecision $lt).InstallReadiness -eq 'PREREQS_MET') 'Windows 10 LTSC uses the same 17763 floors'
     $registered=Read-TestUpdates 'KB5143582' 9625 17763 3 -NoFramework
     $verified=Get-IisDecision $registered
     Assert-OsUpdate ($verified.PatchState -eq 'PATCHED' -and !$verified.InstallReadiness) 'no prerequisite advice after verified install'

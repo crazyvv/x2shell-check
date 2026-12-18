@@ -10,6 +10,9 @@ pub(crate) struct DownloadProgress {
     pub(crate) paused: bool,
     pub(crate) cancelled: bool,
     pub(crate) received: u64,
+    // Exclude restored checkpoints so an offline cache cannot pass a network test.
+    #[cfg(feature = "desktop")]
+    pub(crate) network_bytes: u64,
     pub(crate) total: u64,
     pub(crate) retries: u32,
     pub(crate) speed: u64,
@@ -66,6 +69,8 @@ static JOB: Mutex<Session> = Mutex::new(Session {
         paused: false,
         cancelled: false,
         received: 0,
+        #[cfg(feature = "desktop")]
+        network_bytes: 0,
         total: 0,
         retries: 0,
         speed: 0,
@@ -156,6 +161,10 @@ pub(super) fn advanced(count: u64) {
     let mut j = job();
     // The transport is also used in concurrent test fixtures.
     j.progress.received = (j.progress.received + count).min(j.progress.total);
+    #[cfg(feature = "desktop")]
+    {
+        j.progress.network_bytes = j.progress.network_bytes.saturating_add(count);
+    }
     let got = j.progress.received;
     let (when, at) = *j.sample.get_or_insert_with(|| (Instant::now(), got));
     let elapsed = when.elapsed();

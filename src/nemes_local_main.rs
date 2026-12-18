@@ -1,4 +1,4 @@
-//! The standalone package has one entry point: a Windows desktop window.
+//! Windows desktop application with an explicit local OSS acceptance check.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 #[cfg(not(all(
@@ -334,7 +334,49 @@ fn open_packages() -> Result<()> {
     open_report(&path, true).context("无法打开补丁目录 / Cannot open the package folder")
 }
 
+// The field test is an explicit operator action. Do not start the GUI, request
+// elevation, install an update or write a scan report.
+fn test_oss(kb: Option<&str>) -> i32 {
+    use serde_json::{Value, json};
+    use std::io::Write;
+    let host = picker::local_target().unwrap_or(Value::Null);
+    let mut data = match kb {
+        Some(kb) => nemes_local::test_oss_download(&host, &kb.to_ascii_uppercase()),
+        None => json!({"Result":"KB_REQUIRED"}),
+    };
+    data["ToolVersion"] = json!(env!("CARGO_PKG_VERSION"));
+    data["Build"] = host["Build"].clone();
+    data["UBR"] = json!(nemes_local::reg_dword(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "UBR"
+    ));
+    let code = if data["Result"] == "PRIMARY_VERIFIED" {
+        0
+    } else {
+        2
+    };
+    let output = format!("{data}\n");
+    if std::io::stdout()
+        .lock()
+        .write_all(output.as_bytes())
+        .is_err()
+    {
+        return 3;
+    }
+    code
+}
+
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--test-oss") {
+        let kb = args.next();
+        let id = if args.next().is_none() {
+            kb.as_deref().and_then(|s| s.to_str())
+        } else {
+            None
+        };
+        std::process::exit(test_oss(id));
+    }
     let result = if platform::hardware_graphics_available() {
         platform::launch().or_else(|gpu| {
             compat::launch()
