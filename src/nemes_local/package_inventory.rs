@@ -70,6 +70,7 @@ pub(super) fn states(kbs: &[String]) -> Result<HashMap<String, &'static str>> {
     }
     visit_cbs(
         &mut inventory,
+        None,
         || false,
         |entry, state, _| {
             *entry = combine(entry, state);

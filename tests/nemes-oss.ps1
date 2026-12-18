@@ -45,7 +45,8 @@ try {
     $groups=@($NemesCatalog | Group-Object KB)
     Assert-Oss ($map.Count -eq $groups.Count) 'one shared address per KB'
     foreach ($group in $groups) {
-        $entry=$map[$group.Name]
+        $entry=$map["$($group.Name)/x64"]
+        if (!$entry) { $entry=$map[$group.Name] }
         $pkg=$group.Group[0]
         Assert-Oss ($entry.Url -ceq "https://patches.example.com/patches/$($pkg.Name)" -and !$entry.Backup) 'shared MSU and optional backup'
         foreach ($row in $group.Group) {
@@ -63,6 +64,28 @@ try {
         Set-OssMap "KB,$column,URL2,Build,Product`nKB5137299,$primary,$mirror,26300,Client`nKB5137299,$primary,,,"
         $map=Read-NemesOssMap $file
         Assert-Oss ($map['KB5137299/26300/Client'].Backup.Cab -and !$map.KB5137299.Backup) 'scoped backups'
+    }
+    foreach ($alias in 'x64','aMd64','X86_64','X86','i386','I686','ARM64','aARCH64') {
+        $label=if ($alias -in 'x64','amd64','x86_64') { 'x64' } elseif ($alias -in 'x86','i386','i686') { 'x86' } else { 'arm64' }
+        Set-OssMap "KB, aRchItecture ,URL,URL2`nKB5137299, $alias ,$primary"
+        Assert-Oss ((Read-NemesOssMap $file)["KB5137299/$label"].Url -ceq $primary) "architecture alias $alias with trailing URL2 omitted"
+        Set-OssMap "KB,URL,URL2,Build,Product,Arch`nKB5137299,$primary,,26300,Client,$alias`nkb5137299,$mirror,,26300,client,$label"
+        Assert-OssRejected
+    }
+    foreach ($i in 0..5) {
+        $columns=[Collections.ArrayList]@('KB','URL1','URL2','Build','Product')
+        $row=[Collections.ArrayList]@('KB5137299',$primary,$mirror,'26300','Client')
+        $columns.Insert($i,'Arch')
+        $row.Insert($i,'AMD64')
+        Set-OssMap (($columns -join ',')+"`n"+($row -join ','))
+        $entry=(Read-NemesOssMap $file)['KB5137299/26300/Client/x64']
+        Assert-Oss ($entry.Url -ceq $primary -and $entry.Backup.Url -ceq $mirror) "Arch at position $i preserves scope and backup"
+    }
+    foreach ($invalid in "KB,URL,Arch,Architecture`nKB5137299,$primary,x64,x64",
+        "KB,Arch,URL2,URL`nKB5137299,x64,$mirror,$primary","KB,URL,URL2,Arch`nKB5137299,$primary,",
+        "KB,URL,Arch`nKB5137299,$primary", "KB,URL,URL2,Arch`nKB5137299,$primary,http://127.0.0.1/a.cab,x86") {
+        Set-OssMap $invalid
+        Assert-OssRejected
     }
     foreach ($bad in $primary,$primary.Replace('.test/','.test:443/'),'http://127.0.0.1/a.cab','http://oss.corp.test/a.msu',
         'https://user@oss.corp.test/s.cab','http://oss.corp.test/a.cab?key=%00','https://oss.corp.test/../a.cab',"$mirror,extra") {
@@ -168,6 +191,33 @@ try {
     foreach ($wrong in '\\host\shared\packages.csv','//host/share/file.csv','file://server/file.csv','http://a.b/map.csv',"$file.txt") {
         $v=Invoke-OssPlan $wrong
         Assert-Oss ($v.State -eq 'CONFIG_ERROR' -and !$test.Dns) 'reject UNC and wrong-extension paths'
+    }
+    Set-OssMap "KB,Arch,URL,URL2`nKB5137299,AMD64,$primary,$mirror`nKB5137299,x64,$mirror,"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'CONFIG_ERROR' -and $v.Diagnostic.Message -match '第 3 行.*重复.*Arch.*URL2' -and
+        $v.Diagnostic.MessageEn -match 'Duplicate.*line 3.*Arch.*URL2' -and !$test.Dns -and !$test.Sent -and
+        ($v | ConvertTo-Json -Depth 8) -notmatch 'PrimarySecret|BackupSecret|corp.test') 'duplicate rows explain Arch and URL2 without exposing links'
+    Set-OssMap "KB,Arch,URL,URL2`n`nKB5137299,unrecognized,$primary,$mirror"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.State -eq 'CONFIG_ERROR' -and $v.Diagnostic.Message -match '第 3 行.*架构' -and
+        $v.Diagnostic.MessageEn -match 'Line 3.*architecture' -and !$test.Dns -and !$test.Sent -and
+        ($v | ConvertTo-Json -Depth 8) -notmatch 'PrimarySecret|BackupSecret|corp.test|unrecognized') 'invalid Arch identifies line without exposing data'
+    Set-OssMap "KB,Arch,URL,URL2`nKB5137299,i686,$primary,$mirror`nKB5137299,aarch64,$mirror,"
+    $v=Invoke-OssPlan
+    Assert-Oss ($v.Items[0].State -eq 'NO_LOCATION' -and !$test.Dns -and !$test.Sent) 'foreign architectures never trigger DNS or transfer'
+    $sample=@{Downloads=$v;Summary=@{};SummaryEn=@{}}
+    Add-DownloadSummary $sample $sample.Summary
+    Add-DownloadSummary $sample $sample.SummaryEn -English
+    Assert-Oss ($sample.Summary.补丁包结果 -match 'x64' -and $sample.SummaryEn.PackageResults -match 'x64') 'no location guidance explains x64'
+    $archRows=@('KB,Arch,URL,URL2,Build,Product',
+        "KB5137299,x86,$mirror,,26300,Client","KB5137299,arm64,$mirror,,26300,Client",
+        "KB5137299,x64,$mirror,,26200,Client","KB5137299,x64,$mirror,,26300,Server")
+    foreach ($scope in @(@(' ',','),@('x86_64',','),@('','26300,Client'),@('AMD64','26300,Client'))) {
+        $expected="https://oss.corp.test/$($archRows.Count).cab"
+        $archRows+="KB5137299,$($scope[0]),$expected,,$($scope[1])"
+        Set-OssMap ($archRows -join "`n")
+        $v=Invoke-OssPlan
+        Assert-Oss ($v.State -eq 'READY' -and $test.Sent.Count -eq 1 -and $test.Sent[0].Url -ceq $expected) "x64 row precedence $scope"
     }
     $signed='http://oss.corp.test:80/net/NDP481.CAB?key=Secret%2F%2B%3D&Expires=abc+def:_~-./'
     Set-OssMap "KB,URL,Build,Product`r`nKB5137299,https://generic.example.test/generic.msu,,`r`n`r`n kb5137299 , $signed , 26300 , client "

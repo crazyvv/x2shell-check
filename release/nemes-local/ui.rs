@@ -2288,6 +2288,10 @@ impl Dashboard {
                     .pb_3(),
             );
         }
+        let prerequisites = desk::windows_prerequisites(data, lang);
+        if let Some(note) = &prerequisites {
+            plan = plan.child(label(note.clone(), 14., OCHRE).px_4().pb_3());
+        }
         if list(&data["Remediation"]).next().is_some() {
             let width = px(if lang == Lang::Both { 206. } else { 140. });
             if list(&data["Remediation"])
@@ -2364,7 +2368,23 @@ impl Dashboard {
                             id,
                             text(&update["Components"]),
                             text(&update["EvidenceKB"]),
-                            field(lang, update, "Status"),
+                            if update["KB"] == "KB5143582" && prerequisites.is_some() {
+                                match data["Decision"]["IIS"]["InstallReadiness"].as_str() {
+                                    Some("NEEDS_LCU") => {
+                                        lang.pair("先补累积更新", "LCU needed first")
+                                    }
+                                    Some("NEEDS_SSU") => {
+                                        lang.pair("先更新服务堆栈", "SSU needed first")
+                                    }
+                                    Some("PREREQS_MET") => lang.pair(
+                                        "前置版本达标，核对适用性",
+                                        "Version checks passed. Check applicability",
+                                    ),
+                                    _ => lang.pair("核对前置条件", "Check prerequisites"),
+                                }
+                            } else {
+                                field(lang, update, "Status")
+                            },
                         ],
                         tone,
                         false,

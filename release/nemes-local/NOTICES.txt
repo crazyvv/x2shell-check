@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.5
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.6
 独立版程序 / Standalone executable    IIS-check.exe
 
 基线来源 / Baseline source
@@ -11,10 +11,15 @@ MSRC CVRF data. Verify any later superseding updates separately.
 
 https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
 
+Server 2019 的 KB5143582 前置条件 / Server 2019 prerequisites for KB5143582
+https://support.microsoft.com/help/5005112
+https://support.microsoft.com/en-us/servicing/os/windows-10/2025/07/july-8-2025-kb5062557-os-build-17763-7558
+https://support.microsoft.com/en-us/servicing/os/windows-10/2026/12/kb5143582-windows-10-1809-security-update
+
 下载与手动安装 / Downloads and manual installation
 --------------------------------------------------
-通过“下载配置”选择 OSS 或 WSUS。独立图形版启动时只自动加载 IIS-check.exe 同目录的
-oss-packages.csv，忽略其他文件名。文件缺失、无效或使用自定义文件名时，可手动选择 CSV。
+通过“下载配置”选择 OSS 或 WSUS。独立图形版启动时只从 IIS-check.exe 同目录的
+oss-packages.csv 自动加载 OSS 映射。文件缺失、无效或使用自定义文件名时，可手动选择 CSV。
 启动时不联网、不下载。“修复方案”对已安装或被替代更新覆盖的 KB 显示“已安装”，
 请另行核对重启和生效状态。安装状态未核实时不提供快捷下载。对确认缺失且未下载的 KB，
 点击该行按钮只下载该 KB 及其必要前置包。未配置来源时先选择来源。程序不会自动安装。
@@ -24,6 +29,11 @@ IIS-check.exe 旁的 Packages。只有匹配本机系统和内置目录且通过
 点击右侧“复制安装命令”，程序会在后台复核本地包，成功后仅复制该 KB 的单行 PowerShell 命令。
 命令不带行首 #，CAB 使用 DISM，MSU 使用 WUSA，均含 /NoRestart。程序不会执行命令。
 请先核实适用性并安装必要前置包。全局“复制命令”仍提供每行以 # 开头的多行指引。
+图形版只从 IIS-check.exe 同目录的可选文件 wsus-list.csv 读取机房列表。
+程序不会创建或修改列表。选择 IDC 只填入 IP，不联网、不登记、不改更新策略。
+首项始终为“手动输入 / Manual”。即使没有列表也可手填私网 IPv4 或完整域名。
+“应用”仅本次运行有效。
+OSS 表头默认为 KB,Arch,URL,URL2。可保留其他架构，但本版只下载 x64 包。
 OSS 使用本地 CSV 中的完整 URL，不登记本机，不回退到 WSUS。HTTP 会暴露签名参数，
 请优先使用 HTTPS 并限制 CSV 访问权限。
 配置文件不能更改内置校验信息。通过 WSUS 下载时，优先选择已核验的完整 CAB。
@@ -33,9 +43,9 @@ OSS 使用本地 CSV 中的完整 URL，不登记本机，不回退到 WSUS。HT
 下载不能证明适用于本机。图形版和 PowerShell 脚本均不调用安装程序，
 不改更新源，不重启主机。即使尚未下载或下载失败，也可点击“手动安装”查看操作指引。
 Choose OSS or WSUS in Download settings. On startup the standalone GUI
-automatically loads only oss-packages.csv beside IIS-check.exe and ignores
-other filenames. If the file is missing, invalid or has a custom name,
-select a CSV manually. Startup makes no network requests or downloads.
+loads OSS mappings only from oss-packages.csv beside IIS-check.exe. If the
+file is missing, invalid or has a custom name, select a CSV manually.
+Startup makes no network requests or downloads.
 Remediation shows Installed for KBs installed directly or covered by a
 superseding update. Review reboot status and update effectiveness separately.
 Unverified rows have no download shortcut. The download button for a missing
@@ -51,6 +61,13 @@ background. On success the app copies one PowerShell line for this KB only.
 It has no leading # and uses DISM for CAB or WUSA for MSU with /NoRestart.
 The app never runs it. Check applicability and install prerequisites first.
 The global Copy commands action still prefixes each line with #.
+The desktop app reads the IDC list only from the optional wsus-list.csv
+beside IIS-check.exe. The app never creates or modifies the list. Selecting
+an IDC fills its IP without a network request, registration or policy change.
+Manual always appears first. Enter a private IPv4 address or FQDN even
+without a list. Apply uses the settings for this session only.
+The default OSS header is KB,Arch,URL,URL2. Other architectures may share
+the file. This release downloads only x64 packages.
 OSS reads full URLs from the local CSV. It never registers with or falls back
 to WSUS. HTTP exposes signed parameters. Prefer HTTPS and restrict access to
 the CSV. The CSV cannot override verification data.

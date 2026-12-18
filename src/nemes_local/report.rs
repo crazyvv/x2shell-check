@@ -323,8 +323,8 @@ pub(crate) fn oss_item_message(
     }
     Some(match code {
         "NO_LOCATION" => (
-            "没有匹配该系统和 KB 的 CSV 条目。请补充完整 URL。",
-            "No CSV entry matches the KB and system. Add a full URL.",
+            "没有匹配该系统和 KB 的 CSV 条目。请核对 Arch（x64）及完整 URL。",
+            "No CSV entry matches the KB and system. Check Arch (x64) and the full URL.",
         ),
         "MISSING" => (
             "OSS 文件不存在，请核对清单中的 URL。",
@@ -341,6 +341,11 @@ pub(crate) fn oss_item_message(
         _ => return None,
     })
 }
+
+pub(crate) const KB5143582_PRECHECK: [&str; 2] = [
+    "安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。",
+    "Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later.",
+];
 
 fn package_values(data: &Value, english: bool) -> [String; 4] {
     let download = &data["Downloads"];
@@ -526,6 +531,9 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
             && let Some(command) = item["InstallCommand"].as_str()
             && let Some(precheck) = item["PrecheckCommand"].as_str()
         {
+            if item["KB"] == "KB5143582" {
+                results.push(KB5143582_PRECHECK[usize::from(english)].to_owned());
+            }
             let hint = match (item["PackageType"] == "MSU", english) {
                 (true, true) => {
                     "Compare the SHA-256 hash with the filename before installing the MSU."

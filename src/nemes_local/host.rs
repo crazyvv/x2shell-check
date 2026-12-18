@@ -685,8 +685,45 @@ impl Registration {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ServicingStack {
+    highest: Option<u32>,
+    incomplete: bool,
+}
+
+impl ServicingStack {
+    fn revision(identity: &str, suffix: &str, build: u32) -> Option<u32> {
+        let tail = identity.strip_prefix("PACKAGE_FOR_SERVICINGSTACK")?;
+        if !tail.is_empty() {
+            let number = tail.strip_prefix('_')?;
+            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        let version = suffix.strip_prefix("31bf3856ad364e35~amd64~~")?;
+        if version.contains('+') {
+            return None;
+        }
+        let [branch, revision, _, _] = parse_version(version)?;
+        (u32::from(branch) == build && revision > 0).then_some(u32::from(revision))
+    }
+
+    fn record(&mut self, revision: u32, state: Option<u32>) {
+        match state {
+            Some(0x70 | 0x80) => self.highest = self.highest.max(Some(revision)),
+            Some(_) => {}
+            None => self.incomplete = true,
+        }
+    }
+
+    fn installed(&self) -> Option<u32> {
+        self.highest.filter(|_| !self.incomplete)
+    }
+}
+
 pub(super) fn visit_cbs<T>(
     inventory: &mut HashMap<String, T>,
+    mut stack: Option<(u32, &mut ServicingStack)>,
     expired: impl Fn() -> bool,
     mut visit: impl FnMut(&mut T, u32, &RegKey),
 ) -> Result<()> {
@@ -700,10 +737,21 @@ pub(super) fn visit_cbs<T>(
         let Some((identity, suffix)) = key.split_once('~') else {
             continue;
         };
-        if !suffix.to_ascii_lowercase().starts_with("31bf3856ad364e35~") {
+        let suffix = suffix.to_ascii_lowercase();
+        if !suffix.starts_with("31bf3856ad364e35~") {
             continue;
         }
         let upper = identity.to_ascii_uppercase();
+        if let Some((build, stack)) = &mut stack
+            && let Some(revision) = ServicingStack::revision(&upper, &suffix, *build)
+        {
+            // Missing SSU state must not invalidate independent .NET evidence.
+            let state = packages
+                .open_subkey_with_flags(&key, KEY_READ | KEY_WOW64_64KEY)
+                .and_then(|package| package.get_value("CurrentState"));
+            stack.record(revision, state.ok());
+            continue;
+        }
         let Some(item) = upper
             .strip_prefix("PACKAGE_FOR_")
             .and_then(|code| inventory.get_mut(code))
@@ -716,9 +764,14 @@ pub(super) fn visit_cbs<T>(
     Ok(())
 }
 
-fn cbs_records(s: &Scan, inventory: &mut HashMap<String, Registration>) -> Result<()> {
+fn cbs_records(
+    s: &Scan,
+    inventory: &mut HashMap<String, Registration>,
+    stack: Option<(u32, &mut ServicingStack)>,
+) -> Result<()> {
     visit_cbs(
         inventory,
+        stack,
         || s.expired(),
         |item, state, package| {
             let installed = state == 0x70;
@@ -1275,13 +1328,23 @@ fn updates(
         complete = false;
         s.gap("Update", "无法读取本机 QFE 补丁清单");
     }
-    if cbs_records(s, &mut inventory).is_err() {
+    let mut stack = ServicingStack::default();
+    let check_stack = build == 17763 && !s.data["IISBaseline"].is_null();
+    if cbs_records(
+        s,
+        &mut inventory,
+        check_stack.then_some((build, &mut stack)),
+    )
+    .is_err()
+    {
         complete = false;
         s.gap_en(
             "Update",
             "CBS 已安装包清单读取不完整",
             "The installed CBS package inventory is incomplete.",
         );
+    } else if check_stack {
+        s.data["ServicingStackRevision"] = json!(stack.installed());
     }
     // Share the raw inventory and System log only. Missing .NET registrations
     // must not make an independently verified OS update inconclusive, or vice versa.
@@ -1635,6 +1698,9 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
         iis.filter(|_| scope == "APPLICABLE")
             .map(|base| base.report(build))
     );
+    if build == 17763 && scope == "APPLICABLE" {
+        s.data["ServicingStackRevision"] = Value::Null;
+    }
     if net.is_some() || iis.is_some() {
         if s.expired() {
             s.gap("Update", "超时未采集");
@@ -1657,6 +1723,55 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn servicing_stack_uses_exact_native_microsoft_package_versions() {
+        let name = "PACKAGE_FOR_SERVICINGSTACK";
+        let suffix = "31bf3856ad364e35~amd64~~17763.7557.1.0";
+        let revision = |id, version| ServicingStack::revision(id, version, 17763);
+        assert_eq!(revision(name, suffix), Some(7557));
+        assert_eq!(
+            revision("PACKAGE_FOR_SERVICINGSTACK_7557", suffix),
+            Some(7557)
+        );
+        for tail in ["_", "_XX", "_7557_HELPER", "FOO"] {
+            assert_eq!(
+                ServicingStack::revision(&format!("{name}{tail}"), suffix, 17763),
+                None
+            );
+        }
+        for (old, new) in [
+            ("31bf", "abcd"),
+            ("amd64", "x86"),
+            ("~~", "~en-US~"),
+            ("17763", "20348"),
+            ("7557", "+7557"),
+            ("7557", "0"),
+            (".1.0", ".1"),
+            (".1.0", ".1.0.1"),
+        ] {
+            assert_eq!(
+                ServicingStack::revision(name, &suffix.replace(old, new), 17763),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn only_proven_installed_stack_revisions_count() {
+        let mut stack = ServicingStack::default();
+        for state in [0x05, 0x40, 0x50, 0x60] {
+            stack.record(8000, Some(state));
+        }
+        assert_eq!(stack.installed(), None);
+        stack.record(7557, Some(0x70));
+        assert_eq!(stack.installed(), Some(7557));
+        stack.record(7600, Some(0x80));
+        stack.record(7000, Some(0x70));
+        assert_eq!(stack.installed(), Some(7600));
+        stack.record(7700, None);
+        assert_eq!(stack.installed(), None);
+    }
 
     #[test]
     fn host_profiles_separate_uncovered_versions_from_conflicting_evidence() {

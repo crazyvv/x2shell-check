@@ -39,8 +39,8 @@
   NOT_APPLICABLE 表示已确认未安装对应组件（.NET Framework 或 Windows IIS Web 服务器）。
   NOT_REQUIRED identifies a verified IIS hotpatch that takes effect without a reboot.
   NOT_REQUIRED 仅指已核实的免重启 IIS 热补丁。
-  Decision.Plan.KBs lists applicable updates. CoveredKBs lists actual installed packages. MissingKBs lists updates to install.
-  Decision.Plan.KBs 列出本机适用的更新，CoveredKBs 列出检出的安装包，MissingKBs 列出需补装的更新。
+  Decision.Plan.KBs lists applicable updates. CoveredKBs lists actual installed packages. MissingKBs lists missing baseline updates. Check prerequisites and applicability before installation.
+  Decision.Plan.KBs 列出本机适用的更新，CoveredKBs 列出检出的安装包，MissingKBs 列出缺失的基线更新，安装前请核实前置条件与适用性。
   MissingCount is null when the count is unverified. Check UnverifiedKBs and coverage gaps before closing the case.
   MissingCount 为 null 表示缺失数量待核实。请查看 UnverifiedKBs 和采集缺口后再判断是否完成整改。
   The check distinguishes IIS components, the World Wide Web Publishing Service (W3SVC) and W3C logging.
@@ -125,21 +125,28 @@
   仅检查所选目录第一层，每批最多 128 个包和 4096 个目录项。
 .PARAMETER OssCsv
   Select a trusted UTF-8 CSV file on a local fixed drive. Do not combine OSS and WSUS options.
-  Use the header KB,URL with rows like KB5137299,https://patches.example.test/updates/kb5137299.cab.
-  For platform-specific URLs use KB,URL,Build,Product and rows like KB5137299,http://10.0.0.12/net.msu,26300,Client.
-  URL1 is an alias for URL. Add an optional URL2 column immediately after it, e.g. KB,URL1,URL2,Build,Product.
+  The default header is KB,Arch,URL,URL2. A row without a backup URL looks like
+  KB5137299,x64,https://patches.example.test/updates/kb5137299.cab,
+  For platform-specific URLs use KB,Arch,URL,URL2,Build,Product with rows like KB5137299,x64,http://10.0.0.12/net.msu,,26300,Client.
+  URL1 is an alias for URL. Existing KB,URL and KB,URL,URL2 files still work.
   Leave URL2 blank or point it to another copy of the same CAB or MSU. The client retries the second URL only for access
   or transfer failures. It stops on cancellation, local errors, failed certificate checks or package verification failures.
-  Leave both platform fields empty for a general mapping. An exact build and product match takes priority.
+  Arch (or Architecture) can appear in any position. Use it to distinguish packages with the same KB for different architectures.
+  Supported labels are x64/AMD64/x86_64, x86/i386/i686 and arm64/aarch64, ignoring case. Leave Arch blank for a shared URL.
+  The downloader supports x64 only. Exact Build and Product come first, then rows with both fields blank.
+  Within each group an x64 URL takes priority over a blank Arch. Always include the Arch cell if named in the header.
   Use ASCII letters, digits, periods, underscores and hyphens within each path segment. Protect files with signed URLs.
   HTTP exposes paths, query parameters and file contents. Use verified HTTPS for signed URLs.
   The built-in catalog determines eligible packages, expected file sizes and hashes. Verified files go in Packages beside the script.
   指定本机固定磁盘上的可信 UTF-8 CSV 文件。请勿与 WSUS 选项同时使用。
-  表头为 KB,URL，示例行 KB5137299,https://patches.example.test/updates/kb5137299.cab。
-  区分系统时用表头 KB,URL,Build,Product，示例行 KB5137299,http://10.0.0.12/net.msu,26300,Client。服务器填写 Server。
-  URL 也可写作 URL1。可在其后加 URL2 列，例如 KB,URL1,URL2,Build,Product。备用地址可留空，或指向同一个 CAB 或 MSU 的副本。
+  默认表头为 KB,Arch,URL,URL2。以下示例行留空了备用地址。
+  KB5137299,x64,https://patches.example.test/updates/kb5137299.cab,
+  区分系统时用表头 KB,Arch,URL,URL2,Build,Product，示例行 KB5137299,x64,http://10.0.0.12/net.msu,,26300,Client。服务器填写 Server。
+  URL 也可写作 URL1。兼容原有 KB,URL 和 KB,URL,URL2 表头。备用地址可留空，或指向同一个 CAB 或 MSU 的副本。
   仅在主地址访问失败或传输中断时尝试备用地址。取消、本地错误、证书或补丁核验失败均停止下载。
-  最后两列同时留空表示通用地址，优先匹配指定内部版本和产品类型的地址。
+  同一 KB 有不同架构的补丁时，用 Arch（或 Architecture）列区分。该列可放在任意位置。
+  可填 x64/AMD64/x86_64、x86/i386/i686、arm64/aarch64，不区分大小写。表头有 Arch 时每行须保留该单元格，留空表示通用地址。
+  仅支持 x64 下载。优先匹配指定的 Build 和 Product，再匹配两者均为空的行。各组中优先使用 x64 地址，其次为通用地址。
   路径各段限用英文字母、数字、点、下划线和连字符。请妥善保管含签名地址的清单。
   HTTP 明文传输路径、查询参数和文件，签名地址建议使用验证证书的 HTTPS。
   适用补丁、预期大小和摘要均由内置目录确定。通过校验的补丁保存在脚本同级的 Packages 目录。
@@ -509,7 +516,7 @@ $NemesEnglish = @{
     '请核对 OSS 下载配置及本地补丁目录' = 'Check OSS download settings and the local package folder.'
     'OSS 拒绝访问，请核对对象读取权限' = 'OSS access denied. Check object read permissions.'
     'OSS 文件不存在，请核对对象路径及大小写' = 'OSS file missing. Check the case-sensitive object path.'
-    '未找到匹配的 OSS 路径，请核对 CSV 中的 KB 和系统版本' = 'No matching OSS path. Check the KB and platform in the CSV file.'
+    '未找到匹配的 OSS 路径，请核对 CSV 中的 KB、系统版本和 x64 架构' = 'No matching OSS path. Check the KB, platform and x64 architecture in the CSV file.'
     '离线自查，未配置下载' = 'Offline check. No download configuration.'
     '请检查 WSUS 地址、传输选项或本地补丁目录' = 'Check the WSUS address, transport options or local package folder.'
     '已实时查询 WSUS，未下载文件' = 'WSUS queried. No files downloaded.'
@@ -544,6 +551,10 @@ $NemesEnglish = @{
     'IIS 更新已核实，请复核审计缺口。' = 'The IIS update is verified. Review the audit gaps.'
     '未安装 .NET Framework。IIS 更新和 Windows 版本已核实。' = '.NET Framework is absent. The IIS update and Windows version are verified.'
     '未安装 .NET Framework 和 IIS Web 服务，两项均不适用，无需安装对应补丁。历史审计覆盖单独列示。' = 'Neither .NET Framework nor IIS Web Server is installed. Neither check requires a patch. Historical audit coverage is shown separately.'
+    'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。' = 'Windows is below build 17763.7558. Do not install KB5143582 directly yet. Install KB5005112 if needed, then KB5062557 or a later cumulative update. Reboot and rescan.'
+    '服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。' = 'The servicing stack is below 17763.7557. Before installing KB5143582, install an applicable cumulative update containing the required SSU. Reboot and rescan.'
+    'KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' = 'KB5143582 version prerequisites are met. Verify applicability and superseding updates with Windows Update. A successful download does not confirm applicability. Reboot and rescan after updating.'
+    'KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。' = 'KB5143582 prerequisites are unverified. First confirm Windows build 17763.7558 or later and an installed servicing stack of at least 17763.7557.'
     'Windows 版本低于 IIS 修复基线。请安装适用的 Windows 安全更新并整机重启。' = 'The Windows version is below the IIS baseline. Install the applicable Windows security update and reboot the host.'
     '已核实 IIS 热补丁和对应系统版本，本项无需重启。' = 'The IIS hotpatch and matching OS version are verified. This fix needs no reboot.'
     '未安装 IIS Web 角色和 W3SVC，本项无需安装补丁或重启。' = 'The IIS Web Server role and W3SVC are absent. This check requires no update or reboot.'
@@ -968,8 +979,8 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.5'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
-        CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null
+        ToolVersion = '2.8.6'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
+        CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null; ServicingStackRevision = $null
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
@@ -1234,6 +1245,16 @@ function Get-FrameworkDecision($Data,$State) {
     New-PatchDecision 'CVE-2026-142748' $State $restart $advice $Data.Baseline $Data.Updates ($minima -join ', ') ($versions -join ', ')
 }
 
+# See https://support.microsoft.com/help/5143582. Prerequisites alone do not prove applicability.
+# 前置版本仅用于指导安装顺序，不能证明补丁适用或已修复。
+function Get-Nemes17763Readiness($Ubr,$StackRevision) {
+    if ($null -eq $Ubr) { return 'UNKNOWN' }
+    if ($Ubr -lt 7558) { return 'NEEDS_LCU' }
+    if ($null -eq $StackRevision) { return 'UNKNOWN' }
+    if ($StackRevision -lt 7557) { return 'NEEDS_SSU' }
+    'PREREQS_MET'
+}
+
 function Get-IisDecision($Data) {
     $scope=Get-IisScope $Data
     if ($scope -ne 'APPLICABLE') {
@@ -1291,7 +1312,21 @@ function Get-IisDecision($Data) {
     } else {
         $advice='核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。'
     }
-    New-PatchDecision 'CVE-2026-105519' $state $restart $advice $base $Data.IISUpdates $minimum $version
+    $readiness=$null
+    if ($build -eq 17763 -and $kb -eq 'KB5143582' -and $Data.Elevated -and
+        $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
+        ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
+        $readiness=Get-Nemes17763Readiness $ubr $Data.ServicingStackRevision
+        $advice=switch ($readiness) {
+            NEEDS_LCU { 'Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。' }
+            NEEDS_SSU { '服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。' }
+            PREREQS_MET { 'KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。' }
+            UNKNOWN { 'KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。' }
+        }
+    }
+    $decision=New-PatchDecision 'CVE-2026-105519' $state $restart $advice $base $Data.IISUpdates $minimum $version
+    if ($readiness) { Add-Member -InputObject $decision -NotePropertyName InstallReadiness -NotePropertyValue $readiness }
+    $decision
 }
 
 # Only recommend a missing package if the corresponding installed branch is old.
@@ -4326,18 +4361,41 @@ function Read-NemesOssMap([string]$Path) {
         $lineNumber++
         if (!$line.Trim()) { continue }
         if (!$width) {
-            $header=$line.Trim()
+            # Remove only the optional architecture column before checking the original column order.
+            # 仅移除可选的架构列，再按原有列顺序进行校验。
+            $columns=@(foreach ($field in ($line -split ',',7)) { $field.Trim() })
+            $width=$columns.Count
+            if ($width -gt 6) { throw 'OSS_CONFIG' }
+            $archIndex=-1
+            $indices=@(for ($i=0; $i -lt $width; $i++) {
+                if ($columns[$i] -in 'Arch','Architecture') {
+                    if ($archIndex -ge 0) { throw 'OSS_CONFIG' }
+                    $archIndex=$i
+                } else { $i }
+            })
+            $header=$columns[$indices] -join ','
             if ($header -notmatch '\AKB,URL1?(,URL2)?(,Build,Product)?\z') { throw 'OSS_CONFIG' }
             $hasBackup=[bool]$Matches[1]
             $scoped=[bool]$Matches[2]
-            $width=$header.Split(',').Count
+            $optionalBackup=$hasBackup -and !$scoped -and $columns[-1] -eq 'URL2'
             continue
         }
-        $fields=@(foreach ($field in ($line -split ',',6)) { $field.Trim() })
-        if ($hasBackup -and !$scoped -and $fields.Count -eq 2) { $fields+='' }
+        $fields=@(foreach ($field in ($line -split ',',7)) { $field.Trim() })
+        if ($optionalBackup -and $fields.Count -eq $width-1) { $fields+='' }
+        if ($map.Count -ge 1024 -or $fields.Count -ne $width) { throw "OSS_ROW_$lineNumber" }
+        $arch=$null
+        if ($archIndex -ge 0) {
+            $arch=switch -Regex ($fields[$archIndex]) {
+                '\A\z' { $null }
+                '\A(x64|amd64|x86_64)\z' { 'x64' }
+                '\A(x86|i386|i686)\z' { 'x86' }
+                '\A(arm64|aarch64)\z' { 'arm64' }
+                default { throw "OSS_ARCH_$lineNumber" }
+            }
+            $fields=$fields[$indices]
+        }
         $entry=ConvertFrom-NemesOssUrl $fields[1]
-        if ($map.Count -ge 1024 -or $fields.Count -ne $width -or
-            $fields[0] -cnotmatch '\A[Kk][Bb][0-9]{7}\z' -or !$entry) { throw "OSS_ROW_$lineNumber" }
+        if ($fields[0] -cnotmatch '\A[Kk][Bb][0-9]{7}\z' -or !$entry) { throw "OSS_ROW_$lineNumber" }
         $key=$fields[0].ToUpperInvariant()
         if ($hasBackup -and $fields[2]) {
             $backup=ConvertFrom-NemesOssUrl $fields[2]
@@ -4351,7 +4409,8 @@ function Read-NemesOssMap([string]$Path) {
             if ($fields[-2] -cnotmatch '\A[1-9][0-9]{3,5}\z' -or $fields[-1] -notin 'Client','Server') { throw "OSS_ROW_$lineNumber" }
             $key+="/$($fields[-2])/$($fields[-1])"
         }
-        if ($map.ContainsKey($key)) { throw "OSS_ROW_$lineNumber" }
+        if ($arch) { $key+="/$arch" }
+        if ($map.ContainsKey($key)) { throw "OSS_DUPLICATE_$lineNumber" }
         $map[$key]=$entry
     }
     if (!$map.Count) { throw 'OSS_CONFIG' }
@@ -4366,11 +4425,17 @@ function Get-NemesOssDiagnostic([string]$Code,[string]$Reason) {
         $zh='OSS 域名无法解析到允许的 IPv4 地址，请核对域名和 DNS 记录。'
         $en='The OSS domain did not resolve to allowed IPv4 addresses. Check the name and DNS records.'
     } else {
-        $zh='请核对本机 UTF-8 CSV 文件及补丁目录。表头为 KB,URL，URL 可写作 URL1。可依次追加 URL2 和 Build,Product。'
-        $en='Check the local UTF-8 CSV file and package directory. Start with KB,URL or KB,URL1. Optionally append URL2 and then Build,Product.'
-        if ($Reason -cmatch '\AOSS_ROW_([0-9]{1,6})\z') {
-            $zh="第 $($Matches[1]) 行无效或重复。请核对 KB、完整 HTTP(S) 地址及系统版本。URL2 可留空，或指向同一格式的另一地址。"
-            $en="Line $($Matches[1]) is invalid or duplicated. Check the KB, full HTTP(S) URLs and target platform. Leave URL2 empty or specify a different URL for the same file type."
+        $zh='请核对本机 UTF-8 CSV 文件及补丁目录。默认表头为 KB,Arch,URL,URL2，区分系统时用 KB,Arch,URL,URL2,Build,Product。Arch 和 URL2 列可选。'
+        $en='Check the local UTF-8 CSV file and package directory. Use KB,Arch,URL,URL2 or KB,Arch,URL,URL2,Build,Product for specific platforms. Arch and URL2 are optional.'
+        if ($Reason -cmatch '\AOSS_ARCH_([0-9]{1,6})\z') {
+            $zh="第 $($Matches[1]) 行架构无效。Arch 可留空或填写 x64/AMD64/x86_64、x86/i386/i686、arm64/aarch64。仅支持 x64 下载。"
+            $en="Line $($Matches[1]) has an invalid architecture. Leave Arch blank or use x64/AMD64/x86_64, x86/i386/i686 or arm64/aarch64. Downloads support x64 only."
+        } elseif ($Reason -cmatch '\AOSS_DUPLICATE_([0-9]{1,6})\z') {
+            $zh="第 $($Matches[1]) 行的 KB、系统和架构重复。不同架构请用 Arch 列区分。同一补丁的备用地址请填在 URL2 列。"
+            $en="Duplicate KB, platform and architecture on line $($Matches[1]). Use Arch to distinguish architectures. Put a backup URL for the same package in URL2."
+        } elseif ($Reason -cmatch '\AOSS_ROW_([0-9]{1,6})\z') {
+            $zh="第 $($Matches[1]) 行无效。请核对 KB、完整 HTTP(S) 地址、系统版本和架构。URL2 可留空，或指向同一格式的另一地址。"
+            $en="Line $($Matches[1]) is invalid. Check the KB, full HTTP(S) URLs, target platform and architecture. Leave URL2 empty or specify a different URL for the same file type."
         }
     }
     [ordered]@{Stage='OSS';Code=$Code;Summary="OSS · $Code";Message=$zh;MessageEn=$en}
@@ -4384,7 +4449,12 @@ function Set-NemesOssChoice($Step,$Map,[int]$Build,[string]$Product) {
     $row.LocationSource='OSS'
     $mapped=$false
     foreach ($pkg in $Step.Options) {
-        $entry=$Map["$($pkg.KB)/$Build/$Product"]
+        # Test-NemesX64 already confirmed the native architecture. Ignore every other architecture.
+        # Test-NemesX64 已确认本机架构，其他架构的行不参与选包。
+        $scopedKey="$($pkg.KB)/$Build/$Product"
+        $entry=$Map["$scopedKey/x64"]
+        if (!$entry) { $entry=$Map[$scopedKey] }
+        if (!$entry) { $entry=$Map["$($pkg.KB)/x64"] }
         if (!$entry) { $entry=$Map[$pkg.KB] }
         if (!$entry) { continue }
         $mapped=$true
@@ -5051,7 +5121,10 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
             }
         })
         Write-Host "需补装 / Missing KBs  $($missing -join ', ')"
-        Write-Host "前置包 / Prerequisites  $(if ($required.Count) { $required -join ', ' } else { '无 / None' })"
+        if ($Data.Decision.IIS.InstallReadiness) {
+            Write-Host "$($Data.Decision.IIS.Advice) / $($Data.Decision.IIS.AdviceEn)"
+        }
+        Write-Host "前置包 / Prerequisites  $(if ($required.Count) { $required -join ', ' } elseif ($Data.Decision.IIS.InstallReadiness) { '见 IIS 建议 / See IIS guidance' } else { '无 / None' })"
     } catch { return $result }
 
     if ($OssCsv) {
@@ -5470,7 +5543,26 @@ function Get-QfeInventory {
     Get-CimInstance -ClassName Win32_QuickFixEngineering -Property HotFixID,InstalledOn -OperationTimeoutSec 15 -ErrorAction Stop
 }
 
-function Get-CbsInventory($Inventory) {
+# Inspect installed CBS packages during the same enumeration. The Version key can include staged stacks.
+# 复用 CBS 包清单，仅读取已安装的服务堆栈。Version 键也可能包含暂存的版本。
+function Get-Nemes17763StackRevision($Packages,$Names) {
+    $latest=$null
+    try {
+        foreach ($name in $Names) {
+            if ($name -notmatch '\APackage_for_ServicingStack(?:_[0-9]+)?~31bf3856ad364e35~amd64~~17763\.([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})\z') { continue }
+            $revision=[long]$Matches[1]
+            if ($revision -eq 0 -or $revision -gt 65535 -or [int]$Matches[2] -gt 65535 -or [int]$Matches[3] -gt 65535) { continue }
+            $key=$Packages.OpenSubKey($name,$false)
+            if (!$key) { return $null }
+            try { $state=$key.GetValue('CurrentState') } finally { $key.Dispose() }
+            if ($state -isnot [int]) { return $null }
+            if ($state -in 0x70,0x80 -and $revision -gt $latest) { $latest=$revision }
+        }
+    } catch { return $null }
+    $latest
+}
+
+function Get-CbsInventory($Inventory,$StackRevision) {
     # Exact Microsoft identities only. A staged package never proves installation.
     # 仅接收匹配的微软包标识，已暂存的包不能证明安装成功。
     $path='SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
@@ -5479,6 +5571,7 @@ function Get-CbsInventory($Inventory) {
     try {
         $names=$packages.GetSubKeyNames()
         if ($names.Count -gt 100000) { throw 'CBS' }
+        if ($null -ne $StackRevision) { $StackRevision.Value=Get-Nemes17763StackRevision $packages $names }
         foreach ($name in $names) {
             if ($name -notmatch '^Package_for_(KB[0-9]{7,8})~31bf3856ad364e35~') { continue }
             $id=$Matches[1]
@@ -5571,6 +5664,7 @@ function Get-UpdateEvidence {
     $r.IISRestart=if ($iisScope -eq 'NOT_APPLICABLE') { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
     $r.IISUpdates=@()
     $r.IISBaseline=if (!$maintenanceOnly) { $iisBase }
+    $r.ServicingStackRevision=$null
     $r.Restart=if ($r.FrameworkInstalled -eq $false) { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
     $r.Updates=@()
     if (!$r.Baseline -and !$iisBase) { return }
@@ -5608,9 +5702,12 @@ function Get-UpdateEvidence {
         }
     } catch { $complete=$false; Add-Gap Update '无法读取本机 QFE 补丁清单' }
     try {
-        foreach ($pkg in (Get-CbsInventory $inventory)) {
+        $stack=$null
+        $stackRef=if ($r.Build -eq 17763 -and 'KB5143582' -in $r.IISBaseline.KBs) { [ref]$stack }
+        foreach ($pkg in (Get-CbsInventory $inventory $stackRef)) {
             Add-UpdateRegistration $inventory[$pkg.KB] $true $pkg.Installed $pkg.Day $pkg.At
         }
+        $r.ServicingStackRevision=$stack
     } catch { $complete=$false; Add-Gap Update 'CBS 已安装包清单读取不完整' }
     $bootTime=if ($r.BootUtc) { [datetimeoffset]::Parse($r.BootUtc).UtcDateTime }
     $bootRecord=$null
@@ -7850,7 +7947,7 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
             switch ($item.State) {
                 'ACCESS_DENIED' { $status='OSS 拒绝访问，请核对对象读取权限' }
                 'MISSING' { $status='OSS 文件不存在，请核对对象路径及大小写' }
-                'NO_LOCATION' { $status='未找到匹配的 OSS 路径，请核对 CSV 中的 KB 和系统版本' }
+                'NO_LOCATION' { $status='未找到匹配的 OSS 路径，请核对 CSV 中的 KB、系统版本和 x64 架构' }
             }
         }
         if ($English) { $status=Get-CheckEnglish $status }
@@ -7887,6 +7984,10 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
         if (!$shown) {
             Get-NemesManualSteps -English:$English
             $shown=$true
+        }
+        if ($item.KB -eq 'KB5143582') {
+            if ($English) { 'Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later.' }
+            else { '安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。' }
         }
         if ($English) { "$($item.KB) $($item.PackageType) · Precheck" }
         else { "$($item.KB) $($item.PackageType) · 预检" }
@@ -8232,6 +8333,10 @@ function Get-NemesRemediation($Data) {
         $state,$zh,$en=if ($kb -in ($plan.MissingKBs -split ',\s*')) { 'MISSING','需补装','Missing' }
             elseif ($kb -in ($plan.UnverifiedKBs -split ',\s*')) { 'REVIEW','待核实','Review' }
             else { 'REGISTERED','已登记，另核对生效状态','Registered. Check activation separately' }
+        if ($kb -eq 'KB5143582' -and $Data.Decision.IIS.InstallReadiness) {
+            $zh+="。$($Data.Decision.IIS.Advice)"
+            $en+=". $($Data.Decision.IIS.AdviceEn)"
+        }
         $row=@($Data.Updates)+@($Data.IISUpdates) | Where-Object { $_.Found -and $_.KB -eq $kb } | Select-Object -First 1
         [ordered]@{ KB=$kb; Components=$parts -join ' + '; State=$state; StatusZh=$zh; StatusEn=$en
             EvidenceKB=$row.EvidenceKB; Includes=if ($merged) { 'KB5134786' } else { '' } }
@@ -8621,7 +8726,7 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 </section><section id="remediation">
 <h2>云安全中心漏洞修复 / Alibaba Cloud Security Center · CVE-2026-142748</h2>
 <div class="note">
-<p>使用 -OssCsv 选择含 KB 和完整 HTTP(S) 下载地址的本机清单。程序按本机系统和适用组件选择缺失补丁及前置包，校验大小、摘要和微软签名。OSS 模式不查询或登记 WSUS。<span lang="en">Use -OssCsv to select a local CSV of KBs and full HTTP(S) URLs. The client selects missing updates and prerequisites for this host, verifies file sizes, hashes and Microsoft signatures, and never queries or registers with WSUS in OSS mode.</span></p>
+<p>使用 -OssCsv 选择本机清单，默认表头为 KB,Arch,URL,URL2，填写完整 HTTP(S) 下载地址。程序按本机系统和适用组件选择缺失补丁及前置包，校验大小、摘要和微软签名。OSS 模式不查询或登记 WSUS。<span lang="en">Use -OssCsv to select a local CSV with the default header KB,Arch,URL,URL2 and full HTTP(S) URLs. The client selects missing updates and prerequisites for this host, verifies file sizes, hashes and Microsoft signatures, and never queries or registers with WSUS in OSS mode.</span></p>
 <p>默认离线。填写 WSUS 地址后优先下载已固定摘要的完整 CAB。仅有独立 MSU 或 CAB 返回 HTTP 404、410 时，可下载独立 MSU。下载不会安装补丁、更改更新源或重启。以下操作由管理员执行。<span lang="en">Offline by default. With a WSUS address, a pinned full CAB takes priority. A standalone MSU can be downloaded if it is the only option or the CAB returns HTTP 404 or 410. Downloading does not install patches, change update sources or reboot. The following steps are for administrators.</span></p>
 <p>在云安全中心选择资产地域，进入“风险治理 → 漏洞管理”。一键扫描时勾选应用漏洞，在任务管理中核对成功和失败的主机，再在应用漏洞中搜索 CVE-2026-142748。此项需手动修复。修复后复扫并设置周期扫描。<span lang="en">Select the asset region. In Risk Management → Vulnerability Management, include application vulnerabilities in the scan. Review successful and failed hosts in Task Management, then search for CVE-2026-142748 under Application Vulnerabilities. Apply the fix manually, rescan and schedule periodic checks.</span></p>
 </div>
@@ -8629,8 +8734,8 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 <div class="note">
 <p>先保全可疑主机证据，优先处理公网服务、Exchange 和 SharePoint。备份应用和数据，按系统版本与每个 .NET 分支核对上方 KB，再通过 Windows Update 或微软离线安装包安装缺失更新。同步更新部署镜像和模板。<span lang="en">Preserve evidence on suspicious hosts first. Prioritize internet-facing services, Exchange and SharePoint. Back up applications and data. Match KBs to the OS and each .NET branch, install missing updates through Windows Update or Microsoft offline packages, and refresh deployment images and templates.</span></p>
 <p>按已安装的 .NET Framework 分支核对 12 月 8 日更新。仅在安装 IIS Web 服务时核对 12 月 10 日 Windows 带外更新。已确认的替代更新可计入覆盖范围。同一更新可修复两项时，补装清单只列一次。<span lang="en">Check the December 8 update for each installed .NET Framework branch. Check the December 10 Windows out-of-band update for IIS only when the IIS web service is installed. Verified replacements count toward coverage. A single update that fixes both issues appears only once in the missing list.</span></p>
-<p>先核实本机安装的组件，只补装“需补装”中列出的更新。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看两项检查的版本和重启结论。<span lang="en">Check the installed components and install only the KBs under Missing KBs. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for both checks.</span></p>
-<p>常规更新可一并安装后整机重启一次。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Install all applicable regular updates, then perform a full reboot. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
+<p>“需补装”列出缺失的基线更新。请先按各项建议核实前置条件和适用性，按顺序安装。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看两项检查的版本和重启结论。<span lang="en">Missing KBs lists baseline gaps. Check the prerequisites and applicability for each update and install in the required order. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for both checks.</span></p>
+<p>按更新要求整机重启。如需先安装前置包，请重启后复查，再确认目标补丁是否适用。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Reboot as required. If prerequisites are needed, reboot and rescan after installing them, then reassess applicability. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
 </div>
 <h2>临时缓解措施（无法立即升级时） / Temporary mitigations · CVE-2026-142748</h2>
 <div class="note">

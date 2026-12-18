@@ -116,6 +116,30 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
     result
 }
 
+// KB5143582 has a separate applicability floor. The July 2025 LCU and
+// installed servicing stack are both required, even for the standalone MSU.
+// File availability and the SSU bundled in the target do not satisfy this test.
+fn prerequisites_17763(ubr: Option<u64>, stack: Option<u64>) -> (&'static str, &'static str) {
+    match (ubr, stack) {
+        (Some(0..=7557), _) => (
+            "NEEDS_LCU",
+            "Windows 版本低于 17763.7558。暂勿直接安装 KB5143582。必要时先安装 KB5005112，再安装 KB5062557 或更高累积更新，整机重启后复查。",
+        ),
+        (None, _) | (_, None) => (
+            "UNKNOWN",
+            "KB5143582 的前置条件待核实。请先核对 Windows 版本至少为 17763.7558，已安装的服务堆栈至少为 17763.7557。",
+        ),
+        (_, Some(0..=7556)) => (
+            "NEEDS_SSU",
+            "服务堆栈低于 17763.7557。暂勿直接安装 KB5143582。请先安装包含所需 SSU 的适用累积更新，整机重启后复查。",
+        ),
+        _ => (
+            "PREREQS_MET",
+            "KB5143582 的版本前置条件已满足。请核对 Windows 更新适用性和替代包，下载成功不代表可以安装。安装适用更新后整机重启并复查。",
+        ),
+    }
+}
+
 fn iis_result(data: &Value) -> Value {
     let scope = iis_scope(data);
     if scope != "APPLICABLE" {
@@ -201,6 +225,8 @@ fn iis_result(data: &Value) -> Value {
             _ => "UNKNOWN",
         }
     };
+    let missing =
+        row["Found"] == false && row["EvidenceConflict"] == false && row["Incomplete"] == false;
     let (state, advice) = if data["Elevated"] != true {
         (
             "UNKNOWN",
@@ -223,9 +249,7 @@ fn iis_result(data: &Value) -> Value {
     } else if ubr
         .zip(floor)
         .is_some_and(|(u, f)| u < f && hot_floor != Some(u))
-        && row["Found"] == false
-        && row["EvidenceConflict"] == false
-        && row["Incomplete"] == false
+        && missing
     {
         (
             "VULNERABLE_UNPATCHED",
@@ -237,7 +261,17 @@ fn iis_result(data: &Value) -> Value {
             "核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。",
         )
     };
+    let readiness = (build == 17763
+        && kb == "KB5143582"
+        && data["Elevated"] == true
+        && missing
+        && (state == "VULNERABLE_UNPATCHED" || ubr.is_none()))
+    .then(|| prerequisites_17763(ubr, data["ServicingStackRevision"].as_u64()));
+    let advice = readiness.map_or(advice, |(_, guidance)| guidance);
     let mut result = patch_result("CVE-2026-105519", state, restart, advice, base, updates);
+    if let Some((code, _)) = readiness {
+        result["InstallReadiness"] = json!(code);
+    }
     result["Minimum"] = json!(minimum);
     result["Version"] = json!(version);
     result
@@ -775,6 +809,46 @@ mod tests {
         assert_eq!(decide(&d)["ExitCode"], 6);
         d["Counts"]["Incident"] = json!(1);
         assert_eq!(decide(&d)["ExitCode"], 5);
+    }
+
+    #[test]
+    fn server_2019_version_prerequisites_do_not_decide_patch_status() {
+        let mut d = verified();
+        assert!(decide(&d)["IIS"]["InstallReadiness"].is_null());
+        d["IISUpdates"][0] =
+            json!({"KB":"KB5143582","Found":false,"EvidenceConflict":false,"Incomplete":false});
+        for (ubr, ssu, code) in [
+            (107, None, "NEEDS_LCU"),
+            (7557, Some(7557), "NEEDS_LCU"),
+            (7558, None, "UNKNOWN"),
+            (7558, Some(7556), "NEEDS_SSU"),
+            (7558, Some(7557), "PREREQS_MET"),
+            (9624, Some(9611), "PREREQS_MET"),
+        ] {
+            d["UBR"] = json!(ubr);
+            d["ServicingStackRevision"] = json!(ssu);
+            let result = decide(&d);
+            assert_eq!(result["IIS"]["InstallReadiness"], code);
+            assert_eq!(result["Plan"]["MissingKBs"], "KB5143582");
+            assert_eq!(result["IIS"]["PatchState"], "VULNERABLE_UNPATCHED");
+            assert_eq!(result["ExitCode"], 1);
+            let en = result["IIS"]["AdviceEn"].as_str().unwrap();
+            assert!(en.is_ascii() && en.contains("KB5143582"));
+            if ubr == 107 {
+                assert!(en.contains("KB5005112") && en.contains("KB5062557"));
+                assert!(result["Advice"].as_str().unwrap().contains("暂勿直接安装"));
+            }
+        }
+        d["UBR"] = Value::Null;
+        assert_eq!(decide(&d)["IIS"]["InstallReadiness"], "UNKNOWN");
+        d["UBR"] = json!(9625);
+        assert!(decide(&d)["IIS"]["InstallReadiness"].is_null());
+        d["UBR"] = json!(107);
+        d["IISUpdates"][0]["EvidenceConflict"] = json!(true);
+        assert!(decide(&d)["IIS"]["InstallReadiness"].is_null());
+        d["IISUpdates"][0]["EvidenceConflict"] = json!(false);
+        d["WebServiceInstalled"] = json!(false);
+        assert!(decide(&d)["IIS"]["InstallReadiness"].is_null());
     }
 
     #[test]

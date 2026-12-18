@@ -31,8 +31,8 @@ const PREVIEW: i32 = 125;
 const NOTICE: i32 = 126;
 pub(super) const CONTROLS: &[i32] = &[LOAD, GUIDE, PATH, BROWSE, PREVIEW, NOTICE];
 const LIMIT: usize = 32767;
-const INITIAL: &str = "所有系统可共用一份 CSV，每行配置一个 KB 的下载地址。\r\n\
-    Use one CSV for all systems, with one KB per row.\r\n\
+const INITIAL: &str = "所有系统可共用一份 CSV。Arch 也可写作 Architecture，旧表头仍有效。\r\n\
+    Use one CSV for all systems. Arch or Architecture is optional. Older headers still work.\r\n\
     启动时自动读取程序旁的 oss-packages.csv，也可在此选择其他文件。\r\n\
     Place oss-packages.csv beside the EXE for automatic loading, or choose a file.\r\n\
     示例 / Template     oss-packages.example.csv\r\n\
@@ -94,32 +94,33 @@ pub(super) fn items(mut item: impl FnMut(u16, i32, [u16; 4], u32, &str)) {
     item(
         LABEL,
         GUIDE,
-        [12, 7, 366, 49],
+        [12, 7, 366, 61],
         0,
-        "UTF-8 CSV     KB,URL,URL2     或 / or     KB,URL,URL2,Build,Product\r\n\
-         A   KB       B   主地址 / Primary (URL / URL1)       C   备用地址 / Backup (URL2)\r\n\
-         主备地址均填同一 CAB 或 MSU 的完整网址。URL2 可留空。\r\n\
-         Use full URLs for the same CAB or MSU. URL2 is optional.",
+        "UTF-8 CSV    KB,Arch,URL,URL2    或 / or    KB,Arch,URL,URL2,Build,Product\r\n\
+         A  KB      B  架构 / Arch      C  主地址 / URL (URL1)      D  备用地址 / URL2\r\n\
+         同一 KB 分架构填写，仅匹配 x64 或空值。主备填同一文件的完整网址，URL2 可留空。\r\n\
+         Split a KB by Arch (x64, x86, ARM64). Only x64 or unspecified entries match.\r\n\
+         Use full URLs for the same CAB or MSU. The backup URL2 is optional.",
     );
     item(
         EDIT,
         PATH,
-        [12, 59, 366, 17],
+        [12, 71, 366, 17],
         WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
         "",
     );
     item(
         BUTTON,
         BROWSE,
-        [12, 82, 151, 20],
+        [12, 94, 151, 20],
         WS_TABSTOP,
         "选择 CSV… / Choose CSV…",
     );
-    item(BUTTON, LOAD, [168, 82, 95, 20], WS_TABSTOP, "载入 / Load");
+    item(BUTTON, LOAD, [168, 94, 95, 20], WS_TABSTOP, "载入 / Load");
     item(
         EDIT,
         PREVIEW,
-        [12, 110, 366, 106],
+        [12, 122, 366, 94],
         WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
         INITIAL,
     );
@@ -294,7 +295,8 @@ mod tests {
             .lines()
             .next()
             .unwrap();
-        assert_eq!(header, "KB,URL,URL2");
+        assert_eq!(header, "KB,Arch,URL,URL2");
+        assert!(INITIAL.contains("Architecture"));
         let mut controls = Vec::new();
         items(|_, id, [_, top, _, height], style, caption| {
             controls.push(id);
@@ -303,9 +305,12 @@ mod tests {
                 GUIDE => {
                     assert!(caption.split_whitespace().any(|part| part == header));
                     assert!(
-                        caption.contains("KB,URL,URL2,Build,Product") && caption.contains("URL1")
+                        caption.contains("KB,Arch,URL,URL2,Build,Product")
+                            && caption.contains("URL1")
                     );
                     assert!(caption.contains("可留空") && caption.contains("optional"));
+                    assert!(caption.contains("同一 KB") && caption.contains("x64, x86, ARM64"));
+                    assert!(caption.lines().count() * 12 <= usize::from(height));
                 }
                 NOTICE => {
                     assert!(caption.contains("下载缺项") && caption.contains("Download missing"));

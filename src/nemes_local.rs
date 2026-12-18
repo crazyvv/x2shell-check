@@ -31,8 +31,8 @@ pub(super) use registration::{RegistrationDraft, RegistrationField};
 
 #[cfg(feature = "desktop")]
 pub(super) use report::{
-    download_lines, oss_item_message, package_lines, server_response, summarize_downloads,
-    transfer_lines,
+    KB5143582_PRECHECK, download_lines, oss_item_message, package_lines, server_response,
+    summarize_downloads, transfer_lines,
 };
 
 #[cfg(feature = "desktop")]
@@ -373,6 +373,114 @@ pub(super) fn safe_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
 }
 
 #[cfg(feature = "desktop")]
+pub(super) fn wsus_sites() -> Result<Vec<(String, String)>> {
+    let exe = env::current_exe().context("无法定位程序 / Cannot locate the executable.")?;
+    wsus_sites_beside(&exe)
+}
+
+#[cfg(feature = "desktop")]
+fn wsus_sites_beside(exe: &Path) -> Result<Vec<(String, String)>> {
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+
+    const LIMIT: u64 = 256 * 1024;
+    const BAD_FILE: &str = "无法安全读取文件 / Cannot safely read file.";
+    const TOO_LARGE: &str = "文件超过 256 KiB / File exceeds 256 KiB.";
+    let path = safe_path(&exe.with_file_name("wsus-list.csv"), true).context(BAD_FILE)?;
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+    {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => result.context(BAD_FILE)?,
+    };
+    let meta = file.metadata().context(BAD_FILE)?;
+    ensure!(
+        meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        BAD_FILE
+    );
+    ensure!(meta.len() <= LIMIT, TOO_LARGE);
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .context(BAD_FILE)?;
+    ensure!(bytes.len() as u64 <= LIMIT, TOO_LARGE);
+    let text = std::str::from_utf8(&bytes).map_err(|error| {
+        let line = 1 + bytes[..error.valid_up_to()]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        anyhow::anyhow!("第 {line} 行不是 UTF-8 / Invalid UTF-8 on line {line}.")
+    })?;
+    parse_wsus_sites(text)
+}
+
+#[cfg(feature = "desktop")]
+fn parse_wsus_sites(text: &str) -> Result<Vec<(String, String)>> {
+    use std::{collections::HashSet, net::Ipv4Addr};
+
+    ensure!(
+        text.len() <= 256 * 1024,
+        "文件超过 256 KiB / File exceeds 256 KiB."
+    );
+    let mut sites = Vec::new();
+    let mut names = HashSet::new();
+    let mut header = false;
+    for (i, row) in text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .enumerate()
+    {
+        if row.trim().is_empty() {
+            continue;
+        }
+        let n = i + 1;
+        let Some((name, ip)) = row.split_once(',') else {
+            bail!("第 {n} 行应为 idc,ip 两列 / Expected idc,ip on line {n}.");
+        };
+        let (name, ip) = (name.trim(), ip.trim());
+        if !header {
+            ensure!(
+                name.eq_ignore_ascii_case("idc") && ip.eq_ignore_ascii_case("ip"),
+                "第 {n} 行表头应为 idc,ip / Expected idc,ip header on line {n}."
+            );
+            header = true;
+            continue;
+        }
+        ensure!(
+            sites.len() < 1024,
+            "第 {n} 行超过 1024 条上限 / Over 1024 entries on line {n}."
+        );
+        ensure!(
+            !name.starts_with('-')
+                && name.encode_utf16().count() <= 48
+                && name.chars().any(char::is_alphanumeric)
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-._ ()（）".contains(c)),
+            "第 {n} 行 IDC 名称无效 / Invalid IDC name on line {n}."
+        );
+        ensure!(
+            names.insert(name.to_ascii_lowercase()),
+            "第 {n} 行 IDC 名称重复 / Duplicate IDC name on line {n}."
+        );
+        ensure!(
+            ip.parse::<Ipv4Addr>().is_ok_and(|addr| addr.is_private()),
+            "第 {n} 行应为内网 IPv4 / Expected private IPv4 on line {n}."
+        );
+        sites.push((name.to_owned(), ip.to_owned()));
+    }
+    ensure!(
+        header,
+        "第 1 行缺少 idc,ip 表头 / Missing idc,ip header on line 1."
+    );
+    Ok(sites)
+}
+
+#[cfg(feature = "desktop")]
 pub(super) fn existing_packages() -> Result<PathBuf> {
     safe_path(&package_inventory::folder()?, false)
 }
@@ -463,7 +571,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.5","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.6","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -1201,5 +1309,81 @@ mod tests {
         assert!(safe_path(Path::new(r"\\server\external"), true).is_err());
         assert!(safe_path(Path::new(r"C:\folder\..\outside"), true).is_err());
         assert!(safe_path(Path::new(r"C:\folder\readme:stream"), true).is_err());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn wsus_csv_preserves_order_and_requires_unique_idcs_and_private_ipv4() {
+        assert!(parse_wsus_sites("idc,ip\n").unwrap().is_empty());
+        let csv = "\u{feff}\r\n IdC , IP \r\n 华东（主） , 10.0.0.1 \r\n\r\nB-2 (a)_1.0,10.0.0.1\nC,172.31.0.2\nD,192.168.2.1";
+        let sites = parse_wsus_sites(csv).unwrap();
+        assert_eq!(sites.len(), 4);
+        assert_eq!(sites[0], ("华东（主）".into(), "10.0.0.1".into()));
+        assert_eq!(sites[1], ("B-2 (a)_1.0".into(), "10.0.0.1".into()));
+        for ip in [
+            "127.0.0.1",
+            "172.32.1.1",
+            "192.169.0.1",
+            "8.8.8.8",
+            "10.0.0.1:8530",
+            "http://10.0.0.1",
+            "10.0.0.1/",
+            "10.0.0.1,extra",
+            "::1",
+            "example.com",
+        ] {
+            let err = parse_wsus_sites(&format!("idc,ip\n\nsecret,{ip}"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("line 3") && !err.contains("secret") && !err.contains(ip));
+        }
+        for name in ["", "Ａ\u{202e}b", "X\tY", "=A", "-1", "+A", "@X", "aBc"] {
+            assert!(parse_wsus_sites(&format!("idc,ip\nABC,10.1.2.3\n{name},10.1.2.4")).is_err());
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn wsus_csv_bounds_use_utf16_units_bytes_and_data_rows() {
+        for (n, valid) in [(24, true), (25, false)] {
+            assert_eq!(
+                parse_wsus_sites(&format!("idc,ip\n{},10.0.0.1", "𠮷".repeat(n))).is_ok(),
+                valid
+            );
+        }
+        let mut rows = String::from("idc,ip\n");
+        for i in 0..1024 {
+            rows.push_str(&format!("{i},10.0.0.1\n"));
+        }
+        assert_eq!(parse_wsus_sites(&rows).unwrap().len(), 1024);
+        assert!(parse_wsus_sites(&(rows + "extra,10.0.0.1")).is_err());
+        assert!(parse_wsus_sites(&("idc,ip\n".to_string() + &" ".repeat(256 * 1024))).is_err());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn wsus_list_is_optional_read_only_and_fixed_to_the_executable_folder() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let exe = temp.path().join("IIS-check.exe");
+        let path = temp.path().join("wsus-list.csv");
+        fs::write(temp.path().join("other.csv"), "idc,ip\nOther,10.0.0.42")?;
+        assert!(wsus_sites_beside(&exe)?.is_empty());
+        assert!(!path.exists());
+        let original = "idc,ip\r\nEast,10.0.0.1\r\n";
+        fs::write(&path, original)?;
+        assert_eq!(
+            wsus_sites_beside(&exe)?,
+            [("East".to_string(), "10.0.0.1".to_string())]
+        );
+        assert_eq!(fs::read_to_string(&path)?, original);
+        fs::write(&path, b"idc,ip\n\xff")?;
+        assert!(
+            wsus_sites_beside(&exe)
+                .unwrap_err()
+                .to_string()
+                .contains("line 2")
+        );
+        assert_eq!(fs::read_dir(temp.path())?.count(), 2);
+        Ok(())
     }
 }

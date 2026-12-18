@@ -46,6 +46,17 @@ pub(super) fn add_remediation(data: &mut Value) {
                 "Registered. Check activation separately",
             )
         };
+        let (zh, en) = if kb == "KB5143582" && d["IIS"]["InstallReadiness"].is_string() {
+            (
+                format!("{zh}。{}", d["IIS"]["Advice"].as_str().unwrap_or_default()),
+                format!(
+                    "{en}. {}",
+                    d["IIS"]["AdviceEn"].as_str().unwrap_or_default()
+                ),
+            )
+        } else {
+            (zh.to_owned(), en.to_owned())
+        };
         let evidence = ["Updates", "IISUpdates"]
             .iter()
             .flat_map(|k| data[*k].as_array().into_iter().flatten())
