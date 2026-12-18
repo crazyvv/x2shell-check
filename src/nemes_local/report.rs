@@ -323,8 +323,8 @@ pub(crate) fn oss_item_message(
     }
     Some(match code {
         "NO_LOCATION" => (
-            "没有匹配该系统和 KB 的 CSV 条目。请补充完整 URL。",
-            "No CSV entry matches the KB and system. Add a full URL.",
+            "没有匹配该系统和 KB 的 CSV 条目。请核对 Arch（x64）及完整 URL。",
+            "No CSV entry matches the KB and system. Check Arch (x64) and the full URL.",
         ),
         "MISSING" => (
             "OSS 文件不存在，请核对清单中的 URL。",

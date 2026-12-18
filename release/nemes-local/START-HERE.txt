@@ -175,14 +175,14 @@ After a scan, open Remediation to download an individual KB.
   its prerequisites. If no source is configured, choose OSS or WSUS first.
   The app never installs updates automatically.
 
-首次打开“下载配置”时默认选中第一项 OSS，第二项为 WSUS。手动设置仅在本次运行有效。
-所有机器可加载同一份 CSV。下载缺项时按本机所需 KB 匹配网址，其他系统的行可保留。
+首次打开“下载配置”时默认选中第一项 OSS，第二项为 WSUS。点击“应用”仅在本次运行中使用当前设置。
+所有机器可加载同一份 OSS 映射表。下载缺项时按本机所需 KB 匹配网址，其他系统的行可保留。
 编辑和应用配置不会下载。为本机获取补丁时，先扫描，再点“下载补丁 → 下载缺项”。
 程序根据当前系统和已安装组件匹配仍缺失的 KB，按需先下载前置包。为其他机器备包时，
 可在“下载补丁”中改选目标系统，手动勾选补丁和前置包，点击“下载所选”。
 Download settings opens on OSS by default. WSUS is the second option.
-Use one CSV across systems. Download missing looks up only the KBs needed on this host.
-Manual settings last for this session. Editing and applying do not start a download.
+Use one OSS mapping file across systems. Download missing looks up only the KBs needed on this host.
+Apply uses settings only for this session. Editing and applying do not start a download.
 For this host, scan first and choose Download patches → Download missing.
 The app checks which KBs are still missing for this OS and its installed
 components. It retrieves required prerequisites first. For another machine,
@@ -191,7 +191,7 @@ then click Download selected.
 
 使用 OSS 直接下载 / Direct downloads from OSS
 ---------------------------------------------
-用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。三列模板含 29 个 KB，覆盖 52 个系统与补丁组合。
+用 ZIP 中的 oss-packages.example.csv 或自行创建 CSV。四列模板含 29 个 KB，覆盖 52 个系统与补丁组合。
 请把 https://patches.example.com/patches/ 换成自己的地址前缀。为每个 KB 填写完整下载 URL，删除没有对应文件的行。
 在本机固定盘上的 IIS-check.exe 旁另存为 oss-packages.csv。避免网络共享、符号链接和目录联接。
 Edit oss-packages.example.csv from the ZIP or create your own CSV.
@@ -199,46 +199,59 @@ The 29 KB rows cover 52 system and update combinations. Replace the placeholder 
 the KBs you supply and remove other rows. Save as oss-packages.csv beside
 IIS-check.exe on a local fixed drive outside network shares, symlinks and junctions.
 
-独立图形版启动时只自动加载 IIS-check.exe 同目录的 oss-packages.csv。
-其他文件名一律忽略，即使目录中只放了一份自定义 CSV。若文件缺失、校验失败或使用
+独立图形版启动时只从 IIS-check.exe 同目录的 oss-packages.csv 自动加载 OSS 映射。
+其他文件名不用于自动加载 OSS 映射，即使目录中只放了一份自定义 CSV。若文件缺失、校验失败或使用
 自定义文件名，请在“下载配置 → OSS”中手动选择。自动与手动加载使用相同的路径、
 内容和摘要检查。启动时只在本机读取并应用有效配置，不联网、不下载。请限制配置文件的写入权限。
-On startup the standalone GUI automatically loads only oss-packages.csv beside
-IIS-check.exe. It ignores every other filename, even if only one custom CSV
-is present. If the file is missing, fails validation or has a custom name,
+On startup the standalone GUI loads OSS mappings only from oss-packages.csv
+beside IIS-check.exe. It ignores other filenames for OSS, even if only one
+custom CSV is present. If the file is missing, fails validation or has a custom name,
 choose a file manually in Download settings → OSS. Both paths use the same
 file location, content and digest checks. Startup applies valid settings
 locally without network requests or downloads. Restrict write access to the file.
 
-A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
+默认表头为 KB,Arch,URL,URL2。A 列为 KB，B 列为架构，C 列为完整下载地址，D 列留空或填写同一完整 CAB 或 MSU 的备用地址。每个前置包单独一行。以下地址和文件名仅作格式示例。表中可保留其他架构，当前版本只下载 x64 包。
 
-Enter a case-insensitive KB in A, the full URL in B and an optional backup URL for the same complete CAB or MSU in C. You can omit URL2 or use URL1 in place of URL. List each prerequisite separately. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
+The default header is KB,Arch,URL,URL2. Enter the KB in A, the architecture in B and the full download URL in C. Leave D blank or supply a mirror for the same complete CAB or MSU. List each prerequisite separately. The sample URLs and filenames are fictional. This release downloads only x64 packages, even if the CSV lists other architectures.
 
-KB,URL,URL2
-kb5134638,https://patches.corp.example/updates/KB5134638.msu,
-KB5137299,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
-KB5137287,https://patches.corp.example/updates/KB5137287.msu,
+KB,Arch,URL,URL2
+kb5134638,x64,https://patches.corp.example/x64/KB5134638.msu,
+KB5134638,x86,https://patches.corp.example/x86/KB5134638.msu,
+KB5137299,x64,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
+
+Arch 可写作 Architecture，可放在任意位置。去掉这一列后，其余表头须符合旧格式，例如 KB,URL、KB,URL,URL2 或 KB,URL,URL2,Build,Product。可省略整列 URL2，URL 也可写作 URL1。未指定架构的旧表和架构值留空的行均可用。表头、KB 和架构值不区分大小写。
+
+The optional Arch column (alias Architecture) can appear anywhere if removing it leaves a valid legacy header such as KB,URL, KB,URL,URL2 or KB,URL,URL2,Build,Product. You can omit URL2 and use URL1 for URL. A blank or absent architecture is valid. Headers, KBs and architecture names are case-insensitive.
+
+架构别名 / Architecture aliases
+
+- x64 = AMD64 = x86_64
+- x86 = i386 = i686
+- arm64 = aarch64
+
+同一 KB、Build、Product 和归一化架构的组合只能出现一次。例如，同一系统和 KB 下的 x64 和 AMD64 会被判为重复。CSV 只指定下载位置，不能向内置目录添加 KB 或改变适用性。
+
+Each combination of KB, Build, Product and normalized architecture must be unique. For example, x64 and AMD64 count as duplicates for the same KB and system. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
 
 主地址无法解析、超时、访问被拒绝、文件不存在或传输中断且恢复失败时，客户端尝试一次备用来源。成功后不再访问其他来源。取消任务、证书或来源策略错误、本地文件错误、摘要或微软签名校验失败时停止，不换源。报告列出尝试顺序与脱敏后的主机，不显示签名查询串。
 
 If the primary host cannot be resolved or reached, returns an HTTP error, or the transfer cannot recover, the client tries the backup once. A successful download ends the search. Cancellation, TLS or source policy errors, local file errors, and digest or Microsoft signature failures stop the transfer without switching. Reports show the attempted hosts and their order without signed query strings.
 
-按系统区分文件时，在 C 列之后增加 Build 和 Product。原来的两列和四列表头仍然有效。
+按系统区分文件时，用 KB,Arch,URL,URL2,Build,Product。E 列 Build 和 F 列 Product 同时填写或同时留空。对同一 KB，依次查找 系统精确匹配且架构为 x64 → 系统精确匹配且架构为空 → 通用 x64 → 通用且架构为空。按首个匹配行选取地址。其余行不作为失败时的备用来源。
 
-Use Build and Product after C for platform-specific rows. The original two- and four-column headers remain valid.
+Use KB,Arch,URL,URL2,Build,Product for system-specific packages. Fill in Build (E) and Product (F) together or leave both blank. For each KB, the client uses the first match in the sequence exact build and product with x64 → exact with blank architecture → generic x64 → generic with blank architecture. Other rows are never used as mirrors.
 
-KB,URL,URL2,Build,Product
-KB5137287,https://patches.corp.example/server/20348/KB5137287.msu,,20348,Server
-KB5062572,https://patches.corp.example/server/20348/KB5062572.msu,,20348,Server
-KB5143584,https://patches.corp.example/server/20348/KB5143584.cab,https://mirror.corp.example/KB5143584.cab,20348,Server
+KB,Arch,URL,URL2,Build,Product
+KB5137287,x64,https://patches.corp.example/server/20348/KB5137287.msu,,20348,Server
+KB5062572,x64,https://patches.corp.example/server/20348/KB5062572.msu,,20348,Server
+KB5143584,x64,https://patches.corp.example/server/20348/KB5143584.cab,https://mirror.corp.example/KB5143584.cab,20348,Server
 
 - 文件使用 UTF-8，可带 BOM，最大 256 KiB，最多 1,024 行数据。忽略空行，不加引号。
   Use UTF-8 with optional BOM. Limits are 256 KiB and 1,024 data rows.
   Blank lines are ignored. Omit quotes.
-- KB 后跟 7 位数字。前置包也需各自的映射。同一 KB 在同一范围内只写一次。
-  Use KB and seven digits. Include a row for each prerequisite. Each KB
-  must be unique within its scope.
-- Build 和 Product 同时填写或同时留空。精确匹配 4 至 6 位内部版本号及 Server 或
+- KB 后跟 7 位数字。前置包也需各自的映射。
+  Use KB and seven digits. Include a row for each prerequisite.
+- E 列 Build 和 F 列 Product 同时填写或同时留空。精确匹配 4 至 6 位内部版本号及 Server 或
   Client 的行优先。两列均留空时用作通用映射，仍须符合目标系统的内置目录。
   Provide Build and Product together or leave both blank. A 4–6 digit build
   plus Server or Client takes precedence over a generic entry. The package
@@ -286,10 +299,10 @@ Use the PowerShell script to download missing updates for this host. Omit WSUS o
 
 .\check-nemesiis.ps1 -OssCsv 'D:\Updates\packages.csv'
 
-缺少映射时，核对 KB、Build 和 Product。403 时检查对象读取权限和签名有效期。
+缺少映射时，核对 KB、Build、Product 和 Arch。403 时检查对象读取权限和签名有效期。
 404 时核对路径及大小写。校验失败时检查文件格式、版本和完整性。继续查看第 4 步
 “查看文件与结果”和第 6 步“手动安装”。
-For missing mappings, check KB, Build and Product. For 403, check object
+For missing mappings, check KB, Build, Product and Arch. For 403, check object
 permissions and URL expiry. For 404, check the exact path and case. If
 verification fails, check file type, version and integrity. Continue with
 step 4, Review files and results, and step 6, Manual install.
@@ -305,17 +318,43 @@ step 4, Review files and results, and step 6, Manual install.
    A new address defaults to HTTP 8530. Cleartext traffic may be intercepted
    or altered. Prefer HTTPS if the server supports TLS.
 
-   第一行，协议 / Row 1, protocol
+   只读 WSUS 机房列表 / Read-only WSUS location list
+   下拉框首项始终为“手动输入 / Manual”。选中后可填写私网 IPv4 或完整 DNS 域名。
+   即使列表缺失或无效也可手动输入。选择机房（IDC）可自动填入对应 IP，
+   保留当前协议和端口，不联网、不登记本机、不改 Windows 更新策略。
+   点击“应用”仅在本次运行中使用当前设置。
+   The first option is always Manual. Select it to enter a private IPv4
+   address or a fully qualified DNS name, even if the list is missing or
+   invalid. Selecting a data center (IDC) fills in its IP and keeps the
+   current protocol and port. Selection makes no network request, registers
+   no computer and leaves Windows Update policy unchanged. Apply uses the
+   settings for this session only.
+
+   两种图形界面只从 IIS-check.exe 同目录的 wsus-list.csv 读取机房列表。
+   程序不会创建或修改列表。此文件可选，采用 UTF-8 编码，可带 BOM，首行为 idc,ip。
+   机房名须唯一，忽略 ASCII 字母大小写。IP 列仅填 RFC 1918 私网 IPv4，
+   不带协议、端口或路径。
+   Both desktop interfaces read the list only from wsus-list.csv beside
+   IIS-check.exe. The app never creates or modifies the list. This optional
+   file uses UTF-8 with an optional BOM and the header idc,ip. IDC names must
+   be unique, ignoring ASCII letter case. List only RFC 1918 private IPv4
+   addresses without a scheme, port or path.
+
+   idc,ip
+   华东一号,10.10.1.20
+   华南二号,172.20.2.30
+
+   协议 / Protocol
    选择 HTTP 或 HTTPS。切换时保留已有主机，自动填写对应默认端口。
    Choose HTTP or HTTPS. Switching keeps the host and fills the default port.
 
-   第二行，IP 或域名 / Row 2, IP or hostname
+   手动输入 IP 或域名 / Enter an IP or hostname manually
    仅填写内网 IPv4 或完整域名，例如 wsus.corp.example。不要附带协议、端口、
    路径或凭据。
    Enter just the private IPv4 address or FQDN, such as wsus.corp.example.
    Omit the protocol, port, path and credentials.
 
-   第三行，端口 / Row 3, port
+   端口 / Port
    HTTP 自动填 8530，HTTPS 自动填 8531。若有自定义端口，请在选择协议后手动修改。
    HTTP fills 8530. HTTPS fills 8531. Enter any custom port after choosing
    the protocol.
@@ -329,9 +368,9 @@ step 4, Review files and results, and step 6, Manual install.
    permission. Editing and applying stay offline. The app never switches
    ports or protocols automatically.
 
-   单独分发的 PowerShell 脚本需要完整 URL。使用 HTTPS 8531 时请显式指定
+   单独分发的 PowerShell 脚本用 -WsusUrl 指定完整 URL。使用 HTTPS 8531 时请显式指定
    https://wsus.corp.example:8531。省略端口时，脚本对 HTTPS 使用 443，对 HTTP 使用 8530。
-   The separate PowerShell script requires a full URL. For HTTPS on port 8531,
+   The PowerShell script takes a full URL via -WsusUrl. For HTTPS on port 8531,
    specify https://wsus.corp.example:8531 explicitly. If you omit the port,
    the script uses 443 for HTTPS and 8530 for HTTP.
 

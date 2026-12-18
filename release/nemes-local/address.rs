@@ -53,7 +53,11 @@ const PROTOCOL_HINT: i32 = 129;
 const HOST_LABEL: i32 = 130;
 const PORT_LABEL: i32 = 131;
 const PORT_LABEL_HINT: i32 = 132;
+const IDC_SITE: i32 = 133;
+const SITE_LABEL: i32 = 135;
 const WSUS_CONTROLS: &[i32] = &[
+    SITE_LABEL,
+    IDC_SITE,
     PROTOCOL_LABEL,
     USE_HTTP,
     USE_HTTPS,
@@ -78,6 +82,7 @@ const WSUS_CONTROLS: &[i32] = &[
 const BUTTON: u16 = 0x80;
 const EDIT: u16 = 0x81;
 const LABEL: u16 = 0x82;
+const COMBO: u16 = 0x85;
 const MIN_FONT: u16 = 6;
 const POLL: usize = 1;
 const POLL_FIELDS: usize = 2;
@@ -335,6 +340,7 @@ thread_local! {
     // preceding selection here so only a genuine switch resets the port.
     static PROTOCOL: Cell<Protocol> = const { Cell::new(Protocol::Http) };
     // Ignore editor notifications during initialization.
+    static SITES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     static SOURCE: Cell<Option<Source>> = const { Cell::new(None) };
     static INPUT: RefCell<Option<(String, WsusOptions)>> = const { RefCell::new(None) };
     static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
@@ -351,6 +357,7 @@ fn text(words: &mut Vec<u16>, s: &str) {
 // Coordinates are dialog units, so the dialog manager scales them with the font.
 fn template(font_size: u16) -> Vec<u32> {
     const TABS_HEIGHT: u16 = 25;
+    const SITE_HEIGHT: u16 = 24;
     let style =
         WS_POPUP | WS_CAPTION | WS_SYSMENU | (DS_MODALFRAME | DS_SETFONT | DS_CENTER) as u32;
     let mut words = vec![
@@ -362,7 +369,7 @@ fn template(font_size: u16) -> Vec<u32> {
         0,
         0,
         390,
-        327 + TABS_HEIGHT,
+        327 + TABS_HEIGHT + SITE_HEIGHT,
         0,
         0,
     ];
@@ -379,6 +386,9 @@ fn template(font_size: u16) -> Vec<u32> {
         words.extend([style as u16, (style >> 16) as u16, 0, 0]);
         if !matches!(id, WSUS_TAB | OSS_TAB) {
             rect[1] += TABS_HEIGHT;
+            if !matches!(id, SITE_LABEL | IDC_SITE) && !oss_form::CONTROLS.contains(&id) {
+                rect[1] += SITE_HEIGHT;
+            }
         }
         words.extend(rect);
         words.extend([id as u16, 0xffff, kind]);
@@ -401,6 +411,20 @@ fn template(font_size: u16) -> Vec<u32> {
         [196, 6, 182, 19],
         tab,
         "&WSUS · 更新服务 / Update server",
+    );
+    item(
+        LABEL,
+        SITE_LABEL,
+        [12, 5, 83, 22],
+        WS_GROUP,
+        "机房 / IDC\r\nwsus-list.csv",
+    );
+    item(
+        COMBO,
+        IDC_SITE,
+        [96, 6, 282, 118],
+        WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+        "",
     );
     item(
         LABEL,
@@ -457,7 +481,7 @@ fn template(font_size: u16) -> Vec<u32> {
         PORT_LABEL_HINT,
         [162, 52, 216, 12],
         0,
-        "可自定义 1–65535 / Custom port 1–65535",
+        "仅本次运行有效 / This session only",
     );
     item(LABEL, HINT, [12, 70, 366, 27], 0, "");
     item(
@@ -732,6 +756,49 @@ unsafe fn edit_fields(hwnd: HWND) -> bool {
     complete
 }
 
+// Selection only fills the host editor. Test and Apply always use the
+// visible fields. A missing or malformed list leaves manual entry available.
+unsafe fn load_sites(hwnd: HWND, host: &str) {
+    let sites = crate::nemes_local::wsus_sites().unwrap_or_else(|error| {
+        let note = format!("wsus-list.csv · {error}\r\n请手动输入地址 / Enter the host manually.");
+        unsafe {
+            set(hwnd, RESULT, &note);
+        }
+        Vec::new()
+    });
+    // SAFETY: the unsorted combo copies each name synchronously. Reserve
+    // index zero for manual input, and discard a partially populated list.
+    unsafe {
+        let manual = encode("手动输入 / Manual");
+        SendDlgItemMessageW(hwnd, IDC_SITE, CB_ADDSTRING, 0, manual.as_ptr() as isize);
+        let mut chosen = 0;
+        for (index, (name, ip)) in sites.iter().enumerate() {
+            let wide = encode(name);
+            let slot = SendDlgItemMessageW(hwnd, IDC_SITE, CB_ADDSTRING, 0, wide.as_ptr() as isize);
+            if slot != (index + 1) as isize {
+                SendDlgItemMessageW(hwnd, IDC_SITE, CB_RESETCONTENT, 0, 0);
+                set(
+                    hwnd,
+                    RESULT,
+                    "无法加载 IDC 列表，请手动输入地址 / Cannot load IDC list. Enter the host manually.",
+                );
+                return;
+            }
+            if chosen == 0 && ip == host {
+                chosen = index + 1;
+            }
+        }
+        SITES.replace(sites);
+        SendDlgItemMessageW(hwnd, IDC_SITE, CB_SETCURSEL, chosen, 0);
+    }
+}
+
+unsafe fn selected_ip(hwnd: HWND) -> Option<String> {
+    let index = unsafe { SendDlgItemMessageW(hwnd, IDC_SITE, CB_GETCURSEL, 0, 0) };
+    let site = usize::try_from(index).ok()?.checked_sub(1)?;
+    SITES.with_borrow(|rows| rows.get(site).map(|(_, ip)| ip.clone()))
+}
+
 // Keep the two editors independent, including unsaved field values.
 unsafe fn select_source(hwnd: HWND, source: Source) -> bool {
     if SOURCE.get() == Some(source) {
@@ -932,6 +999,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     EndDialog(hwnd, -1);
                     return 1;
                 }
+                load_sites(hwnd, &host);
                 // When editing an OSS endpoint, its unused WSUS tab is a new entry.
                 for (id, checked) in [
                     (SKIP, options.skip_certificate_check),
@@ -970,6 +1038,9 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             {
                 wp as u16 as i32
             }
+            WM_COMMAND if wp as u16 as i32 == IDC_SITE && wp >> 16 == CBN_SELCHANGE as usize => {
+                IDC_SITE
+            }
             WM_COMMAND if wp >> 16 == BN_CLICKED as usize => wp as u16 as i32,
             _ => return 0,
         };
@@ -1002,7 +1073,19 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 return 1;
             }
             id if source == Source::Oss && WSUS_CONTROLS.contains(&id) => return 1,
+            IDC_SITE => {
+                if let Some(ip) = selected_ip(hwnd) {
+                    // EN_CHANGE invalidates old probe results and resets sensitive options.
+                    set(hwnd, HOST, &ip);
+                }
+                return 1;
+            }
             USE_HTTPS | USE_HTTP | HOST | PORT | SKIP | CONTENT | REGISTER => {
+                if action == HOST
+                    && selected_ip(hwnd).is_some_and(|ip| ip != field(hwnd, HOST).trim())
+                {
+                    SendDlgItemMessageW(hwnd, IDC_SITE, CB_SETCURSEL, 0, 0);
+                }
                 if matches!(action, USE_HTTPS | USE_HTTP) {
                     let Some(protocol) = PROTOCOL.get().switch(action) else {
                         return 1;
@@ -1122,6 +1205,7 @@ pub(crate) fn prompt(current: &str, settings: &mut WsusOptions) -> Result<Option
     PENDING.take();
     DRAFT.take();
     SOURCE.take();
+    SITES.take();
     oss_form::clear();
     let selected = INPUT.take();
     match action as i32 {

@@ -83,7 +83,8 @@ Check `IIS-check.exe`, `START-HERE.txt`, `NOTICES.txt` and [`oss-packages.exampl
 | 复核项 / Check | 预期行为 | Expected behavior |
 | --- | --- | --- |
 | 下载配置 / Download settings | 在 GPUI 和 Win32 的 **下载配置** 切换 WSUS 与 OSS。选取本机固定盘上的 CSV，或粘贴路径后点 **载入**。核对主机与映射，再点 **应用**。此过程不查询 WSUS 或下载文件。 | In GPUI and Win32, switch between WSUS and OSS under **Download settings**. Choose a local CSV or paste a path and select **Load**. Check hosts and mappings before selecting **Apply**. This does not query WSUS or download files. |
-| 格式 / Format | 测试[两至五列的 CSV](../../README.md#oss)，含小写 kb、空 URL2 和目录外 KB。精确的 `Build,Product` 匹配优先。同一范围内重复 KB、缺一项系统字段、不合规路径、网络共享和重解析点应被拒绝。 | Check [CSV files with two to five columns](../../README.md#oss), including lowercase kb, a blank URL2 and an unsupported KB. Exact build and product rows take priority. Reject duplicate KBs in one scope, incomplete scope pairs, invalid paths, shares and reparse points. |
+| 格式 / Format | 先检验默认表头 `KB,Arch,URL,URL2`，再测试[两至六列的 CSV](../../README.md#oss)，含小写 kb、空 URL2 和目录外 KB。将 `Arch` 或 `Architecture` 放在开头、中间或末尾。拒绝重复架构列、未知架构、缺一项系统字段、不合规路径、网络共享和重解析点。 | Verify the default header `KB,Arch,URL,URL2` and check [two- to six-column CSVs](../../README.md#oss) with lowercase kb, blank URL2 and unlisted KBs. Try `Arch` or `Architecture` first, last and in the middle. Reject duplicate architecture columns, unknown architectures, incomplete scope pairs, invalid paths, shares and reparse points. |
+| 架构 / Architecture | 同一 KB 和系统可有 x64、x86、arm64 及架构留空的行。别名归一化后相同则拒绝，如 x64 与 AMD64。只下载 x64 包。依次移除优先行，检查选择顺序为系统精确匹配 x64、精确匹配架构空、通用 x64、通用架构空。仅剩其他架构时应无匹配。 | Allow x64, x86, arm64 and blank rows for one KB and system. Reject duplicates after normalization, such as x64 and AMD64. Download only x64 packages. Remove rows in turn and check selection in order of exact x64, exact blank, generic x64 and generic blank. Other architectures alone must give no match. |
 | 变更 / Changes | 应用后修改 CSV。下次使用前，图形版核对摘要，内容已变更需重新加载并复核。 | Edit the CSV after applying. The GUI checks its digest before reuse. Changed files must be reloaded and reviewed. |
 | 来源 / Sources | 为不同 KB 配置不同主机或端口。逐项验证 HTTPS 证书、禁止重定向、无 WSUS 登记或回退。确认预览与报告不含签名参数。 | Use different hosts or ports for different KBs. Check HTTPS certificate validation per source, rejection of redirects and absence of WSUS registration or fallback. Check that signed query parameters stay out of previews and reports. |
 | 本机计划 / Host plan | 对照 `Decision.Plan`，自动模式跳过已覆盖项，按需处理前置包。必需前置项未满足且无法备妥时，依赖项为 `BLOCKED`。手动模式只取所选包。 | Compare with `Decision.Plan`. Automatic mode skips covered updates and handles required prerequisites. An unmet, unavailable required prerequisite leaves its dependent item `BLOCKED`. Manual selection retrieves only checked packages. |
@@ -332,9 +333,18 @@ When Sysmon, Defender or W3C is unavailable, assess the remaining sources and re
 
 ### WSUS 连接与文件 / WSUS connectivity and content
 
-- **图形版 / Desktop** 地址窗口按协议、IP 或域名、端口分三行。新地址默认 HTTP 8530，会明文传输。具备 TLS 时建议使用 HTTPS。选 HTTP 或 HTTPS 分别填入 8530 或 8531，保留主机并允许手动修改端口。再次打开保留本次运行已应用的地址及自定义端口。
+- **机房列表 / IDC list** 在 GPUI 和 Win32 中，从其他工作目录启动程序。在 EXE 旁放置 UTF-8 的 `wsus-list.csv`，表头为 `idc,ip`，数据为 `华东一号,10.10.1.20`。分别测试有无 BOM。切换 IDC 只应填入对应 IP，并保留协议和自定义端口。核对没有网络请求、登记或 Windows 更新策略变更，仅 EXE 旁的 `wsus-list.csv` 可提供机房条目。
 
-  The three rows are protocol, IP or hostname, and port. A new address defaults to cleartext HTTP 8530. Prefer HTTPS when TLS is available. Selecting HTTP or HTTPS fills 8530 or 8531, respectively, keeps the host and permits a custom port. Reopening restores the address and port applied for this session.
+  Launch both GPUI and Win32 from another directory. Test UTF-8 `wsus-list.csv` beside the EXE with and without a BOM, using `idc,ip` and `华东一号,10.10.1.20`. Confirm that selecting an IDC fills only its IP, preserves the protocol and custom port, and makes no network request, registration or Windows Update policy change. Only `wsus-list.csv` beside the EXE may supply IDC entries.
+- **只读 / Read-only** 核对 **应用** 仅本次运行有效。操作前后对比目录和文件摘要，确认没有创建或修改列表。
+
+  Confirm that **Apply** affects only the current session. Compare the directory contents and file hashes before and after use to verify no list was created or modified.
+- **手动输入 / Manual** 首项始终为“手动输入”。测试文件缺失、仅 ASCII 大小写不同的重复机房名、非私网 IPv4、域名或带协议、端口、路径的地址。列表不可用时仍应能手动输入 RFC 1918 私网 IPv4 或完整 DNS 域名。PowerShell 继续使用 `-WsusUrl`。
+
+  Confirm that Manual always appears first. Test a missing file, names differing only in ASCII case, public IPs, DNS names and values containing a scheme, port or path. When the list is unavailable, confirm manual entry still accepts a private RFC 1918 IPv4 address or a fully qualified DNS name. PowerShell still uses `-WsusUrl`.
+- **图形版 / Desktop** 地址窗口包含协议、IP 或域名、端口。新地址默认 HTTP 8530，会明文传输。具备 TLS 时建议使用 HTTPS。选 HTTP 或 HTTPS 分别填入 8530 或 8531，保留主机并允许手动修改端口。再次打开保留本次运行已应用的地址及自定义端口。
+
+  Check the protocol, IP or hostname, and port fields. A new address defaults to cleartext HTTP 8530. Prefer HTTPS when TLS is available. Selecting HTTP or HTTPS fills 8530 or 8531, respectively, keeps the host and permits a custom port. Reopening restores the address and port applied for this session.
 - **PowerShell / Rust CLI** 使用完整 URL。仅填 IP 或域名会被拒绝。HTTPS 8531 需明确指定，例如 `https://wsus.corp.example:8531`。URL 省略端口时，HTTPS 使用 443，HTTP 使用 8530。
 
   Both require a full URL and reject bare IPs or hostnames. For HTTPS 8531 specify `https://wsus.corp.example:8531`. An omitted port defaults to 443 for HTTPS and 8530 for HTTP.
@@ -391,7 +401,7 @@ A successful test confirms configuration access only. Verify download authorizat
 | 场景 / Scenario | 预期结果 | Expected behavior |
 | --- | --- | --- |
 | 按钮 / Button | 未扫描、未检出漏洞、上次下载为 `READY` 时，空闲窗口仍能打开“下载补丁”。未填地址时先打开地址窗口。 | **Download patches** works when idle, including before scanning, after a pass or after `READY`. An unset server opens the address dialog first. |
-| 地址 / Address | 2.4.2 采用单行输入和三栏预览。当前三行编辑器见 2.5.0 说明，仍仅限 RFC 1918 私网 IPv4。 | Version 2.4.2 used one input with a three-part preview. See 2.5.0 above for the current three-row editor. RFC 1918 private IPv4 restrictions still apply. |
+| 地址 / Address | 2.4.2 采用单行输入和三栏预览。协议、地址和端口见 2.5.0 说明，仍仅限 RFC 1918 私网 IPv4。 | Version 2.4.2 used one input with a three-part preview. See 2.5.0 above for protocol, host and port. RFC 1918 private IPv4 restrictions still apply. |
 | 手动选包 / Manual selection | 核对目标系统及 Build，仅请求勾选的 KB。前置包可单选。已安装或本机不适用的更新也可选择。 | **Download selected** requests the exact KBs checked for the target OS and build. Prerequisites can be selected separately. Local installation and applicability do not filter manual choices. |
 | 本机缺项 / Missing updates | 仅扫描确认有可下载项时提供“下载缺项”。复核安装记录和前置条件，跳过已覆盖的更新。 | **Download missing** is offered for an actionable scan plan. Recheck installation records and prerequisites, and skip covered updates. |
 | 离线与报告 / Offline and reporting | 取消选包、修改或应用地址、扫描和复查均离线。下载不改写 `Decision.Plan`、风险、重启证据或退出码，不自动导出报告。 | Canceling, editing or applying the address and scanning stay offline. Downloads preserve `Decision.Plan`, risk, reboot evidence and the exit code. Report export remains explicit. |

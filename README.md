@@ -437,9 +437,9 @@ scripts/
 
 #### 下载配置 / Download settings
 
-将 `oss-packages.csv` 放在 `IIS-check.exe` 旁，图形版启动时会自动加载。打开 **下载配置** 可核对 OSS 来源或改选 **WSUS** 并填写服务器地址。手动设置后点击 **应用**，仅本次运行有效。扫描、编辑和应用配置均离线。未配置来源时，点击 **下载补丁** 也会打开配置窗口。
+将 `oss-packages.csv` 放在 `IIS-check.exe` 旁，图形版启动时会自动加载。打开 **下载配置** 可核对 OSS 来源或改选 **WSUS** 并选择机房或手动填写服务器地址。点击 **应用** 使用当前配置，仅本次运行有效。扫描、编辑和应用配置均离线。未配置来源时，点击 **下载补丁** 也会打开配置窗口。
 
-Place `oss-packages.csv` beside `IIS-check.exe` for automatic loading at startup. Open **Download settings** to review the OSS source or select **WSUS** and enter its address. Select **Apply** to use manual settings for this session. Scanning, editing and applying settings stay offline. **Download patches** also opens settings if no source is configured.
+Place `oss-packages.csv` beside `IIS-check.exe` for automatic loading at startup. Open **Download settings** to review the OSS source or select **WSUS** and choose a data center or enter an address manually. Select **Apply** to use the current settings for this session. Scanning, editing and applying settings stay offline. **Download patches** also opens settings if no source is configured.
 
 | 需求 / Goal | 操作 | Steps |
 | --- | --- | --- |
@@ -454,9 +454,9 @@ Place `oss-packages.csv` beside `IIS-check.exe` for automatic loading at startup
 
 **启动时自动加载 / Load at startup**
 
-独立图形版启动时只自动加载 `IIS-check.exe` 同目录的 `oss-packages.csv`。其他文件名一律忽略，即使目录中只有一份自定义 CSV。程序在本机读取并应用有效配置，启动时不联网、不下载。
+独立图形版启动时只从 `IIS-check.exe` 同目录的 `oss-packages.csv` 自动加载 OSS 映射。即使目录中只有一份自定义 CSV，程序也不会自动将它用于 OSS。程序在本机读取并应用有效配置，启动时不联网、不下载。
 
-On startup the standalone GUI automatically loads only `oss-packages.csv` beside `IIS-check.exe`. It ignores every other filename, even if a custom CSV is the only file of its kind in the folder. Startup applies valid settings locally without network requests or downloads.
+On startup the standalone GUI loads OSS mappings only from `oss-packages.csv` beside `IIS-check.exe`. It ignores other filenames for OSS, even if a custom CSV is the only file of its kind in the folder. Startup applies valid settings locally without network requests or downloads.
 
 文件缺失、校验失败或需要使用自定义文件名时，在 **下载配置 → OSS** 中手动选择 CSV。自动和手动加载使用相同的路径、内容和摘要检查。使用 OSS 时，Rust 命令行仍需指定 `--oss-csv`，PowerShell 脚本仍需指定 `-OssCsv`。
 
@@ -464,7 +464,7 @@ If the file is missing, fails validation or has a custom name, choose a CSV manu
 
 **配置并下载**
 
-1. 编辑 ZIP 中的 [`oss-packages.example.csv`](release/nemes-local/oss-packages.example.csv)，或准备自己的 CSV。三列模板含 29 个 KB，覆盖 52 个系统与补丁组合。保留实际文件名，将 https://patches.example.com/patches/ 替换为自己的地址前缀，URL2 可留空。为每个 KB 填写**完整下载 URL**，删除没有对应文件的行。在本机固定盘上的 `IIS-check.exe` 旁另存为 `oss-packages.csv`，避免网络共享、符号链接和目录联接。
+1. 编辑 ZIP 中的 [`oss-packages.example.csv`](release/nemes-local/oss-packages.example.csv)，或准备自己的 CSV。四列模板含 29 个 KB，覆盖 52 个系统与补丁组合。保留实际文件名，将 https://patches.example.com/patches/ 替换为自己的地址前缀，URL2 可留空。为每个 KB 填写**完整下载 URL**，删除没有对应文件的行。在本机固定盘上的 `IIS-check.exe` 旁另存为 `oss-packages.csv`，避免网络共享、符号链接和目录联接。
 2. 手动加载时，选择 **下载配置 → OSS**，点击 **选择 CSV**，或粘贴文件路径后点 **载入**。核对预览中的主机和 KB 映射后点 **应用**。无需另填域名、IP 或端口。程序核对已载入文件的摘要。修改配置或更新签名链接后，重新载入并应用。
 3. 扫描后点 **下载补丁 → 下载缺项**。选包页可点击 **核对清单** 离线查看匹配信息。下载时才会访问对应对象，核验文件大小、摘要和微软签名，将通过校验的文件保存到程序或脚本旁的 `Packages`。
 
@@ -474,35 +474,49 @@ If the file is missing, fails validation or has a custom name, choose a CSV manu
 2. To load a file manually, open **Download settings → OSS** and click **Choose CSV** or paste the file path and click **Load**. Check the hosts and KB mappings in the preview and select **Apply**. The URLs supply hosts and ports. The app checks the loaded file's digest. Reload and reapply after editing the file or renewing signed URLs.
 3. After scanning, select **Download patches → Download missing**. Use **Review CSV** in the picker to check matches offline. The download retrieves the objects and verifies size, digests and Microsoft signatures. Verified files go into `Packages` beside the executable or script.
 
-A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
+默认表头为 `KB,Arch,URL,URL2`。A 列为 KB，B 列为架构，C 列为完整下载地址，D 列留空或填写同一完整 CAB 或 MSU 的备用地址。每个前置包单独一行。以下地址和文件名仅作格式示例。表中可保留其他架构，当前版本只下载 x64 包。
 
-Enter a case-insensitive KB in A, the full URL in B and an optional backup URL for the same complete CAB or MSU in C. You can omit URL2 or use URL1 in place of URL. List each prerequisite separately. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
+The default header is `KB,Arch,URL,URL2`. Enter the KB in A, the architecture in B and the full download URL in C. Leave D blank or supply a mirror for the same complete CAB or MSU. List each prerequisite separately. The sample URLs and filenames are fictional. This release downloads only x64 packages, even if the CSV lists other architectures.
 
 ```csv
-KB,URL,URL2
-kb5134638,https://patches.corp.example/updates/KB5134638.msu,
-KB5137299,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
-KB5137287,https://patches.corp.example/updates/KB5137287.msu,
+KB,Arch,URL,URL2
+kb5134638,x64,https://patches.corp.example/x64/KB5134638.msu,
+KB5134638,x86,https://patches.corp.example/x86/KB5134638.msu,
+KB5137299,x64,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
 ```
+
+`Arch` 可写作 `Architecture`，可放在任意位置。去掉这一列后，其余表头须符合旧格式，例如 `KB,URL`、`KB,URL,URL2` 或 `KB,URL,URL2,Build,Product`。可省略整列 `URL2`，`URL` 也可写作 `URL1`。未指定架构的旧表和架构值留空的行均可用。表头、KB 和架构值不区分大小写。
+
+The optional `Arch` column (alias `Architecture`) can appear anywhere if removing it leaves a valid legacy header such as `KB,URL`, `KB,URL,URL2` or `KB,URL,URL2,Build,Product`. You can omit `URL2` and use `URL1` for `URL`. A blank or absent architecture is valid. Headers, KBs and architecture names are case-insensitive.
+
+架构别名 / Architecture aliases
+
+- `x64` = `AMD64` = `x86_64`
+- `x86` = `i386` = `i686`
+- `arm64` = `aarch64`
+
+同一 KB、Build、Product 和归一化架构的组合只能出现一次。例如，同一系统和 KB 下的 `x64` 和 `AMD64` 会被判为重复。CSV 只指定下载位置，不能向内置目录添加 KB 或改变适用性。
+
+Each combination of KB, Build, Product and normalized architecture must be unique. For example, `x64` and `AMD64` count as duplicates for the same KB and system. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
 
 主地址无法解析、超时、访问被拒绝、文件不存在或传输中断且恢复失败时，客户端尝试一次备用来源。成功后不再访问其他来源。取消任务、证书或来源策略错误、本地文件错误、摘要或微软签名校验失败时停止，不换源。报告列出尝试顺序与脱敏后的主机，不显示签名查询串。
 
 If the primary host cannot be resolved or reached, returns an HTTP error, or the transfer cannot recover, the client tries the backup once. A successful download ends the search. Cancellation, TLS or source policy errors, local file errors, and digest or Microsoft signature failures stop the transfer without switching. Reports show the attempted hosts and their order without signed query strings.
 
-按系统区分文件时，在 C 列之后增加 Build 和 Product。原来的两列和四列表头仍然有效。
+按系统区分文件时，用 `KB,Arch,URL,URL2,Build,Product`。E 列 Build 和 F 列 Product 同时填写或同时留空。对同一 KB，依次查找 **系统精确匹配且架构为 x64 → 系统精确匹配且架构为空 → 通用 x64 → 通用且架构为空**。按首个匹配行选取地址。其余行不作为失败时的备用来源。
 
-Use Build and Product after C for platform-specific rows. The original two- and four-column headers remain valid.
+Use `KB,Arch,URL,URL2,Build,Product` for system-specific packages. Fill in Build (E) and Product (F) together or leave both blank. For each KB, the client uses the first match in the sequence **exact build and product with x64 → exact with blank architecture → generic x64 → generic with blank architecture**. Other rows are never used as mirrors.
 
 ```csv
-KB,URL,URL2,Build,Product
-KB5137287,https://patches.corp.example/server/20348/KB5137287.msu,,20348,Server
-KB5062572,https://patches.corp.example/server/20348/KB5062572.msu,,20348,Server
-KB5143584,https://patches.corp.example/server/20348/KB5143584.cab,https://mirror.corp.example/KB5143584.cab,20348,Server
+KB,Arch,URL,URL2,Build,Product
+KB5137287,x64,https://patches.corp.example/server/20348/KB5137287.msu,,20348,Server
+KB5062572,x64,https://patches.corp.example/server/20348/KB5062572.msu,,20348,Server
+KB5143584,x64,https://patches.corp.example/server/20348/KB5143584.cab,https://mirror.corp.example/KB5143584.cab,20348,Server
 ```
 
 | 项目 / Field | 填写规则 | Rules |
 | --- | --- | --- |
-| `KB` | `KB` 加 7 位数字。同一范围内每个 KB 只能出现一次。 | Use `KB` and seven digits. Each KB must be unique in its scope. |
+| `KB` | `KB` 加 7 位数字。每个前置包单独一行。 | Use `KB` and seven digits. List each prerequisite separately. |
 | `URL`, `URL2` | 每行可指定不同的 HTTP 或 HTTPS 主机和端口。主机使用完整域名或 IPv4。完整 URL 最长 2,048 个 ASCII 字符，不含用户信息或片段。 | Each row may use a different HTTP or HTTPS host and port. Use an FQDN or IPv4. Limit the full URL to 2,048 ASCII characters. Exclude user info and fragments. |
 | 路径 / Path | 最长 1,600 个字符，指向完整 `.cab` 或 `.msu`。每段仅用英文字母、数字、`.`、`_` 和 `-`。不允许空段、单独的 `.` 或 `..`。 | Use up to 1,600 characters pointing to a full `.cab` or `.msu`. Each segment allows letters, digits, `.`, `_` and `-`. Exclude empty segments and standalone `.` or `..`. |
 | 查询串 / Query | 可附带签名参数。仅用英文字母、数字、`-._~=&+/:` 和有效的 `%HH` 编码。禁用控制字符。 | Optional signed queries allow ASCII letters, digits, `-._~=&+/:` and valid `%HH` escapes. Control characters are excluded. |
@@ -533,23 +547,41 @@ For missing packages, use the command for PowerShell or the full Windows Rust CL
 
 #### 内网下载 / WSUS downloads
 
-在 **下载配置 → WSUS** 中填写内网更新服务器。新地址默认为 **HTTP 8530**，流量以明文传输。服务器支持 TLS 时建议选择 **HTTPS 8531**。
+**只读 WSUS 机房列表 / Read-only WSUS location list**
 
-In **Download settings → WSUS**, enter the internal update server. New WSUS entries default to **HTTP 8530**, which sends traffic in cleartext. Prefer **HTTPS 8531** when the server supports TLS.
+在 **下载配置 → WSUS** 中，下拉框首项始终为 **手动输入 / Manual**。选择该项可填写内网 IPv4 或完整 DNS 域名，即使列表缺失或无效也可使用。选择机房（IDC）会自动填入对应 IP，保留当前协议和端口。选择机房不联网、不登记主机、不改 Windows 更新策略。点击 **应用** 仅在本次运行中使用当前设置。
 
-| 行 / Row | 图形版设置 | Desktop settings |
+In **Download settings → WSUS**, the first option is always **Manual**. Select it to enter a private IPv4 address or a fully qualified DNS name, even when the list is missing or invalid. Selecting a data center (IDC) fills in its IP and keeps the current protocol and port. Selection makes no network request, registers no computer and leaves Windows Update policy unchanged. **Apply** uses the settings for this session only.
+
+GPUI 和 Win32 只从 `IIS-check.exe` 同目录的 `wsus-list.csv` 读取机房列表。程序不会创建或修改列表。此文件可选，采用 UTF-8 编码，可带 BOM。首行为 `idc,ip`。IDC 名称须唯一，比较时忽略 ASCII 字母大小写。IP 列仅填 RFC 1918 私网 IPv4，不带协议、端口或路径。PowerShell 仍用 `-WsusUrl` 指定完整地址。
+
+Both GPUI and Win32 read the location list only from `wsus-list.csv` beside `IIS-check.exe`. The app never creates or modifies the list. This optional file uses UTF-8 with an optional BOM and the header `idc,ip`. IDC names must be unique, ignoring ASCII letter case. Use only RFC 1918 private IPv4 addresses in the IP column. Omit the protocol, port and path. PowerShell still takes a full URL through `-WsusUrl`.
+
+```csv
+idc,ip
+华东一号,10.10.1.20
+华南二号,172.20.2.30
+```
+
+**协议、主机和端口 / Protocol, host and port**
+
+新地址默认为 **HTTP 8530**，流量以明文传输。服务器支持 TLS 时建议选择 **HTTPS 8531**。
+
+New WSUS entries default to **HTTP 8530**, which sends traffic in cleartext. Prefer **HTTPS 8531** when the server supports TLS.
+
+| 字段 / Field | 图形版设置 | Desktop settings |
 | --- | --- | --- |
-| 1 · 协议 / Protocol | 选择 HTTP 或 HTTPS。切换时保留主机，自动填入对应默认端口。 | Choose HTTP or HTTPS. Switching keeps the host and fills the corresponding default port. |
-| 2 · 地址 / Host | 仅填内网 IPv4 或完整域名，如 `wsus.corp.example`。HTTPS 优先填写证书 SAN 覆盖的域名。若用 IP，证书须包含相应 IP SAN。 | Enter just the private IPv4 address or FQDN, such as `wsus.corp.example`. For HTTPS prefer a name covered by the certificate SAN. An IP requires a matching IP SAN. |
-| 3 · 端口 / Port | HTTP 自动填 `8530`，HTTPS 自动填 `8531`。自定义端口请在选择协议后手动修改。 | HTTP fills `8530`. HTTPS fills `8531`. Enter a custom port after choosing the protocol. |
+| 协议 / Protocol | 选择 HTTP 或 HTTPS。切换时保留主机，自动填入对应默认端口。 | Choose HTTP or HTTPS. Switching keeps the host and fills the corresponding default port. |
+| 地址 / Host | 选择 IDC 自动填入 IP，或手动填写内网 IPv4 或完整域名，如 `wsus.corp.example`。HTTPS 优先填写证书 SAN 覆盖的域名。若用 IP，证书须包含相应 IP SAN。 | Select an IDC to fill in its IP or enter a private IPv4 address or FQDN, such as `wsus.corp.example`. For HTTPS prefer a name covered by the certificate SAN. An IP requires a matching IP SAN. |
+| 端口 / Port | HTTP 自动填 `8530`，HTTPS 自动填 `8531`。自定义端口请在选择协议后手动修改。 | HTTP fills `8530`. HTTPS fills `8531`. Enter a custom port after choosing the protocol. |
 
 再次打开时恢复本次运行已应用的设置，包括上次的登记选择。编辑地址会清除旧测试结果和两项传输例外。修改已应用地址的协议、主机或端口还会取消登记授权。程序不会自动尝试其他端口或协议。
 
 Reopening restores this session’s applied settings, including the registration choice. Edits clear the test result and both transport exceptions. Changing the protocol, host or port of an applied address also revokes registration permission. The app never tests another port or switches protocol automatically.
 
-在地址窗口点击 **测试连接**，程序先对所填私网 IPv4 或该域名固定的一个私网 IPv4 和指定端口测试 TCP 连接，超时 8 秒。连通后仅向同一地址调用 `GetConfig`，不发送本机名称或客户端 ID，不登记本机、不下载文件。TCP 可达只能确认端口接受连接。`GetConfig` 成功表示可读取配置。如果服务器明确要求登记，测试结果会提示。可通过实时查询核对授权和文件位置。实际可读性仍需下载时验证。点击 **应用** 仅保存本次运行的设置。
+在地址窗口点击 **测试连接**，程序先对所填私网 IPv4 或该域名固定的一个私网 IPv4 和指定端口测试 TCP 连接，超时 8 秒。连通后仅向同一地址调用 `GetConfig`，不发送本机名称或客户端 ID，不登记本机、不下载文件。TCP 可达只能确认端口接受连接。`GetConfig` 成功表示可读取配置。如果服务器明确要求登记，测试结果会提示。可通过实时查询核对授权和文件位置。实际可读性仍需下载时验证。点击 **应用** 仅在本次运行中使用当前设置。
 
-**Test connection** first checks TCP on the specified private IPv4 or one pinned private IPv4 for the hostname, using the chosen port and an eight-second timeout. On success it calls only `GetConfig` on the same endpoint, without sending the client hostname or ID, registering the host or downloading files. TCP reachability means the port accepted a connection. A successful `GetConfig` confirms configuration access and displays any explicit registration requirement. Use a live query to check authorization and file locations. Only a download tests actual file access. **Apply** keeps settings for this session.
+**Test connection** first checks TCP on the specified private IPv4 or one pinned private IPv4 for the hostname, using the chosen port and an eight-second timeout. On success it calls only `GetConfig` on the same endpoint, without sending the client hostname or ID, registering the host or downloading files. TCP reachability means the port accepted a connection. A successful `GetConfig` confirms configuration access and displays any explicit registration requirement. Use a live query to check authorization and file locations. Only a download tests actual file access. **Apply** uses the settings for this session.
 
 | 地址 / Origin | 可用文件来源 | Permitted file sources |
 | --- | --- | --- |

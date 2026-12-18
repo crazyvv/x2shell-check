@@ -108,9 +108,9 @@ In GPUI and Win32, **Download patches** is available whenever the window is idle
 
 **启动时自动加载 / Load at startup**
 
-独立图形版启动时只自动加载 `IIS-check.exe` 同目录的 `oss-packages.csv`。其他文件名一律忽略，即使目录中只有一份自定义 CSV。程序在本机读取并应用有效配置，启动时不联网、不下载。
+独立图形版启动时只从 `IIS-check.exe` 同目录的 `oss-packages.csv` 自动加载 OSS 映射。即使目录中只有一份自定义 CSV，程序也不会自动将它用于 OSS。程序在本机读取并应用有效配置，启动时不联网、不下载。
 
-On startup the standalone GUI automatically loads only `oss-packages.csv` beside `IIS-check.exe`. It ignores every other filename, even if a custom CSV is the only file of its kind in the folder. Startup applies valid settings locally without network requests or downloads.
+On startup the standalone GUI loads OSS mappings only from `oss-packages.csv` beside `IIS-check.exe`. It ignores other filenames for OSS, even if a custom CSV is the only file of its kind in the folder. Startup applies valid settings locally without network requests or downloads.
 
 文件缺失、校验失败或需要使用自定义文件名时，在 **下载配置 → OSS** 中手动选择 CSV。自动和手动加载使用相同的路径、内容和摘要检查。使用 OSS 时，Rust 命令行仍需指定 `--oss-csv`，PowerShell 脚本仍需指定 `-OssCsv`。
 
@@ -120,24 +120,38 @@ If the file is missing, fails validation or has a custom name, choose a CSV manu
 
    Edit [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv) from the ZIP or create a local CSV. Provide a full URL for each KB and prerequisite. Save as `oss-packages.csv` beside `IIS-check.exe` on a local fixed drive. Replace the fictional addresses below.
 
-   A 列填 KB（大小写均可），B 列填完整网址，C 列可留空或填同一个完整 CAB 或 MSU 的备用网址。可整表省略 URL2，URL 也可写作 URL1。每个前置包单独一行。CSV 仅指定下载地址，目录外的 KB 无法匹配，新增行不会改变系统适用性。
+   默认表头为 `KB,Arch,URL,URL2`。A 列为 KB，B 列为架构，C 列为完整下载地址，D 列留空或填写同一完整 CAB 或 MSU 的备用地址。每个前置包单独一行。以下地址和文件名仅作格式示例。表中可保留其他架构，当前版本只下载 x64 包。
 
-   Enter a case-insensitive KB in A, the full URL in B and an optional backup URL for the same complete CAB or MSU in C. You can omit URL2 or use URL1 in place of URL. List each prerequisite separately. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
+   The default header is `KB,Arch,URL,URL2`. Enter the KB in A, the architecture in B and the full download URL in C. Leave D blank or supply a mirror for the same complete CAB or MSU. List each prerequisite separately. The sample URLs and filenames are fictional. This release downloads only x64 packages, even if the CSV lists other architectures.
 
    ```csv
-   KB,URL,URL2
-   kb5134638,https://patches.corp.example/updates/KB5134638.msu,
-   KB5137299,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
-   KB5137287,https://patches.corp.example/updates/KB5137287.msu,
+   KB,Arch,URL,URL2
+   kb5134638,x64,https://patches.corp.example/x64/KB5134638.msu,
+   KB5134638,x86,https://patches.corp.example/x86/KB5134638.msu,
+   KB5137299,x64,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
    ```
+
+   `Arch` 可写作 `Architecture`，可放在任意位置。去掉这一列后，其余表头须符合旧格式，例如 `KB,URL`、`KB,URL,URL2` 或 `KB,URL,URL2,Build,Product`。可省略整列 `URL2`，`URL` 也可写作 `URL1`。未指定架构的旧表和架构值留空的行均可用。表头、KB 和架构值不区分大小写。
+
+   The optional `Arch` column (alias `Architecture`) can appear anywhere if removing it leaves a valid legacy header such as `KB,URL`, `KB,URL,URL2` or `KB,URL,URL2,Build,Product`. You can omit `URL2` and use `URL1` for `URL`. A blank or absent architecture is valid. Headers, KBs and architecture names are case-insensitive.
+
+   架构别名 / Architecture aliases
+
+   - `x64` = `AMD64` = `x86_64`
+   - `x86` = `i386` = `i686`
+   - `arm64` = `aarch64`
+
+   同一 KB、Build、Product 和归一化架构的组合只能出现一次。例如，同一系统和 KB 下的 `x64` 和 `AMD64` 会被判为重复。CSV 只指定下载位置，不能向内置目录添加 KB 或改变适用性。
+
+   Each combination of KB, Build, Product and normalized architecture must be unique. For example, `x64` and `AMD64` count as duplicates for the same KB and system. CSV rows supply locations only. They cannot add KBs to the catalog or change applicability.
 
    主地址无法解析、超时、访问被拒绝、文件不存在或传输中断且恢复失败时，客户端尝试一次备用来源。成功后不再访问其他来源。取消任务、证书或来源策略错误、本地文件错误、摘要或微软签名校验失败时停止，不换源。报告列出尝试顺序与脱敏后的主机，不显示签名查询串。
 
    If the primary host cannot be resolved or reached, returns an HTTP error, or the transfer cannot recover, the client tries the backup once. A successful download ends the search. Cancellation, TLS or source policy errors, local file errors, and digest or Microsoft signature failures stop the transfer without switching. Reports show the attempted hosts and their order without signed query strings.
 
-   同一 KB 在不同系统对应不同文件时，用 `KB,URL,URL2,Build,Product` 作为表头。按 Windows Build 与 `Server` 或 `Client` 精确匹配，优先于后两列同时为空的通用行。详见[格式要求和五列示例](../../README.md#oss)。
+   按系统区分文件时，用 `KB,Arch,URL,URL2,Build,Product`。E 列 Build 和 F 列 Product 同时填写或同时留空。对同一 KB，依次查找 **系统精确匹配且架构为 x64 → 系统精确匹配且架构为空 → 通用 x64 → 通用且架构为空**。按首个匹配行选取地址。其余行不作为失败时的备用来源。详见[格式要求和六列示例](../../README.md#oss)。
 
-   If a KB needs different files by system, use `KB,URL,URL2,Build,Product`. An exact Windows build plus `Server` or `Client` takes precedence over entries with both fields empty. See the [format rules and five-column example](../../README.md#oss).
+   Use `KB,Arch,URL,URL2,Build,Product` for system-specific packages. Fill in Build (E) and Product (F) together or leave both blank. For each KB, the client uses the first match in the sequence **exact build and product with x64 → exact with blank architecture → generic x64 → generic with blank architecture**. Other rows are never used as mirrors. See the [format rules and six-column example](../../README.md#oss).
 
 2. 手动加载时，在 **下载配置 → OSS** 中点击 **选择 CSV**，或粘贴本机固定盘中的 CSV 路径再点 **载入**。核对预览中的主机和映射，再点击 **应用**。每行可以使用不同的主机、协议和端口。程序会复核文件摘要。修改后需重新加载并应用。手动选择仅在本次运行有效。
 
@@ -161,19 +175,35 @@ For PowerShell, run the following from the script folder to get missing updates.
 
 ### WSUS 地址 / WSUS endpoint
 
-点击 **下载配置 → WSUS**。尚未设置地址时，**下载补丁** 也会打开此窗口。GPUI 和 Win32 使用相同的三行设置。**新地址默认 HTTP 8530，传输为明文。** 服务器已启用 TLS 时建议选择 HTTPS。
+点击 **下载配置 → WSUS**。尚未设置地址时，**下载补丁** 也会打开此窗口。GPUI 和 Win32 使用相同的设置。**新地址默认 HTTP 8530，传输为明文。** 服务器已启用 TLS 时建议选择 HTTPS。
 
-Select **Download settings → WSUS**. **Download patches** also opens this dialog when no address is set. GPUI and Win32 share three fields. **New addresses default to HTTP 8530, which sends traffic in cleartext.** Prefer HTTPS when TLS is available.
+Select **Download settings → WSUS**. **Download patches** also opens this dialog when no address is set. GPUI and Win32 share the same settings. **New addresses default to HTTP 8530, which sends traffic in cleartext.** Prefer HTTPS when TLS is available.
 
-| 行 / Row | 设置示例 | Example |
+**只读 WSUS 机房列表 / Read-only WSUS location list**
+
+在 **下载配置 → WSUS** 中，下拉框首项始终为 **手动输入 / Manual**。选择该项可填写内网 IPv4 或完整 DNS 域名，即使列表缺失或无效也可使用。选择机房（IDC）会自动填入对应 IP，保留当前协议和端口。选择机房不联网、不登记主机、不改 Windows 更新策略。点击 **应用** 仅在本次运行中使用当前设置。
+
+In **Download settings → WSUS**, the first option is always **Manual**. Select it to enter a private IPv4 address or a fully qualified DNS name, even when the list is missing or invalid. Selecting a data center (IDC) fills in its IP and keeps the current protocol and port. Selection makes no network request, registers no computer and leaves Windows Update policy unchanged. **Apply** uses the settings for this session only.
+
+GPUI 和 Win32 只从 `IIS-check.exe` 同目录的 `wsus-list.csv` 读取机房列表。程序不会创建或修改列表。此文件可选，采用 UTF-8 编码，可带 BOM。首行为 `idc,ip`。IDC 名称须唯一，比较时忽略 ASCII 字母大小写。IP 列仅填 RFC 1918 私网 IPv4，不带协议、端口或路径。PowerShell 仍用 `-WsusUrl` 指定完整地址。
+
+Both GPUI and Win32 read the location list only from `wsus-list.csv` beside `IIS-check.exe`. The app never creates or modifies the list. This optional file uses UTF-8 with an optional BOM and the header `idc,ip`. IDC names must be unique, ignoring ASCII letter case. Use only RFC 1918 private IPv4 addresses in the IP column. Omit the protocol, port and path. PowerShell still takes a full URL through `-WsusUrl`.
+
+```csv
+idc,ip
+华东一号,10.10.1.20
+华南二号,172.20.2.30
+```
+
+| 字段 / Field | 设置示例 | Example |
 | --- | --- | --- |
-| 1 · 协议 / Protocol | 选择 HTTP 或 HTTPS。切换时保留已有 IP 或域名。 | Select HTTP or HTTPS. Switching keeps the existing IP or hostname. |
-| 2 · IP 或域名 / IP or hostname | 仅填 `wsus.corp.example` 或私网 IPv4。不要附带协议、端口、路径或凭据。 | Enter just `wsus.corp.example` or a private IPv4. Omit the scheme, port, path and credentials. |
-| 3 · 端口 / Port | 切换到 HTTP 自动填 8530，切换到 HTTPS 自动填 8531。可手动指定 1 至 65535 的端口，例如 8443。 | Switching to HTTP fills 8530 and switching to HTTPS fills 8531. You can then enter a port from 1 to 65535, such as 8443. |
+| 协议 / Protocol | 选择 HTTP 或 HTTPS。切换时保留已有 IP 或域名。 | Select HTTP or HTTPS. Switching keeps the existing IP or hostname. |
+| IP 或域名 / IP or hostname | 选择 IDC 自动填入 IP，或手动填写完整域名（如 `wsus.corp.example`）或私网 IPv4。不要附带协议、端口、路径或凭据。 | Select an IDC to fill in its IP or manually enter an FQDN such as `wsus.corp.example` or a private IPv4 address. Omit the scheme, port, path and credentials. |
+| 端口 / Port | 切换到 HTTP 自动填 8530，切换到 HTTPS 自动填 8531。可手动指定 1 至 65535 的端口，例如 8443。 | Switching to HTTP fills 8530 and switching to HTTPS fills 8531. You can then enter a port from 1 to 65535, such as 8443. |
 
-**应用** 保存本次运行的设置，再次打开时恢复协议、主机、端口和上次的登记选择。**取消** 保留原设置，**清空** 删除设置。编辑地址会清除旧测试结果和两项传输例外。改动已应用地址的协议、主机或端口还会取消登记授权。填写或切换协议不会联网。WSUS 仅支持 RFC 1918 私网 IPv4。
+**应用** 后，本次运行内重新打开窗口会恢复协议、主机、端口和上次的登记选择。**取消** 保留原设置，**清空** 清除本次运行的设置。编辑地址会清除旧测试结果和两项传输例外。改动已应用地址的协议、主机或端口还会取消登记授权。填写或切换协议不会联网。WSUS 仅支持 RFC 1918 私网 IPv4。
 
-**Apply** saves the protocol, host, port and registration choice for this session and restores them when you reopen the dialog. **Cancel** keeps the previous settings and **Clear** removes them. Edits clear the previous test and both transport exceptions. Changing the protocol, host or port of an applied address also revokes registration permission. Typing and switching protocols stay offline. WSUS requires RFC 1918 private IPv4 addresses.
+After **Apply**, reopening the dialog during this session restores the protocol, host, port and registration choice. **Cancel** keeps the previous settings and **Clear** clears the session settings. Edits clear the previous test and both transport exceptions. Changing the protocol, host or port of an applied address also revokes registration permission. Typing and switching protocols stay offline. WSUS requires RFC 1918 private IPv4 addresses.
 
 WSUS 模式下，PowerShell 和完整版 Rust 命令行使用[完整 URL](../../README.md#内网下载--wsus-downloads)。使用 HTTPS 8531 时须显式填写 `https://wsus.corp.example:8531`。PowerShell 可搭配 `-WsusUrl` 和 `-WsusQueryOnly`，只查询本机缺项与必要前置包，不下载补丁。独立图形版无需参数。
 
@@ -386,7 +416,7 @@ If the client tries an MSU after HTTP 404/410 on the initial WSUS CAB request, `
 
 | 文件状态 / File status | 查看项 | What to check |
 | --- | --- | --- |
-| `NO_LOCATION` | OSS 核对 CSV 中的 KB、Build、Product。WSUS 核对分组、审批和同步。 | For OSS, check the CSV mapping for this KB, build and product. For WSUS, check grouping, approvals and synchronization. |
+| `NO_LOCATION` | OSS 核对 CSV 中的 KB、Build、Product 和 Arch。WSUS 核对分组、审批和同步。 | For OSS, check the CSV mapping for this KB, build, product and architecture. For WSUS, check grouping, approvals and synchronization. |
 | `ACCESS_DENIED` | 文件返回 401 或 403，核对内容目录权限。 | File access returned 401 or 403. Check content permissions. |
 | `MISSING` | 返回的文件地址报 404 或 410，核对缓存和路径。 | The advertised file URL returned 404 or 410. Verify the cache and path. |
 

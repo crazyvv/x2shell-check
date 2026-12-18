@@ -21,7 +21,7 @@ const MAX_BYTES: u64 = 256 * 1024;
 const MAX_ROWS: usize = 1024;
 const BAD_FILE: &str =
     "请选择可读的本机 CSV，最大 256 KiB / Select a readable local CSV file up to 256 KiB.";
-const BAD_CSV: &str = "请使用 UTF-8，表头为 KB,URL，可追加 URL2 和 Build,Product，URL 也可写作 URL1 / Use UTF-8 with KB,URL. Optional columns are URL2 and Build,Product. URL1 is an alias for URL.";
+const BAD_CSV: &str = "请使用 UTF-8，表头为 KB,Arch,URL,URL2，可追加 Build,Product。URL2 和 Arch 可选，URL 可写作 URL1 / Use UTF-8 with KB,Arch,URL,URL2. URL2, Arch and the Build,Product pair are optional. URL1 is an alias for URL.";
 
 fn unicast(ip: Ipv4Addr) -> bool {
     !matches!(
@@ -174,7 +174,23 @@ fn resolve(host: &str, port: u16) -> Result<String, &'static str> {
     chosen.map(|ip| ip.to_string()).ok_or("OSS_DNS")
 }
 
-type Key = (String, Option<(u64, &'static str)>);
+// A fleet CSV can include other CPU architectures. This catalog pins only
+// x64 packages, so a foreign row must never become an x64 fallback.
+type Target = Option<(u64, &'static str)>;
+type Key = (String, Target, Option<&'static str>);
+
+fn architecture(value: &str, line: usize) -> Result<Option<&'static str>> {
+    Ok(match value.to_ascii_lowercase().as_str() {
+        "" => None,
+        "x64" | "amd64" | "x86_64" => Some("x64"),
+        "x86" | "i386" | "i686" => Some("x86"),
+        "arm64" | "aarch64" => Some("ARM64"),
+        _ => anyhow::bail!(
+            "第 {line} 行架构无效，请填写 x64、x86、ARM64 或留空 / Invalid Arch on line {line}. Use x64, x86, ARM64 or leave it blank."
+        ),
+    })
+}
+
 struct Mapping(HashMap<Key, Sources>);
 
 impl Mapping {
@@ -240,11 +256,18 @@ impl Mapping {
             .enumerate()
             .filter(|(_, s)| !s.trim().is_empty());
         let header = lines.next().context(BAD_CSV)?.1.trim().to_ascii_lowercase();
-        let scoped = header.ends_with(",build,product");
-        let columns = header.strip_suffix(",build,product").unwrap_or(&header);
-        let with_backup = match columns {
-            "kb,url" | "kb,url1" => false,
-            "kb,url,url2" | "kb,url1,url2" => true,
+        let mut columns = header.split(',').take(7).map(str::trim).collect::<Vec<_>>();
+        let arch_column = columns
+            .iter()
+            .position(|s| matches!(*s, "arch" | "architecture"));
+        if let Some(index) = arch_column {
+            columns.remove(index);
+        }
+        let (with_backup, scoped) = match columns.as_slice() {
+            ["kb", "url" | "url1"] => (false, false),
+            ["kb", "url" | "url1", "url2"] => (true, false),
+            ["kb", "url" | "url1", "build", "product"] => (false, true),
+            ["kb", "url" | "url1", "url2", "build", "product"] => (true, true),
             _ => anyhow::bail!(BAD_CSV),
         };
         let mut map = HashMap::new();
@@ -254,7 +277,19 @@ impl Mapping {
                 map.len() < MAX_ROWS,
                 "OSS 清单最多 1024 行数据 / Maximum 1024 OSS entries."
             );
-            let mut parts = line.split(',').map(str::trim);
+            // A missing trailing URL2 is allowed for legacy files. An Arch
+            // header requires an explicit cell, even for a generic row.
+            let mut cells = line.split(',').take(7).map(str::trim).collect::<Vec<_>>();
+            let arch = if let Some(index) = arch_column {
+                ensure!(
+                    index < cells.len(),
+                    "第 {n} 行缺少 Arch 列 / Missing Arch column on line {n}."
+                );
+                architecture(cells.remove(index), n)?
+            } else {
+                None
+            };
+            let mut parts = cells.into_iter();
             let kb = parts.next().unwrap_or_default().to_ascii_uppercase();
             ensure!(
                 kb.len() == 9
@@ -315,9 +350,9 @@ impl Mapping {
                 "第 {n} 行列数不正确 / Wrong column count on line {n}."
             );
             ensure!(
-                map.insert((kb, scope), Sources { primary, backup })
+                map.insert((kb, scope, arch), Sources { primary, backup })
                     .is_none(),
-                "第 {n} 行重复指定 KB 和目标系统 / Duplicate KB and target on line {n}."
+                "第 {n} 行的 KB、系统和架构重复。不同架构请用 Arch 列区分 / Duplicate KB, system and architecture on line {n}. Use Arch to distinguish architectures."
             );
         }
         ensure!(
@@ -333,9 +368,14 @@ impl Mapping {
         } else {
             "Client"
         };
-        self.0
-            .get(&(p.kb.clone(), Some((p.build, product))))
-            .or_else(|| self.0.get(&(p.kb.clone(), None)))
+        for scope in [Some((p.build, product)), None] {
+            for arch in [Some("x64"), None] {
+                if let Some(sources) = self.0.get(&(p.kb.clone(), scope, arch)) {
+                    return Some(sources);
+                }
+            }
+        }
+        None
     }
 
     // Explain valid CSV rows that cannot be used even for manual staging.
@@ -343,7 +383,7 @@ impl Mapping {
     #[cfg(feature = "desktop")]
     fn catalog_note(&self) -> String {
         let mut unmatched = Vec::new();
-        for ((kb, scope), sources) in &self.0 {
+        for ((kb, scope, arch), sources) in &self.0 {
             let mut targets = super::CATALOG
                 .iter()
                 .filter(|p| {
@@ -352,7 +392,9 @@ impl Mapping {
                             .is_none_or(|(build, product)| p.build == build && p.product == product)
                 })
                 .peekable();
-            let reason = if targets.peek().is_none() {
+            let reason = if arch.is_some_and(|a| a != "x64") {
+                "已跳过非 x64 架构 / Non-x64 row skipped"
+            } else if targets.peek().is_none() {
                 "未收录该 KB 或目标系统 / Unknown KB or target"
             } else if sources.primary.cab && !targets.any(|p| p.payload().is_some()) {
                 "无可验证的 CAB，请使用 MSU / No verified CAB. Use the MSU."
@@ -362,7 +404,8 @@ impl Mapping {
             let target = scope.map_or_else(String::new, |(build, product)| {
                 format!(" {product} {build}")
             });
-            unmatched.push(format!("{kb}{target} · {reason}"));
+            let arch = arch.map_or_else(String::new, |a| format!(" {a}"));
+            unmatched.push(format!("{kb}{target}{arch} · {reason}"));
         }
         if unmatched.is_empty() {
             return String::new();
@@ -410,7 +453,7 @@ pub(crate) fn oss_config_summary(path: &str) -> Result<(String, [u8; 32])> {
         if let Ok((object, p)) = map.select(&[base]) {
             let kind = if p.is_cab() { "CAB" } else { "MSU" };
             matches.push(format!(
-                "{} {} · {} {kind} · {}",
+                "{} {} · {} {kind} · x64 · {}",
                 p.product,
                 p.build,
                 p.kb,
@@ -771,10 +814,15 @@ mod tests {
 
     #[test]
     fn example_maps_every_supported_product_and_build_to_the_original_msu() {
-        let map = Mapping::parse(include_str!(
-            "../../release/nemes-local/oss-packages.example.csv"
-        ))
-        .unwrap();
+        let template = include_str!("../../release/nemes-local/oss-packages.example.csv");
+        assert_eq!(template.lines().next(), Some("KB,Arch,URL,URL2"));
+        assert!(
+            template
+                .lines()
+                .skip(1)
+                .all(|s| s.split(',').nth(1) == Some("x64"))
+        );
+        let map = Mapping::parse(template).unwrap();
         let mut files = HashMap::new();
         for p in CATALOG.iter() {
             let (file, chosen) = map.select(&[p]).unwrap();
@@ -791,6 +839,112 @@ mod tests {
         }
         assert_eq!(map.0.len(), files.len());
     }
+    #[test]
+    fn a_shared_kb_selects_one_architecture_and_its_own_mirror() {
+        let data =
+            json!({"Build":26300,"ProductType":1,"Decision":{"Plan":{"MissingKBs":"KB5137299"}}});
+        let mut lines = String::from(
+            "KB,Arch,URL,URL2\n\
+            kb5137299,ARM64,https://foreign.example/arm.msu,\n\
+            KB5137299,i386,https://foreign.example/x86.msu,\n",
+        );
+        let others = Mapping::parse(&lines).unwrap();
+        let no_match = stage(
+            "map.csv",
+            Path::new("."),
+            &others,
+            prepared(&data, "ABSENT"),
+            |_| {},
+            |_, _, _| panic!("an incompatible architecture must never be fetched"),
+        );
+        assert_eq!(no_match["Items"][0]["State"], "NO_LOCATION");
+        lines.push_str("KB5137299,AmD64,https://oss.example/a.cab,https://backup.example/b.cab\n");
+        let map = Mapping::parse(&lines).unwrap();
+        let mut requests = Vec::new();
+        let result = stage(
+            "map.csv",
+            Path::new("."),
+            &map,
+            prepared(&data, "ABSENT"),
+            |_| {},
+            |obj, p, _| {
+                requests.push(obj.url.to_owned());
+                if requests.len() == 1 {
+                    return Err("OSS_DNS");
+                }
+                Ok((
+                    "VERIFIED",
+                    format!("{}.cab", p.sha256),
+                    p.sha256.clone(),
+                    None,
+                    None,
+                ))
+            },
+        );
+        assert_eq!(
+            requests,
+            ["https://oss.example/a.cab", "https://backup.example/b.cab"]
+        );
+        assert_eq!(result["Items"][0]["State"], "VERIFIED");
+    }
+
+    #[test]
+    fn scope_then_architecture_precedence_is_independent_of_row_order() {
+        let entry = find(&json!({"Build":17763,"ProductType":3}), "KB5143582").unwrap();
+        let mut csv = String::from(
+            "KB,URL1,URL2,Build,Product,Architecture\nKB5143582,https://oss.example/client.msu,,17763,Client,x64\n",
+        );
+        for (name, selectors) in [
+            ("any", ",,"),
+            ("generic-x64", ",,x86_64"),
+            ("server", "17763,Server,"),
+            ("server-x64", "17763,server,X64"),
+        ] {
+            let expected = format!("https://oss.example/{name}.msu");
+            csv.push_str(&format!("KB5143582,{expected},,{selectors}\n"));
+            let mut reversed = csv.lines().collect::<Vec<_>>();
+            reversed[1..].reverse();
+            for input in [&csv, &reversed.join("\n")] {
+                let map = Mapping::parse(input).unwrap();
+                assert_eq!(map.sources(entry).unwrap().primary.url, expected);
+            }
+        }
+        let map =
+            Mapping::parse("KB, Arch, URL,URL2\nKB5143582, x64 ,https://oss.example/server.msu")
+                .unwrap();
+        assert!(map.sources(entry).is_some());
+    }
+
+    #[test]
+    fn rejects_duplicate_architecture_aliases_and_invalid_rows_without_disclosing_urls() {
+        let good = "KB5143582,https://oss.example/file.msu?sig=SECRET";
+        for (arch, alias) in [
+            ("x64", "amd64"),
+            ("X86_64", "x64"),
+            ("x86", "i686"),
+            ("ARM64", "AArch64"),
+            ("", ""),
+        ] {
+            let csv = format!("KB,URL,Arch\n{good},{arch}\n{good},{alias}");
+            let e = Mapping::parse(&csv).err().unwrap().to_string();
+            assert!(e.contains("line 3") && e.contains("Arch") && !e.contains("SECRET"));
+        }
+        for csv in [
+            format!("KB,URL,Arch\n{good},not-an-arch"),
+            format!("KB,URL,URL2,Arch\n{good},"),
+            format!("KB,URL,Arch,Architecture\n{good},x64,x86"),
+            "KB,URL,Arch\nKB5143582,http://127.0.0.1/SECRET.msu,x86".into(),
+        ] {
+            assert!(
+                !Mapping::parse(&csv)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("SECRET")
+            );
+        }
+    }
+
     #[test]
     fn csv_is_bounded_and_ambiguous_or_unsafe_entries_abort_the_load() {
         let good = "KB5137299,https://bucket.example.org/object.msu";

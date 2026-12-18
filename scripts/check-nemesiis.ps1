@@ -125,21 +125,28 @@
   仅检查所选目录第一层，每批最多 128 个包和 4096 个目录项。
 .PARAMETER OssCsv
   Select a trusted UTF-8 CSV file on a local fixed drive. Do not combine OSS and WSUS options.
-  Use the header KB,URL with rows like KB5137299,https://patches.example.test/updates/kb5137299.cab.
-  For platform-specific URLs use KB,URL,Build,Product and rows like KB5137299,http://10.0.0.12/net.msu,26300,Client.
-  URL1 is an alias for URL. Add an optional URL2 column immediately after it, e.g. KB,URL1,URL2,Build,Product.
+  The default header is KB,Arch,URL,URL2. A row without a backup URL looks like
+  KB5137299,x64,https://patches.example.test/updates/kb5137299.cab,
+  For platform-specific URLs use KB,Arch,URL,URL2,Build,Product with rows like KB5137299,x64,http://10.0.0.12/net.msu,,26300,Client.
+  URL1 is an alias for URL. Existing KB,URL and KB,URL,URL2 files still work.
   Leave URL2 blank or point it to another copy of the same CAB or MSU. The client retries the second URL only for access
   or transfer failures. It stops on cancellation, local errors, failed certificate checks or package verification failures.
-  Leave both platform fields empty for a general mapping. An exact build and product match takes priority.
+  Arch (or Architecture) can appear in any position. Use it to distinguish packages with the same KB for different architectures.
+  Supported labels are x64/AMD64/x86_64, x86/i386/i686 and arm64/aarch64, ignoring case. Leave Arch blank for a shared URL.
+  The downloader supports x64 only. Exact Build and Product come first, then rows with both fields blank.
+  Within each group an x64 URL takes priority over a blank Arch. Always include the Arch cell if named in the header.
   Use ASCII letters, digits, periods, underscores and hyphens within each path segment. Protect files with signed URLs.
   HTTP exposes paths, query parameters and file contents. Use verified HTTPS for signed URLs.
   The built-in catalog determines eligible packages, expected file sizes and hashes. Verified files go in Packages beside the script.
   指定本机固定磁盘上的可信 UTF-8 CSV 文件。请勿与 WSUS 选项同时使用。
-  表头为 KB,URL，示例行 KB5137299,https://patches.example.test/updates/kb5137299.cab。
-  区分系统时用表头 KB,URL,Build,Product，示例行 KB5137299,http://10.0.0.12/net.msu,26300,Client。服务器填写 Server。
-  URL 也可写作 URL1。可在其后加 URL2 列，例如 KB,URL1,URL2,Build,Product。备用地址可留空，或指向同一个 CAB 或 MSU 的副本。
+  默认表头为 KB,Arch,URL,URL2。以下示例行留空了备用地址。
+  KB5137299,x64,https://patches.example.test/updates/kb5137299.cab,
+  区分系统时用表头 KB,Arch,URL,URL2,Build,Product，示例行 KB5137299,x64,http://10.0.0.12/net.msu,,26300,Client。服务器填写 Server。
+  URL 也可写作 URL1。兼容原有 KB,URL 和 KB,URL,URL2 表头。备用地址可留空，或指向同一个 CAB 或 MSU 的副本。
   仅在主地址访问失败或传输中断时尝试备用地址。取消、本地错误、证书或补丁核验失败均停止下载。
-  最后两列同时留空表示通用地址，优先匹配指定内部版本和产品类型的地址。
+  同一 KB 有不同架构的补丁时，用 Arch（或 Architecture）列区分。该列可放在任意位置。
+  可填 x64/AMD64/x86_64、x86/i386/i686、arm64/aarch64，不区分大小写。表头有 Arch 时每行须保留该单元格，留空表示通用地址。
+  仅支持 x64 下载。优先匹配指定的 Build 和 Product，再匹配两者均为空的行。各组中优先使用 x64 地址，其次为通用地址。
   路径各段限用英文字母、数字、点、下划线和连字符。请妥善保管含签名地址的清单。
   HTTP 明文传输路径、查询参数和文件，签名地址建议使用验证证书的 HTTPS。
   适用补丁、预期大小和摘要均由内置目录确定。通过校验的补丁保存在脚本同级的 Packages 目录。
@@ -509,7 +516,7 @@ $NemesEnglish = @{
     '请核对 OSS 下载配置及本地补丁目录' = 'Check OSS download settings and the local package folder.'
     'OSS 拒绝访问，请核对对象读取权限' = 'OSS access denied. Check object read permissions.'
     'OSS 文件不存在，请核对对象路径及大小写' = 'OSS file missing. Check the case-sensitive object path.'
-    '未找到匹配的 OSS 路径，请核对 CSV 中的 KB 和系统版本' = 'No matching OSS path. Check the KB and platform in the CSV file.'
+    '未找到匹配的 OSS 路径，请核对 CSV 中的 KB、系统版本和 x64 架构' = 'No matching OSS path. Check the KB, platform and x64 architecture in the CSV file.'
     '离线自查，未配置下载' = 'Offline check. No download configuration.'
     '请检查 WSUS 地址、传输选项或本地补丁目录' = 'Check the WSUS address, transport options or local package folder.'
     '已实时查询 WSUS，未下载文件' = 'WSUS queried. No files downloaded.'
@@ -4354,18 +4361,41 @@ function Read-NemesOssMap([string]$Path) {
         $lineNumber++
         if (!$line.Trim()) { continue }
         if (!$width) {
-            $header=$line.Trim()
+            # Remove only the optional architecture column before checking the original column order.
+            # 仅移除可选的架构列，再按原有列顺序进行校验。
+            $columns=@(foreach ($field in ($line -split ',',7)) { $field.Trim() })
+            $width=$columns.Count
+            if ($width -gt 6) { throw 'OSS_CONFIG' }
+            $archIndex=-1
+            $indices=@(for ($i=0; $i -lt $width; $i++) {
+                if ($columns[$i] -in 'Arch','Architecture') {
+                    if ($archIndex -ge 0) { throw 'OSS_CONFIG' }
+                    $archIndex=$i
+                } else { $i }
+            })
+            $header=$columns[$indices] -join ','
             if ($header -notmatch '\AKB,URL1?(,URL2)?(,Build,Product)?\z') { throw 'OSS_CONFIG' }
             $hasBackup=[bool]$Matches[1]
             $scoped=[bool]$Matches[2]
-            $width=$header.Split(',').Count
+            $optionalBackup=$hasBackup -and !$scoped -and $columns[-1] -eq 'URL2'
             continue
         }
-        $fields=@(foreach ($field in ($line -split ',',6)) { $field.Trim() })
-        if ($hasBackup -and !$scoped -and $fields.Count -eq 2) { $fields+='' }
+        $fields=@(foreach ($field in ($line -split ',',7)) { $field.Trim() })
+        if ($optionalBackup -and $fields.Count -eq $width-1) { $fields+='' }
+        if ($map.Count -ge 1024 -or $fields.Count -ne $width) { throw "OSS_ROW_$lineNumber" }
+        $arch=$null
+        if ($archIndex -ge 0) {
+            $arch=switch -Regex ($fields[$archIndex]) {
+                '\A\z' { $null }
+                '\A(x64|amd64|x86_64)\z' { 'x64' }
+                '\A(x86|i386|i686)\z' { 'x86' }
+                '\A(arm64|aarch64)\z' { 'arm64' }
+                default { throw "OSS_ARCH_$lineNumber" }
+            }
+            $fields=$fields[$indices]
+        }
         $entry=ConvertFrom-NemesOssUrl $fields[1]
-        if ($map.Count -ge 1024 -or $fields.Count -ne $width -or
-            $fields[0] -cnotmatch '\A[Kk][Bb][0-9]{7}\z' -or !$entry) { throw "OSS_ROW_$lineNumber" }
+        if ($fields[0] -cnotmatch '\A[Kk][Bb][0-9]{7}\z' -or !$entry) { throw "OSS_ROW_$lineNumber" }
         $key=$fields[0].ToUpperInvariant()
         if ($hasBackup -and $fields[2]) {
             $backup=ConvertFrom-NemesOssUrl $fields[2]
@@ -4379,7 +4409,8 @@ function Read-NemesOssMap([string]$Path) {
             if ($fields[-2] -cnotmatch '\A[1-9][0-9]{3,5}\z' -or $fields[-1] -notin 'Client','Server') { throw "OSS_ROW_$lineNumber" }
             $key+="/$($fields[-2])/$($fields[-1])"
         }
-        if ($map.ContainsKey($key)) { throw "OSS_ROW_$lineNumber" }
+        if ($arch) { $key+="/$arch" }
+        if ($map.ContainsKey($key)) { throw "OSS_DUPLICATE_$lineNumber" }
         $map[$key]=$entry
     }
     if (!$map.Count) { throw 'OSS_CONFIG' }
@@ -4394,11 +4425,17 @@ function Get-NemesOssDiagnostic([string]$Code,[string]$Reason) {
         $zh='OSS 域名无法解析到允许的 IPv4 地址，请核对域名和 DNS 记录。'
         $en='The OSS domain did not resolve to allowed IPv4 addresses. Check the name and DNS records.'
     } else {
-        $zh='请核对本机 UTF-8 CSV 文件及补丁目录。表头为 KB,URL，URL 可写作 URL1。可依次追加 URL2 和 Build,Product。'
-        $en='Check the local UTF-8 CSV file and package directory. Start with KB,URL or KB,URL1. Optionally append URL2 and then Build,Product.'
-        if ($Reason -cmatch '\AOSS_ROW_([0-9]{1,6})\z') {
-            $zh="第 $($Matches[1]) 行无效或重复。请核对 KB、完整 HTTP(S) 地址及系统版本。URL2 可留空，或指向同一格式的另一地址。"
-            $en="Line $($Matches[1]) is invalid or duplicated. Check the KB, full HTTP(S) URLs and target platform. Leave URL2 empty or specify a different URL for the same file type."
+        $zh='请核对本机 UTF-8 CSV 文件及补丁目录。默认表头为 KB,Arch,URL,URL2，区分系统时用 KB,Arch,URL,URL2,Build,Product。Arch 和 URL2 列可选。'
+        $en='Check the local UTF-8 CSV file and package directory. Use KB,Arch,URL,URL2 or KB,Arch,URL,URL2,Build,Product for specific platforms. Arch and URL2 are optional.'
+        if ($Reason -cmatch '\AOSS_ARCH_([0-9]{1,6})\z') {
+            $zh="第 $($Matches[1]) 行架构无效。Arch 可留空或填写 x64/AMD64/x86_64、x86/i386/i686、arm64/aarch64。仅支持 x64 下载。"
+            $en="Line $($Matches[1]) has an invalid architecture. Leave Arch blank or use x64/AMD64/x86_64, x86/i386/i686 or arm64/aarch64. Downloads support x64 only."
+        } elseif ($Reason -cmatch '\AOSS_DUPLICATE_([0-9]{1,6})\z') {
+            $zh="第 $($Matches[1]) 行的 KB、系统和架构重复。不同架构请用 Arch 列区分。同一补丁的备用地址请填在 URL2 列。"
+            $en="Duplicate KB, platform and architecture on line $($Matches[1]). Use Arch to distinguish architectures. Put a backup URL for the same package in URL2."
+        } elseif ($Reason -cmatch '\AOSS_ROW_([0-9]{1,6})\z') {
+            $zh="第 $($Matches[1]) 行无效。请核对 KB、完整 HTTP(S) 地址、系统版本和架构。URL2 可留空，或指向同一格式的另一地址。"
+            $en="Line $($Matches[1]) is invalid. Check the KB, full HTTP(S) URLs, target platform and architecture. Leave URL2 empty or specify a different URL for the same file type."
         }
     }
     [ordered]@{Stage='OSS';Code=$Code;Summary="OSS · $Code";Message=$zh;MessageEn=$en}
@@ -4412,7 +4449,12 @@ function Set-NemesOssChoice($Step,$Map,[int]$Build,[string]$Product) {
     $row.LocationSource='OSS'
     $mapped=$false
     foreach ($pkg in $Step.Options) {
-        $entry=$Map["$($pkg.KB)/$Build/$Product"]
+        # Test-NemesX64 already confirmed the native architecture. Ignore every other architecture.
+        # Test-NemesX64 已确认本机架构，其他架构的行不参与选包。
+        $scopedKey="$($pkg.KB)/$Build/$Product"
+        $entry=$Map["$scopedKey/x64"]
+        if (!$entry) { $entry=$Map[$scopedKey] }
+        if (!$entry) { $entry=$Map["$($pkg.KB)/x64"] }
         if (!$entry) { $entry=$Map[$pkg.KB] }
         if (!$entry) { continue }
         $mapped=$true
@@ -7905,7 +7947,7 @@ function Add-DownloadSummary($Data,$OutputFields,[switch]$English) {
             switch ($item.State) {
                 'ACCESS_DENIED' { $status='OSS 拒绝访问，请核对对象读取权限' }
                 'MISSING' { $status='OSS 文件不存在，请核对对象路径及大小写' }
-                'NO_LOCATION' { $status='未找到匹配的 OSS 路径，请核对 CSV 中的 KB 和系统版本' }
+                'NO_LOCATION' { $status='未找到匹配的 OSS 路径，请核对 CSV 中的 KB、系统版本和 x64 架构' }
             }
         }
         if ($English) { $status=Get-CheckEnglish $status }
@@ -8684,7 +8726,7 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 </section><section id="remediation">
 <h2>云安全中心漏洞修复 / Alibaba Cloud Security Center · CVE-2026-142748</h2>
 <div class="note">
-<p>使用 -OssCsv 选择含 KB 和完整 HTTP(S) 下载地址的本机清单。程序按本机系统和适用组件选择缺失补丁及前置包，校验大小、摘要和微软签名。OSS 模式不查询或登记 WSUS。<span lang="en">Use -OssCsv to select a local CSV of KBs and full HTTP(S) URLs. The client selects missing updates and prerequisites for this host, verifies file sizes, hashes and Microsoft signatures, and never queries or registers with WSUS in OSS mode.</span></p>
+<p>使用 -OssCsv 选择本机清单，默认表头为 KB,Arch,URL,URL2，填写完整 HTTP(S) 下载地址。程序按本机系统和适用组件选择缺失补丁及前置包，校验大小、摘要和微软签名。OSS 模式不查询或登记 WSUS。<span lang="en">Use -OssCsv to select a local CSV with the default header KB,Arch,URL,URL2 and full HTTP(S) URLs. The client selects missing updates and prerequisites for this host, verifies file sizes, hashes and Microsoft signatures, and never queries or registers with WSUS in OSS mode.</span></p>
 <p>默认离线。填写 WSUS 地址后优先下载已固定摘要的完整 CAB。仅有独立 MSU 或 CAB 返回 HTTP 404、410 时，可下载独立 MSU。下载不会安装补丁、更改更新源或重启。以下操作由管理员执行。<span lang="en">Offline by default. With a WSUS address, a pinned full CAB takes priority. A standalone MSU can be downloaded if it is the only option or the CAB returns HTTP 404 or 410. Downloading does not install patches, change update sources or reboot. The following steps are for administrators.</span></p>
 <p>在云安全中心选择资产地域，进入“风险治理 → 漏洞管理”。一键扫描时勾选应用漏洞，在任务管理中核对成功和失败的主机，再在应用漏洞中搜索 CVE-2026-142748。此项需手动修复。修复后复扫并设置周期扫描。<span lang="en">Select the asset region. In Risk Management → Vulnerability Management, include application vulnerabilities in the scan. Review successful and failed hosts in Task Management, then search for CVE-2026-142748 under Application Vulnerabilities. Apply the fix manually, rescan and schedule periodic checks.</span></p>
 </div>

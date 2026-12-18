@@ -316,10 +316,11 @@ public static class NemesWindow {
             if (ProtocolSelected(dialog, pid, 120, true) && ProtocolSelected(dialog, pid, 119, false) &&
                 Button(dialog, pid, 124, true) != IntPtr.Zero && Button(dialog, pid, 121, true) != IntPtr.Zero &&
                 ReadText(GetDlgItem(dialog, 123), 1024) == path && Button(dialog, pid, 1, valid) != IntPtr.Zero &&
-                ReadText(GetDlgItem(dialog, 122), 512).Contains("KB,URL") &&
+                ReadText(GetDlgItem(dialog, 122), 512).Contains("KB,Arch,URL,URL2") &&
                 (!valid || (summary.Contains("Client 14393") && summary.Contains("Server 14393") && summary.Contains("KB5134638 MSU") &&
-                    summary.Contains("KB9900001") && !summary.Contains("unrelated.example.test") &&
-                    summary.Contains("KB5137299") && summary.Contains("oss.example.test") && summary.Contains("mirror.example.test") && !summary.Contains("/patches/") && !summary.Contains("sensitiveValue"))) &&
+                    summary.Contains("KB9900001") && !summary.Contains("unrelated.example.test") && !summary.Contains("arm.example.test") &&
+                    summary.Contains("KB5137299") && summary.Contains("x64.example.test") && summary.Contains("oss.example.test") && summary.Contains("mirror.example.test") && !summary.Contains("/patches/") && !summary.Contains("sensitiveValue"))) &&
+                !IsWindowVisible(GetDlgItem(dialog, 133)) && GetDlgItem(dialog, 134) == IntPtr.Zero &&
                 !IsWindowVisible(GetDlgItem(dialog, 104)) && !IsWindowVisible(GetDlgItem(dialog, 105)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 107)) && !IsWindowVisible(GetDlgItem(dialog, 109)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 114)) && !IsWindowVisible(GetDlgItem(dialog, 117))) return true;
@@ -370,7 +371,12 @@ public static class NemesWindow {
             !EditAddress(dialog, pid, 104, "wsus.example.test") || !Click(dialog, pid, 120) ||
             !OssPage(dialog, pid, "", false) || !EditAddress(dialog, pid, 123, csv) ||
             !OssPage(dialog, pid, csv, false)) return false;
-        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL,URL2\r\nKB9900001,https://unrelated.example.test/other.msu,\r\nkb5134638,https://oss.example.test/patches/KB5134638.msu,\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
+        // The shared KB must resolve to the x64 origin regardless of row order.
+        byte[] bytes = Encoding.UTF8.GetBytes("KB,Arch,URL,URL2\r\n" +
+            "KB9900001,,https://unrelated.example.test/other.msu,\r\n" +
+            "KB5134638,ARM64,https://arm.example.test/patches/KB5134638.msu,\r\n" +
+            "kb5134638,x64,https://x64.example.test/patches/KB5134638.msu,\r\n" +
+            "KB5137299,x64,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
         using (var file = System.IO.File.Open(csv, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)) {
             file.Write(bytes, 0, bytes.Length);
         }
@@ -388,6 +394,55 @@ public static class NemesWindow {
                 CloseDialog(hwnd, pid, dialog, 102, "离线 / Offline");
         } finally {
             System.IO.File.Delete(csv);
+        }
+    }
+    // CB_SETCURSEL does not send CBN_SELCHANGE. Notify the owning dialog just
+    // as a user selection would. No pointer-bearing combo messages cross processes.
+    private static bool SelectWsusIdc(IntPtr dialog, uint pid, int index, string name, string ip) {
+        const uint CB_SETCURSEL = 0x014E, WM_COMMAND = 0x0111;
+        const int CBN_SELCHANGE = 1, GWL_STYLE = -16, CBS_DROPDOWNLIST = 3;
+        IntPtr combo = GetDlgItem(dialog, 133);
+        var kind = new StringBuilder(32);
+        UIntPtr result;
+        return combo != IntPtr.Zero && OwnedBy(combo, pid) && IsWindowVisible(combo) && IsWindowEnabled(combo) &&
+            GetClassName(combo, kind, kind.Capacity) != 0 && kind.ToString().Equals("ComboBox", StringComparison.OrdinalIgnoreCase) &&
+            (GetWindowLong(combo, GWL_STYLE) & 3) == CBS_DROPDOWNLIST &&
+            SendScalar(combo, CB_SETCURSEL, new IntPtr(index), IntPtr.Zero, SMTO_ABORTIFHUNG, 1000, out result) != IntPtr.Zero &&
+            result.ToUInt64() == (ulong)index &&
+            SendScalar(dialog, WM_COMMAND, new IntPtr((CBN_SELCHANGE << 16) | 133), combo, SMTO_ABORTIFHUNG, 1000, out result) != IntPtr.Zero &&
+            ReadText(combo, 128) == name && ReadText(GetDlgItem(dialog, 104), 320) == ip;
+    }
+    // Read a shared IDC list only in the runner's isolated EXE folder. Cancel
+    // without applying the address or testing a connection.
+    public static bool CheckWsusList(IntPtr hwnd, uint pid, string exeFolder) {
+        const string sharedName = "中心机房", sharedIp = "10.20.30.41", manualIp = "10.20.30.42";
+        const string manual = "手动输入 / Manual";
+        const uint CB_GETCURSEL = 0x0147;
+        string shared = System.IO.Path.Combine(exeFolder, "wsus-list.csv");
+        byte[] bytes = Encoding.UTF8.GetBytes("idc,ip\r\n" + sharedName + "," + sharedIp + "\r\n");
+        using (var file = System.IO.File.Open(shared, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)) {
+            file.Write(bytes, 0, bytes.Length);
+        }
+        try {
+            IntPtr dialog = OpenDialog(hwnd, pid, 16, SettingsDialog);
+            if (!OpenNewWsusPage(dialog, pid) || ReadText(GetDlgItem(dialog, 133), 128) != manual ||
+                !SelectProtocol(dialog, pid, true, "", "8531") || !EditAddress(dialog, pid, 105, "8443") ||
+                !SelectWsusIdc(dialog, pid, 1, sharedName, sharedIp) ||
+                !CheckEndpoint(dialog, pid, true, sharedIp, "8443", true))
+                throw new InvalidOperationException("Shared IDC selection must populate only the host.");
+            IntPtr combo = GetDlgItem(dialog, 133);
+            UIntPtr selected;
+            if (!EditAddress(dialog, pid, 104, manualIp) ||
+                SendScalar(combo, CB_GETCURSEL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 1000, out selected) == IntPtr.Zero ||
+                selected != UIntPtr.Zero || ReadText(combo, 128) != manual ||
+                !CheckEndpoint(dialog, pid, true, manualIp, "8443", true))
+                throw new InvalidOperationException("Editing the host must switch back to Manual.");
+            if (!SelectWsusIdc(dialog, pid, 1, sharedName, sharedIp) ||
+                !SelectWsusIdc(dialog, pid, 0, manual, sharedIp) || !EditAddress(dialog, pid, 104, manualIp) ||
+                !CloseDialog(hwnd, pid, dialog, 2, "离线 / Offline")) return false;
+            return Convert.ToBase64String(System.IO.File.ReadAllBytes(shared)) == Convert.ToBase64String(bytes);
+        } finally {
+            System.IO.File.Delete(shared);
         }
     }
     public static bool CheckSavedRegistration(IntPtr hwnd, uint pid) {
@@ -870,6 +925,10 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                             [IO.File]::Delete($path)
                         }
                         Write-Host 'PASS  OSS first, shared CSV, reload and source isolation / 默认 OSS、跨系统清单重读与 WSUS 切换通过，未联网'
+                        if ($StartupCsv -contains $defaultCsv) {
+                            Assert-Test ([NemesWindow]::CheckWsusList($window,$App.Id,$exeFolder)) 'WSUS IDC selection and manual IP edits preserve the read-only shared list'
+                            Write-Host 'PASS  Read-only WSUS IDC mapping / 机房地址回填和手工修改通过，未改写列表，未联网'
+                        }
                         Assert-Test ([NemesWindow]::SetWsus($window,$App.Id,$false)) 'verify address defaults, automatic local WSUS preflight and nine read-only registration fields'
                         Write-Host 'PASS  WSUS local precheck and nine registration fields / 本机登记预检、九项来源和只读状态验证通过，未联网'
                         Assert-Test ([NemesWindow]::CheckDownloadButton($window,$App.Id,$true)) 'configured WSUS enables selection before scanning'
