@@ -1,0 +1,31 @@
+name: Verify published NemesIIS assets with Microsoft Defender
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/nemes-defender.yml'
+      - 'tests/windows/check-defender.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: tests/windows
+      - name: Hash and scan the original files without launching them
+        shell: powershell
+        env:
+          NEMESIIS_RUNNER: ${{ runner.environment }}
+        run: .\tests\windows\check-defender.ps1
