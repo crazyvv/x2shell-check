@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.7.0
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.0
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -11,20 +11,49 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.7.0-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.0-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.7.0-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.0-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
-双击 IIS-check.exe，确认 Windows 管理员权限提示。选择回溯天数后点击“开始扫描”。
+双击 IIS-check.exe，选择回溯天数。普通权限按 Enter 快速检查，已提权时按 Enter 深度检查。
 默认 30 天，也可选 7、14、90 天。就绪时按 Enter 也可开始。扫描前不会生成报告。
 独立版仅提供图形界面。扫描全程离线，无需命令行、脚本、PowerShell 或配置文件。
-Double-click IIS-check.exe and approve the Windows administrator prompt.
+Double-click IIS-check.exe. Enter starts a quick scan or a deep scan when elevated.
 Choose 7, 14, 30 or 90 days (default 30), then click Start scan or press Enter.
 The app waits for input before collecting evidence or writing reports. Scans run
 offline without a command line, scripts, PowerShell or configuration files.
+
+2.8.0 本机复验 / Verify remediation
+
+如果只检出 IIS 组件，且确认没有 Web 角色、W3SVC 和工作进程，IIS 项显示“不涉及”。系统版本低于基线且未检出相关安全更新时，另提示“建议升级补丁”。这条建议不计入必装清单，不影响综合等级。停止服务或关闭 W3C 日志不能据此判定为不涉及。
+
+When IIS components are present without the web role, W3SVC or workers, the IIS result reads “Not affected”. If the OS is below baseline and the update is missing, the recommendation to update does not change the required KBs or the overall rating. Stopping a service or disabling W3C logging does not qualify.
+
+独立版以当前用户身份打开。在“综合概览”选择快速检查，核对主机、IIS、.NET 和更新。管理员深度检查还会查应用映射、工作进程、日志、持久化和近期文件。需要提权时，Windows 会请求确认，再打开单独的管理员窗口。仅传递回溯天数。普通权限下缺失的证据不会判为通过。
+
+The desktop app opens with the current token. Quick scan covers inventory and servicing. Admin deep scan adds application mappings, workers, history, persistence and file checks. If elevation is needed, Windows asks for consent and opens a separate window. Only the lookback is passed. Insufficient access cannot establish a pass.
+
+- 环境检测 / Environment　核对系统识别依据、两个注册表视图、各站点与应用池依赖。Check build evidence, both registry views and site-to-pool dependencies.
+- 入侵排查 / Investigation　分别查看主机风险与漏洞归因。Verify the affected host and the suspected entry point separately.
+- 修复方案 / Remediation　每个 KB 只列一次。核对实际版本、目标版本、替代更新和重启时间。Check the deduplicated KBs, version floors, supersedence and reboot timeline.
+- 下载配置 / Downloads　可选择 WSUS、OSS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
+- 复验报告 / Verification　选择同名主机较早的双漏洞 result.json，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
+- 关于 / About　查看版本、基线和微软官方资料。View version, baseline and Microsoft references.
+
+主窗口可切换中文、英文和双语。报告始终双语。下列命令行选项只用于脚本及完整版 CLI，各行是独立的示例。
+The main window supports Chinese, English and bilingual views. Reports stay bilingual. These independent examples apply to the script and the full CLI.
+
+
+.\check-nemesiis.ps1 -Quick
+.\check-nemesiis.ps1 -CompareReport 'C:\Audit\previous\result.json'
+.\check-nemesiis.ps1 -LocalPackagePath 'C:\Audit\incoming'
+.\x2shell-check.exe nemes-local --quick
+.\x2shell-check.exe nemes-local --compare-report 'C:\Audit\previous\result.json'
+.\x2shell-check.exe nemes-local --local-package-path 'C:\Audit\incoming'
+
 
 检查期间可最小化窗口。扫描完成后，结果仅在内存中显示。需要保留结果时，按第 2 节导出。
 图形版、Rust 命令行和 PowerShell 脚本均不会调用安装程序或重启主机。
@@ -37,12 +66,12 @@ including before downloading or after a failure.
 
 先看综合结论和处置建议，再分别看 .NET Framework 与 IIS 的修复状态和利用迹象。
 GPUI 界面还会显示 IIS 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。
-点击“本机”“修复证据”“线索”“缺口”分别核对证据。用滚轮或 Page Up / Page Down 翻页，Home / End 跳到首尾。
+查看环境检测、入侵排查、修复方案和复验报告。用滚轮或 Page Up / Page Down 翻页，Home / End 跳到首尾。
 回溯按钮在 7、14、30、90 天之间循环切换。点击“重新检查”才会应用新天数。
 Read the overall verdict, then the remediation status and exploitation indicators
 for each CVE. Check the IIS service, disk versions, reboot, loaded versions,
 incident assessment and coverage.
-Select Host, Updates, Findings or Gaps to inspect evidence.
+Use Environment, Investigation, Remediation and Verification to inspect evidence.
 Scroll or use Page Up, Page Down, Home and End. The Days button cycles through 7, 14, 30 and 90 days.
 Rescan applies the new lookback.
 
@@ -466,11 +495,11 @@ step 4, Review files and results, and step 6, Manual install.
    client looked up an MSU after a missing CAB.
 
    大文件与续传 / Large files and recovery
-   对于 128 MiB 及以上的文件，两种来源均从首字节用 HTTP Range 请求，每段最多
+   首次下载 128 MiB 及以上的文件时，两种来源均从首字节用 HTTP Range 请求，每段最多
    8 MiB，总时限 2 小时。小文件先请求整包，总时限 20 分钟。GET 等待响应和读取
    各限 90 秒。每个 128 MiB 区间最多恢复 4 次，连续无进展时只重试一次。
    正常分段也会增加 RangeRequests，不占用中断恢复次数。
-   For either source, files of 128 MiB or more use HTTP Range from byte zero,
+   New downloads of 128 MiB or more use HTTP Range from byte zero,
    with segments up to 8 MiB and a two-hour total limit. Smaller files start
    with a full GET and allow 20 minutes in total. GET response waits and reads
    each allow 90 seconds. Each 128 MiB block allows four recoveries with just
@@ -479,15 +508,34 @@ step 4, Review files and results, and step 6, Manual install.
 
    超时、连接重置或写入部分数据后意外结束时，可向同一 URL 请求剩余字节。
    206 响应的范围和总长必须匹配。若服务器忽略 Range 返回有效整包 200，
-   程序从头接收。若已有部分文件，只允许从头覆盖一次。续传不换源、不额外登记。
-   整包仍须通过大小、摘要和微软签名校验。最终失败会清理临时文件，再次下载从头开始。
+   程序从头接收。若已有部分文件，只允许从头覆盖一次。同一任务的分段请求不换源、不额外登记。
+   整包仍须通过大小、摘要、文件格式和微软签名校验。
    Timeouts, resets and premature termination after a partial write can trigger
    requests for the remaining bytes at the same URL. Each 206 must match the
    requested range and total size. If the server ignores Range and sends a valid
    full 200 response, the app receives it from byte zero. It can replace an
-   existing partial file once. Recovery keeps the source and never repeats
-   registration. Size, digest and Microsoft signature checks apply to the whole
-   file. Final failure discards partial files. The next download starts over.
+   existing partial file once. Ranges in a job keep the same source and do
+   not repeat registration. Size, digest, file format and Microsoft signature
+   checks apply to the whole package.
+
+   暂停、取消和跨次续传 / Pause, cancel and resume across sessions
+   下载时查看接收进度、速度和重试次数。图形版可暂停、继续或取消。交互式 PowerShell
+   控制台按 P 暂停或继续，按 Q 取消。正在等待网络响应时，操作要到下一次读写时才生效。
+   Track bytes, speed and retries during transfer. Use Pause, Resume or Cancel
+   in the GUI. In an interactive PowerShell console press P to pause or
+   resume and Q to cancel. Pending network calls may delay these controls.
+
+   取消或网络中断后，再次选择同一来源和补丁下载。程序复核 Packages 中 .part 和
+   .checksums 文件，每 1 MiB 核对一次 SHA-256，从首个不完整或损坏的分段重新接收。
+   切换来源、对象路径、证书校验模式或补丁摘要会从头下载。可更新 OSS 签名参数。
+   续传文件不能安装。需要释放空间时，先退出程序，再一并删除这两种文件。
+   After cancellation or a network interruption, request the same package
+   from the same source again. The app checks each full 1 MiB block in the
+   Packages .part file against the .checksums journal and restarts at the
+   first incomplete or damaged block. Changing the source, object path,
+   certificate mode or package digest starts a new download. OSS signed
+   queries may be renewed. Never install recovery files. Exit the app before
+   deleting both file types to reclaim space.
 
    Request / Response / Receive
    核对文件端口、TLS、HTTP 状态与 OSS 或 IIS 日志。若有 ReceivedBytes 和 ExpectedBytes，
@@ -728,6 +776,29 @@ downgrades and redirects.
 Queries and downloads leave the plan, verdict and exit code unchanged and never
 trigger report export. The app never invokes Windows Update Agent (WUA), changes
 the update source or policy, or reboots automatically.
+
+离线导入 / Offline package import
+
+   在本机固定盘上选择一个 CAB、MSU 或目录。只读取目录第一层，最多 4096 项、
+   128 个包。请先将移动介质上的文件复制到受保护的本机目录。跳过重解析点。
+   Select a CAB, an MSU or a folder on a fixed local disk. Only the top level
+   is read, up to 4096 entries and 128 packages. Copy removable media files to
+   a protected local folder first. Reparse points are excluded.
+
+   文件名不决定 KB。程序按内置目录核对类型、大小、摘要和微软签名，拒绝未知包。
+   未扫描或无可用的管理员补丁计划时只验包。导入时请先完成管理员检查，
+   将前置包和主包放在同一目录后选择该目录。仅本机缺项及相应前置包会复制到
+   程序同级 Packages。复制后再次核验。失败、缺少前置包或已有更新时不提供安装命令。
+   The file name never determines the KB. The built-in catalog pins the format,
+   length and digests. Microsoft signature verification is mandatory. Without a
+   usable administrator scan plan only the files are checked. For import, scan
+   as administrator, then select a directory containing both prerequisites
+   and updates. Only required packages are copied to Packages beside the tool
+   and verified again. Failed, blocked and covered items get no install command.
+
+   PowerShell    .\check-nemesiis.ps1 -LocalPackagePath D:\OfflineUpdates
+   Rust CLI      x2shell-check nemes-local --local-package-path D:\OfflineUpdates
+   请勿同时指定 WSUS 或 OSS 参数。Do not combine with WSUS or OSS options.
 
 6. 手动安装 / Manual install
 
@@ -973,16 +1044,26 @@ an App_Web_*.dll page assembly load and a separate suspicious child, in order
 within 60 seconds under one valid Sysmon worker GUID. Ordinary compilation or
 module loading alone cannot trigger it. Shorter sequences can warrant review.
 
-CVE-2026-105519 核对匿名敏感资源请求、相关 Defender 家族、异常子进程及命中公开
-指标的外联。紧急关联须四项齐备，子进程与外联须指向同一工作进程 PID。请结合 IIS
-崩溃、WER 和 WAS 故障记录复核时间。成功状态码不能证明绕过授权。配置资源命中时，
-请另行核实响应内容、访问权限和 MachineKey 影响。本机扫描不读取密钥或站点响应正文。
-CVE-2026-105519 checks suspicious anonymous access to sensitive resources, relevant
-Defender families, a suspicious child and a connection to a listed destination.
-Urgent correlation requires all four, with the child and connection attributed to
-the same worker PID. Compare IIS crashes, WER and WAS faults. A success status
-cannot establish an access bypass. For configuration resources verify the actual
-response, permissions and MachineKey impact. The local scan reads no keys or site response bodies.
+CVE-2026-105519 核对匿名敏感资源请求后，同一站点的异常子进程与命中公开指标的外联。
+两者须来自同一工作进程 GUID 和 PID。缺少 GUID 或唯一站点时，另有 IIS 专项 Defender
+记录可触发主机紧急复核。成功状态码不能证明绕过授权。请核对响应、权限和密钥影响。
+CVE-2026-105519 checks for suspicious anonymous access to a sensitive resource,
+followed by an unusual child and a listed outbound destination on the same site
+and worker GUID and PID. With no GUID or unique site, an additional IIS-specific
+Defender record can trigger urgent host review. Verify responses, permissions
+and key exposure independently. HTTP success alone cannot establish a bypass.
+
+Attribution 表示入口关联。SITE_LINKED 要求专项 W3C 请求来自该应用池对应的唯一站点。
+.NET 还要求请求早于或同时发生于首次编译。HOST_ONLY 表示主机行为高度可疑，漏洞入口
+仍待核实。UNVERIFIED 表示线索不足，NONE 表示未建立关联。请核实历史站点与应用池配置。
+仅解析本地配置以核对依赖，不提取或导出密钥，不读取站点响应正文。
+Attribution describes the possible entry point. SITE_LINKED requires a specific
+W3C request from the only site using the pool. For .NET it must precede or
+coincide with the first compilation. HOST_ONLY indicates high host suspicion
+with an unresolved entry point. UNVERIFIED indicates insufficient evidence.
+NONE indicates no correlation. Verify the historical site and pool configuration.
+The scan reads local configuration for dependencies. It does not extract or
+export keys or read site response bodies.
 
 RequestCount 每项单独统计，同一条请求同时命中两项时主机只计一次。WeakCount 只统计
 弱特征。DefenderCount 按相关事件计，检测和处置可各有记录。CrashCount 是 IIS 故障
@@ -1232,6 +1313,25 @@ rescan. Verify installed KBs, OS revision, DLLs per branch, worker loads and boo
 order. Check key pages, pools and event logs. Preserve suspicious evidence and
 assess MachineKey exposure and rotation.
 
+检查运行时依赖 / Check runtime dependencies
+按站点和应用核对应用池名称、CLR、位数及经典 ASP.NET 处理程序映射。采集最多 512 个应用。
+快速检查只列应用和应用池配置。深度检查核对工作进程与显式本地应用根目录的 web.config，每次读取上限 1 MiB，共计 16 MiB。
+外部配置、继承信息不全、文件超限或不可读时，映射状态可能为 UNKNOWN。
+WORKER 表示检查时观察到该池的工作进程。工作进程可按需启动，也可能由多个应用共用。
+服务停止或未见活动进程均不能排除依赖。确认服务、计划任务及其他应用对 CLR 2 的依赖，
+完成迁移测试后再决定是否保留 .NET 3.5。工具不会停用组件或更改配置。
+Review pools, CLR versions, bitness and classic ASP.NET handler mappings by
+site and application. The inventory covers up to 512 applications. Quick mode
+lists app and pool settings only. Deep mode checks worker activity and
+web.config in explicitly configured local application roots with a 1 MiB limit
+per read and 16 MiB in total. External references, incomplete inheritance,
+oversized files or access restrictions may leave mappings UNKNOWN.
+WORKER means a pool worker was observed during the scan. Workers can start
+on demand or serve multiple apps. A stopped service or absent worker cannot
+rule out dependencies. Review CLR 2 use by services, scheduled tasks and other
+apps. Test migration before deciding whether to retain .NET 3.5. This tool
+does not disable components or edit configuration.
+
 临时缓解措施（无法立即升级时） / Temporary mitigation while updates are delayed
 以下措施针对 CVE-2026-142748，不能证明任一漏洞已修复。
 先在测试环境验证请求校验及 URL 处理兼容性，
@@ -1241,6 +1341,18 @@ These measures address CVE-2026-142748. Neither CVE can be closed on this basis.
 Test request validation and URL handling before explicitly setting httpRuntime
 targetFramework to 4.6.2 or higher under system.web in web.config to reduce legacy
 path handling risk. Keep higher targets in place.
+
+此配置仅针对兼容的 CLR 4 应用，对 CLR 2 无效。变更前备份配置和权限，记录站点和应用池设置。
+先在隔离环境验证登录、授权、重定向和核心业务，检查 IIS 和应用错误日志。
+若业务异常，限制入口访问后恢复原配置及权限并复测。打补丁并按要求重启后复扫两个漏洞，
+经审批撤销临时防护时逐项验证并保留变更记录。
+This configuration change applies to compatible CLR 4 apps only and does not
+protect CLR 2. Back up settings and permissions and record site and pool settings.
+Test sign-in, authorization, redirects and critical workflows in isolation and
+check IIS and application errors. If services regress, restrict access, restore
+the saved settings and permissions, and repeat the checks. After patching and any
+required reboot, rescan both vulnerabilities. Verify each approved removal of a
+temporary protection and keep change records.
 
 为所有对外站点（含默认站点）绑定 WAF 模板，按规则名称查找虚拟补丁，确认覆盖、启用并设为拦截。
 阿里云云防火墙开启互联网边界防护，

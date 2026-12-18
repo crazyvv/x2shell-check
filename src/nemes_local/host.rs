@@ -1,6 +1,6 @@
 //! Local Windows servicing evidence. The CLR directory names do not identify
 //! the installed .NET servicing branch. Read the product registration instead.
-use super::{Scan, events::Event, reg_dword, reg_exists, reg_string, registry, safe_path};
+use super::{Scan, events::Event, reg_dword, reg_exists, reg_string, safe_path};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, Utc};
 use regex::Regex;
@@ -23,7 +23,7 @@ use windows_sys::Win32::{
 };
 use winreg::{
     RegKey,
-    enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
+    enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY},
 };
 use wmi::WMIConnection;
 
@@ -37,7 +37,7 @@ pub(super) fn computer_name() -> Option<String> {
     String::from_utf16(buf.get(..len as usize)?).ok()
 }
 
-fn is_admin() -> bool {
+pub(crate) fn is_admin() -> bool {
     let mut sid = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
     let mut len = size_of_val(&sid) as u32;
     let mut member = 0;
@@ -423,6 +423,7 @@ fn filetime(ticks: u64) -> Option<DateTime<Utc>> {
 // Only for KBs selected by the bundled baseline and its verified replacements.
 fn release_utc(kb: &str) -> DateTime<Utc> {
     let release_day = match kb {
+        "KB5143994" | "KB5144098" => 14,
         "KB5143899" | "KB5143901" => 11,
         "KB5143578" | "KB5143579" | "KB5143580" | "KB5143581" | "KB5143582" | "KB5143583"
         | "KB5143584" | "KB5143587" | "KB5143588" => 10,
@@ -523,6 +524,26 @@ fn iis_baseline(build: u32, product: u32) -> Option<IisBaseline> {
 }
 
 impl IisBaseline {
+    // Verified cumulative hotpatches only. See Microsoft Support /help/5143994
+    // (Server 2025 includes KB5143588) and /help/5144098 (client includes
+    // KB5143587). Require exact registration as well as this running revision.
+    fn companion(self) -> Option<OsUpdate> {
+        match self.hotpatch?.0 {
+            "KB5143588" => Some(("KB5143994", 33923)),
+            "KB5143587" => Some(("KB5144098", 10191)),
+            "KB5143994" => Some(("KB5143588", 33922)),
+            "KB5144098" => Some(("KB5143587", 10187)),
+            _ => None,
+        }
+    }
+
+    fn for_revision(mut self, ubr: Option<u32>) -> Self {
+        if let Some(other) = self.companion().filter(|u| Some(u.1) == ubr) {
+            self.hotpatch = Some(other);
+        }
+        self
+    }
+
     fn report(self, build: u32) -> Value {
         let version = |(_, ubr): OsUpdate| format!("10.0.{build}.{ubr}");
         json!({
@@ -543,14 +564,27 @@ impl IisBaseline {
         now: DateTime<Utc>,
         complete: bool,
     ) -> Value {
-        let selected = [self.superseding, Some(self.standard), self.hotpatch]
-            .into_iter()
-            .flatten()
-            .find(|(kb, _)| inventory.get(*kb).is_some_and(|r| r.qfe || r.cbs))
-            .unwrap_or(self.standard);
+        // A matching cumulative hotpatch can coexist with an older registration.
+        let active = self
+            .hotpatch
+            .filter(|(id, _)| matches!(*id, "KB5143994" | "KB5144098"));
+        // A registered but inactive hotpatch is inconclusive. Do not treat it
+        // as either a confirmed reboot exemption or proof of a missing package.
+        let selected = [
+            active,
+            self.superseding,
+            Some(self.standard),
+            self.hotpatch,
+            self.companion(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|(kb, _)| inventory.get(*kb).is_some_and(|r| r.qfe || r.cbs))
+        .unwrap_or(self.standard);
         let mut row = update_row(selected.0, build, inventory, events, boot, now, complete);
         row["KB"] = json!(self.standard.0);
-        row["Hotpatch"] = json!(self.hotpatch == Some(selected));
+        row["Hotpatch"] =
+            json!(self.hotpatch == Some(selected) || self.companion() == Some(selected));
         row
     }
 
@@ -582,6 +616,9 @@ impl IisBaseline {
 fn parent_kb(build: u32, kb: &str) -> Option<&'static str> {
     match (build, kb) {
         (17763, "KB5137289" | "KB5137290") => Some("KB5139772"),
+        // Both Win10 rollup IDs are listed in /help/5137285 and /help/5137288.
+        (19044, "KB5137285" | "KB5137288") => Some("KB5139806"),
+        (19045, "KB5137285" | "KB5137288") => Some("KB5139773"),
         (20348, "KB5137287" | "KB5137284") => Some("KB5139776"),
         _ => None,
     }
@@ -737,25 +774,28 @@ fn machine(s: &mut Scan, wmi: Option<&WMIConnection>) -> Option<DateTime<Utc>> {
     Some(boot)
 }
 
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 struct Ndp {
+    missing: bool,
     install: Option<u32>,
     release: Option<u32>,
     version: String,
 }
 
-fn ndp(branch: &str) -> io::Result<Ndp> {
+fn ndp_view(branch: &str, view: u32) -> io::Result<Ndp> {
     let path = format!(r"SOFTWARE\Microsoft\NET Framework Setup\NDP\{branch}");
-    let key = match registry(&path) {
-        Ok(key) => key,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Ndp {
-                install: Some(0),
-                ..Default::default()
-            });
-        }
-        Err(e) => return Err(e),
-    };
+    let key =
+        match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(&path, KEY_READ | view) {
+            Ok(key) => key,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Ndp {
+                    missing: true,
+                    install: Some(0),
+                    ..Default::default()
+                });
+            }
+            Err(e) => return Err(e),
+        };
     let dword = |name| match key.get_value::<u32, _>(name) {
         Ok(v) => Ok(Some(v)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -773,15 +813,54 @@ fn ndp(branch: &str) -> io::Result<Ndp> {
         String::new()
     };
     Ok(Ndp {
+        missing: false,
         install,
         release,
         version,
     })
 }
 
+// A view with a missing key can be supplemented by a readable second view.
+// An explicit Install=0 or a denied read is never treated as a missing key.
+fn merge_views(a: Option<Ndp>, b: Option<Ndp>) -> (&'static str, Option<Ndp>) {
+    let (Some(a), Some(b)) = (a, b) else {
+        return ("UNREADABLE", None);
+    };
+    if a == b {
+        return ("MATCHED", Some(a));
+    }
+    if a.missing {
+        return ("SINGLE", Some(b));
+    }
+    if b.missing {
+        return ("SINGLE", Some(a));
+    }
+    ("CONFLICT", None)
+}
+
+fn ndp(s: &mut Scan, branch: &str) -> Option<Ndp> {
+    let a = ndp_view(branch, KEY_WOW64_64KEY).ok();
+    let b = ndp_view(branch, KEY_WOW64_32KEY).ok();
+    let view = |item: &Option<Ndp>| {
+        item.as_ref().map(|v| {
+            json!({
+                "Missing":v.missing, "Install":v.install, "Release":v.release
+            })
+        })
+    };
+    let (left, right) = (view(&a), view(&b));
+    let (state, value) = merge_views(a, b);
+    s.push(
+        "NdpViews",
+        json!({"Branch":branch,"State":state,"View64":left,"View32":right}),
+    );
+    value
+}
+
 // A missing Full key alone does not prove that 4.x was uninstalled.
-fn clr4_absent(windows: &Path) -> Result<bool> {
-    let client = ndp(r"v4\Client")?;
+fn clr4_absent(s: &mut Scan) -> Result<bool> {
+    let client = ndp(s, r"v4\Client").context("CLR4 Client registration")?;
+    let windows = &s.windows;
     if ndp_state(client.install, client.release) != Some(false) {
         return Ok(false);
     }
@@ -798,16 +877,15 @@ fn clr4_absent(windows: &Path) -> Result<bool> {
 }
 
 fn framework(s: &mut Scan) -> Option<Baseline> {
-    let net35 = ndp("v3.5")
-        .ok()
-        .and_then(|reg| ndp_state(reg.install, None));
+    s.data["NdpViews"] = json!([]);
+    let net35 = ndp(s, "v3.5").and_then(|reg| ndp_state(reg.install, None));
     if net35.is_none() {
         s.gap("Host", "无法确认 .NET Framework 3.5 安装状态");
     }
-    let full = ndp(r"v4\Full").unwrap_or_default();
+    let full = ndp(s, r"v4\Full").unwrap_or_default();
     let mut installed = ndp_state(full.install, full.release);
     if full.install == Some(0) {
-        match clr4_absent(&s.windows) {
+        match clr4_absent(s) {
             Ok(true) if full.release.is_none() => {}
             Ok(_) => {
                 s.gap("Host", ".NET Framework 4.x 注册信息与组件证据不一致");
@@ -838,7 +916,11 @@ fn framework(s: &mut Scan) -> Option<Baseline> {
         return None;
     }
     // An unreadable 4.x registration must not fall back to the CLR 2-only KB.
-    if presence.is_none() || installed.is_none() {
+    if presence.is_none()
+        || installed.is_none()
+        || net35.is_none()
+        || s.data["HostProfile"]["State"] == "CONFLICT"
+    {
         return None;
     }
     let base = baseline(
@@ -1162,9 +1244,14 @@ fn updates(
         }
     }
     if let Some(base) = iis {
-        for (kb, _) in [Some(base.standard), base.superseding, base.hotpatch]
-            .into_iter()
-            .flatten()
+        for (kb, _) in [
+            Some(base.standard),
+            base.superseding,
+            base.hotpatch,
+            base.companion(),
+        ]
+        .into_iter()
+        .flatten()
         {
             inventory.entry(kb.to_owned()).or_default();
         }
@@ -1201,8 +1288,17 @@ fn updates(
     if let Some(base) = iis {
         let row = base.evidence(build, &inventory, events, boot, s.until, complete);
         let ubr = s.data["UBR"].as_u64().and_then(|n| u32::try_from(n).ok());
-        s.data["IISRestart"] = json!(base.restart(&row, ubr));
-        s.data["IISUpdates"] = json!([row]);
+        if s.data["IISRestart"] == "NOT_APPLICABLE" {
+            // A maintenance recommendation must never add a required KB or reboot.
+            let mut reference = row;
+            reference["BelowBaseline"] = json!(ubr.is_some_and(
+                |u| u < base.standard.1 && !base.hotpatch.is_some_and(|(_, h)| u == h)
+            ));
+            s.data["IISMaintenance"] = reference;
+        } else {
+            s.data["IISRestart"] = json!(base.restart(&row, ubr));
+            s.data["IISUpdates"] = json!([row]);
+        }
     }
     if kbs.is_empty() {
         return;
@@ -1220,6 +1316,240 @@ fn updates(
         s.gap("Update", "无法证明整机启动晚于所有适用补丁");
     }
     s.data["Restart"] = json!(restart);
+}
+
+// DisplayVersion corroborates a product/build pair. It can never select a
+// different package by itself, even for clients sharing a build with Server.
+fn os_profile(
+    build: u32,
+    product: u32,
+    registry_build: Option<u32>,
+    display: &str,
+    ubr: Option<u32>,
+) -> Value {
+    let display = display.trim().to_ascii_uppercase();
+    let display = if display.len() <= 12 && display.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        display.as_str()
+    } else {
+        ""
+    };
+    let expected = match build {
+        14393 => "1607",
+        17763 => "1809",
+        19044 | 20348 => "21H2",
+        19045 => "22H2",
+        26100 => "24H2",
+        26200 => "25H2",
+        26300 => "26H2",
+        28000 => "26H1",
+        _ => "",
+    };
+    let conflict = registry_build.is_some_and(|n| n != build)
+        || (!expected.is_empty() && !display.is_empty() && display != expected);
+    let (state, zh, en) = if build == 0 || !matches!(product, 1..=3) {
+        (
+            "UNKNOWN",
+            "无法读取系统类型或构建号，请核对权限。",
+            "Check permissions to read the product type and build.",
+        )
+    } else if conflict {
+        (
+            "CONFLICT",
+            "版本证据冲突，暂停推荐补丁。",
+            "Version evidence conflicts. Patch recommendations are suspended.",
+        )
+    } else if matches!(product, 2 | 3)
+        && matches!(build, 6001 | 6002 | 6003 | 7600 | 7601 | 9200 | 9600)
+    {
+        (
+            "LEGACY",
+            "常规支持已结束。请核实扩展更新资格及迁移计划。",
+            "Standard servicing has ended. Check ESU eligibility and migration plans.",
+        )
+    } else if iis_baseline(build, product).is_none() {
+        (
+            "UNCOVERED",
+            "工具未收录此系统，请核对微软支持范围。",
+            "This system is outside the bundled baseline. Check Microsoft servicing coverage.",
+        )
+    } else if display.is_empty() {
+        (
+            "MATCHED",
+            "按系统类型和构建号匹配。缺少版本标签。",
+            "Matched by product type and build. DisplayVersion unavailable.",
+        )
+    } else {
+        (
+            "MATCHED",
+            "系统类型、构建号与版本标签匹配。",
+            "Product type, build and DisplayVersion match.",
+        )
+    };
+    let family = match product {
+        1 => "Windows Client",
+        2 => "Windows Server (DC)",
+        3 => "Windows Server",
+        _ => "Windows",
+    };
+    let id = format!(
+        "{family} · ProductType {product} · Build {build}.{} · Reg {} · DisplayVersion {}",
+        ubr.map_or_else(|| "?".into(), |n| n.to_string()),
+        registry_build.map_or_else(|| "?".into(), |n| n.to_string()),
+        if display.is_empty() { "?" } else { display }
+    );
+    json!({"State": state,"DisplayVersion":display,"RegistryBuild":registry_build, "ExpectedDisplayVersion":expected,
+        "ReasonZh":format!("{id} · {zh}"), "ReasonEn":format!("{id} · {en}")})
+}
+
+fn profile_framework(data: &mut Value) {
+    let views = data["NdpViews"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let has = |state: &str| views.iter().any(|v| v["State"] == state);
+    let mismatch = data["Disk"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|d| d["State"] == "UNKNOWN"))
+        && !data["Baseline"].is_null();
+    let (state, zh, en) = if has("CONFLICT") || mismatch {
+        (
+            "CONFLICT",
+            "注册表视图或组件分支冲突，请核对两种位数。",
+            "Registry views or installed component branches disagree. Check both architectures.",
+        )
+    } else if has("UNREADABLE") || data["Net35Known"] != true || !data["Net4Installed"].is_boolean()
+    {
+        (
+            "UNKNOWN",
+            "无法核实组件注册，请核对权限和文件。",
+            "Cannot verify registration. Check access and files.",
+        )
+    } else if data["FrameworkInstalled"] == false {
+        ("NOT_APPLICABLE", "未检出组件。", "Framework not detected.")
+    } else if data["Baseline"].is_null() {
+        (
+            "UNCOVERED",
+            "未匹配组件基线，请核实版本和支持期限。",
+            "No matching component baseline. Check versions and servicing lifecycle.",
+        )
+    } else if has("SINGLE") {
+        (
+            "SINGLE",
+            "仅一个注册表视图有记录，以文件和更新证据复核。",
+            "Only one registry view has a record. Cross-check files and updates.",
+        )
+    } else {
+        (
+            "MATCHED",
+            "注册信息一致。文件版本与重启另行核实。",
+            "Registrations agree. File versions and reboot are checked separately.",
+        )
+    };
+    let mut fields = vec![];
+    for v in views {
+        let short = |key: &str| {
+            let reg = &v[key];
+            if reg.is_null() {
+                return "?".to_owned();
+            }
+            if reg["Missing"] == true {
+                return "—".to_owned();
+            }
+            let install = reg["Install"]
+                .as_u64()
+                .map_or_else(|| "?".into(), |n| n.to_string());
+            if let Some(n) = reg["Release"].as_u64() {
+                format!("{install}/{n}")
+            } else {
+                install
+            }
+        };
+        fields.push(format!(
+            "{} x64 {} · x86 {}",
+            v["Branch"].as_str().unwrap_or(""),
+            short("View64"),
+            short("View32")
+        ));
+    }
+    let id = format!("Install/Release · {}", fields.join("  |  "));
+    let profile = &mut data["HostProfile"];
+    profile["FrameworkState"] = json!(state);
+    profile["FrameworkZh"] = json!(format!("{id} · {zh}"));
+    profile["FrameworkEn"] = json!(format!("{id} · {en}"));
+}
+
+fn patch_timeline(data: &Value) -> Value {
+    let mut timeline = vec![];
+    let boot = data["BootUtc"].as_str().unwrap_or("?");
+    for (source, cve) in [
+        ("Updates", "CVE-2026-142748"),
+        ("IISUpdates", "CVE-2026-105519"),
+    ] {
+        for row in data[source].as_array().into_iter().flatten() {
+            let kb = row["KB"].as_str().unwrap_or("?");
+            let evidence = row["EvidenceKB"].as_str().unwrap_or("?");
+            let reason = row["BootRelation"].as_str().unwrap_or("TIME_UNKNOWN");
+            let (zh, en) = if row["EvidenceConflict"] == true {
+                ("更新证据冲突", "Conflicting update evidence".to_owned())
+            } else if row["Incomplete"] == true {
+                (
+                    "更新清单或日志不完整",
+                    "Incomplete update inventory or events".to_owned(),
+                )
+            } else if row["Found"] != true {
+                (
+                    "未核实当前更新登记",
+                    "Current registration unverified".to_owned(),
+                )
+            } else if row["Hotpatch"] == true {
+                if data["IISRestart"] == "NOT_REQUIRED" {
+                    (
+                        "已核实热补丁，无需重启",
+                        "Verified hotpatch. No restart required.".to_owned(),
+                    )
+                } else {
+                    (
+                        "热补丁版本待核实",
+                        "Verify the active hotpatch revision.".to_owned(),
+                    )
+                }
+            } else {
+                let note = super::labels()["BootRelation"][reason]
+                    .as_str()
+                    .unwrap_or("?");
+                (note, super::en(note))
+            };
+            let date = row["InstalledUtc"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    row["QfeDate"]
+                        .as_str()
+                        .or(row["CbsDate"].as_str())
+                        .map(|d| format!("{d} (local)"))
+                })
+                .unwrap_or_else(|| "?".to_owned());
+            let step = if row["Hotpatch"] == true {
+                "HOTPATCH"
+            } else if evidence == "?" {
+                "UNVERIFIED"
+            } else if evidence != kb {
+                "SUPERSEDING"
+            } else {
+                "DIRECT"
+            };
+            let key = if evidence == kb {
+                kb.to_owned()
+            } else {
+                format!("{kb} ← {evidence}")
+            };
+            timeline.push(json!({"CVE":cve,"KB":kb,"EvidenceKB":row["EvidenceKB"],"Source":step,
+                "BootRelation":reason,"InstalledUtc":row["InstalledUtc"], "BootUtc":data["BootUtc"],
+                "ReasonZh":format!("{key} · 安装记录 {} · 启动 {boot} · {zh}",date.replace("(local)","(本地)")),
+                "ReasonEn":format!("{key} · Install record {date} · Boot {boot} · {en}")}));
+        }
+    }
+    Value::Array(timeline)
 }
 
 pub(super) struct Inventory {
@@ -1254,11 +1584,20 @@ pub(super) fn inventory(s: &mut Scan) -> Inventory {
         }
     }
     let build = s.data["Build"].as_u64().unwrap_or_default() as u32;
-    let ubr = reg_dword(NT, "UBR").filter(|_| {
-        reg_string(NT, "CurrentBuildNumber").and_then(|text| text.parse::<u32>().ok())
-            == Some(build)
-    });
+    let registry_build =
+        reg_string(NT, "CurrentBuildNumber").and_then(|text| text.parse::<u32>().ok());
+    let ubr = reg_dword(NT, "UBR").filter(|_| registry_build == Some(build));
     s.data["UBR"] = json!(ubr);
+    let display = reg_string(NT, "DisplayVersion").unwrap_or_default();
+    let product = s.data["ProductType"].as_u64().unwrap_or_default() as u32;
+    s.data["HostProfile"] = os_profile(build, product, registry_build, &display, ubr);
+    if s.data["HostProfile"]["State"] == "CONFLICT" {
+        s.gap_en(
+            "Host",
+            "系统版本证据冲突，暂停推荐补丁",
+            "OS version evidence conflicts. Patch recommendations are suspended.",
+        );
+    }
     let net = framework(s);
     if s.data["FrameworkInstalled"] == true {
         if s.expired() {
@@ -1276,15 +1615,26 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
     let net = net.filter(|_| !s.data["Baseline"].is_null());
     let build = s.data["Build"].as_u64().unwrap_or_default() as u32;
     let product = s.data["ProductType"].as_u64().unwrap_or_default() as u32;
-    let iis = match super::decision::iis_scope(&s.data) {
-        "APPLICABLE" => iis_baseline(build, product),
-        "NOT_APPLICABLE" => {
-            s.data["IISRestart"] = json!("NOT_APPLICABLE");
-            None
-        }
-        _ => None,
+    let scope = super::decision::iis_scope(&s.data);
+    if scope == "NOT_APPLICABLE" {
+        s.data["IISRestart"] = json!("NOT_APPLICABLE");
+    }
+    s.data["IISMaintenance"] = Value::Null;
+    // Only installed components qualify for optional maintenance guidance.
+    let iis = if (scope == "APPLICABLE"
+        || (scope == "NOT_APPLICABLE" && s.data["IISInstalled"] == true))
+        && s.data["HostProfile"]["State"] != "CONFLICT"
+    {
+        iis_baseline(build, product).map(|base| {
+            base.for_revision(s.data["UBR"].as_u64().and_then(|n| u32::try_from(n).ok()))
+        })
+    } else {
+        None
     };
-    s.data["IISBaseline"] = json!(iis.map(|base| base.report(build)));
+    s.data["IISBaseline"] = json!(
+        iis.filter(|_| scope == "APPLICABLE")
+            .map(|base| base.report(build))
+    );
     if net.is_some() || iis.is_some() {
         if s.expired() {
             s.gap("Update", "超时未采集");
@@ -1299,12 +1649,154 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
             );
         }
     }
+    profile_framework(&mut s.data);
+    s.data["PatchTimeline"] = patch_timeline(&s.data);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn host_profiles_separate_uncovered_versions_from_conflicting_evidence() {
+        for (build, product, display, expected) in [
+            (26100, 3, "24H2", "MATCHED"),
+            (26100, 1, "24h2", "MATCHED"),
+            (20348, 2, "", "MATCHED"),
+            (26300, 1, "26H1", "CONFLICT"),
+            (9600, 3, "", "LEGACY"),
+            (28001, 1, "26H1", "UNCOVERED"),
+            (0, 0, "", "UNKNOWN"),
+        ] {
+            let p = os_profile(build, product, Some(build), display, None);
+            assert_eq!(p["State"], expected);
+            assert!(!p["ReasonEn"].as_str().unwrap().is_empty());
+        }
+        assert_eq!(
+            os_profile(26300, 1, Some(26100), "26H2", Some(10253))["State"],
+            "CONFLICT"
+        );
+    }
+
+    #[test]
+    fn registry_views_distinguish_an_absent_key_from_denied_and_conflicting_evidence() {
+        let missing = || {
+            Some(Ndp {
+                missing: true,
+                install: Some(0),
+                ..Default::default()
+            })
+        };
+        let installed = |r| {
+            Some(Ndp {
+                install: Some(1),
+                release: Some(r),
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            merge_views(missing(), installed(528049)),
+            ("SINGLE", installed(528049))
+        );
+        assert_eq!(merge_views(installed(528049), None), ("UNREADABLE", None));
+        assert_eq!(
+            merge_views(installed(528049), installed(533320)),
+            ("CONFLICT", None)
+        );
+        assert_eq!(
+            merge_views(
+                installed(528049),
+                Some(Ndp {
+                    install: Some(0),
+                    ..Default::default()
+                })
+            ),
+            ("CONFLICT", None)
+        );
+        let mut data = json!({"HostProfile":{},"NdpViews":[{"State":"CONFLICT","Branch":"v4\\Full","View64":{"Install":1,"Release":528049},"View32":{"Install":1,"Release":533320}}]});
+        profile_framework(&mut data);
+        assert_eq!(data["HostProfile"]["FrameworkState"], "CONFLICT");
+        let reason = data["HostProfile"]["FrameworkEn"].as_str().unwrap();
+        assert!(reason.contains("528049") && reason.contains("533320"));
+    }
+
+    #[test]
+    fn manifest_versions_follow_system_web_on_both_clr_branches() {
+        let fixture: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/nemes-host-manifests.json")).unwrap();
+        assert_eq!(fixture.len(), 13);
+        for case in fixture {
+            let build = case["Build"].as_u64().unwrap() as u32;
+            let base = baseline(
+                build,
+                case["ProductType"].as_u64().unwrap() as u32,
+                case["Line"].as_str().unwrap(),
+                case["Mscorwks"].is_string(),
+            )
+            .unwrap();
+            let kb = case["KB"].as_str().unwrap();
+            assert!(
+                base.kbs.contains(&kb)
+                    || base.kbs.iter().any(|id| replacement(build, id) == Some(kb))
+            );
+            let data = json!({"CLR2":base.clr2,"CLR4":base.clr4});
+            for version in case["SystemWeb"].as_array().unwrap() {
+                let v = version.as_str().unwrap();
+                assert_eq!(minimum(v, &data), Some(v), "{kb}");
+                assert_eq!(version_state(v, &data), "FIXED");
+            }
+        }
+    }
+
+    #[test]
+    fn cumulative_hotpatch_requires_correct_registration_branch_and_revision() {
+        assert_eq!(parent_kb(19044, "KB5137288"), Some("KB5139806"));
+        assert_eq!(parent_kb(19045, "KB5137285"), Some("KB5139773"));
+        let now = dmtf_time("20261217120000.000000+000").unwrap();
+        for (product, rev, kb) in [(3, 33923, "KB5143994"), (1, 10191, "KB5144098")] {
+            let base = iis_baseline(26100, product)
+                .unwrap()
+                .for_revision(Some(rev));
+            let mut reg = Registration::default();
+            reg.add_qfe(kb, "2026-12-15", now);
+            let row = base.evidence(
+                26100,
+                &HashMap::from([(kb.to_string(), reg)]),
+                &[],
+                None,
+                now,
+                true,
+            );
+            assert_eq!(base.restart(&row, Some(rev)), "NOT_REQUIRED");
+            assert_eq!(base.restart(&row, Some(rev + 1)), "UNKNOWN");
+            assert_eq!(
+                base.restart(
+                    &base.evidence(26100, &HashMap::new(), &[], None, now, true),
+                    Some(rev)
+                ),
+                "UNKNOWN"
+            );
+            let mismatched = iis_baseline(26100, product).unwrap();
+            let pending = mismatched.evidence(
+                26100,
+                &HashMap::from([(kb.to_string(), reg)]),
+                &[],
+                None,
+                now,
+                true,
+            );
+            assert_eq!(pending["Hotpatch"], true);
+            assert_eq!(mismatched.restart(&pending, Some(rev + 1)), "UNKNOWN");
+            let other = iis_baseline(26100, 4 - product)
+                .unwrap()
+                .for_revision(Some(rev));
+            assert_eq!(other.restart(&row, Some(rev)), "UNKNOWN");
+            let timeline = patch_timeline(&json!({"IISRestart":"NOT_REQUIRED","IISUpdates":[row]}));
+            assert_eq!(timeline[0]["Source"], "HOTPATCH");
+            assert!(timeline[0]["ReasonEn"].as_str().unwrap().contains(kb));
+        }
+    }
 
     #[test]
     fn absence_needs_two_negative_registrations() {

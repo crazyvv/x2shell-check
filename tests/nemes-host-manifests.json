@@ -1,0 +1,168 @@
+[
+  {
+    "KB": "KB5134786",
+    "Build": 14393,
+    "ProductType": 3,
+    "Line": "4.7.2",
+    "Source": "https://go.microsoft.com/fwlink/?LinkId=2391715",
+    "ManifestSHA256": "4e40243e66b788bf63629f0532ee4fd3a578b6d500d1474554a2a61474996abb",
+    "SystemWeb": [
+      "2.0.50727.8990",
+      "4.7.4152.0"
+    ],
+    "Mscorwks": "2.0.50727.8987"
+  },
+  {
+    "KB": "KB5137282",
+    "Build": 26100,
+    "ProductType": 3,
+    "Line": "4.8.1",
+    "Source": "https://download.microsoft.com/download/2a8de26d-d20b-44d1-a339-5bace63fc0ca/5137282.csv",
+    "ManifestSHA256": "83162b98ea51b0026cda74ed3bda14792821bd564b3faf63fd139409533f417c",
+    "SystemWeb": [
+      "2.0.50727.9192",
+      "4.8.9366.0"
+    ],
+    "Mscorwks": "2.0.50727.9188"
+  },
+  {
+    "KB": "KB5137284",
+    "Build": 20348,
+    "ProductType": 3,
+    "Line": "4.8.1",
+    "Source": "https://download.microsoft.com/download/2a8de26d-d20b-44d1-a339-5bace63fc0ca/5137284.csv",
+    "ManifestSHA256": "26f48813d145f45f3266f2237b54ebb090d6194fdfa033eefad6238fff6df5cb",
+    "SystemWeb": [
+      "2.0.50727.9192",
+      "4.8.9366.0"
+    ],
+    "Mscorwks": "2.0.50727.9188"
+  },
+  {
+    "KB": "KB5137285",
+    "Build": 19045,
+    "ProductType": 1,
+    "Line": "4.8.1",
+    "Source": "https://download.microsoft.com/download/2a8de26d-d20b-44d1-a339-5bace63fc0ca/5137285.csv",
+    "ManifestSHA256": "3eaaa8b2de32e669411da54464be2ce398fd8e7db2fb564d41508ce4c0e1f36a",
+    "SystemWeb": [
+      "2.0.50727.9192",
+      "4.8.9366.0"
+    ],
+    "Mscorwks": "2.0.50727.9188"
+  },
+  {
+    "KB": "KB5137287",
+    "Build": 20348,
+    "ProductType": 3,
+    "Line": "4.8",
+    "Source": "https://download.microsoft.com/download/3cfba4bf-ba2f-460c-9a13-737c6a7ea436/5137287.csv",
+    "ManifestSHA256": "1f55c96941916ead313767b5e1abd0f06cc74a30fc61f3b2ac82094cc7c402ea",
+    "SystemWeb": [
+      "2.0.50727.9192",
+      "4.8.4813.0"
+    ],
+    "Mscorwks": "2.0.50727.9188"
+  },
+  {
+    "KB": "KB5137288",
+    "Build": 19045,
+    "ProductType": 1,
+    "Line": "4.8",
+    "Source": "https://download.microsoft.com/download/3cfba4bf-ba2f-460c-9a13-737c6a7ea436/5137288.csv",
+    "ManifestSHA256": "e732344eefaabd21b12e6498d6a49ef7bcae774fd272557e00df1305ab826b3b",
+    "SystemWeb": [
+      "2.0.50727.9192",
+      "4.8.4813.0"
+    ],
+    "Mscorwks": "2.0.50727.9188"
+  },
+  {
+    "KB": "KB5137289",
+    "Build": 17763,
+    "ProductType": 3,
+    "Line": "4.8",
+    "Source": "https://download.microsoft.com/download/3cfba4bf-ba2f-460c-9a13-737c6a7ea436/5137289.csv",
+    "ManifestSHA256": "72f5d1c560db10b22449d939f81f37f6091034ff01707ea409f007ec3fadf72b",
+    "SystemWeb": [
+      "2.0.50727.9077",
+      "4.8.4813.0"
+    ],
+    "Mscorwks": "2.0.50727.9073"
+  },
+  {
+    "KB": "KB5137290",
+    "Build": 17763,
+    "ProductType": 3,
+    "Line": "4.7.2",
+    "Source": "https://download.microsoft.com/download/3cfba4bf-ba2f-460c-9a13-737c6a7ea436/5137290.csv",
+    "ManifestSHA256": "b02bf60cbecd37db788206602cb4490c7d33b0f4965707161f7e7084f9bc1025",
+    "SystemWeb": [
+      "2.0.50727.9077",
+      "4.7.4152.0"
+    ],
+    "Mscorwks": "2.0.50727.9073"
+  },
+  {
+    "KB": "KB5137295",
+    "Build": 14393,
+    "ProductType": 3,
+    "Line": "4.8",
+    "Source": "https://download.microsoft.com/download/3cfba4bf-ba2f-460c-9a13-737c6a7ea436/5137295.csv",
+    "ManifestSHA256": "6ce9825d7905758c6d4250333fa765411941940c27a91a08ed07a861b016025b",
+    "SystemWeb": [
+      "4.8.4813.0"
+    ],
+    "Mscorwks": null
+  },
+  {
+    "KB": "KB5137297",
+    "Build": 28000,
+    "ProductType": 1,
+    "Line": "4.8.1",
+    "Source": "https://download.microsoft.com/download/2a8de26d-d20b-44d1-a339-5bace63fc0ca/5137297.csv",
+    "ManifestSHA256": "a2129754fbbf3da22260ba8ffddc3164e7a25278813d109759d15362c6c1fbc9",
+    "SystemWeb": [
+      "4.8.9366.0"
+    ],
+    "Mscorwks": null
+  },
+  {
+    "KB": "KB5137299",
+    "Build": 26300,
+    "ProductType": 1,
+    "Line": "4.8.1",
+    "Source": "https://download.microsoft.com/download/2a8de26d-d20b-44d1-a339-5bace63fc0ca/5137299.csv",
+    "ManifestSHA256": "e4cab5dde9e41f75e6cddc45c8ccd5141d016e77ff2d89f33c73403e2dd65bce",
+    "SystemWeb": [
+      "2.0.50727.9192",
+      "4.8.10011.0"
+    ],
+    "Mscorwks": "2.0.50727.9188"
+  },
+  {
+    "KB": "KB5138063",
+    "Build": 28000,
+    "ProductType": 1,
+    "Line": "未安装",
+    "Source": "https://download.microsoft.com/download/2a8de26d-d20b-44d1-a339-5bace63fc0ca/5138063.csv",
+    "ManifestSHA256": "53eeb4cf5f7ca18efba81c968e6bb608173fa9df9217303e8c93c9b20a012d09",
+    "SystemWeb": [
+      "2.0.50727.9192"
+    ],
+    "Mscorwks": "2.0.50727.9192"
+  },
+  {
+    "KB": "KB5143581",
+    "Build": 14393,
+    "ProductType": 3,
+    "Line": "4.7.2",
+    "Source": "https://go.microsoft.com/fwlink/?LinkId=2392239",
+    "ManifestSHA256": "e50f63c2e11e930b13fda3a7bb5999095bc982506e1b9092e5d517e18f43e1c8",
+    "SystemWeb": [
+      "2.0.50727.8990",
+      "4.7.4152.0"
+    ],
+    "Mscorwks": "2.0.50727.8987"
+  }
+]

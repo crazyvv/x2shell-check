@@ -209,4 +209,32 @@ Assert-Event ($r.Gaps['Security4688 | 部分进程创建事件缺少父进程名
     Assert-Event (($r.Findings | ConvertTo-Json -Depth 6) -notmatch 'private|Command|Device|AppPoolID') 'no raw user-controlled values in auxiliary findings'
 }
 
+# Isolated event replay for site attribution. No command line leaves the parser.
+# 同一进程与不同站点的关联验证，不向报告输出命令行。
+foreach ($mode in 'Unique','Shared','Incomplete','Invalid','Reused') {
+    $r=New-Check
+    $r._TraceIndex=New-TraceIndex
+    $processHits=@{}; $traces=@{}; $loads=@{}
+    $r.Applications=@(@{Pool='Example Pool';SiteId='4'})
+    if ($mode -eq 'Shared') { $r.Applications+=@{Pool='example pool';SiteId='5'} }
+    if ($mode -eq 'Incomplete') { Add-Gap IIS '应用依赖检查达到数量或时间上限' }
+    $guid='{12345678-1111-2222-bbbb-333333333333}'
+    $child=@{
+        ParentImage='C:\Windows\System32\inetsrv\w3wp.exe'
+        ParentCommandLine='"C:\Windows\System32\inetsrv\w3wp.exe" -ap "Example Pool" -v test-private-value'
+        ParentProcessId=31; ParentProcessGuid=$guid; Image='C:\Temp\fixture.exe'; ProcessId=451
+    }
+    if ($mode -eq 'Invalid') { $child.ParentCommandLine='other.exe -ap "Example Pool"' }
+    $conn=@{Provider='Microsoft-Windows-Sysmon';Image=$child.ParentImage;Initiated='true'
+        ProcessId=31; ProcessGuid=$guid; DestinationIp=$NemesNetworkIps[0]}
+    if ($mode -eq 'Reused') { $conn.ProcessGuid='{99999999-1111-2222-bbbb-333333333333}' }
+    Read-AuditEvent 1 $at $child 702 Sysmon1
+    Read-AuditEvent 3 $at.AddSeconds(1) $conn 703 Sysmon3
+    Add-Finding Request 'fixture' 'test' ($at.AddSeconds(-2).ToString('o')) @{
+        Source='IISLog'; Signal='RequestIIS'; SiteId=4; AuthAnomaly=$true; Status='200'
+    }
+    $decision=Get-Decision $r
+    Assert-Event (($decision.IIS.Attribution -eq 'SITE_LINKED') -eq ($mode -eq 'Unique')) "worker site identity $mode"
+    Assert-Event (($r.Findings | ConvertTo-Json -Depth 8) -notmatch 'test-private-value') 'no worker arguments'
+}
 Write-Output 'PASS  Offline event checks / 离线事件检查通过'

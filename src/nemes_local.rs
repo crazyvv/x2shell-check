@@ -1,6 +1,7 @@
 //! Windows-native local inventory and pinned intranet packages. Installation is manual only.
 mod decision;
 mod downloads;
+pub(crate) use downloads::verify_offline;
 mod events;
 mod files;
 mod host;
@@ -11,7 +12,12 @@ mod persistence;
 mod process;
 mod registration;
 mod report;
-mod transfer;
+mod review;
+#[cfg(feature = "desktop")]
+pub(super) use host::is_admin;
+#[cfg(feature = "desktop")]
+pub(super) use review::compare_report;
+pub(crate) mod transfer;
 mod wsus;
 
 #[cfg(feature = "desktop")]
@@ -73,6 +79,13 @@ pub(super) struct Options {
     /// 回溯天数 / Lookback in days (1–365)
     #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().days, value_parser = clap::value_parser!(u32).range(1..=365)))]
     pub(super) days: u32,
+    /// 快速检查仅采集组件和补丁，不检查入侵 / Quick component and patch check without intrusion analysis
+    #[cfg_attr(not(feature = "desktop"), arg(long))]
+    pub(super) quick: bool,
+    /// 与同一主机的旧 result.json 比较 / Compare an older result.json from this host
+    #[cfg(not(feature = "desktop"))]
+    #[arg(long)]
+    pub(super) compare_report: Option<PathBuf>,
     /// 内网 WSUS 地址。HTTP 为明文，查询会发送主机名和客户端标识 / WSUS origin. HTTP is plaintext. Queries send host name and client ID.
     #[cfg(not(feature = "desktop"))]
     #[arg(long, default_value = "")]
@@ -81,6 +94,10 @@ pub(super) struct Options {
     #[cfg(not(feature = "desktop"))]
     #[arg(long, conflicts_with_all = ["wsus_url", "skip_wsus_certificate_check", "allow_wsus_http_content", "allow_wsus_registration"])]
     pub(super) oss_csv: Option<String>,
+    /// 核验本地 CAB、MSU 或目录，仅导入本机所需的已验证包 / Verify a local CAB, MSU or directory and import verified missing packages
+    #[cfg(not(feature = "desktop"))]
+    #[arg(long, value_parser = local_path, conflicts_with_all = ["oss_csv", "wsus_url", "skip_wsus_certificate_check", "allow_wsus_http_content", "allow_wsus_registration"])]
+    pub(super) local_package_path: Option<PathBuf>,
     /// 仅对本次 WSUS 请求跳过 HTTPS 证书检查 / Skip HTTPS certificate checks for this WSUS session only
     #[cfg(not(feature = "desktop"))]
     #[arg(long, requires = "wsus_url")]
@@ -124,10 +141,15 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             days: 30,
+            quick: false,
+            #[cfg(not(feature = "desktop"))]
+            compare_report: None,
             #[cfg(not(feature = "desktop"))]
             wsus_url: String::new(),
             #[cfg(not(feature = "desktop"))]
             oss_csv: None,
+            #[cfg(not(feature = "desktop"))]
+            local_package_path: None,
             #[cfg(not(feature = "desktop"))]
             skip_wsus_certificate_check: false,
             #[cfg(not(feature = "desktop"))]
@@ -383,7 +405,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.7.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -599,15 +621,32 @@ impl Scan {
     }
 
     fn collect(&mut self, progress: &mut impl FnMut(u8)) {
+        self.data["CheckMode"] = json!(if self.options.quick { "QUICK" } else { "DEEP" });
         progress(1);
         self.data["DefenderService"] = json!(persistence::defender_service());
         let events = events::collect(self);
         let host = host::inventory(self);
         progress(2);
         iis::collect(self);
-        process::collect(self, &events);
+        if !self.options.quick {
+            process::collect(self, &events);
+        }
         host::collect_updates(self, &events, host);
         drop(events);
+        if self.options.quick {
+            // Unexamined channels must not appear as negative findings.
+            for area in ["Security", "Worker", "IISLog", "File", "Tasks"] {
+                self.gap_en(
+                    area,
+                    "快速检查未采集此项，需管理员深度检查",
+                    "Not collected in quick mode. Run an administrator deep scan.",
+                );
+            }
+            self.data["FinishedUtc"] = json!(Utc::now());
+            self.traces.sort();
+            self.data["Decision"] = decision::evaluate(&self.data, &self.traces);
+            return;
+        }
         if !self.expired() {
             persistence::collect(self)
         } else {
@@ -697,25 +736,34 @@ pub(super) fn assess(
     scan.collect(&mut progress);
     progress(4);
     let mut data = scan.data;
+    review::add_remediation(&mut data);
+    #[cfg(not(feature = "desktop"))]
+    if let Some(path) = scan.options.compare_report.as_deref() {
+        data["Comparison"] = review::compare_report(&data, path)?;
+    }
     #[cfg(feature = "desktop")]
     let packages = downloads::preview(&data, announce);
     #[cfg(not(feature = "desktop"))]
-    let packages = downloads::run(
-        &data,
-        scan.options
-            .oss_csv
-            .as_deref()
-            .unwrap_or(&scan.options.wsus_url),
-        downloads::WsusOptions {
-            oss: scan.options.oss_csv.is_some(),
-            oss_hash: [0; 32],
-            skip_certificate_check: scan.options.skip_wsus_certificate_check,
-            allow_http_content: scan.options.allow_wsus_http_content,
-            allow_registration: scan.options.allow_wsus_registration,
-            supplement: Default::default(),
-        },
-        announce,
-    );
+    let packages = if let Some(path) = scan.options.local_package_path.as_deref() {
+        verify_offline(Some(&data), path, announce)?
+    } else {
+        downloads::run(
+            &data,
+            scan.options
+                .oss_csv
+                .as_deref()
+                .unwrap_or(&scan.options.wsus_url),
+            downloads::WsusOptions {
+                oss: scan.options.oss_csv.is_some(),
+                oss_hash: [0; 32],
+                skip_certificate_check: scan.options.skip_wsus_certificate_check,
+                allow_http_content: scan.options.allow_wsus_http_content,
+                allow_registration: scan.options.allow_wsus_registration,
+                supplement: Default::default(),
+            },
+            announce,
+        )
+    };
     data["Downloads"] = packages;
     report::add_summary(&mut data);
     let code = data["Decision"]["ExitCode"]
@@ -795,6 +843,7 @@ mod tests {
     fn rejects_remote_inputs_and_invalid_limits() {
         for args in [
             ["--web-root", r"\\server\share"],
+            ["--local-package-path", r"\\server\packages"],
             ["--log-path", r"..\logs"],
             ["--output-directory", r"\\?\C:\Temp"],
             ["--days", "0"],
@@ -812,6 +861,24 @@ mod tests {
             );
         }
     }
+    #[cfg(not(feature = "desktop"))]
+    #[test]
+    fn offline_packages_exclude_network_sources() {
+        let args = [
+            "x2shell-check",
+            "nemes-local",
+            "--local-package-path",
+            r"C:\离线补丁",
+        ];
+        assert!(crate::Cli::try_parse_from(args).is_ok());
+        for source in [
+            ["--wsus-url", "http://wsus.example:8530"],
+            ["--oss-csv", r"C:\oss.csv"],
+        ] {
+            assert!(crate::Cli::try_parse_from(args.into_iter().chain(source)).is_err());
+        }
+    }
+
     #[cfg(not(feature = "desktop"))]
     #[test]
     fn cli_preserves_extra_roots_and_limits() {

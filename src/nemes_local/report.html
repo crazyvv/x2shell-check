@@ -69,6 +69,7 @@
 </section>
 <section id="sites">
 {sites}
+{applications}
 {modules}
 </section><section id="remediation">
 <h2>云安全中心漏洞修复 / Alibaba Cloud Security Center · CVE-2026-142748</h2>
@@ -85,6 +86,9 @@
 </div>
 <h2>临时缓解措施（无法立即升级时） / Temporary mitigations · CVE-2026-142748</h2>
 <div class="note">
+<p>核对各站点的应用池、CLR、位数和处理程序映射。映射只反映可读配置，不能证明外部可访问。工作进程可能按需启动或由多个应用共用。即使没有活动进程，也应核对服务、计划任务和其他应用的 .NET 3.5 依赖。<span lang="en">Review each site's pool, CLR, bitness and handler mappings. Readable configuration cannot prove external reachability. Workers can start on demand or serve several applications. Check services, scheduled tasks and other applications for .NET 3.5 dependencies even when no worker is active.</span></p>
+<p>临时配置缓解仅适用于兼容的 CLR 4 应用，不能保护 CLR 2 应用。变更前备份原配置及权限，记录站点和应用池设置，在隔离环境验证登录、授权、重定向及核心业务。核对 IIS、WAF 和应用错误日志。若功能异常，先限制入口访问，再恢复备份的配置及权限并复测。<span lang="en">This temporary configuration change is for compatible CLR 4 apps only. It does not protect CLR 2 apps. Back up the configuration and permissions, record site and pool settings and test sign-in, authorization, redirects and critical workflows in isolation. Review IIS, WAF and application errors. If functionality regresses, restrict access, restore the saved configuration and permissions, then repeat the tests.</span></p>
+<p>安装更新并按要求重启后，复扫两个漏洞并验证业务。经审批撤销临时措施时逐项复测，保留变更记录。本工具不会修改 IIS、禁用 .NET 或自动回滚。<span lang="en">After applying updates and any required reboot, rescan both vulnerabilities and verify service health. Retest each approved removal of a temporary protection and retain change records. This tool does not modify IIS, disable .NET or perform automatic rollback.</span></p>
 <p>以下措施仅降低部分 ASP.NET 风险，无法替代补丁。先在测试环境验证 URL 处理和请求校验的兼容性，再考虑在 web.config 中显式设置 httpRuntime 的 targetFramework 为 4.6.2 或以上，以关闭旧版路径处理。<span lang="en">These measures reduce some ASP.NET risks. Updates are still required. Test URL handling and request validation for compatibility before setting httpRuntime targetFramework to 4.6.2 or later in web.config to disable legacy path handling.</span></p>
 <p>为公网资产开启云防火墙互联网边界防护，在 IPS 虚拟补丁中核实规则 41000616。WAF 防护模板应覆盖所有对外站点及默认站点，按规则名称检索虚拟补丁，确认已启用拦截。<span lang="en">Enable internet firewall protection for public assets. Verify virtual patch rule 41000616 under Cloud Firewall IPS. Apply the WAF template to every public site including the default site. Search by rule name and verify that blocking is enabled.</span></p>
 <p>在入口过滤异常路径穿越、编码引号和行分隔符，启用并保留 IIS 访问日志，核对 WAF 拦截记录。<span lang="en">Filter path traversal, encoded quotes and line separators at the edge. Enable and retain IIS access logs and review WAF blocks.</span></p>

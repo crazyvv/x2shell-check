@@ -1264,6 +1264,26 @@ function Test-DefenderReport($Report, $Service) {
     Write-Host "PASS  Defender service unchanged / 服务状态未改变  service=$expected live=$($Report.DefenderLive)"
 }
 
+function Test-QuickComparison($Entry,$PriorPath) {
+    $destination=Join-Path $scratch "quick-$Entry"
+    if ($Entry -eq 'PS1') {
+        $program=Join-Path $PSHOME 'powershell.exe'
+        $cmd='-NoProfile -NonInteractive -File "{0}" -Quick -CompareReport "{1}" -OutputDirectory "{2}"' -f $scanner,$PriorPath,$destination
+    } else {
+        $program=$exe
+        $cmd='nemes-local --quick --compare-report "{0}" --output-directory "{1}"' -f $PriorPath,$destination
+    }
+    $run=Start-Process -FilePath $program -WorkingDirectory $working -ArgumentList $cmd -PassThru -Wait -NoNewWindow -RedirectStandardOutput "$destination.out" -RedirectStandardError "$destination.err"
+    Assert-Test ($run.ExitCode -in 0,1,2,4,5,6) "$Entry quick scan and comparison completed (exit $($run.ExitCode))"
+    $dir=Get-NewReportFolder $destination @()
+    $quick=Get-Content -Raw -LiteralPath (Join-Path $dir 'result.json') -Encoding UTF8 | ConvertFrom-Json
+    Assert-Test ($quick.CheckMode -ceq 'QUICK' -and $quick.ScannedFiles -eq 0 -and !$quick.Logs.Count -and !$quick.Workers.Count) "$Entry quick scope"
+    Assert-Test ($quick.Comparison.Rows.Count -ge 15 -and $quick.Decision.CoverageState -ceq 'LIMITED') "$Entry comparison rows with limited coverage"
+    Assert-Test ($quick.HostProfile.State -and $quick.HostProfile.ReasonEn -and $quick.HostProfile.ReasonZh) "$Entry bilingual system profile"
+    Assert-Test ((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $dir 'report.html')) -match 'Before and after') "$Entry comparison in report"
+    Write-Host "PASS  $Entry quick scan and same-host report comparison / 快速检查与旧报告对比"
+}
+
 function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     # Keep reports and console diagnostics private. Emit only fixed assertions and aggregate measurements.
     # 主机明细和标准输出仅留在虚拟机临时目录，日志只记录断言与统计结果。
@@ -1380,6 +1400,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     }
     Assert-Test ($report.Decision.ExitCode -eq $run.ExitCode) 'report and process exit code agree'
     Test-BilingualReport $report $folder
+    if ($Scenario -eq 'absent' -and !$gui) { Test-QuickComparison $Entry $jsonPath }
     if ($Scenario -eq 'absent' -and $Entry -eq 'PS1') { Test-PatchedReplay $jsonPath }
     if ($Scenario -eq 'absent' -and $Entry -eq 'EXE') {
         # This replay runs inside the Rust test harness only, never the distributed binary.

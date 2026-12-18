@@ -4,6 +4,15 @@
 
 Patch compliance, signs of compromise and attribution are separate questions. Verify execution and the entry point independently, including for critical findings.
 
+## 2.8.0 验证范围 / Verification scope
+
+1. 用普通账号启动，取消管理员检查后仍可快速检查。确认未读取深度日志，权限不足保留未知。以管理员权限运行深度检查，核对站点、CLR、处理程序映射和事件来源。
+   Open as a standard user. Cancel elevation and verify that quick scan remains available. Confirm skipped channels and unknown results. Check site, CLR, handler and event evidence in an elevated scan.
+2. 分别选择旧报告、其他主机的报告、更新的报告和无效文件，仅接受先前同主机的双漏洞快照。检查报告转义和未导出时的磁盘状态。
+   Test older, foreign, newer and malformed snapshots. Accept only an earlier dual-CVE report for the same host name. Confirm output escaping and no automatic GUI export.
+3. 隔离网络后校验本地文件和目录。下载中断后重新启动，验证续传、篡改检测、整包签名和前置包。不得启动安装或改写系统更新策略。
+   Verify local files and folders offline. Interrupt a transfer, relaunch and check resume, tampering, signature checks and prerequisites. Do not install or change update policy.
+
 ## 2.7.0 下载配置与大文件 / Download settings and large packages
 
 检查独立版 `nemes-local-v2.7.0-windows-x86_64.zip` 内的 `IIS-check.exe`、`START-HERE.txt`、`NOTICES.txt` 和 [`oss-packages.example.csv`](../../release/nemes-local/oss-packages.example.csv)。示例使用占位地址。复核时使用已授权的测试源及与内置摘要匹配的完整文件。避免将真实签名链接写入测试记录。
@@ -61,7 +70,7 @@ For KB5137299, `WinHttpReadData 12030` at `31911097 / 106487352 B` shows the cli
 | 请求上限 / Limits | GET 等待响应和读取各限 90 秒，单个文件共用 20 分钟。连续无进展只重试一次。最多 4 次中断恢复，正常后续分段不计。 | GET response waits and reads have a 90-second timeout within a 20-minute limit per file. Allow one retry without progress and up to four recoveries overall, excluding normal subsequent segments. |
 | 诊断 / Diagnostics | 失败时 `TransferDiagnostic.GetAttempts` 为文件 GET 总次数，`RangeRequests` 为其中的范围请求次数。两者都可能超过恢复次数。 | On failure, `TransferDiagnostic.GetAttempts` counts file GETs and `RangeRequests` counts the subset using byte ranges. Both counts can exceed the number of recoveries. |
 | 续传失败 / Failed recovery | 范围响应无效或续传请求报错时，不改取 MSU。只有完整 CAB 请求明确返回 404/410 才触发缺文件处理。 | Invalid range responses and failed range requests never trigger a switch to MSU. Only HTTP 404/410 on a full CAB request triggers missing-file handling. |
-| 完整性 / Integrity | 最终核验整包长度、摘要和微软签名。最终失败不保留半包，下次下载从头开始。 | Verify the length, digest and Microsoft signature of the complete package. Discard partial data on final failure. Start the next download from scratch. |
+| 完整性 / Integrity | 最终核验整包长度、摘要和微软签名。取消或断网后可恢复已复核的完整分段。校验失败的文件不得发布。 | Verify the length, digest and Microsoft signature of the complete package. Resume from rechecked full blocks after cancellation or network loss. Never publish a file that fails verification. |
 
 **计数示例。** 本例若只中断一次，剩余 74,576,255 字节顺利分 9 段完成，则共发出 10 次 GET，含 9 次范围请求，仅消耗 1 次中断恢复。此为按偏移计算的示例，实际结果以复测为准。
 
@@ -226,12 +235,18 @@ Rust and PowerShell show patch status and signs of exploitation separately for `
 | --- | --- | --- |
 | 请求 / Requests | W3C、HTTPERR 以同一条记录内的组合特征筛查。ASP.NET 1309 可补充 .NET 请求。普通资源处理程序、单一会话标记或引号不会单独触发告警。 | Evaluate combinations within one W3C or HTTPERR record. ASP.NET 1309 adds .NET request evidence. Ordinary resource handlers, isolated session markers and isolated quotes alone do not raise an alert. |
 | .NET · CVE-2026-142748 | 同一有效 Sysmon 工作进程 GUID 内，60 秒内按顺序出现三次去重 VB 编译、任一业务页的 `App_Web_*.dll` 加载、独立异常子进程才构成强关联。重复记录、标识冲突、编译器兼作异常子进程均不满足。仅编译或加载后 10 秒内出现异常子进程，保留为复核线索。 | Strong evidence requires three distinct VB compiler launches, an `App_Web_*.dll` page assembly load across supported application pages, then an independent suspicious child, within 60 seconds on the same valid Sysmon worker GUID. Reject duplicates, conflicting identities or reuse of the compiler as the child. A suspicious child within 10 seconds of just compilation or a load warrants review. |
-| IIS · CVE-2026-105519 | 从可疑匿名敏感资源请求起 120 秒内，异常子进程后须出现已知目标的外联，两者指向同一非零工作进程 PID。另需在请求前 2 秒至请求后 120 秒内出现 IIS 专项 Defender 事件。DNS 查询、崩溃或单独 PID 均不能替代这些条件。 | Require suspicious anonymous access to a sensitive resource, followed by a suspicious child and then an outbound connection to a listed target within 120 seconds. The child and connection must identify the same nonzero worker PID. An IIS-specific Defender event must fall between two seconds before and 120 seconds after the request. DNS, crashes or a PID alone cannot substitute. |
+| IIS · CVE-2026-105519 | 从匿名敏感资源请求起 120 秒内，异常子进程后出现命中已知指标的外联。站点、工作进程 GUID 和非零 PID 均匹配时，可独立于 Defender 关联。仅有 PID 时，还需请求前 2 秒至请求后 120 秒内的专项 Defender 记录才能触发主机紧急复核。DNS、崩溃或单独 PID 均不够。 | Within 120 seconds after suspicious anonymous access to a sensitive resource, an unusual child must precede an outbound connection to a listed target. Matching site, worker GUID and nonzero PID allow correlation independently of Defender. With only a PID, urgent host review also requires an IIS-specific Defender event between two seconds before and 120 seconds after the request. DNS, crashes or a PID alone are insufficient. |
 | 授权与密钥 / Access and keys | 仅针对可疑 W3C 记录核对敏感路径、GET、200 或 206、子状态为零或未记录。匿名用户增加授权线索，配置资源增加 MachineKey 间接风险。HTTPERR 不用于推断访问成功。 | For suspicious W3C entries check sensitive resource hints, GET, status 200 or 206 and zero or absent substatus. Anonymous access adds an authorization lead. Configuration resources indicate possible MachineKey risk. HTTPERR cannot establish application access. |
 | Defender | 初筛 1116 至 1119 的相关家族，区分检测、处置与失败。IISNemes 和 NemesIIS 属于 .NET 线索，IISMemLeak、IISLeak、IISAuthBypass 属于 IIS 线索。蠕虫型 IISNemes 和相关 Convagent 变体只提供载荷背景。 | Separate detections, actions and failures in events 1116–1119. IISNemes and NemesIIS are .NET leads. IISMemLeak, IISLeak and IISAuthBypass are IIS leads. Worm detections for IISNemes and selected Convagent variants supply payload context. |
 | 故障 / Failures | 核对来源和字段。Application Error 1000、WER 1001 限 IIS 工作进程故障，WAS 5002、5009、5011 提供应用池和进程状态。单独出现只列清单。 | Check providers and fields. Application Error 1000 and WER 1001 are limited to IIS worker failures. WAS 5002, 5009 and 5011 add pool and worker context. Isolated events remain inventory. |
 | 历史网络 / Network history | 离线核对 Sysmon 3 外联、22 域名查询与 Security 5156 出站许可中的目标字段。仅工作进程命中计入 IIS 相关网络线索。其他或未知进程命中列清单。 | Compare Sysmon 3 outbound, Sysmon 22 DNS and Security 5156 permitted outbound destination fields offline. Only worker matches contribute IIS-related network leads. Other or unknown processes remain inventory. |
 | 后续行为 / Later activity | 比对可疑落地文件、任务操作（4698、4702）、相关排除项变更（5007）和载荷告警。普通任务、计划变更或无时间的当前配置不能单独形成时序关联。 | Review suspicious files, task actions (4698, 4702), relevant exclusion changes (5007) and payload alerts. Ordinary maintenance and current settings without timestamps cannot establish a sequence. |
+
+**入口关联 / Entry point attribution**
+
+`SITE_LINKED` 要求 W3C 站点目录的编号与 Sysmon 父进程应用池对应的唯一站点一致。两项同时命中的请求不单独用于确认入口。.NET 还要求在首个编译事件之前或同时出现专项请求，状态为 2xx 或 500，请求到异常子进程不超过 120 秒。`HOST_ONLY` 表示主机需紧急复核，入口待确认。`UNVERIFIED` 表示线索不足，`NONE` 表示未建立关联。共享应用池、缺失标识及历史配置变动均限制归因。
+
+`SITE_LINKED` requires the W3C site directory ID to match the unique site associated with the Sysmon parent worker's pool. Requests matching both CVEs do not establish an entry point. For .NET a specific request with status 2xx or 500 must precede or coincide with the first compiler event and fall within 120 seconds of the unusual child. `HOST_ONLY` warrants urgent host review with an unconfirmed entry point. `UNVERIFIED` indicates insufficient evidence and `NONE` indicates no correlation. Shared pools, missing identifiers and historical configuration changes limit attribution.
 
 **结论限制。** 强关联触发 `CORRELATED`。精确命中已知恶意哈希也需紧急复核。两者均需独立核实入侵路径。时间窗口无法证明请求、站点和写入进程属于同一事件。工作进程 PID 可能复用。路径名称不能代替真实 ACL，匿名字段也无法还原应用内会话。核实授权、响应内容和密钥影响需另取应用审计证据。本机扫描不读取 MachineKey 或站点响应正文。
 

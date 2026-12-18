@@ -29,6 +29,23 @@ impl Issue {
         }
     }
 
+    pub(super) fn cancelled() -> Self {
+        Self {
+            state: "CANCELLED",
+            ..Self::new("Receive", "CANCELLED")
+        }
+    }
+
+    pub(super) fn retain_prefix(self) -> bool {
+        self.state == "CANCELLED"
+            || self.recoverable_get(true)
+            || matches!(self.native, 12002 | 12029 | 12030 | 12031)
+            || matches!(
+                (self.code, self.native),
+                ("HTTP_ERROR", 408 | 429 | 500..=599)
+            )
+    }
+
     pub(super) fn io(stage: &'static str, code: &'static str, err: io::Error) -> Self {
         Self::new(stage, code).native(err.raw_os_error().unwrap_or_default() as u32)
     }
@@ -95,6 +112,10 @@ impl Issue {
 
     fn guidance(self) -> (&'static str, &'static str) {
         match (self.stage, self.code, self.native) {
+            (_, "CANCELLED", _) => (
+                "已取消下载。再次下载时会复核已保存的分段。",
+                "Download cancelled. Saved blocks will be rechecked on the next download.",
+            ),
             ("Request" | "Receive", _, 12002) => (
                 "等待文件超时，请检查下载服务和网络。",
                 "The file request timed out. Check the download server and network.",
@@ -144,7 +165,7 @@ impl Issue {
                 "File length differs from the expected size. Check the cache and interrupted transfers.",
             ),
             ("Receive", "WinHttpReadData", 12030 | 12031) | ("Receive", "EarlyEof", _) => (
-                "文件传输连接中断。请核对服务端日志、网关超时和 Range 请求记录。未保存残缺文件。",
+                "文件传输连接中断。请核对服务端日志、网关超时和 Range 请求记录。未发布残缺补丁。",
                 "The file connection was interrupted. Check server logs, gateway timeouts and Range requests. No incomplete package was published.",
             ),
             ("Receive", _, _) => (

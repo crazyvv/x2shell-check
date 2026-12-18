@@ -111,12 +111,34 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
 fn iis_result(data: &Value) -> Value {
     let scope = iis_scope(data);
     if scope != "APPLICABLE" {
-        let advice = if scope == "NOT_APPLICABLE" {
+        let components_only = scope == "NOT_APPLICABLE" && data["IISInstalled"] == true;
+        let reference = &data["IISMaintenance"];
+        let reliable = reference["Incomplete"] == false && reference["EvidenceConflict"] == false;
+        let recommend = components_only
+            && reliable
+            && reference["Found"] == false
+            && reference["BelowBaseline"] == true;
+        let advice = if recommend {
+            "仅检出 IIS 组件，未安装 Web 角色和 W3SVC。不涉及此漏洞，建议升级适用的 Windows 安全补丁。"
+        } else if components_only && reliable && reference["Found"] == true {
+            "仅检出 IIS 组件，未安装 Web 角色和 W3SVC。不涉及此漏洞，已检出相关 Windows 更新记录。"
+        } else if components_only {
+            "仅检出 IIS 组件，未安装 Web 角色和 W3SVC。不涉及此漏洞。如尚未更新，建议升级适用的 Windows 安全补丁。"
+        } else if scope == "NOT_APPLICABLE" {
             "未安装 IIS Web 角色和 W3SVC，本项无需安装补丁或重启。"
         } else {
             "无法确定 IIS 服务适用性，请核实 Web 角色、W3SVC、工作进程及权限。"
         };
         let mut result = patch_result("CVE-2026-105519", scope, scope, advice, &Value::Null, &[]);
+        if components_only {
+            let title = if recommend {
+                "不涉及，建议升级补丁"
+            } else {
+                "不涉及"
+            };
+            result["PatchStateZh"] = json!(title);
+            result["PatchStateEn"] = json!(en(title));
+        }
         result["Minimum"] = json!("");
         result["Version"] = json!("");
         return result;
@@ -373,7 +395,10 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
     let involves = |state: &str| {
         framework_trace["IncidentState"] == state || iis_trace["IncidentState"] == state
     };
-    let incident = if count("Incident") > 0 || involves("CORRELATED") {
+    let incident = if count("Incident") > 0
+        || involves("CORRELATED")
+        || iis_trace["Attribution"] == "HOST_ONLY"
+    {
         "CORRELATED"
     } else if count("MaliciousFile") > 0 {
         "MALICIOUS_FILE"
@@ -458,6 +483,8 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
                 2,
                 "未安装 W3SVC，但 IIS Web 角色或工作进程状态仍需核实。请核对 Windows 功能、IIS 组件和进程清单。",
             )
+        } else if data["IISInstalled"] == true && (no_framework || patch == "PATCHED") {
+            ("通过", 0, iis["Advice"].as_str().expect("IIS guidance"))
         } else if no_framework {
             (
                 "通过",
@@ -691,6 +718,40 @@ mod tests {
         assert_eq!(decide(&d)["ExitCode"], 6);
         d["Counts"]["Incident"] = json!(1);
         assert_eq!(decide(&d)["ExitCode"], 5);
+    }
+
+    #[test]
+    fn iis_components_only_have_advisory_updates_outside_the_required_plan() {
+        let mut d = verified();
+        d["IISInstalled"] = json!(true);
+        d["WebRoleInstalled"] = json!(false);
+        d["WebServiceInstalled"] = json!(false);
+        d["IISBaseline"] = Value::Null;
+        d["IISUpdates"] = json!([]);
+        d["IISMaintenance"] = json!({"KB":"KB5143582","Found":false,"Incomplete":false,"EvidenceConflict":false,"BelowBaseline":true});
+        let r = decide(&d);
+        assert_eq!(r["ExitCode"], 0);
+        assert_eq!(r["IIS"]["PatchState"], "NOT_APPLICABLE");
+        assert_eq!(r["IIS"]["PatchStateZh"], "不涉及，建议升级补丁");
+        assert_eq!(r["IIS"]["Restart"], "NOT_APPLICABLE");
+        assert_eq!(r["IIS"]["ApplicableKBs"], "");
+        assert_eq!(r["Plan"]["KBs"], "one, two");
+        assert_eq!(r["Plan"]["MissingKBs"], "");
+        assert_eq!(r["Advice"], r["IIS"]["Advice"]);
+        assert!(r["AdviceEn"].as_str().unwrap().contains("recommended"));
+        for (field, val) in [
+            ("Found", true),
+            ("Incomplete", true),
+            ("EvidenceConflict", true),
+            ("BelowBaseline", false),
+        ] {
+            let mut other = d.clone();
+            other["IISMaintenance"][field] = json!(val);
+            assert_eq!(decide(&other)["IIS"]["PatchStateZh"], "不涉及");
+        }
+        d["WebRoleInstalled"] = json!(true);
+        assert_eq!(decide(&d)["IIS"]["PatchState"], "UNKNOWN");
+        assert_ne!(decide(&d)["ExitCode"], 0);
     }
 
     #[test]

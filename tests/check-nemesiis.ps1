@@ -20,6 +20,7 @@ Test-RejectedPath 'C:\path:stream'
 Test-RejectedPath 'D:\folder\con.txt'
 Test-RejectedPath 'relative\file'
 
+. (Join-Path $PSScriptRoot "nemes-review.ps1")
 $manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../release/nemes-local/Cargo.toml') -Raw -Encoding UTF8
 $version=[regex]::Match($manifest,'(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
 Assert-Result (New-Check).ToolVersion $version 'PowerShell report version matches the standalone package'
@@ -1195,8 +1196,10 @@ try {
     }
 }
 & (Join-Path $PSScriptRoot 'nemes-iis-updates.ps1')
+& (Join-Path $PSScriptRoot 'nemes-applications.ps1')
 & (Join-Path $PSScriptRoot 'nemes-downloads.ps1')
 & (Join-Path $PSScriptRoot 'nemes-oss.ps1')
+& (Join-Path $PSScriptRoot 'nemes-offline.ps1')
 & (Join-Path $PSScriptRoot 'nemes-install.ps1')
 & (Join-Path $PSScriptRoot 'nemes-wsus.ps1')
 & (Join-Path $PSScriptRoot 'nemes-events.ps1')

@@ -505,6 +505,81 @@ function Test-RangeTransfers {
     }
 }
 
+function Test-NemesPersistentRecovery {
+    # Keep the actual stage, disk journal, range logic, digest and publisher
+    # boundary. The only simulated pieces are the network and signature verdict.
+    $payload=[byte[]]::new((3MB+17))
+    [Array]::Copy([Text.Encoding]::ASCII.GetBytes('MSCF'),$payload,4)
+    $payload[1MB+31]=148
+    $digest=Get-TestDigest $payload
+    $sha1=Get-TestDigest $payload -Sha1
+    $url="https://10.1.2.3:8531/Content/$($sha1.Substring(38))/$sha1.msu"
+    $key=Get-NemesCheckpointKey $url "$digest.msu" $payload.Length $false $false
+    $renewed=Get-NemesCheckpointKey "$url`?token=new" "$digest.msu" $payload.Length $false $false
+    Assert-Download ($key -ceq $renewed -and $key -cmatch '^[A-F0-9]{64}$') 'checkpoint key never contains signed query data'
+    Assert-Download ($key -cne (Get-NemesCheckpointKey $url "$digest.msu" $payload.Length $false $true)) 'certificate mode changes checkpoint identity'
+    function Test-NemesMicrosoftSignature($Path) { return $probe.Mode -ne 'reject' }
+    function Invoke-NemesRequest($Origin,$Path,$PinnedIp,$Destination,$Size,[switch]$SkipCertificateCheck,
+        $PackageClock,[long]$RangeStart,[long]$RangeEnd) {
+        $probe.Starts+=$RangeStart
+        $start=$RangeStart
+        if ($probe.Mode -in 'interrupt','cancel') {
+            if (!$start) {
+                $Destination.Write($payload,0,(2MB+51))
+                if ($probe.Mode -eq 'cancel') { $NemesByteTask.Cancelled=$true; $NemesByteTask.Next=0L }
+                Show-NemesByteProgress $Destination $NemesByteTask $PackageClock
+            }
+            $failure=[TimeoutException]::new('fixture')
+            $failure.Data['NemesPhase']='Receive'
+            throw $failure
+        }
+        if ($probe.Mode -eq 'restart') {
+            $start=0
+            $head="HTTP/1.1 200 OK"
+        } else {
+            $head="HTTP/1.1 206 Partial Content`r`nContent-Range: bytes $start-$RangeEnd/$Size"
+        }
+        $length=$Size-$start
+        $header=[Text.Encoding]::ASCII.GetBytes("$head`r`nContent-Length: $length`r`n`r`n")
+        $reply=[IO.MemoryStream]::new()
+        try {
+            $reply.Write($header,0,$header.Length)
+            $reply.Write($payload,$start,$length)
+            $reply.Position=0
+            Read-NemesResponse $reply $Destination $Size $PackageClock -RangeStart $RangeStart -RangeEnd $RangeEnd
+        } finally { $reply.Dispose() }
+    }
+
+    foreach ($mode in 'success','corrupt','restart','reject','cancel') {
+        $dir=Join-Path $testRoot $mode
+        $probe=@{Mode='interrupt';Starts=@()}
+        if ($mode -eq 'cancel') { $probe.Mode='cancel' }
+        $outcome=Invoke-NemesTransfer $dir $url $digest $payload.Length '' $sha1
+        $state=if ($mode -eq 'cancel') { 'CANCELLED' } else { 'FAILED' }
+        $part=Join-Path $dir ".$key.part"
+        $log=Join-Path $dir ".$key.checksums"
+        Assert-Download ($outcome.State -ceq $state -and !$outcome.File -and
+            [IO.File]::Exists($part) -and [IO.FileInfo]::new($log).Length -eq 64) "partial checkpoint $mode $($outcome.State) $($outcome.TransferDiagnostic.Code)"
+        $offset=2MB
+        if ($mode -eq 'corrupt') {
+            $stream=[IO.File]::OpenWrite($part)
+            try { $stream.Position=1MB+31; $stream.WriteByte(0) } finally { $stream.Dispose() }
+            $offset=1MB
+        }
+        $probe=@{Mode=$mode;Starts=@()}
+        if ($mode -eq "cancel") { $probe.Mode="success" }
+        $outcome=Invoke-NemesTransfer $dir $url $digest $payload.Length '' $sha1
+        Assert-Download ($probe.Starts.Count -eq 1 -and $probe.Starts[0] -eq $offset -and
+            ![IO.File]::Exists($part) -and ![IO.File]::Exists($log)) "rechecked and resumed $mode at $offset"
+        if ($mode -eq 'reject') {
+            Assert-Download ($outcome.State -ceq 'SIGNATURE_ERROR' -and !$outcome.File -and
+                ![IO.Directory]::GetFiles($dir).Length) 'resumed file without trusted signature rejected'
+        } else {
+            Assert-Download ($outcome.State -ceq 'VERIFIED' -and $outcome.SHA256 -ceq $digest) "restored exact payload $mode"
+        }
+    }
+}
+
 function Test-DownloadTransfers {
     # Replace the network boundary. Keep the actual file creation, hashing and signature checks.
     # 只模拟传输，使用真实文件创建、哈希计算和签名检查逻辑。
@@ -628,6 +703,6 @@ function Test-DownloadTransfers {
 $testRoot=[IO.Path]::Combine([IO.Path]::GetTempPath(),('nemes-test-'+[guid]::NewGuid().ToString('N')))
 $testPackages=[IO.Path]::Combine($testRoot,'Packages')
 [void][IO.Directory]::CreateDirectory($testRoot)
-try { Test-RangeOffsets; Test-LargeDownloads; Test-RangeTransfers; Test-DownloadTransfers }
+try { Test-RangeOffsets; Test-LargeDownloads; Test-RangeTransfers; Test-DownloadTransfers; Test-NemesPersistentRecovery }
 finally { [IO.Directory]::Delete($testRoot,$true) }
 Write-Host 'PASS  Offline WSUS transport and cache / WSUS 传输与缓存离线测试通过'

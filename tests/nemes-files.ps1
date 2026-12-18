@@ -122,6 +122,7 @@
         $r=New-Check
         Get-LogEvidence
         Assert-FileCase (!$r.Gaps.Count -and $r.Logs.Count -eq 2 -and $r.Counts.Request -eq 1) 'overlapping root counted once / 重叠日志目录去重'
+        Assert-FileCase ($r.Findings[0].Details.SiteId -eq 1) 'W3C site ID / 站点编号'
         Assert-FileCase ($r.Findings[0].Details.SubStatus -eq '3' -and ($r.Findings | ConvertTo-Json -Depth 8) -notmatch 'redact-me') 'redacted substatus / 保留子状态并脱敏'
         $logDirs[$empty]='IISLog'
         $r=New-Check

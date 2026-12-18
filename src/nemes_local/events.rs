@@ -132,6 +132,7 @@ fn auxiliary_keys(channel: &str, id: u32, provider: &str) -> &'static [&'static 
         ("Sysmon3", 3) if provider.eq_ignore_ascii_case("Microsoft-Windows-Sysmon") => &[
             "Image",
             "ProcessId",
+            "ProcessGuid",
             "Initiated",
             "DestinationIp",
             "DestinationHostname",
@@ -179,6 +180,7 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
             "ProcessId",
             "CommandLine",
             "ParentProcessGuid",
+            "ParentCommandLine",
             "ParentProcessId",
         ],
         4688 => &[
@@ -233,7 +235,12 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
             if let Some(&canonical) = keys.iter().find(|k| k.eq_ignore_ascii_case(key))
                 && let Some(text) = field.text()
             {
-                if matches!(id, 4698 | 4702) {
+                if canonical == "ParentCommandLine" {
+                    // Discard the raw argument list as soon as the pool is isolated.
+                    if let Some(pool) = super::process::worker_pool(text) {
+                        fields.insert("WorkerPool".to_owned(), pool.to_owned());
+                    }
+                } else if matches!(id, 4698 | 4702) {
                     // Do not retain XML or any task arguments.
                     if super::persistence::suspicious_task_xml(text) {
                         fields.insert("SuspiciousTask".to_owned(), "1".to_owned());
@@ -577,6 +584,12 @@ fn auxiliary_review(s: &mut Scan, event: &Event) {
             kind = "Process";
             details["Signal"] = json!("NetworkIOC");
             worker_id(&mut details, field("ProcessId"));
+            if event.id == 3
+                && event.record > 0
+                && let Some(guid) = super::process::worker_guid(field("ProcessGuid"))
+            {
+                details["WorkerGuid"] = json!(guid);
+            }
             if event.id == 22 {
                 "IIS 工作进程查询了微软通报的域名，不能证明已连接"
             } else {
@@ -957,7 +970,9 @@ pub(super) fn collect(s: &mut Scan) -> Vec<Event> {
         ("Sysmon22", SYSMON, &[22]),
         ("Security5156", "Security", &[5156]),
     ] {
-        collect_channel(s, &mut events, label, path, ids);
+        if !s.options.quick || label == "Update" {
+            collect_channel(s, &mut events, label, path, ids);
+        }
     }
     events
 }
@@ -1031,6 +1046,17 @@ mod tests {
         );
         assert_eq!(item.get("UtcTime"), "2026-12-10 03:29:59.857");
         assert_eq!(item.at.timestamp_subsec_nanos(), 12_345_600);
+    }
+
+    #[test]
+    fn parent_command_line_is_reduced_to_the_worker_pool() {
+        let item = sample(
+            "Sysmon1",
+            1,
+            r#"<Data Name="ParentCommandLine">C:\Windows\System32\inetsrv\w3wp.exe -ap "Site Pool" -v private</Data>"#,
+        );
+        assert_eq!(item.get("WorkerPool"), "Site Pool");
+        assert!(!item.fields.values().any(|v| v.contains("private")));
     }
 
     #[test]
@@ -1295,8 +1321,7 @@ mod tests {
     #[test]
     fn network_indicators_are_exact_directional_and_local_only() {
         let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
-        let image =
-            r#"<Data Name="Image">C:\private\w3wp.exe</Data><Data Name="ProcessId">31</Data>"#;
+        let image = r#"<Data Name="Image">C:\private\w3wp.exe</Data><Data Name="ProcessId">31</Data><Data Name="ProcessGuid">{12345678-abcd-1234-abcd-123456789abc}</Data>"#;
         let net =
             r#"<Data Name="Initiated">true</Data><Data Name="DestinationIp">103.169.206.73</Data>"#;
         let dns = r#"<Data Name="QueryName">I.JIANCAI008.COM.</Data>"#;
@@ -1331,6 +1356,11 @@ mod tests {
         assert_eq!(scan.data["Counts"]["Process"], 2);
         assert_eq!(scan.data["Counts"]["Inventory"], 1);
         assert_eq!(scan.data["Findings"][1]["Details"]["WorkerPID"], 31);
+        assert_eq!(
+            scan.data["Findings"][0]["Details"]["WorkerGuid"],
+            "{12345678-abcd-1234-abcd-123456789abc}"
+        );
+        assert!(scan.data["Findings"][1]["Details"]["WorkerGuid"].is_null());
         assert_eq!(
             scan.data["Findings"][2]["Details"]["Signal"],
             "NetworkOther"

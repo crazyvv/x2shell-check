@@ -2,12 +2,15 @@
 //! WSUS returns explicit locations. An OSS mapping only chooses an object path for an embedded package.
 #[path = "offers.rs"]
 mod offers;
+#[path = "offline.rs"]
+mod offline;
 #[path = "oss.rs"]
 mod oss;
 use super::wsus::{TransportError, TransportSecurity};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use offers::{MsuLookup, Offers};
+pub(crate) use offline::verify_offline;
 #[cfg(feature = "desktop")]
 pub(crate) use oss::{oss_config_summary, oss_labels};
 pub(super) use oss::{parse_oss_url, valid_oss_address};
@@ -550,7 +553,7 @@ fn retrieve(
         let (state, file, hash, message, diagnostic) = fetch(&url, &package);
         // Only retry an explicit HTTP 404/410, with the MSU for this KB.
         // Never substitute another KB or bypass integrity or policy errors.
-        if state == "MISSING" && package.is_cab() {
+        if state == "MISSING" && package.is_cab() && !super::transfer::cancelled() {
             row["CabMissing"] = json!(true);
             if let Some(raw) = message {
                 row["CabServerMessage"] = Value::String(raw);
@@ -800,6 +803,10 @@ fn stage_session(
                 if items[n]["State"] != "PLANNED" {
                     continue;
                 }
+                if super::transfer::cancelled() {
+                    items[n]["State"] = json!("CANCELLED");
+                    continue;
+                }
                 // Only the automatic plan has prerequisite ordering. A manual request
                 // can retrieve a single file even for a different, already patched host.
                 if automatic {
@@ -831,20 +838,22 @@ fn stage_session(
             }
         })
     };
-    if locations.is_err() {
+    let stopped = super::transfer::cancelled();
+    if locations.is_err() || stopped {
         for row in &mut items {
-            if row["State"] == "PLANNED" {
-                row["State"] = json!("WSUS_ERROR");
+            if row["State"] == "PLANNED" || (stopped && row["State"] == "WSUS_ERROR") {
+                row["State"] = json!(if stopped { "CANCELLED" } else { "WSUS_ERROR" });
             }
         }
     }
-    let state = if locations.is_err() || items.iter().any(|i| i["State"] == "WSUS_ERROR") {
-        "WSUS_ERROR"
-    } else if items.iter().all(success) {
-        "READY"
-    } else {
-        "INCOMPLETE"
-    };
+    let state =
+        if !stopped && (locations.is_err() || items.iter().any(|i| i["State"] == "WSUS_ERROR")) {
+            "WSUS_ERROR"
+        } else if items.iter().all(success) {
+            "READY"
+        } else {
+            "INCOMPLETE"
+        };
     let mut outcome = result(
         state,
         origin,
@@ -869,7 +878,7 @@ fn stage_session(
     outcome["AllowWsusRegistration"] = json!(settings.allow_registration);
     outcome["RegistrationAttempted"] = json!(attempted);
     outcome["Registered"] = json!(registered);
-    if let Err(error) = locations {
+    if !stopped && let Err(error) = locations {
         outcome["Diagnostic"] = super::wsus::endpoint_diagnostic(&error, origin);
     } else if let Some(problem) = items.iter().find_map(|i| i.get("Diagnostic")) {
         outcome["Diagnostic"] = problem.clone();
@@ -953,6 +962,7 @@ pub(super) fn actionable(downloads: &Value) -> bool {
                             | "ACCESS_DENIED"
                             | "SOURCE_REJECTED"
                             | "HTTP_CONTENT_DISABLED"
+                            | "CANCELLED"
                             | "HASH_ERROR"
                             | "SIGNATURE_ERROR"
                             | "FAILED"
@@ -1085,6 +1095,7 @@ fn probe_host<T>(
     origin: &str,
     settings: WsusOptions,
     ip: &str,
+    download: bool,
     inspect: impl FnOnce(&Offers, &mut MsuLookup<'_>) -> Result<T>,
 ) -> Result<T> {
     let (host, port) = origin_parts(origin).ok_or(TransportError("DNS_PRIVATE", 0))?;
@@ -1099,14 +1110,18 @@ fn probe_host<T>(
         packages,
         security.https && !security.skip_certificate_check,
         registration,
-        |path, action, xml| super::transfer::post(host, port, ip, path, action, xml, security),
+        |path, action, xml| {
+            if download && !super::transfer::accepting_requests() {
+                return Err(TransportError("Cancelled", 0).into());
+            }
+            super::transfer::post(host, port, ip, path, action, xml, security)
+        },
         inspect,
     )
 }
 
-#[cfg(any(feature = "desktop", test))]
+#[cfg(feature = "desktop")]
 impl CatalogGroup {
-    #[cfg(feature = "desktop")]
     pub fn query(&self, input: &str, settings: WsusOptions) -> String {
         if settings.oss {
             return oss::query_summary(self, input, settings.oss_hash);
@@ -1118,9 +1133,14 @@ impl CatalogGroup {
             return "请填写 WSUS 地址 / Enter a WSUS address.".into();
         };
         let mut summary = match resolve(host, port).and_then(|ip| {
-            probe_host(&self.packages, &origin, settings, &ip, |offers, _| {
-                Ok(self.query_summary(offers, &origin, settings))
-            })
+            probe_host(
+                &self.packages,
+                &origin,
+                settings,
+                &ip,
+                false,
+                |offers, _| Ok(self.query_summary(offers, &origin, settings)),
+            )
         }) {
             Ok(summary) => summary,
             Err(err) => {
@@ -1202,6 +1222,7 @@ fn transfer_order(
                 origin,
                 settings,
                 pin.get().unwrap(),
+                true,
                 |offers, msu| {
                     process(offers, msu);
                     Ok(())

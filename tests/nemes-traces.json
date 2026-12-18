@@ -150,7 +150,7 @@
       {"Kind": "Incident", "t": 0, "Signal": "CompileChain"}
     ],
     "gaps": [], "host": "CORRELATED", "links": 0,
-    "Framework": {"IncidentState": "CORRELATED"},
+    "Framework": {"IncidentState": "REVIEW", "Attribution":"HOST_ONLY"},
     "IIS": {"IncidentState": "NO_INDICATORS"}
   },
   {
@@ -207,7 +207,7 @@
     ],
     "gaps": [], "host": "CORRELATED", "links": 0,
     "Framework": {"IncidentState": "NO_INDICATORS"},
-    "IIS": {"IncidentState": "CORRELATED", "NetworkCount": 1, "ProcessCount": 1}
+    "IIS": {"IncidentState": "REVIEW", "Attribution":"HOST_ONLY", "NetworkCount": 1, "ProcessCount": 1}
   },
   {
     "name": "WFP boundary",
@@ -219,7 +219,7 @@
     ],
     "gaps": [], "host": "CORRELATED", "links": 0,
     "Framework": {"IncidentState": "NO_INDICATORS"},
-    "IIS": {"IncidentState": "CORRELATED", "NetworkCount": 1, "ProcessCount": 1}
+    "IIS": {"IncidentState": "REVIEW", "Attribution":"HOST_ONLY", "NetworkCount": 1, "ProcessCount": 1}
   },
   {
     "name": "DNS is not a connection",
@@ -304,5 +304,192 @@
     "gaps": [], "host": "REVIEW", "links": 0,
     "Framework": {"IncidentState": "NO_INDICATORS"},
     "IIS": {"IncidentState": "REVIEW", "NetworkCount": 1, "ProcessCount": 1}
+  },
+  {
+    "name": "unique site and worker with no Defender",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3}
+    ],
+    "gaps": ["DefenderScope"], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "INCOMPLETE"},
+    "IIS": {"IncidentState": "CORRELATED", "Attribution": "SITE_LINKED"}
+  },
+  {
+    "name": "later unrelated request cannot displace an earlier matching site",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Request", "t": 10, "Signal": "RequestIIS", "SiteId": 3, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "CORRELATED", "Attribution": "SITE_LINKED"}
+  },
+  {
+    "name": "known mismatched W3C site even with family alert",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 3, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3},
+      {"Kind": "Defender", "t": 1, "Signal": "DefenderIIS"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "Attribution": "UNVERIFIED", "ProcessCount": 0, "NetworkCount": 0}
+  },
+  {
+    "name": "same PID reused with different Sysmon GUID",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef654321}", "EventId": 3},
+      {"Kind": "Defender", "t": 1, "Signal": "DefenderIIS"}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "Attribution": "UNVERIFIED"}
+  },
+  {
+    "name": "shared pool loses site attribution and no family alert",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 0},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "Attribution": "UNVERIFIED"}
+  },
+  {
+    "name": "same worker and site with DNS only",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 22}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "Attribution": "UNVERIFIED"}
+  },
+  {
+    "name": "time and worker without site do not assign an entry point",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 0},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3},
+      {"Kind": "Defender", "t": 1, "Signal": "DefenderIIS"}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "NO_INDICATORS"},
+    "IIS": {"IncidentState": "REVIEW", "Attribution": "HOST_ONLY"}
+  },
+  {
+    "name": "shared request cannot establish a specific entry point",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestBoth", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "REVIEW", "Attribution": "UNVERIFIED"},
+    "IIS": {"IncidentState": "REVIEW", "Attribution": "UNVERIFIED"}
+  },
+  {
+    "name": "framework chain after request in same site",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework", "SiteId": 2, "Source": "IISLog", "Status": "500"},
+      {"Kind": "Incident", "t": 50, "Signal": "CompileChain", "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "WorkerPID": 17, "SiteId": 2, "ChainDurationMs": 40000}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "CORRELATED", "Attribution": "SITE_LINKED"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "request appeared after first compilation",
+    "steps": [
+      {"Kind": "Request", "t": 20, "Signal": "RequestFramework", "SiteId": 2, "Source": "IISLog", "Status": "500"},
+      {"Kind": "Incident", "t": 50, "Signal": "CompileChain", "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "WorkerPID": 17, "SiteId": 2, "ChainDurationMs": 40000}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "REVIEW", "Attribution": "HOST_ONLY"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "request from another site cannot explain compilation",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework", "SiteId": 3, "Source": "IISLog", "Status": "500"},
+      {"Kind": "Incident", "t": 50, "Signal": "CompileChain", "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "WorkerPID": 17, "SiteId": 2, "ChainDurationMs": 40000}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "REVIEW", "Attribution": "HOST_ONLY"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "blocked request cannot explain compilation",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework", "SiteId": 2, "Source": "IISLog", "Status": "403"},
+      {"Kind": "Incident", "t": 50, "Signal": "CompileChain", "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "WorkerPID": 17, "SiteId": 2, "ChainDurationMs": 40000}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "REVIEW", "Attribution": "HOST_ONLY"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "rejected HTTPERR request cannot explain compilation",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework", "SiteId": 2, "Source": "HTTPERR", "Status": "500"},
+      {"Kind": "Incident", "t": 50, "Signal": "CompileChain", "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "WorkerPID": 17, "SiteId": 2, "ChainDurationMs": 40000}
+    ],
+    "gaps": [], "host": "CORRELATED", "links": 0,
+    "Framework": {"IncidentState": "REVIEW", "Attribution": "HOST_ONLY"},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "cross-site file change stays separate",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestFramework", "SiteId": 2, "Source": "IISLog", "Status": "500"},
+      {"Kind": "WebShell", "t": 4, "SiteId": 3}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState": "ATTEMPT", "FollowOnCount": 0},
+    "IIS": {"IncidentState": "NO_INDICATORS"}
+  },
+  {
+    "name": "inconsistent worker PID blocks even a matching pair",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3},
+      {"Kind": "Process", "t": 90, "Signal": "NetworkIOC", "WorkerPID": 21, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState":"NO_INDICATORS"},
+    "IIS": {"IncidentState":"REVIEW","Attribution":"UNVERIFIED"}
+  },
+  {
+    "name": "conflicting site for one worker blocks correlation",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 3},
+      {"Kind": "Process", "t": 92, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 9}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState":"NO_INDICATORS"},
+    "IIS": {"IncidentState":"REVIEW","Attribution":"UNVERIFIED"}
+  },
+  {
+    "name": "WFP cannot supply a worker GUID",
+    "steps": [
+      {"Kind": "Request", "t": 0, "Signal": "RequestIIS", "SiteId": 2, "AuthAnomaly": true, "Source": "IISLog", "Status": "200"},
+      {"Kind": "Process", "t": 30, "Signal": "Child", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "SiteId": 2},
+      {"Kind": "Process", "t": 60, "Signal": "NetworkIOC", "WorkerPID": 17, "WorkerGuid": "{34567890-1234-4321-abcd-abcdef123456}", "EventId": 5156}
+    ],
+    "gaps": [], "host": "REVIEW", "links": 0,
+    "Framework": {"IncidentState":"NO_INDICATORS"},
+    "IIS": {"IncidentState":"REVIEW","Attribution":"UNVERIFIED"}
   }
 ]

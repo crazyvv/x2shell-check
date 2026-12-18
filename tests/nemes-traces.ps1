@@ -22,7 +22,7 @@ foreach ($case in $cases) {
             $actual=$d.$side.($field.Name)
             if ($actual -cne $field.Value) { throw "$($case.name) $side $($field.Name) = $actual, expected $($field.Value)" }
         }
-        foreach ($key in 'IncidentStateEn','IncidentAdviceEn','CoverageStateEn') {
+        foreach ($key in 'IncidentStateEn','IncidentAdviceEn','CoverageStateEn','AttributionEn') {
             if ($d.$side.$key -notmatch '^[\x20-\x7e]+$') { throw "$($case.name) $side $key translation" }
         }
     }

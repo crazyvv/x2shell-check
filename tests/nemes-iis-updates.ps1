@@ -47,7 +47,7 @@ function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
     }
 }
 function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='2026-12-12',$line='4.8.1',$eventKB='',
-                          [switch]$failCbs,[switch]$NoIis,[switch]$NoNet35,[switch]$NoFramework) {
+                          [switch]$failCbs,[switch]$NoIis,[switch]$ComponentsOnly,[switch]$NoNet35,[switch]$NoFramework) {
     $reads=@{QFE=0; CBS=0; WU=0}
     $r=New-Check
     $r.BootUtc='2026-12-14T13:00:00Z'
@@ -55,6 +55,7 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     $r.Build=$build; $r.ProductType=$product; $r.UBR=$ubr
     $r.Elevated=$true
     $r.WebServiceInstalled=$r.IISInstalled=$r.WebRoleInstalled=(!$NoIis)
+    if ($ComponentsOnly) { $r.IISInstalled=$true }
     $r.Net35Known=$true
     $r.Net35=!$NoFramework -and !$NoNet35
     $r.Net4=if ($NoFramework) { '未安装' } else { $line }
@@ -62,11 +63,24 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     $r.FrameworkInstalled=$r.Net35 -or $r.Net4Installed
     $r.Baseline=Get-Baseline $build $product $r.Net4 $r.Net35
     Get-UpdateEvidence
-    $expectedReads=[int](!$NoIis -or $null -ne $r.Baseline)
+    $expectedReads=[int](!$NoIis -or $ComponentsOnly -or $null -ne $r.Baseline)
     Assert-OsUpdate ($reads.QFE -eq $expectedReads -and $reads.CBS -eq $expectedReads -and $reads.WU -eq $expectedReads) 'only read inventory once when updates apply'
     Assert-OsUpdate ($r.IISUpdates.Count -eq [int](!$NoIis)) 'select a Windows update only with IIS'
     $r
 }
+$components=Read-TestUpdates @() 10200 -NoIis -ComponentsOnly -NoFramework
+$advisory=Get-Decision $components
+Assert-OsUpdate ($components.IISMaintenance.BelowBaseline -and !$components.IISBaseline -and
+    $advisory.ExitCode -eq 0 -and $advisory.IIS.PatchState -eq 'NOT_APPLICABLE' -and
+    $advisory.IIS.PatchStateZh -eq '不涉及，建议升级补丁' -and $advisory.IIS.AdviceEn -match 'recommended' -and
+    $advisory.IIS.Restart -eq 'NOT_APPLICABLE' -and !$advisory.Plan.KBs -and !$advisory.Plan.MissingKBs) 'optional maintenance never enters the required plan'
+foreach ($kb in 'KB5143579','KB5143899','KB5144098') {
+    $registered=Read-TestUpdates $kb 10191 -qfeDay '2026-12-15' -NoIis -ComponentsOnly -NoFramework
+    $a=Get-IisDecision $registered
+    Assert-OsUpdate ($registered.IISMaintenance.Found -and $a.PatchStateZh -eq '不涉及' -and $a.AdviceEn -match 'registered') 'registered cumulative or hotpatch maintenance'
+}
+$uncertain=Read-TestUpdates @() 10200 -NoIis -ComponentsOnly -NoFramework -failCbs
+Assert-OsUpdate ((Get-IisDecision $uncertain).PatchStateZh -eq '不涉及' -and $uncertain.IISMaintenance.Incomplete) 'incomplete evidence does not assert a missing KB'
 $onlyNet=Read-TestUpdates 'KB5137299' 10251
 Assert-OsUpdate ($onlyNet.Restart -eq 'VERIFIED' -and $onlyNet.IISRestart -eq 'UNKNOWN' -and
     !$onlyNet.IISUpdates[0].Found -and !$onlyNet.Gaps.Count) 'do not reuse the .NET update or its restart for IIS'
@@ -145,3 +159,53 @@ foreach ($case in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nemes-dual
     }
 }
 Write-Host 'PASS  Dual-CVE decisions and combined KBs / 双漏洞结论及合并补丁清单通过'
+
+& (Join-Path $PSScriptRoot 'nemes-host-manifests.ps1')
+
+foreach ($case in @(
+    @(26100,3,'24H2','MATCHED'),@(26100,1,'24h2','MATCHED'),@(20348,2,'','MATCHED'),
+    @(26300,1,'26H1','CONFLICT'),@(9600,3,'','LEGACY'),@(28001,1,'26H1','UNCOVERED'),@(0,0,'','UNKNOWN')
+)) {
+    $profile=Get-NemesHostProfile $case[0] $case[1] $case[0] $case[2] $null
+    Assert-OsUpdate ($profile.State -eq $case[3] -and $profile.ReasonEn -and $profile.ReasonZh) "OS evidence $case"
+}
+Assert-OsUpdate ((Get-NemesHostProfile 26300 1 26100 '26H2' 10253).State -eq 'CONFLICT') 'registry / active build mismatch'
+& {
+    function Read-Registry($Key,$Bits) {
+        if ($Key.EndsWith('\v3.5')) { return @{Install=1} }
+        if ($Key.EndsWith('\v4\Full')) {
+            if ($Bits -eq 32) { return @{Install=1;Release=528049} }
+            if ($view64 -eq 'DENIED') { throw 'simulated denial' }
+            return $view64
+        }
+        throw 'unexpected profile'
+    }
+    function Get-TestViews($view64) {
+        $r=New-Check
+        $r.Build=20348; $r.ProductType=3
+        $r.HostProfile=Get-NemesHostProfile 20348 3 20348 '21H2' 6019
+        Get-FrameworkEvidence
+        Set-NemesFrameworkProfile
+        $r
+    }
+    $single=Get-TestViews $null
+    Assert-OsUpdate ($single.Net4 -eq '4.8' -and $single.HostProfile.FrameworkState -eq 'SINGLE') '32-bit view only'
+    $both=Get-TestViews @{Install=1;Release=533320}
+    Assert-OsUpdate (!$both.Baseline -and $both.HostProfile.FrameworkState -eq 'CONFLICT' -and
+        $both.HostProfile.FrameworkEn -match '533320' -and $both.HostProfile.FrameworkEn -match '528049') 'do not choose larger Release'
+    $denied=Get-TestViews 'DENIED'
+    Assert-OsUpdate (!$denied.Baseline -and $denied.HostProfile.FrameworkState -eq 'UNKNOWN') 'access denied is not absence'
+}
+foreach ($case in @(@(3,33923,'KB5143994'),@(1,10191,'KB5144098'))) {
+    $product,$revision,$kb=$case
+    $hot=Read-TestUpdates $kb $revision 26100 $product -qfeDay '2026-12-15' -NoFramework
+    Assert-OsUpdate ($hot.IISRestart -eq 'NOT_REQUIRED' -and $hot.PatchTimeline[0].Source -eq 'HOTPATCH' -and
+        $hot.PatchTimeline[0].ReasonEn.Contains($kb) -and (Get-IisDecision $hot).PatchState -eq 'PATCHED') "verified cumulative hotpatch $kb"
+    $missing=Read-TestUpdates 'KB0000000' $revision 26100 $product -qfeDay '2026-12-15' -NoFramework
+    Assert-OsUpdate ($missing.IISRestart -eq 'UNKNOWN' -and (Get-IisDecision $missing).PatchState -eq 'UNKNOWN') 'revision without registration'
+    $wrong=Read-TestUpdates $kb ($revision+1) 26100 $product -qfeDay '2026-12-15' -NoFramework
+    Assert-OsUpdate ($wrong.IISRestart -ne 'NOT_REQUIRED' -and (Get-IisDecision $wrong).PatchState -eq 'UNKNOWN') 'different active revision'
+}
+Assert-OsUpdate ($only35.PatchTimeline[0].Source -eq 'SUPERSEDING' -and
+    $only35.PatchTimeline[0].ReasonZh -match 'KB5134786.*KB5143581.*本地.*启动') 'merged KB timeline'
+Write-Host 'PASS  Host profiles and reboot timeline / 系统版本和启动时间线通过'

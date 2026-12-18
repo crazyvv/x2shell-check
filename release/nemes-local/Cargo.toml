@@ -1,6 +1,6 @@
 [package]
 name = "nemes-local"
-version = "2.7.0"
+version = "2.8.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -48,7 +48,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry", "Win32_System_Services", "Win32_System_SystemInformation",
     "Win32_Globalization", "Wdk_System_SystemServices",
     "Win32_System_Threading", "Win32_System_WindowsProgramming",
-    "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Gdi", "Win32_System_LibraryLoader",
 ] }
 

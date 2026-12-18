@@ -8,6 +8,10 @@ use crate::{
         DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, WSUS_BUTTON, cve_views, source_status,
     },
 };
+use crate::{
+    desk::{self, Lang},
+    nemes_local::transfer,
+};
 use anyhow::{Result, anyhow};
 use std::{
     io,
@@ -177,13 +181,95 @@ enum Worker {
 // Keep its progress independent of the assessment and the report controls.
 #[derive(Default)]
 struct State {
+    lang: Lang,
+    page: usize,
+    latest: String,
     settings: crate::nemes_local::WsusOptions,
     scan: Option<Result<Assessment>>,
     worker: Option<Worker>,
     actions: Actions,
 }
 
+const TABS: [(&str, &str); 7] = [
+    ("综合概览", "Overview"),
+    ("环境检测", "Environment"),
+    ("入侵排查", "Indicators"),
+    ("修复方案", "Remediation"),
+    ("下载配置", "Downloads"),
+    ("复验报告", "Verification"),
+    ("关于", "About"),
+];
+
+fn windows_lines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 impl State {
+    fn page_text(&self, days: u32, url: &str) -> String {
+        let l = self.lang;
+        if self.page == 6 {
+            return desk::about(l);
+        }
+        if self.page == 4 {
+            let help=l.pair("在下方选择下载配置，或校验本地文件或目录。补丁仅供手动安装。","Choose Download settings below, or verify a local file or folder. Installation is manual.");
+            return format!(
+                "{}\n{}\n{}",
+                self.latest,
+                source_status(url, self.settings.oss),
+                help
+            );
+        }
+        let Some(check) = self.assessment() else {
+            return format!("IIS-check   ·   CVE-2026-142748   ·   CVE-2026-105519\n\n{}   {days}\n\n{}\n\n{}",
+                l.pair("回溯天数","Lookback days"),
+                l.pair("快速检查核对组件和补丁。管理员深度检查还会排查入侵线索。","Quick scan checks components and updates. Administrator deep scan also reviews signs of intrusion."),
+                l.pair("按 Enter 开始检查。仅按 F8 或点击生成报告时保存结果。","Press Enter to start. Only F8 or the export button saves results."));
+        };
+        let d = &check.data;
+        match self.page {
+            1 => desk::environment(d, l),
+            2 => {
+                let mut body = desk::attribution(d, l);
+                if let Some(v) = crate::ui::host_timeline(d) {
+                    body.push_str(&format!("\n{v}"))
+                }
+                for f in d["Findings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["Kind"] != "Inventory")
+                {
+                    body.push_str(&format!(
+                        "\n{}    {}\n{}",
+                        f["Utc"].as_str().unwrap_or(""),
+                        l.pair(
+                            f["Rule"].as_str().unwrap_or(""),
+                            f["RuleEn"].as_str().unwrap_or("")
+                        ),
+                        l.pair(
+                            f["Evidence"].as_str().unwrap_or(""),
+                            f["EvidenceEn"].as_str().unwrap_or("")
+                        )
+                    ));
+                }
+                for gap in d["GapGuide"].as_array().into_iter().flatten() {
+                    body.push_str(&format!(
+                        "\n{}   {}",
+                        gap["Area"].as_str().unwrap_or(""),
+                        l.pair(
+                            gap["Reason"].as_str().unwrap_or(""),
+                            gap["ReasonEn"].as_str().unwrap_or("")
+                        )
+                    ));
+                }
+                body
+            }
+            3 => desk::remediation(d, l),
+            5 => desk::comparison(&d["Comparison"], l),
+            _ => desk::overview(d, l),
+        }
+    }
+
     fn assessment(&self) -> Option<&Assessment> {
         self.scan.as_ref()?.as_ref().ok()
     }
@@ -223,19 +309,21 @@ impl State {
         let check = self.scan.as_mut().and_then(|r| r.as_mut().ok());
         let has_scan = check.is_some();
         let view = crate::ui::DownloadResult::finish(result, check);
-        self.actions = view.actions;
-        if let Some(problem) = view.problem {
-            format!(
-                "{}\n{problem}\n\n{}\n\n",
-                crate::ui::DOWNLOAD_PROBLEM,
-                view.details
-            )
-            .replace('\n', "\r\n")
+        let (problem, details) = view.display(self.lang);
+        let text = if let Some(problem) = problem {
+            let heading = if self.lang == Lang::Both {
+                crate::ui::DOWNLOAD_PROBLEM.into()
+            } else {
+                self.lang.pair("下载未完成", "Download incomplete")
+            };
+            windows_lines(&format!("{heading}\n{problem}\n\n{details}\n\n"))
         } else if has_scan {
             String::new()
         } else {
-            format!("{}\r\n\r\n", view.details.replace('\n', "\r\n"))
-        }
+            format!("{}\r\n\r\n", windows_lines(details))
+        };
+        self.actions = view.actions;
+        text
     }
 }
 
@@ -397,9 +485,13 @@ pub(super) fn launch() -> Result<i32> {
                     w!("EDIT"),
                     WS_EX_CLIENTEDGE,
                     WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
-                    16,
-                    376,
+                    55,
+                    298,
                 ),
+                33..=39 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44),
+                32 => (w!("BUTTON"), 0, WS_TABSTOP, 6, 44),
+                24..=29 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 356, 41),
+                30..=31 => (w!("BUTTON"), 0, WS_TABSTOP, 400, 34),
                 16 | 19 | 20 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
                 21..=23 => (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, 400, 34),
                 // The address is selectable even when it is wider than the window.
@@ -464,7 +556,26 @@ pub(super) fn launch() -> Result<i32> {
         let manual = control(21, install_actions::MANUAL, 16, 240)?;
         let commands = control(22, install_actions::COMMANDS, 261, 245)?;
         let links = control(23, install_actions::LINKS, 511, 297)?;
+        let lang_button = control(32, "", 725, 83)?;
+        let mut tabs = vec![];
+        for i in 0..TABS.len() {
+            tabs.push(control(33 + i, "", 16 + 101 * i as i32, 98)?);
+        }
+        let quick = control(24, "", 16, 115)?;
+        let deep = control(25, "", 134, 144)?;
+        let local_file = control(26, "", 281, 116)?;
+        let local_dir = control(27, "", 400, 126)?;
+        let compare = control(28, "", 529, 121)?;
+        let missing = control(29, "", 653, 155)?;
+        let pause = control(30, "暂停 / Pause", 261, 245)?;
+        let cancel = control(31, "取消下载 / Cancel transfer", 511, 297)?;
         let refresh_download = |state: &State, url: &str| {
+            let transferring = matches!(state.worker, Some(Worker::Downloading(_)));
+            for b in [pause, cancel] {
+                ShowWindow(b, if transferring { SW_SHOWNA } else { SW_HIDE });
+                EnableWindow(b, transferring as i32);
+            }
+            set_text(pause, "暂停 / Pause");
             let (enabled, hint) = state.download_status(url);
             EnableWindow(download, enabled as i32);
             let visible = state.actions.available();
@@ -485,8 +596,27 @@ pub(super) fn launch() -> Result<i32> {
         };
         let lock_controls = || {
             SetFocus(body);
+            for &tab in &tabs {
+                EnableWindow(tab, 0);
+            }
             for button in [
-                report, folder, scan, lookback, wsus, download, packages, manual, commands, links,
+                lang_button,
+                quick,
+                deep,
+                local_dir,
+                local_file,
+                compare,
+                missing,
+                report,
+                folder,
+                scan,
+                lookback,
+                wsus,
+                download,
+                packages,
+                manual,
+                commands,
+                links,
                 exit,
             ] {
                 EnableWindow(button, 0);
@@ -496,48 +626,93 @@ pub(super) fn launch() -> Result<i32> {
             let check = state.assessment();
             EnableWindow(report, check.is_some() as i32);
             EnableWindow(folder, check.is_some_and(|c| c.folder.is_some()) as i32);
-            for button in [scan, lookback, wsus, packages, exit] {
+            EnableWindow(compare, check.is_some() as i32);
+            EnableWindow(
+                missing,
+                check.is_some_and(|c| c.download_input()["MissingPlanAvailable"] == true) as i32,
+            );
+            for (i, &tab) in tabs.iter().enumerate() {
+                EnableWindow(tab, (state.page != i) as i32);
+            }
+            for button in [
+                scan,
+                lookback,
+                wsus,
+                packages,
+                exit,
+                quick,
+                deep,
+                local_file,
+                local_dir,
+                lang_button,
+            ] {
                 EnableWindow(button, 1);
             }
             refresh_download(state, url);
         };
-        let ready = |days: u32| {
-            format!(
-                "NemesIIS   本机自查 / Local check    ·    尚未扫描 / Not scanned\r\n\r\n\
-                 Windows 原生窗口 / Native Windows UI\r\n\
-                 点击“回溯”切换 7、14、30、90 天，点击“开始扫描”或按 Enter。\r\n\
-                 Select Days to cycle through 7, 14, 30 or 90 days. Click Start scan or press Enter.\r\n\r\n\
-                 检查范围 / Scope\r\n\
-                 CVE-2026-142748   ·   .NET Framework\r\n\
-                 CVE-2026-105519   ·   Windows IIS\r\n\
-                 分别核对补丁和整机重启记录，排查近 {days} 天的入侵线索。\r\n\
-                 Verify each update and reboot. Review the past {days} days for signs of intrusion.\r\n\r\n\
-                 扫描全程离线。也可直接点击“下载补丁”，选择要保存的补丁包。\r\n\
-                 Scans are offline. Select Download patches any time to choose packages to save.\r\n\r\n\
-                 本机报告 / Local reports\r\n\
-                 扫描结果仅保留在内存。点击“生成并查看报告”或按 F8 后才会保存 HTML、JSON 和 CSV。\r\n\
-                 Results stay in memory until you choose to export them.\r\n\
-                 Click Generate and view report or press F8 to save HTML, JSON and CSV."
-            )
-        };
         let show_result = |state: &State, url: &str, days: u32, mut notice: String| {
+            let l = state.lang;
+            set_text(lang_button, l.label());
+            for (i, &button) in tabs.iter().enumerate() {
+                set_text(button, &l.pair(TABS[i].0, TABS[i].1).replace(" / ", "\r\n"));
+            }
+            for (b, zh, en) in [
+                (quick, "快速检查", "Quick scan"),
+                (deep, "管理员深度检查", "Admin deep scan"),
+                (local_file, "本地验包", "Verify file"),
+                (local_dir, "验包目录", "Verify folder"),
+                (compare, "对比旧报告", "Compare"),
+                (missing, "下载全部缺项", "Download missing"),
+            ] {
+                set_text(b, &l.pair(zh, en).replace(" / ", "\r\n"))
+            }
+            for (b, txt) in [
+                (wsus, WSUS_BUTTON),
+                (download, DOWNLOAD_BUTTON),
+                (packages, crate::ui::PACKAGES_BUTTON),
+                (report, REPORT_BUTTON),
+                (folder, "目录 / Folder"),
+                (exit, "退出 / Exit"),
+                (manual, install_actions::MANUAL),
+                (commands, install_actions::COMMANDS),
+                (links, install_actions::LINKS),
+            ] {
+                if let Some((zh, en)) = txt.split_once(" / ") {
+                    set_text(b, &l.pair(zh, en))
+                }
+            }
+            set_text(lookback, &format!("{} {days}", l.pair("回溯", "Days")));
             let title = match &state.scan {
                 Some(Ok(check)) => {
-                    notice.push_str(&summary(check, notice.is_empty()));
-                    set_text(scan, "重新扫描 / Rescan");
+                    set_text(scan, &l.pair("重新扫描", "Rescan"));
                     format!("NemesIIS Local | Result {}", check.code)
                 }
                 Some(Err(err)) => {
-                    notice.push_str(&format!("自查失败 / Check failed\r\n\r\n{err:#}"));
-                    set_text(scan, "重试 / Retry");
-                    "NemesIIS Local | Error".to_owned()
+                    notice.push_str(&format!(
+                        "{}\n{err:#}\n\n",
+                        l.pair("自查失败", "Check failed")
+                    ));
+                    set_text(scan, &l.pair("重试", "Retry"));
+                    "NemesIIS Local | Error".into()
                 }
                 None => {
-                    notice.push_str(&ready(days));
-                    "NemesIIS Local | Ready".to_owned()
+                    set_text(scan, &l.pair("开始扫描", "Start scan"));
+                    "NemesIIS Local | Ready".into()
                 }
             };
-            show_from_start(body, &state.result_text(notice));
+            if state.page == 0
+                && let Some(check) = state.assessment()
+                && l == Lang::Both
+            {
+                if check.data["CheckMode"] == "QUICK" {
+                    notice.push_str("快速检查未排查入侵 / Quick mode omits intrusion checks.\r\n")
+                }
+                notice.push_str(&summary(check, notice.is_empty()));
+                notice.push_str(&format!("\n{}", desk::remediation(&check.data, l)));
+            } else {
+                notice.push_str(&state.page_text(days, url));
+            }
+            show_from_start(body, &windows_lines(&state.result_text(notice)));
             unlock_controls(state, url);
             set_text(hwnd, &title);
         };
@@ -551,9 +726,16 @@ pub(super) fn launch() -> Result<i32> {
             )
         };
         let mut state = State::default();
+        let deep_request = desk::requested_deep_days();
+        if let Some(n) = deep_request {
+            days = n;
+        }
         show_result(&state, &wsus_url, days, String::new());
         ShowWindow(hwnd, SW_SHOW);
         SetFocus(scan);
+        if deep_request.is_some() {
+            PostMessageW(hwnd, ACTION, 0, deep as LPARAM);
+        }
         let mut msg = MSG::default();
         loop {
             match GetMessageW(&mut msg, hwnd, 0, 0) {
@@ -582,6 +764,10 @@ pub(super) fn launch() -> Result<i32> {
                         String::new()
                     }
                     Some(Worker::Downloading(updates)) => {
+                        let value = transfer::download_progress().label();
+                        if !value.is_empty() {
+                            set_text(source_note, &value)
+                        }
                         let completed = match updates.try_recv() {
                             Ok(DownloadUpdate::Progress(line)) => {
                                 set_text(body, &line.replace('\n', "\r\n"));
@@ -593,7 +779,17 @@ pub(super) fn launch() -> Result<i32> {
                                 "下载线程意外退出 / Download worker stopped unexpectedly"
                             )),
                         };
-                        state.finish_download(completed)
+                        let note = state.finish_download(completed);
+                        state.latest = if note.is_empty() {
+                            state
+                                .assessment()
+                                .map(|c| download_lines(&c.data))
+                                .unwrap_or_default()
+                        } else {
+                            note
+                        };
+                        state.page = 4;
+                        String::new()
                     }
                     None => continue,
                 };
@@ -602,6 +798,26 @@ pub(super) fn launch() -> Result<i32> {
                 show_result(&state, &wsus_url, days, notice);
             } else if msg.hwnd == hwnd && matches!(msg.message, ACTION | ENTER) {
                 if state.worker.is_some() {
+                    if matches!(state.worker, Some(Worker::Downloading(_))) && msg.message == ACTION
+                    {
+                        let pressed = msg.lParam as HWND;
+                        if pressed == pause {
+                            let paused = !transfer::download_progress().paused;
+                            transfer::pause_download(paused);
+                            set_text(
+                                pause,
+                                if paused {
+                                    "继续 / Resume"
+                                } else {
+                                    "暂停 / Pause"
+                                },
+                            );
+                        } else if pressed == cancel {
+                            transfer::cancel_download();
+                            EnableWindow(pause, 0);
+                            EnableWindow(cancel, 0);
+                        }
+                    }
                     continue;
                 }
                 let source = if msg.message == ENTER {
@@ -617,12 +833,29 @@ pub(super) fn launch() -> Result<i32> {
                     // Without an assessment there is no security verdict, even after a successful download.
                     return Ok(state.assessment().map_or(3, |check| check.code));
                 }
-                if source == lookback {
-                    days = crate::ui::next_lookback(days);
-                    set_text(lookback, &days_label(days));
-                    if state.scan.is_none() && !state.actions.available() {
-                        set_text(body, &ready(days));
+                if let Some(i) = tabs.iter().position(|&b| b == source) {
+                    state.page = i;
+                    show_result(&state, &wsus_url, days, String::new());
+                    SetFocus(body);
+                } else if source == lang_button {
+                    state.lang = state.lang.next();
+                    show_result(&state, &wsus_url, days, String::new());
+                } else if source == compare {
+                    if let Some(Ok(check)) = &mut state.scan {
+                        match desk::compare(&check.data) {
+                            Ok(Some(diff)) => {
+                                check.data["Comparison"] = diff;
+                                check.folder = None;
+                                state.page = 5;
+                                show_result(&state, &wsus_url, days, String::new());
+                            }
+                            Ok(None) => {}
+                            Err(e) => set_text(source_note, &format!("{e:#}")),
+                        }
                     }
+                } else if source == lookback {
+                    days = crate::ui::next_lookback(days);
+                    show_result(&state, &wsus_url, days, String::new());
                     SetFocus(scan);
                 } else if source == packages {
                     if let Err(err) = crate::open_packages() {
@@ -662,13 +895,19 @@ pub(super) fn launch() -> Result<i32> {
                         set_text(source_note, &format!("{err:#}"));
                     }
                     SetFocus(manual);
-                } else if source == download {
+                } else if [download, local_file, local_dir, missing].contains(&source) {
                     lock_controls();
                     let started = if SetTimer(hwnd, 1, 120, None) == 0 {
                         Err(io::Error::last_os_error().into())
                     } else {
                         let input = state.assessment().map(Assessment::download_input);
-                        crate::choose_download(input, &mut wsus_url, &mut state.settings)
+                        if source == download {
+                            crate::choose_download(input, &mut wsus_url, &mut state.settings)
+                        } else if source == missing {
+                            crate::choose_missing(input, &mut wsus_url, &mut state.settings)
+                        } else {
+                            crate::choose_offline(input, source == local_dir)
+                        }
                     };
                     refresh_url(&wsus_url, state.settings.oss);
                     match started {
@@ -691,7 +930,17 @@ pub(super) fn launch() -> Result<i32> {
                             show_result(&state, &wsus_url, days, notice);
                         }
                     }
-                } else if source == scan {
+                } else if source == deep && !desk::elevated() {
+                    match desk::deep_scan(days) {
+                        Ok(()) => set_text(
+                            source_note,
+                            "已打开管理员检查窗口 / Opened a separate administrator window",
+                        ),
+                        Err(e) => set_text(source_note, &format!("{e:#}")),
+                    }
+                } else if [quick, scan, deep].contains(&source) {
+                    state.page = 0;
+                    state.latest.clear();
                     set_text(hwnd, "NemesIIS Local | Scanning");
                     lock_controls();
                     set_text(scan, "扫描中 / Scanning");
@@ -701,7 +950,11 @@ pub(super) fn launch() -> Result<i32> {
                     }
                     state.scan = None;
                     state.actions = Actions::default();
-                    state.worker = Some(Worker::Scanning(start_check(days)));
+                    state.worker = Some(Worker::Scanning(if source == quick {
+                        crate::start_quick(days)
+                    } else {
+                        start_check(days)
+                    }));
                     refresh_download(&state, &wsus_url);
                 } else if (source == folder || source == report)
                     && let Some(Ok(check)) = &mut state.scan
@@ -711,11 +964,11 @@ pub(super) fn launch() -> Result<i32> {
                         .report_path(folder_only)
                         .and_then(|path| open_report(&path, folder_only));
                     EnableWindow(folder, check.folder.is_some() as i32);
-                    let mut text = summary(check, true);
-                    if let Err(err) = result {
-                        text = format!("{err:#}\r\n\r\n{text}");
-                    }
-                    show_from_start(body, &state.result_text(text));
+                    let text = result
+                        .err()
+                        .map(|e| format!("{e:#}\n\n"))
+                        .unwrap_or_default();
+                    show_result(&state, &wsus_url, days, text);
                 }
             } else if msg.message == WM_KEYDOWN && msg.wParam == VK_F8 as usize {
                 if msg.lParam & (1 << 30) == 0 && IsWindowEnabled(report) != 0 {

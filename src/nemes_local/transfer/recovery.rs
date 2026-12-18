@@ -1,4 +1,4 @@
-//! Ranges are scoped to one newly created staging file. Large packages start
+//! Ranges start at a checked boundary in the locked staging file. Large packages start
 //! with a bounded GET. Small packages use a full GET until interrupted.
 use std::time::Duration;
 

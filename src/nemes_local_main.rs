@@ -15,6 +15,8 @@ compile_error!(
 mod address;
 #[path = "../release/nemes-local/compat.rs"]
 mod compat;
+#[path = "../release/nemes-local/desk.rs"]
+mod desk;
 mod nemes_local;
 #[path = "../release/nemes-local/picker.rs"]
 mod picker;
@@ -137,6 +139,33 @@ fn choose_download(
     start_download(request, wsus_url, options).map(Some)
 }
 
+fn choose_missing(
+    input: Option<serde_json::Value>,
+    url: &mut String,
+    settings: &mut WsusOptions,
+) -> Result<Option<Receiver<DownloadUpdate>>> {
+    let input = input.filter(|i| i["MissingPlanAvailable"] == true)
+        .context("没有已确认的补丁缺项，仍可使用“下载补丁”手动选包。 / No confirmed missing packages. Use Download patches for manual selection.")?;
+    if url.is_empty() {
+        let Some(source) = choose_wsus("", settings)?.filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        *url = source;
+    }
+    start_download(DownloadRequest::Missing(input), url, *settings).map(Some)
+}
+
+fn choose_offline(
+    input: Option<serde_json::Value>,
+    folder: bool,
+) -> Result<Option<Receiver<DownloadUpdate>>> {
+    let Some(path) = desk::browse(false, folder)? else {
+        return Ok(None);
+    };
+    nemes_local::transfer::reset_download();
+    start_offline(input, path).map(Some)
+}
+
 fn standalone_status(value: &serde_json::Value) -> String {
     let mut data = serde_json::json!({"Downloads": value});
     nemes_local::summarize_downloads(&mut data);
@@ -169,6 +198,7 @@ fn start_download(
         !origin.is_empty(),
         "请先选择下载来源 / Select a download source first"
     );
+    nemes_local::transfer::reset_download();
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
         .name("package-download".into())
@@ -193,7 +223,40 @@ fn start_download(
     Ok(receiver)
 }
 
+// Local verification never enters the WSUS or OSS transport.
+fn start_offline(
+    input: Option<serde_json::Value>,
+    path: std::path::PathBuf,
+) -> Result<Receiver<DownloadUpdate>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("package-import".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(|| {
+                nemes_local::verify_offline(input.as_ref(), &path, |message| {
+                    let _ = sender.send(DownloadUpdate::Progress(message));
+                })
+            })
+            .unwrap_or_else(|_| {
+                Err(anyhow!(
+                    "离线校验意外中止 / Offline verification interrupted"
+                ))
+            });
+            let _ = sender.send(DownloadUpdate::Finished(result));
+        })
+        .context("无法启动离线校验 / Cannot start offline verification")?;
+    Ok(receiver)
+}
+
 fn start_check(days: u32) -> Receiver<Update> {
+    spawn_scan(days, !desk::elevated())
+}
+
+fn start_quick(days: u32) -> Receiver<Update> {
+    spawn_scan(days, true)
+}
+
+fn spawn_scan(days: u32, quick: bool) -> Receiver<Update> {
     let (sender, receiver) = mpsc::channel();
     let worker = sender.clone();
     let started = std::thread::Builder::new()
@@ -203,6 +266,7 @@ fn start_check(days: u32) -> Receiver<Update> {
                 nemes_local::assess(
                     Options {
                         days,
+                        quick,
                         ..Options::default()
                     },
                     |step| {
