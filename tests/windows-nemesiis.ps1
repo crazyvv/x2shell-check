@@ -312,7 +312,7 @@ public static class NemesWindow {
                 Button(dialog, pid, 124, true) != IntPtr.Zero && Button(dialog, pid, 121, true) != IntPtr.Zero &&
                 ReadText(GetDlgItem(dialog, 123), 1024) == path && Button(dialog, pid, 1, valid) != IntPtr.Zero &&
                 ReadText(GetDlgItem(dialog, 122), 512).Contains("KB,URL") &&
-                (!valid || (summary.Contains("KB5137299") && summary.Contains("oss.example.test") && !summary.Contains("/patches/"))) &&
+                (!valid || (summary.Contains("KB5137299") && summary.Contains("oss.example.test") && summary.Contains("mirror.example.test") && !summary.Contains("/patches/") && !summary.Contains("sensitiveValue"))) &&
                 !IsWindowVisible(GetDlgItem(dialog, 104)) && !IsWindowVisible(GetDlgItem(dialog, 105)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 107)) && !IsWindowVisible(GetDlgItem(dialog, 109)) &&
                 !IsWindowVisible(GetDlgItem(dialog, 114)) && !IsWindowVisible(GetDlgItem(dialog, 117))) return true;
@@ -327,7 +327,7 @@ public static class NemesWindow {
             !EditAddress(dialog, pid, 104, "wsus.example.test") || !Click(dialog, pid, 120) ||
             !OssPage(dialog, pid, "", false) || !EditAddress(dialog, pid, 123, csv) ||
             !OssPage(dialog, pid, csv, false)) return false;
-        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab\r\n");
+        byte[] bytes = Encoding.UTF8.GetBytes("KB,URL,URL2\r\nKB5137299,http://oss.example.test:8080/patches/KB5137299.cab,https://mirror.example.test/patches/KB5137299.cab?sig=sensitiveValue\r\n");
         using (var file = System.IO.File.Open(csv, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)) {
             file.Write(bytes, 0, bytes.Length);
         }
@@ -951,6 +951,7 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
     $kb=if ($os.BuildNumber -eq '20348') { 'KB5143584' } else { 'KB5143580' }
     Test-HostPlan $Report $Csv $Overview
     if (Test-VerifiedWebAbsence $Report) {
+        Write-Host "Web Server absent. WebServerFeatureInstalled=$($Report.WebServerFeatureInstalled) W3CState=$($Report.W3CState) IISRestart=$($Report.IISRestart)"
         Assert-Test ($Report.PSObject.Properties['IISBaseline'] -and $null -eq $Report.IISBaseline -and
             $Report.IISUpdates -is [array] -and $Report.IISUpdates.Count -eq 0) 'no IIS baseline or IIS update lookup without the Web service'
         Assert-Test ($d.IIS.PatchState -ceq 'NOT_APPLICABLE' -and $d.IIS.Restart -ceq 'NOT_APPLICABLE' -and
@@ -1435,6 +1436,9 @@ function Invoke-HostChecks([string]$Scenario) {
     foreach ($key in 'LogMBPerType','DirectoryEntries','EventsPerChannel','Findings','Seconds') {
         Assert-Test ($direct.Limits.$key -eq $native.Limits.$key) "EXE and PS1 use the same $key limit"
     }
+    foreach ($key in 'W3CState','W3CEnabled') {
+        Assert-Test ($direct.$key -ceq $native.$key) "PS1 and EXE agree on $key"
+    }
     foreach ($key in 'ComponentState','RuntimeState','CoverageState') {
         Assert-Test ($direct.Decision.$key -ceq $native.Decision.$key) "PS1 and EXE agree on $key"
     }
@@ -1544,6 +1548,7 @@ Assert-Test ($null -ne $worker) 'idle IIS worker process started'
 foreach ($active in (Invoke-HostChecks 'logging-disabled')) {
     Assert-Test ($active.IISInstalled -eq $true -and $active.WebServiceInstalled -eq $true -and $active.W3SVC -eq 'Running') 'IIS and W3SVC recognized without W3C'
     $found=@($active.Sites | Where-Object Name -eq $label)
+    Assert-Test ($active.W3CState -ceq 'DISABLED' -and $active.W3CEnabled -eq $false) 'all site loggers disabled'
     Assert-Test ($found.Count -eq 1 -and $found[0].LogFormat -match '已关闭|disabled') 'test site and disabled logging recognized'
     Assert-Test (@($active.GapGuide | Where-Object Area -eq 'IISLog').Count -gt 0) 'missing logs identified as a coverage gap'
     Assert-Test ($active.Decision.CoverageState -eq 'LIMITED' -and $active.Decision.IncidentState -ne 'NO_INDICATORS') 'disabled W3C cannot establish full investigation coverage'
@@ -1556,6 +1561,34 @@ foreach ($active in (Invoke-HostChecks 'logging-disabled')) {
     Assert-BenignSiteFiles $active $www $fixtures
 }
 Write-Host "PASS  benign site files=$($fixtures.Count), zero fixture alerts / 正常文件仅计入清单"
+
+# Enable W3C before the first HTTP request. There is intentionally no log file.
+# 首次访问前打开 W3C。即使没有日志，也必须核实同一组 IIS 更新。
+$emptyRoot=Join-Path $scratch 'w3c-empty'
+[void][IO.Directory]::CreateDirectory($emptyRoot)
+$manager=[Microsoft.Web.Administration.ServerManager]::new()
+try {
+    $site=$manager.Sites[$label]
+    $site.LogFile.Directory=$emptyRoot
+    $site.LogFile.LogFormat=[Microsoft.Web.Administration.LogFormat]::W3C
+    $site.LogFile.Enabled=$true
+    $manager.CommitChanges()
+} finally { $manager.Dispose() }
+$manager=[Microsoft.Web.Administration.ServerManager]::new()
+try {
+    $log=$manager.Sites[$label].LogFile
+    Assert-Test ($log.Enabled -and $log.LogFormat -eq 'W3C' -and $log.Directory -eq $emptyRoot) 'independent IIS configuration confirms W3C'
+} finally { $manager.Dispose() }
+foreach ($empty in (Invoke-HostChecks 'w3c-empty')) {
+    $saved=@($empty.Sites | Where-Object Name -eq $label)
+    Assert-Test ($saved.Count -eq 1 -and $saved[0].W3CEnabled -eq $true -and $empty.W3CEnabled -eq $true -and
+        $empty.W3CState -in 'ENABLED','MIXED') 'W3C is enabled independently of logged traffic'
+    Assert-Test ($empty.Decision.IIS.ApplicableKBs -and $empty.Decision.IIS.ApplicableKBs -ceq $active.Decision.IIS.ApplicableKBs -and
+        $empty.Decision.IIS.PatchState -ceq $active.Decision.IIS.PatchState -and
+        $empty.Decision.Plan.MissingKBs -ceq $active.Decision.Plan.MissingKBs) 'W3C with no files retains the Windows patch check'
+}
+Assert-Test (!@(Get-ChildItem -LiteralPath $emptyRoot -File -Recurse -Filter '*.log').Count) 'no request logs in the new W3C location'
+Write-Host 'PASS  Enabled W3C with zero log files retains the IIS patch requirement / W3C 已开启且无日志仍核查补丁'
 
 # Enable process creation auditing only on this disposable runner. Request one ordinary page on
 # the loopback binding and require a real Security 4688 record for the ASP.NET compiler.
@@ -1584,6 +1617,7 @@ for ($attempt=0;$attempt -lt 10 -and !$compiler;$attempt++) {
 }
 Assert-Test ($null -ne $compiler) 'real ASP.NET compiler started by the test worker'
 foreach ($compiled in (Invoke-HostChecks 'page-compiled')) {
+    Assert-Test ($compiled.W3CEnabled -eq $true -and $compiled.Decision.IIS.ApplicableKBs -ceq $active.Decision.IIS.ApplicableKBs) 'IIS patches still checked after a request'
     Assert-BenignSiteFiles $compiled $www $fixtures
     Assert-Test ($compiled.Counts.Process -eq 0 -and $compiled.Counts.Incident -eq 0) 'ordinary compilation did not trigger alerts'
     Assert-Test ($compiled.Counts.MaliciousFile -eq 0 -and $compiled.Decision.IncidentState -notin 'CORRELATED','MALICIOUS_FILE') 'ordinary compilation did not raise incident or malicious file verdicts'

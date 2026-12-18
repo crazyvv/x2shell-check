@@ -1843,6 +1843,22 @@ mod tests {
     }
 
     #[test]
+    fn old_server_builds_never_borrow_a_newer_os_or_framework_update() {
+        for build in [6001, 6002, 6003, 7600, 7601, 9200, 9600] {
+            for product in [2, 3] {
+                assert_eq!(
+                    os_profile(build, product, Some(build), "", None)["State"],
+                    "LEGACY"
+                );
+                assert!(iis_baseline(build, product).is_none());
+                for net in ["3.5", "4.7.2", "4.8"] {
+                    assert!(baseline(build, product, net, true).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn windows_update_baselines_follow_product_and_build() {
         for (build, product, kb, revision) in [
             (14393, 3, "KB5143581", 9784),

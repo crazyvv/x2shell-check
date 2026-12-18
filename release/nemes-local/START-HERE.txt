@@ -1,8 +1,30 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.0
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.1
 
 1. 运行自查 / Run the check
 ---------------------------
+Defender 发现威胁时，请停止运行和分发，保留隔离，核对保护历史记录中的威胁名称、受影响文件和处置状态。如程序已运行，请按组织应急流程隔离主机并交安全团队复核。不要添加排除项或还原可疑文件。文件摘要匹配或其他主机扫描无告警都不能排除风险。
+
+If Defender detects a threat, stop execution and distribution. Preserve quarantine and record the threat name, affected files and action status from Protection History. If the file ran, isolate the host under your incident response procedure and contact your security team. Do not restore the file or add exclusions. A matching digest or a negative scan elsewhere cannot rule out risk.
+
+旧版服务器 / Older Windows Server releases
+
+旧版服务器可选独立的 `nemes-local-v2.8.1-windows-legacy.zip`。该兼容版面向 Server 2008、2008 R2、2012、2012 R2 桌面系统，使用完整 .NET Framework 2.0 SP2 / 3.5 SP1 或 4.x 和 Windows Forms。请完整解压到单独的本地目录，保留 `IIS-check.exe.config`。无需 PowerShell 或 GPU。旧版系统尚未做原生实机验证。
+
+The separate `nemes-local-v2.8.1-windows-legacy.zip` targets Server 2008, 2008 R2, 2012 and 2012 R2 desktops with full .NET Framework 2.0 SP2 / 3.5 SP1 or 4.x and Windows Forms. Extract into a separate local folder and keep `IIS-check.exe.config` beside the EXE. PowerShell and GPU support are optional. The original older operating systems have not been tested.
+
+兼容版分开显示两项 CVE，提供只读组件清单、启动时间、QFE、W3C 配置、进程和近 7 天部分日志检查以及手动导出。不含完整文件或持久化排查、下载或安装。微软 2026 年 12 月清单未列出这些系统的适用 KB。需要核实的组件保留“待核实”，不能根据新版系统的 KB 或文件版本判为已修复。请制定迁移计划。
+
+The legacy edition provides separate CVE summaries, read-only inventory, boot time, QFE, W3C settings, worker checks, selected logs over seven days and manual export. It excludes deep file and persistence checks, package downloads and installation. The December 2026 Microsoft update data has no applicable KBs for these releases. Affected or unverified components remain unverified. Newer OS baselines cannot demonstrate remediation. Plan migration.
+
+常规版 Rust x64 桌面程序在启动时就需要 Server 2016 才提供的系统函数。Server 2008、2008 R2、2012 和 2012 R2 无法运行常规版 EXE，Win32 无 GPU 模式也受此限制。Server 2016 还需核对系统 ICU 依赖。桌面版的实机验证范围为 Server 2022 和 2025。
+
+The standard Rust x64 app imports system functions introduced in Server 2016 before choosing a renderer. Server 2008, 2008 R2, 2012 and 2012 R2 cannot launch the standard EXE, including the Win32 interface. Server 2016 also needs its ICU dependency checked. The desktop test environments use Server 2022 and 2025.
+
+脚本要求 64 位 Windows PowerShell 5.1。Server 2008 非 R2 不支持。2008 R2 SP1、2012 和 2012 R2 需要 WMF 5.1 和相应的 .NET Framework，且只适合在测试环境尝试有限采集。2008 R2 上可能缺少计划任务命令。上述老系统没有已核实的补丁基线，不会套用其他系统的 KB。“待核实”不能作为修复证明。
+
+The script requires 64-bit Windows PowerShell 5.1. Server 2008 without R2 is unsupported. On 2008 R2 SP1, 2012 and 2012 R2, test limited collection in a lab with WMF 5.1 and its .NET prerequisites. Scheduled task cmdlets may be unavailable on 2008 R2. These releases have no verified update baseline. The tool does not borrow KBs from newer systems. A review verdict cannot verify remediation.
+
 当前公开版 EXE 未使用 Authenticode 签名。如果 SmartScreen 提示无法识别的应用，
 请暂停运行，核对官方来源及可信渠道取得的 SHA-256，交安全团队复核。
 摘要一致不能证明发布者身份。请保留 SmartScreen 和现有安全策略。
@@ -11,10 +33,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.0-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.1-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.0-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.1-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -26,7 +48,11 @@ Choose 7, 14, 30 or 90 days (default 30), then click Start scan or press Enter.
 The app waits for input before collecting evidence or writing reports. Scans run
 offline without a command line, scripts, PowerShell or configuration files.
 
-2.8.0 本机复验 / Verify remediation
+2.8.1 本机复验 / Verify remediation
+
+W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
+
+W3C is a logging format. The checker reads site settings, inherited defaults and central logging configuration. An installed IIS web server still needs applicable missing security updates when no W3C files exist, only ETW is used or logging is disabled. Verified updates need no repeat installation. Missing logs can limit incident analysis.
 
 如果只检出 IIS 组件，且确认没有 Web 角色、W3SVC 和工作进程，IIS 项显示“不涉及”。系统版本低于基线且未检出相关安全更新时，另提示“建议升级补丁”。这条建议不计入必装清单，不影响综合等级。停止服务或关闭 W3C 日志不能据此判定为不涉及。
 
@@ -122,20 +148,26 @@ the KBs you supply and remove other rows. Choose any CSV filename on a local
 fixed drive outside network shares, symlinks and junctions.
 Replace the example URLs below with real ones.
 
-简单配置只需两列 / Use two columns for simple mappings
+A 列填写 KB，B 列填写完整主地址，C 列为可选备用地址。两条链接必须指向同一个完整 CAB 或 MSU。没有备用地址可将 C 列留空，或整表省略 URL2。URL 可写作 URL1。请替换示例域名，前置包单独列出。
 
-KB,URL
-KB5137299,http://patches.corp.example/updates/KB5137299.cab
-KB5137287,https://storage.corp.example:8443/updates/KB5137287.msu
+Column A contains the KB, B the full primary URL and C an optional backup URL for the same full CAB or MSU. Leave C empty or omit URL2 entirely. URL1 is accepted as an alias for URL. Replace the sample hosts and list prerequisites separately.
 
-按系统区分路径时，改用四列。同一文件只保留一个表头。
-Use four columns for OS-specific URLs. Use only one header per file.
+KB,URL,URL2
+KB5137299,https://patches.corp.example/updates/KB5137299.cab,https://mirror.corp.example/KB5137299.cab
+KB5137287,https://patches.corp.example/updates/KB5137287.msu,
 
-KB,URL,Build,Product
-KB5137299,https://patches.corp.example/Client/26300/KB5137299.msu,26300,Client
-KB5137287,https://patches.corp.example/Server/20348/KB5137287.msu,20348,Server
-KB5062572,https://patches.corp.example/Server/20348/KB5062572.msu,20348,Server
-KB5143584,https://patches.corp.example/Server/20348/KB5143584.msu,20348,Server
+主地址无法解析、超时、访问被拒绝、文件不存在或传输中断且恢复失败时，客户端尝试一次备用来源。成功后不再访问其他来源。取消任务、证书或来源策略错误、本地文件错误、摘要或微软签名校验失败时停止，不换源。报告列出尝试顺序与脱敏后的主机，不显示签名查询串。
+
+If the primary host cannot be resolved or reached, returns an HTTP error, or the transfer cannot recover, the client tries the backup once. A successful download ends the search. Cancellation, TLS or source policy errors, local file errors, and digest or Microsoft signature failures stop the transfer without switching. Reports show the attempted hosts and their order without signed query strings.
+
+按系统区分文件时，在 C 列之后增加 Build 和 Product。原来的两列和四列表头仍然有效。
+
+Use Build and Product after C for platform-specific rows. The original two- and four-column headers remain valid.
+
+KB,URL,URL2,Build,Product
+KB5137287,https://patches.corp.example/server/20348/KB5137287.msu,,20348,Server
+KB5062572,https://patches.corp.example/server/20348/KB5062572.msu,,20348,Server
+KB5143584,https://patches.corp.example/server/20348/KB5143584.cab,https://mirror.corp.example/KB5143584.cab,20348,Server
 
 - 文件使用 UTF-8，可带 BOM，最大 256 KiB，最多 1,024 行数据。忽略空行，不加引号。
   Use UTF-8 with optional BOM. Limits are 256 KiB and 1,024 data rows.

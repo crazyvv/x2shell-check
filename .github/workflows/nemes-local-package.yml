@@ -10,6 +10,8 @@ on:
       - 'src/nemes_local.rs'
       - 'src/nemes_local/**'
       - 'tests/windows-nemesiis.ps1'
+      - 'tests/windows/*legacy*'
+      - 'tests/windows/check-defender.ps1'
       - 'tests/check-nemesiis.ps1'
       - 'tests/nemes-*.json'
       - 'tests/nemes-*.ps1'
@@ -61,15 +63,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cannot read standalone package metadata' }
           $version = ($metadata.packages | Where-Object name -eq 'nemes-local').version
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid standalone package version' }
-          "NEMESIIS_PACKAGE_VERSION=$version" >> $env:GITHUB_ENV
-      - name: Verify idle GUI, explicit scan start, reports and normal window close on Windows Server
+          "NEMESIIS_PACKAGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build the legacy GUI and fixtures using only CLR 2 references
         shell: powershell
-        env:
-          NEMESIIS_RUNNER: ${{ runner.environment }}
         run: |
-          $exe = "target\$env:TARGET\release\IIS-check.exe"
-          .\tests\windows-nemesiis.ps1 -ExecutablePath $exe -Standalone
-      - name: Package the verified EXE and bilingual guides
+          .\release\nemes-local\legacy\build.ps1 -OutputDirectory .\legacy -TestDirectory .\legacy-tests
+          $version=[Reflection.AssemblyName]::GetAssemblyName((Resolve-Path .\legacy\IIS-check.exe).Path).Version
+          if ($version.ToString(3) -cne $env:NEMESIIS_PACKAGE_VERSION) { throw 'Legacy version mismatch' }
+      - name: Package the two GUIs with their bilingual guides
         shell: pwsh
         run: |
           $exe = "target\$env:TARGET\release\IIS-check.exe"
@@ -82,6 +83,11 @@ jobs:
           "$digest  $name" | Set-Content -Encoding ascii -Path dist\SHA256SUMS
           Write-Host "ZIP SHA256 $digest"
           Write-Host "EXE SHA256 $((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant())"
+          $legacy="nemes-local-v$version-windows-legacy.zip"
+          Compress-Archive -Path 'legacy\*' -DestinationPath "dist\$legacy"
+          $legacyDigest = (Get-FileHash -Algorithm SHA256 "dist\$legacy").Hash.ToLowerInvariant()
+          "$legacyDigest  $legacy" | Add-Content -Encoding ascii -Path dist\SHA256SUMS
+          Write-Host "Legacy ZIP SHA256 $legacyDigest"
       - name: Export the standalone script separately with its original UTF-8 BOM
         shell: bash
         run: |
@@ -90,6 +96,59 @@ jobs:
           git show HEAD:scripts/check-nemesiis.ps1 > dist/check-nemesiis.ps1
           cd dist
           sha256sum check-nemesiis.ps1 | tee -a SHA256SUMS
+      - name: Check both packages and extracted files with Defender before GUI tests
+        shell: powershell
+        env:
+          NEMESIIS_RUNNER: ${{ runner.environment }}
+        run: .\tests\windows\check-defender.ps1 -CandidateDirectory .\dist
+      - name: Verify legacy reports and GUI on CLR 2 and CLR 4
+        shell: powershell
+        timeout-minutes: 12
+        env:
+          NEMESIIS_RUNNER: ${{ runner.environment }}
+        run: |
+          "DEFENDER_FROM=$([DateTime]::UtcNow.ToString('o'))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $tests='.\legacy-tests\legacy-tests.exe'
+          foreach ($runtime in '2','4') {
+            if ($runtime -eq '4') { Copy-Item .\legacy\IIS-check.exe.config "$tests.config" }
+            $result = & $tests
+            $code = $LASTEXITCODE
+            $result | Write-Host
+            if ($code -or $result -notcontains "CLR=$runtime") { throw "Legacy tests failed on CLR $runtime" }
+          }
+          $reports=@(Get-ChildItem .\legacy-tests -Directory -Filter 'NemesIIS-Legacy-*')
+          if ($reports.Count -ne 2) { throw 'Expected separate report folders' }
+          foreach ($folder in $reports) {
+            $report=Get-Content (Join-Path $folder.FullName 'result.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+            $summary=Import-Csv (Join-Path $folder.FullName 'summary.csv') -Encoding UTF8
+            $html=Get-Content (Join-Path $folder.FullName 'report.html') -Encoding UTF8 -Raw
+            if ($report.Engine -ne 'Legacy' -or $report.Decision.IIS.CVE -ne 'CVE-2026-105519' -or
+                $summary.Risk -ne 'REVIEW_HOST' -or !$html.Contains('CVE-2026-142748')) { throw 'Legacy export mismatch' }
+          }
+          .\tests\windows\check-legacy-window.ps1 -Directory .\legacy
+      - name: Verify idle GUI, explicit scan start, reports and normal window close on Windows Server
+        shell: powershell
+        env:
+          NEMESIIS_RUNNER: ${{ runner.environment }}
+        run: |
+          $exe = "target\$env:TARGET\release\IIS-check.exe"
+          .\tests\windows-nemesiis.ps1 -ExecutablePath $exe -Standalone
+      - name: Recheck Defender events and release hashes after GUI testing
+        shell: powershell
+        run: |
+          $filter=@{LogName='Microsoft-Windows-Windows Defender/Operational';ID=1116,1117,1118,1119,1006,1007,1008;StartTime=[DateTimeOffset]::Parse($env:DEFENDER_FROM).LocalDateTime}
+          Start-Sleep -Seconds 3
+          $events=@()
+          try { $events=@(Get-WinEvent -FilterHashtable $filter -ErrorAction Stop) }
+          catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw } }
+          if ($events.Count) { throw 'Defender alerts during GUI verification. Review the runner before distribution.' }
+          foreach ($line in Get-Content .\dist\SHA256SUMS) {
+            if ($line -cnotmatch '^([a-f0-9]{64}) [ *]([a-zA-Z0-9_.-]+)$') { throw 'Malformed checksum file' }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path '.\dist' $Matches[2])).Hash -ne $Matches[1]) {
+              throw 'Release file changed during GUI tests'
+            }
+          }
+          Write-Host 'PASS  Release hashes unchanged. No new Defender alerts during GUI tests.'
       - uses: actions/upload-artifact@v4
         with:
           name: nemes-local-windows-x86_64

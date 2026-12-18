@@ -386,10 +386,14 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         }
     } else if download["Source"] == "OSS" {
         results.push(format!("OSS · CSV    {}", text(&download["Server"])));
-        if rows(&download["Items"])
-            .iter()
-            .any(|row| row["ContentProtocol"] == "http")
-        {
+        if rows(&download["Items"]).iter().any(|row| {
+            row["ContentProtocol"] == "http"
+                || rows(&row["OSSAttempts"]).iter().any(|attempt| {
+                    attempt["Origin"]
+                        .as_str()
+                        .is_some_and(|url| url.starts_with("http://"))
+                })
+        }) {
             results.push(
                 if english {
                     "HTTP is unencrypted. Verify the CSV source."
@@ -485,6 +489,19 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
         }
         if let Some(detail) = item[if english { "MetadataEn" } else { "Metadata" }].as_str() {
             results.push(detail.to_owned());
+        }
+        if download["Source"] == "OSS" && item["OSSUrlIndex"] == 2 {
+            let first = &item["OSSAttempts"][0];
+            let reason = first["Code"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| first["State"].as_str())
+                .unwrap_or("UNKNOWN");
+            results.push(if english {
+                format!("URL1 failed ({reason}). Tried URL2 for the same package.")
+            } else {
+                format!("URL1 失败（{reason}），已尝试通过 URL2 获取同一补丁。")
+            });
         }
         if item["CabTransferDiagnostic"] != *diagnostic
             && let Some([heading, zh, en]) = transfer_lines(&item["CabTransferDiagnostic"])
@@ -1660,6 +1677,7 @@ fn html(data: &Value) -> String {
         restart_code = escape(&text(&summary["Restart"])),
         service = labeled(data, "W3SVC", &text(&data["W3SVC"])),
         web = summary_pair(data, "WebServiceInstalled"),
+        w3c = summary_pair(data, "W3CLogging"),
         component_code = escape(&text(&summary["ComponentState"])),
         component = summary_pair(data, "ComponentDescription"),
         runtime_code = escape(&text(&summary["RuntimeState"])),
@@ -2671,6 +2689,20 @@ mod tests {
         assert!(write(&data, folder.path()).is_err());
         Ok(())
     }
+    #[test]
+    fn oss_fallback_reports_the_first_transport_without_exposing_object_urls() {
+        let mut data = json!({"Downloads":{"Source":"OSS","Server":"local.csv","State":"READY","Items":[
+            {"State":"VERIFIED","KB":"KB5137299","ContentProtocol":"https","OSSUrlIndex":2,
+            "OSSAttempts":[{"Origin":"http://primary.example","Code":"HTTP_403"},
+                           {"Origin":"https://backup.example","State":"VERIFIED"}]}
+        ]}});
+        summarize_downloads(&mut data);
+        let log = download_lines(&data);
+        for note in ["HTTP is unencrypted", "URL1 失败", "Tried URL2", "HTTP_403"] {
+            assert!(log.contains(note), "{note}");
+        }
+    }
+
     #[test]
     fn oss_status_never_reports_wsus_registration_or_file_location_advice() {
         let mut data = json!({"Downloads":{"Source":"OSS","Server":"chosen.csv","State":"INCOMPLETE","Items":[

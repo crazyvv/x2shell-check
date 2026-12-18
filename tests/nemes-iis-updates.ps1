@@ -81,6 +81,20 @@ foreach ($kb in 'KB5143579','KB5143899','KB5144098') {
 }
 $uncertain=Read-TestUpdates @() 10200 -NoIis -ComponentsOnly -NoFramework -failCbs
 Assert-OsUpdate ((Get-IisDecision $uncertain).PatchStateZh -eq '不涉及' -and $uncertain.IISMaintenance.Incomplete) 'incomplete evidence does not assert a missing KB'
+foreach ($legacyBuild in 6001,6002,6003,7600,7601,9200,9600) {
+    $r=New-Check
+    $r.Build=$legacyBuild; $r.ProductType=3
+    $r.HostProfile=Get-NemesHostProfile $legacyBuild 3 $legacyBuild '' $null
+    $r.Elevated=$r.IISInstalled=$r.WebServiceInstalled=$r.WebRoleInstalled=$true
+    $r.Net4Installed=$r.Net35=$r.Net35Known=$r.FrameworkInstalled=$true
+    $r.Net4='4.8'
+    $r.Baseline=Get-Baseline $legacyBuild 3 '4.8' $true
+    Get-UpdateEvidence
+    $legacyDecision=Get-Decision $r
+    Assert-OsUpdate ($r.HostProfile.State -eq 'LEGACY' -and !$r.Baseline -and !$r.IISBaseline -and
+        $legacyDecision.Framework.PatchState -eq 'UNKNOWN' -and $legacyDecision.IIS.PatchState -eq 'UNKNOWN' -and
+        $legacyDecision.ExitCode -eq 2 -and !$legacyDecision.Plan.KBs) "legacy server $legacyBuild cannot inherit newer updates"
+}
 $onlyNet=Read-TestUpdates 'KB5137299' 10251
 Assert-OsUpdate ($onlyNet.Restart -eq 'VERIFIED' -and $onlyNet.IISRestart -eq 'UNKNOWN' -and
     !$onlyNet.IISUpdates[0].Found -and !$onlyNet.Gaps.Count) 'do not reuse the .NET update or its restart for IIS'

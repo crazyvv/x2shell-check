@@ -23,7 +23,7 @@
 <div class="action">{packages}</div>
 <div class="action"><b>处置建议 / Next steps</b>{advice}</div>
 <div class="checks">
-<div><small>IIS Web 服务 / IIS web service</small><strong>{web}</strong><code>W3SVC　{service}</code></div>
+<div><small>IIS Web 服务 / IIS web service</small><strong>{web}</strong><code>W3SVC　{service}</code><small>W3C　{w3c}</small></div>
 <div data-state="{component_code}"><small>磁盘组件 / On-disk component</small><strong>{component}</strong><code>System.Web.dll</code></div>
 <div><small>系统版本 / Windows build</small><strong>{os_version}</strong><code>Build + UBR</code></div>
 <div data-state="{runtime_code}"><small>加载版本 / Loaded version</small><strong>{runtime}</strong></div>
@@ -98,7 +98,7 @@
 <p>CVE-2026-105519 按 Windows IIS 适用性和系统更新基线判定。本机检查不测试表单身份验证、URL 授权或实际可利用性。CVE-2026-142748 的临时缓解措施不能证明 IIS 漏洞已修复。<span lang="en">CVE-2026-105519 is assessed against Windows IIS applicability and the OS update baseline. The check does not test Forms Authentication, URL Authorization or exploitability. Temporary mitigations for CVE-2026-142748 cannot establish whether the IIS fix is in place.</span></p>
 <p>综合等级考虑组件、采集缺口和入侵线索。PATCHED 表示补丁证据达标，不能排除历史入侵。请求命中或单项异常需要结合变更记录、终端和防火墙日志复核。<span lang="en">The overall rating considers component versions, coverage gaps and indicators of compromise. PATCHED confirms patch evidence only. Review request matches and individual findings against change records, endpoint telemetry and firewall logs.</span></p>
 <p>PATCHED_STALE_WORKER 表示磁盘文件达到修复基线，但发现工作进程加载了旧版本。请核对进程号、模块路径和加载记录。<span lang="en">PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker loaded an older version. Verify the process ID, module path and load records.</span></p>
-<p>W3SVC 是 IIS 万维网发布服务。W3C 是日志格式，关闭日志不影响 IIS 安装状态。未安装 W3SVC 时，仍需核对使用 ASP.NET 运行时编译的其他应用。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Disabling logging does not uninstall IIS. Even without W3SVC, check other applications that use ASP.NET runtime compilation.</span></p>
+<p>W3SVC 是 IIS 万维网发布服务，W3C 是日志格式。已安装 IIS Web 服务时，无论是否启用 W3C、有没有生成日志，都要核对并安装缺失的适用安全更新。缺少日志会影响入侵排查，不能证明漏洞不涉及。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Check and install missing security updates for an installed IIS web server even when W3C is disabled or no logs exist. Missing logs limit incident analysis and do not establish that a vulnerability is inapplicable.</span></p>
 <p>普通清单只供核对。嵌入证书主体不能证明签名有效，本工具不验证目录签名。除标明的本地安装日期外，时间均为 UTC。破折号表示未记录或不适用。<span lang="en">Inventory entries are informational. The embedded certificate subject does not establish signature validity. Catalog signatures are not verified. Times are in UTC except where a local installation date is indicated. A dash indicates missing or inapplicable data.</span></p>
 <p>仅供内部使用。报告包含主机名和路径，请限制访问。报告不导出 MachineKey 值、命令行、原始请求或查询参数。<span lang="en">Internal use only. Restrict access to hostnames and paths. The report omits MachineKey values, command lines, raw requests and query parameters.</span></p>
 </div></section></body></html>

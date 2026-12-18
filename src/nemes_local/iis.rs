@@ -291,6 +291,12 @@ fn installation(s: &mut Scan) {
         }) {
             Ok(roles) => {
                 let installed = web_role(&roles);
+                if roles
+                    .iter()
+                    .any(|r| r.name.eq_ignore_ascii_case("IIS-WebServer"))
+                {
+                    s.data["WebServerFeatureInstalled"] = json!(installed);
+                }
                 s.data["WebRoleInstalled"] = json!(installed);
                 if installed.is_none() {
                     complete = false;
@@ -423,13 +429,35 @@ const ETW_ONLY: &str = "W3C 仅输出到 ETW";
 const FILE_AND_ETW: &str = "W3C (File + ETW)";
 const UNKNOWN_TARGET: &str = "无法确认 W3C 日志输出目标";
 
-fn central_logging(mode: Option<&str>) -> Option<&str> {
+fn central_logging(mode: Option<&str>) -> Option<&'static str> {
     match mode?.trim() {
         "" | "0" => None,
         name if name.eq_ignore_ascii_case("Site") => None,
-        "1" => Some("CentralBinary"),
-        "2" => Some("CentralW3C"),
-        other => Some(other),
+        name if name == "1" || name.eq_ignore_ascii_case("CentralBinary") => Some("CentralBinary"),
+        name if name == "2" || name.eq_ignore_ascii_case("CentralW3C") => Some("CentralW3C"),
+        _ => Some("未知"),
+    }
+}
+
+fn effective_central(host: Node<'_, '_>) -> Option<&'static str> {
+    let log = child(host, "log")?;
+    if log.has_attribute("configSource") {
+        return Some("未知");
+    }
+    let mode = central_logging(log.attribute("centralLogFileMode"))?;
+    let target = match mode {
+        "CentralW3C" => "centralW3CLogFile",
+        "CentralBinary" => "centralBinaryLogFile",
+        _ => return Some("未知"),
+    };
+    match child(log, target)
+        .and_then(|n| n.attribute("enabled"))
+        .unwrap_or("true")
+        .trim()
+    {
+        v if v == "0" || v.eq_ignore_ascii_case("false") => Some("已关闭"),
+        v if v == "1" || v.eq_ignore_ascii_case("true") => Some(mode),
+        _ => Some("未知"),
     }
 }
 
@@ -478,7 +506,10 @@ fn site_logging<'a>(
                 w3c_target(setting("logTargetW3C").unwrap_or("File"))
             }
             "3" => "Custom",
-            other => other,
+            name if name.eq_ignore_ascii_case("IIS") => "IIS",
+            name if name.eq_ignore_ascii_case("NCSA") => "NCSA",
+            name if name.eq_ignore_ascii_case("Custom") => "Custom",
+            _ => "未知",
         }
     } else {
         "未知"
@@ -492,15 +523,22 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
     let defaults = container
         .and_then(|n| child(n, "siteDefaults"))
         .and_then(|n| child(n, "logFile"));
-    let central =
-        central_logging(child(host, "log").and_then(|n| n.attribute("centralLogFileMode")));
-    if central.is_some() {
-        s.gap("IISLog", "集中日志模式，需核对额外日志路径");
+    let central = effective_central(host);
+    if container.is_some_and(|n| n.has_attribute("configSource")) {
+        // External site definitions are intentionally not read.
+        return;
+    }
+    match central {
+        Some("未知") => s.gap("IISLog", "无法识别 IIS 日志配置"),
+        Some("已关闭") => s.gap("IISLog", "IIS 集中日志已关闭"),
+        Some(_) => s.gap("IISLog", "集中日志模式，需核对额外日志路径"),
+        None => {}
     }
     let mut count = 0;
     let mut w3c = 0;
-    let mut etw_only = false;
-    let mut unknown_target = false;
+    let mut etw_only = 0;
+    let mut other_format = false;
+    let mut unknown = None;
     for site in container
         .into_iter()
         .flat_map(|n| n.children())
@@ -530,11 +568,21 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
         count += 1;
         let id = site.attribute("id").unwrap_or_default();
         let (mode, directory) = site_logging(defaults, site, central);
+        // Configuration and file coverage are independent, including in quick scans.
+        let enabled = match mode {
+            "W3C" | FILE_AND_ETW | ETW_ONLY | "CentralW3C" => Some(true),
+            UNKNOWN_TARGET | "未知" => None,
+            _ => Some(false),
+        };
+        if enabled == Some(true) {
+            w3c += 1;
+        }
         s.push(
             "Sites",
             json!({
                 "Name": site.attribute("name").unwrap_or_default(), "Id": id,
                 "Apps": apps, "LogFormat": mode, "LogFormatEn": super::en(mode),
+                "W3CEnabled": enabled,
             }),
         );
         if central.is_some() {
@@ -543,21 +591,32 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
         match mode {
             "W3C" | FILE_AND_ETW => {}
             ETW_ONLY => {
-                etw_only = true;
+                etw_only += 1;
                 s.gap("IISLog", "W3C 仅输出到 ETW，未采集事件跟踪数据");
                 continue;
             }
-            UNKNOWN_TARGET => {
-                unknown_target = true;
-                s.gap("IISLog", UNKNOWN_TARGET);
+            UNKNOWN_TARGET | "未知" => {
+                unknown = Some(mode);
+                s.gap(
+                    "IISLog",
+                    if mode == UNKNOWN_TARGET {
+                        UNKNOWN_TARGET
+                    } else {
+                        "无法识别 IIS 日志配置"
+                    },
+                );
+                continue;
+            }
+            "已关闭" => {
+                s.gap("IISLog", "站点日志已关闭");
                 continue;
             }
             _ => {
-                s.gap("IISLog", "站点关闭日志或使用非 W3C 格式");
+                other_format = true;
+                s.gap("IISLog", "站点使用非 W3C 格式");
                 continue;
             }
         }
-        w3c += 1;
         if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
             s.gap("IISLog", "站点缺少有效 ID");
             continue;
@@ -569,14 +628,28 @@ fn sites(s: &mut Scan, host: Node<'_, '_>) {
     if count == 0 {
         s.gap("IIS", "没有可核对的站点配置");
     }
-    s.data["W3CLogging"] = match central {
-        Some(mode) => json!(format!("集中模式 {mode}")),
-        None if count == 0 => json!("未配置站点"),
-        None if w3c == 0 && unknown_target => json!(UNKNOWN_TARGET),
-        None if w3c == 0 && etw_only => json!(ETW_ONLY),
-        None if w3c == 0 => json!("已关闭或使用其他格式"),
-        None => json!(format!("{w3c} / {count} 个站点配置 W3C")),
+    let (state, enabled, text) = match central {
+        Some("CentralW3C") => ("ENABLED", Some(true), json!("集中模式 CentralW3C")),
+        Some("CentralBinary") => ("NON_W3C", Some(false), json!("集中模式 CentralBinary")),
+        Some("已关闭") => ("DISABLED", Some(false), json!("已关闭")),
+        Some(_) => ("UNKNOWN", None, json!("未知")),
+        None if count == 0 => ("NO_SITES", None, json!("未配置站点")),
+        None if w3c > 0 => {
+            let state = if w3c == count { "ENABLED" } else { "MIXED" };
+            let text = if etw_only == count {
+                json!(ETW_ONLY)
+            } else {
+                json!(format!("{w3c} / {count} 个站点配置 W3C"))
+            };
+            (state, Some(true), text)
+        }
+        None if unknown.is_some() => ("UNKNOWN", None, json!(unknown)),
+        None if other_format => ("NON_W3C", Some(false), json!("非 W3C 格式")),
+        None => ("DISABLED", Some(false), json!("已关闭")),
     };
+    s.data["W3CState"] = json!(state);
+    s.data["W3CEnabled"] = json!(enabled);
+    s.data["W3CLogging"] = text;
 }
 
 fn read_sites(s: &mut Scan, xml: &Document<'_>) {
@@ -656,6 +729,7 @@ fn configuration(s: &mut Scan) -> anyhow::Result<()> {
         read_sites(s, &parse_xml(&text)?);
     } else if s.data["IISInstalled"] == false {
         s.data["W3CLogging"] = json!("不适用");
+        s.data["W3CState"] = json!("NOT_APPLICABLE");
         s.data["AspNet"] = json!("未检出 IIS 配置");
     } else {
         s.gap("IIS", "未找到 applicationHost.config，无法核对站点");
@@ -666,6 +740,9 @@ fn configuration(s: &mut Scan) -> anyhow::Result<()> {
 pub(super) fn collect(s: &mut Scan) {
     s.data["Applications"] = json!([]);
     s.data["AspNetFeature"] = json!(null);
+    s.data["WebServerFeatureInstalled"] = json!(null);
+    s.data["W3CState"] = json!("UNKNOWN");
+    s.data["W3CEnabled"] = json!(null);
     installation(s);
     if configuration(s).is_err() {
         s.gap_en(
@@ -806,6 +883,35 @@ mod tests {
         assert_eq!(scan.data["Sites"][0]["LogFormat"], ETW_ONLY);
         assert_eq!(scan.data["GapGuide"][0]["Area"], "IISLog");
         assert!(scan.log_roots.is_empty());
+    }
+
+    #[test]
+    fn effective_w3c_settings_do_not_depend_on_log_availability() {
+        let samples: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../tests/nemes-w3c.json")).unwrap();
+        for sample in samples {
+            let text = format!(
+                "<system.applicationHost>{}</system.applicationHost>",
+                sample["xml"].as_str().unwrap()
+            );
+            let doc = parse_xml(&text).unwrap();
+            let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+            scan.options.quick = true;
+            scan.data["WebServiceInstalled"] = json!(true);
+            scan.data["W3CState"] = json!("UNKNOWN");
+            sites(&mut scan, doc.root_element());
+            assert_eq!(scan.data["W3CState"], sample["state"], "{sample}");
+            assert_eq!(scan.data["W3CEnabled"], sample["enabled"], "{sample}");
+            let flags: Vec<_> = scan.data["Sites"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|site| &site["W3CEnabled"])
+                .collect();
+            assert_eq!(json!(flags), sample["sites"], "{sample}");
+            assert_eq!(scan.data["WebServiceInstalled"], true);
+            assert!(scan.log_roots.is_empty());
+        }
     }
 
     #[test]

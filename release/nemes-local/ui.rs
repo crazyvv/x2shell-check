@@ -1850,7 +1850,11 @@ impl Dashboard {
                 metric_row()
                     .child(metric(
                         "IIS Web 服务 / Web service",
-                        summary(lang, data, "Web服务安装", "WebServiceInstalled"),
+                        format!(
+                            "{} · W3C  {}",
+                            summary(lang, data, "Web服务安装", "WebServiceInstalled"),
+                            summary(lang, data, "W3C日志配置", "W3CLogging")
+                        ),
                         if data["WebServiceInstalled"].is_boolean() {
                             INK
                         } else {
