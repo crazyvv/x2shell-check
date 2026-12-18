@@ -342,6 +342,3 @@ pub fn attribution(data: &Value, l: Lang) -> String {
     }
     s.join("\n")
 }
-pub fn about(l: Lang) -> String {
-    format!("IIS-check    v{}    Windows x64    ·    {} 2026-12-16\n{}\n\nhttps://github.com/crazyvv/x2shell-check\nhttps://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748\nhttps://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519\nhttps://www.catalog.update.microsoft.com/\n\n{}",env!("CARGO_PKG_VERSION"),l.pair("基线","Baseline"),l.pair("离线自查。只在用户操作后下载或导出，不安装、不重启、不更改更新源。","Offline checks. Downloads and exports require user action. No installation, restart or update source changes."),l.pair("临时缓解前备份配置并测试兼容性。逐站点验证请求处理与业务健康，异常时还原配置。临时缓解不能代替安全更新。","Back up configuration and test compatibility before mitigation. Validate request handling and application health per site. Restore the backup on failure. Mitigation cannot replace security updates."))
-}

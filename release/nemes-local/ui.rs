@@ -70,25 +70,24 @@ const ICE: u32 = 0xe1f4f1;
 const RED: u32 = 0xa52c36;
 const OCHRE: u32 = 0x955500;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tab {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
     Overview,
     Host,
     Findings,
     Updates,
     Downloads,
     Reports,
-    About,
 }
 
-const TABS: [(Tab, &str, &str); 7] = [
+pub(super) const TABS: [(Tab, &str, &str); 6] = [
     (Tab::Overview, "综合概览", "Overview"),
     (Tab::Host, "环境检测", "Environment"),
     (Tab::Findings, "入侵排查", "Investigation"),
     (Tab::Updates, "修复方案", "Remediation"),
     (Tab::Downloads, "下载配置", "Downloads"),
     (Tab::Reports, "复验报告", "Verification"),
-    (Tab::About, "关于", "About"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +120,6 @@ enum Action {
     Quick,
     Deep,
     Compare,
-    CopyReferences,
     Open(bool),
     Copy,
 }
@@ -1145,23 +1143,6 @@ impl Dashboard {
                 .detach();
             }
             Action::Packages(job) => self.start_download(job, window, cx),
-            Action::CopyReferences => {
-                // These are built-in references. No downloaded text, local path or
-                // imported report can supply a link. Never open a browser implicitly.
-                let refs = desk::about(self.lang)
-                    .lines()
-                    .filter(|line| line.starts_with("https://"))
-                    .collect::<Vec<_>>()
-                    .join("\r\n");
-                if !refs.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(refs));
-                    self.notice = tr(
-                        self.lang,
-                        "已复制资料链接，未访问网络。 / Links copied. No network request was sent.",
-                    )
-                    .to_owned();
-                }
-            }
             Action::Compare => {
                 if let Phase::Complete(check) = &self.phase {
                     self.in_dialog = true;
@@ -1319,7 +1300,6 @@ impl Dashboard {
             Action::Deep => "deep".into(),
             Action::Quick => "quick".into(),
             Action::Compare => "compare".into(),
-            Action::CopyReferences => "copy-refs".into(),
             Action::Pause => "pause".into(),
             Action::Cancel => "cancel".into(),
             Action::Packages(job) => ("packages-job", job as u32).into(),
@@ -2585,9 +2565,7 @@ impl Dashboard {
                 page.child(self.evidence(data))
             }
             Tab::Reports => self.reports(check, cx),
-            Tab::Downloads | Tab::About => {
-                unreachable!("global pages are available before scanning")
-            }
+            Tab::Downloads => unreachable!("downloads are available before scanning"),
         }
     }
 }
@@ -2678,19 +2656,6 @@ impl Render for Dashboard {
             content = content.child(self.progress(*stage));
         } else if self.tab == Tab::Downloads {
             content = content.child(self.task_results(cx));
-        } else if self.tab == Tab::About {
-            content = content.child(
-                panel()
-                    .p_5()
-                    .gap_3()
-                    .child(bold(tr(lang, "关于 IIS-check / About IIS-check"), 20., INK))
-                    .child(label(desk::about(lang), 14., INK))
-                    .child(row().child(self.button(
-                        tr(lang, "复制资料链接 / Copy reference links"),
-                        Action::CopyReferences,
-                        cx,
-                    ))),
-            );
         } else if let Phase::Complete(check) = &self.phase {
             content = content.child(self.page(check, cx));
         } else if let Phase::Failed(error) = &self.phase {
@@ -2786,11 +2751,26 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn seven_tabs_and_localized_evidence_keep_raw_identifiers() {
+    fn desktop_tabs_preserve_navigation_order_in_both_renderers() {
+        assert_eq!(
+            TABS.map(|(tab, _, _)| tab),
+            [
+                Tab::Overview,
+                Tab::Host,
+                Tab::Findings,
+                Tab::Updates,
+                Tab::Downloads,
+                Tab::Reports,
+            ]
+        );
         for (i, (tab, zh, en)) in TABS.iter().enumerate() {
             assert_eq!(*tab as usize, i);
             assert!(!zh.is_empty() && !en.is_empty());
         }
+    }
+
+    #[test]
+    fn localized_evidence_keeps_raw_identifiers() {
         let data = json!({"Decision":{"Framework":{"RequestCount":2,"CorrelationCount":3,"PatchStateZh":"已修复","PatchStateEn":"Patched","EvidenceRefs":"x / y"}}});
         let zh = cve_views(&data)
             .into_iter()

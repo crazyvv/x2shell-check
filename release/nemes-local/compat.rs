@@ -5,7 +5,8 @@ use crate::{
     nemes_local::{Assessment, Options, download_lines, package_lines},
     open_report, stage_name, start_check,
     ui::{
-        DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, WSUS_BUTTON, cve_views, source_status,
+        DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, TABS, Tab, WSUS_BUTTON, cve_views,
+        source_status,
     },
 };
 use crate::{
@@ -182,7 +183,7 @@ enum Worker {
 #[derive(Default)]
 struct State {
     lang: Lang,
-    page: usize,
+    page: Tab,
     latest: String,
     settings: crate::nemes_local::WsusOptions,
     scan: Option<Result<Assessment>>,
@@ -190,15 +191,8 @@ struct State {
     actions: Actions,
 }
 
-const TABS: [(&str, &str); 7] = [
-    ("综合概览", "Overview"),
-    ("环境检测", "Environment"),
-    ("入侵排查", "Indicators"),
-    ("修复方案", "Remediation"),
-    ("下载配置", "Downloads"),
-    ("复验报告", "Verification"),
-    ("关于", "About"),
-];
+const FIRST_TAB_ID: usize = 33;
+const LAST_TAB_ID: usize = FIRST_TAB_ID + TABS.len() - 1;
 
 fn windows_lines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -207,10 +201,7 @@ fn windows_lines(s: &str) -> String {
 impl State {
     fn page_text(&self, days: u32, url: &str) -> String {
         let l = self.lang;
-        if self.page == 6 {
-            return desk::about(l);
-        }
-        if self.page == 4 {
+        if self.page == Tab::Downloads {
             let help=l.pair("在下方选择下载配置，或校验本地文件或目录。补丁仅供手动安装。","Choose Download settings below, or verify a local file or folder. Installation is manual.");
             return format!(
                 "{}\n{}\n{}",
@@ -220,15 +211,16 @@ impl State {
             );
         }
         let Some(check) = self.assessment() else {
-            return format!("IIS-check   ·   CVE-2026-142748   ·   CVE-2026-105519\n\n{}   {days}\n\n{}\n\n{}",
+            return format!("IIS-check   v{}   ·   CVE-2026-142748   ·   CVE-2026-105519\n\n{}   {days}\n\n{}\n\n{}",
+                env!("CARGO_PKG_VERSION"),
                 l.pair("回溯天数","Lookback days"),
                 l.pair("快速检查核对组件和补丁。管理员深度检查还会排查入侵线索。","Quick scan checks components and updates. Administrator deep scan also reviews signs of intrusion."),
                 l.pair("按 Enter 开始检查。仅按 F8 或点击生成报告时保存结果。","Press Enter to start. Only F8 or the export button saves results."));
         };
         let d = &check.data;
         match self.page {
-            1 => desk::environment(d, l),
-            2 => {
+            Tab::Host => desk::environment(d, l),
+            Tab::Findings => {
                 let mut body = desk::attribution(d, l);
                 if let Some(v) = crate::ui::host_timeline(d) {
                     body.push_str(&format!("\n{v}"))
@@ -264,9 +256,10 @@ impl State {
                 }
                 body
             }
-            3 => desk::remediation(d, l),
-            5 => desk::comparison(&d["Comparison"], l),
-            _ => desk::overview(d, l),
+            Tab::Updates => desk::remediation(d, l),
+            Tab::Reports => desk::comparison(&d["Comparison"], l),
+            Tab::Overview => desk::overview(d, l),
+            Tab::Downloads => unreachable!("downloads are available before scanning"),
         }
     }
 
@@ -488,7 +481,9 @@ pub(super) fn launch() -> Result<i32> {
                     55,
                     298,
                 ),
-                33..=39 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44),
+                FIRST_TAB_ID..=LAST_TAB_ID => {
+                    (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44)
+                }
                 32 => (w!("BUTTON"), 0, WS_TABSTOP, 6, 44),
                 24..=29 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 356, 41),
                 30..=31 => (w!("BUTTON"), 0, WS_TABSTOP, 400, 34),
@@ -556,10 +551,17 @@ pub(super) fn launch() -> Result<i32> {
         let manual = control(21, install_actions::MANUAL, 16, 240)?;
         let commands = control(22, install_actions::COMMANDS, 261, 245)?;
         let links = control(23, install_actions::LINKS, 511, 297)?;
-        let lang_button = control(32, "", 725, 83)?;
+        let lang_x = 725;
+        let lang_button = control(32, "", lang_x, 83)?;
+        let tab_pitch = (lang_x - 16) / TABS.len() as i32;
         let mut tabs = vec![];
         for i in 0..TABS.len() {
-            tabs.push(control(33 + i, "", 16 + 101 * i as i32, 98)?);
+            tabs.push(control(
+                FIRST_TAB_ID + i,
+                "",
+                16 + tab_pitch * i as i32,
+                tab_pitch - 4,
+            )?);
         }
         let quick = control(24, "", 16, 115)?;
         let deep = control(25, "", 134, 144)?;
@@ -632,7 +634,7 @@ pub(super) fn launch() -> Result<i32> {
                 check.is_some_and(|c| c.download_input()["MissingPlanAvailable"] == true) as i32,
             );
             for (i, &tab) in tabs.iter().enumerate() {
-                EnableWindow(tab, (state.page != i) as i32);
+                EnableWindow(tab, (state.page != TABS[i].0) as i32);
             }
             for button in [
                 scan,
@@ -654,7 +656,8 @@ pub(super) fn launch() -> Result<i32> {
             let l = state.lang;
             set_text(lang_button, l.label());
             for (i, &button) in tabs.iter().enumerate() {
-                set_text(button, &l.pair(TABS[i].0, TABS[i].1).replace(" / ", "\r\n"));
+                let (_, zh, en) = TABS[i];
+                set_text(button, &l.pair(zh, en).replace(" / ", "\r\n"));
             }
             for (b, zh, en) in [
                 (quick, "快速检查", "Quick scan"),
@@ -700,7 +703,7 @@ pub(super) fn launch() -> Result<i32> {
                     "NemesIIS Local | Ready".into()
                 }
             };
-            if state.page == 0
+            if state.page == Tab::Overview
                 && let Some(check) = state.assessment()
                 && l == Lang::Both
             {
@@ -788,7 +791,7 @@ pub(super) fn launch() -> Result<i32> {
                         } else {
                             note
                         };
-                        state.page = 4;
+                        state.page = Tab::Downloads;
                         String::new()
                     }
                     None => continue,
@@ -834,7 +837,7 @@ pub(super) fn launch() -> Result<i32> {
                     return Ok(state.assessment().map_or(3, |check| check.code));
                 }
                 if let Some(i) = tabs.iter().position(|&b| b == source) {
-                    state.page = i;
+                    state.page = TABS[i].0;
                     show_result(&state, &wsus_url, days, String::new());
                     SetFocus(body);
                 } else if source == lang_button {
@@ -846,7 +849,7 @@ pub(super) fn launch() -> Result<i32> {
                             Ok(Some(diff)) => {
                                 check.data["Comparison"] = diff;
                                 check.folder = None;
-                                state.page = 5;
+                                state.page = Tab::Reports;
                                 show_result(&state, &wsus_url, days, String::new());
                             }
                             Ok(None) => {}
@@ -939,7 +942,7 @@ pub(super) fn launch() -> Result<i32> {
                         Err(e) => set_text(source_note, &format!("{e:#}")),
                     }
                 } else if [quick, scan, deep].contains(&source) {
-                    state.page = 0;
+                    state.page = Tab::Overview;
                     state.latest.clear();
                     set_text(hwnd, "NemesIIS Local | Scanning");
                     lock_controls();

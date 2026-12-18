@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.1
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.2
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -7,23 +7,20 @@ Defender 发现威胁时，请停止运行和分发，保留隔离，核对保�
 
 If Defender detects a threat, stop execution and distribution. Preserve quarantine and record the threat name, affected files and action status from Protection History. If the file ran, isolate the host under your incident response procedure and contact your security team. Do not restore the file or add exclusions. A matching digest or a negative scan elsewhere cannot rule out risk.
 
-旧版服务器 / Older Windows Server releases
+系统要求与补丁范围 / System requirements and patch coverage
 
-旧版服务器可选独立的 `nemes-local-v2.8.1-windows-legacy.zip`。该兼容版面向 Server 2008、2008 R2、2012、2012 R2 桌面系统，使用完整 .NET Framework 2.0 SP2 / 3.5 SP1 或 4.x 和 Windows Forms。请完整解压到单独的本地目录，保留 `IIS-check.exe.config`。无需 PowerShell 或 GPU。旧版系统尚未做原生实机验证。
+Windows Server 2008、2008 R2、2012 和 2012 R2 无法运行此桌面程序。
+即使没有 GPU，程序启动时仍需要较新的 Windows API。使用 Server 2016 时请先核实 ICU 库。
+The desktop app cannot run on Windows Server 2008, 2008 R2, 2012 or 2012 R2.
+It requires newer Windows APIs even without a GPU. On Server 2016, check for
+the required ICU library before deployment.
 
-The separate `nemes-local-v2.8.1-windows-legacy.zip` targets Server 2008, 2008 R2, 2012 and 2012 R2 desktops with full .NET Framework 2.0 SP2 / 3.5 SP1 or 4.x and Windows Forms. Extract into a separate local folder and keep `IIS-check.exe.config` beside the EXE. PowerShell and GPU support are optional. The original older operating systems have not been tested.
-
-兼容版分开显示两项 CVE，提供只读组件清单、启动时间、QFE、W3C 配置、进程和近 7 天部分日志检查以及手动导出。不含完整文件或持久化排查、下载或安装。微软 2026 年 12 月清单未列出这些系统的适用 KB。需要核实的组件保留“待核实”，不能根据新版系统的 KB 或文件版本判为已修复。请制定迁移计划。
-
-The legacy edition provides separate CVE summaries, read-only inventory, boot time, QFE, W3C settings, worker checks, selected logs over seven days and manual export. It excludes deep file and persistence checks, package downloads and installation. The December 2026 Microsoft update data has no applicable KBs for these releases. Affected or unverified components remain unverified. Newer OS baselines cannot demonstrate remediation. Plan migration.
-
-常规版 Rust x64 桌面程序在启动时就需要 Server 2016 才提供的系统函数。Server 2008、2008 R2、2012 和 2012 R2 无法运行常规版 EXE，Win32 无 GPU 模式也受此限制。Server 2016 还需核对系统 ICU 依赖。桌面版的实机验证范围为 Server 2022 和 2025。
-
-The standard Rust x64 app imports system functions introduced in Server 2016 before choosing a renderer. Server 2008, 2008 R2, 2012 and 2012 R2 cannot launch the standard EXE, including the Win32 interface. Server 2016 also needs its ICU dependency checked. The desktop test environments use Server 2022 and 2025.
-
-脚本要求 64 位 Windows PowerShell 5.1。Server 2008 非 R2 不支持。2008 R2 SP1、2012 和 2012 R2 需要 WMF 5.1 和相应的 .NET Framework，且只适合在测试环境尝试有限采集。2008 R2 上可能缺少计划任务命令。上述老系统没有已核实的补丁基线，不会套用其他系统的 KB。“待核实”不能作为修复证明。
-
-The script requires 64-bit Windows PowerShell 5.1. Server 2008 without R2 is unsupported. On 2008 R2 SP1, 2012 and 2012 R2, test limited collection in a lab with WMF 5.1 and its .NET prerequisites. Scheduled task cmdlets may be unavailable on 2008 R2. These releases have no verified update baseline. The tool does not borrow KBs from newer systems. A review verdict cannot verify remediation.
+对这四个旧系统，两项 CVE 均无已核实的适用 KB 或修复版本基线。缺少基线不能证明系统安全。
+请勿套用较新系统的 KB 或版本号。限制对外暴露，核实应用依赖并安排迁移。
+For both CVEs, these four releases lack verified applicable KBs and fixed-version
+baselines. A missing baseline does not establish safety. Do not apply KBs or
+version thresholds from newer systems. Limit exposure, review application
+dependencies and plan migration.
 
 当前公开版 EXE 未使用 Authenticode 签名。如果 SmartScreen 提示无法识别的应用，
 请暂停运行，核对官方来源及可信渠道取得的 SHA-256，交安全团队复核。
@@ -33,22 +30,22 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.1-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.8.2-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.1-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.8.2-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
-双击 IIS-check.exe，选择回溯天数。普通权限按 Enter 快速检查，已提权时按 Enter 深度检查。
-默认 30 天，也可选 7、14、90 天。就绪时按 Enter 也可开始。扫描前不会生成报告。
-独立版仅提供图形界面。扫描全程离线，无需命令行、脚本、PowerShell 或配置文件。
-Double-click IIS-check.exe. Enter starts a quick scan or a deep scan when elevated.
-Choose 7, 14, 30 or 90 days (default 30), then click Start scan or press Enter.
-The app waits for input before collecting evidence or writing reports. Scans run
-offline without a command line, scripts, PowerShell or configuration files.
+双击 IIS-check.exe，选择回溯天数（7、14、30 或 90 天，默认 30 天）。
+点击“快速检查”或“管理员深度检查”。按 Enter 时，普通权限启动快速检查，已提权时启动深度检查。
+程序等待操作后才开始检查。扫描全程离线，无需 PowerShell 或配置文件。
+Double-click IIS-check.exe and choose 7, 14, 30 or 90 days (default 30).
+Select Quick scan or Admin deep scan. Pressing Enter starts a quick scan with
+standard permissions or a deep scan when elevated. The app waits for input.
+Scans run offline without PowerShell or a configuration file.
 
-2.8.1 本机复验 / Verify remediation
+2.8.2 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -58,34 +55,36 @@ W3C is a logging format. The checker reads site settings, inherited defaults and
 
 When IIS components are present without the web role, W3SVC or workers, the IIS result reads “Not affected”. If the OS is below baseline and the update is missing, the recommendation to update does not change the required KBs or the overall rating. Stopping a service or disabling W3C logging does not qualify.
 
-独立版以当前用户身份打开。在“综合概览”选择快速检查，核对主机、IIS、.NET 和更新。管理员深度检查还会查应用映射、工作进程、日志、持久化和近期文件。需要提权时，Windows 会请求确认，再打开单独的管理员窗口。仅传递回溯天数。普通权限下缺失的证据不会判为通过。
+程序以当前用户身份打开。快速检查核对系统、IIS、.NET 和更新，跳过入侵排查。管理员深度检查还会核对应用映射、进程、日志、持久化和近期文件。需要提权时，Windows 会请求确认，随后打开单独的管理员窗口，仅传递回溯天数。权限不足时，缺失的证据会标为待核实。
 
-The desktop app opens with the current token. Quick scan covers inventory and servicing. Admin deep scan adds application mappings, workers, history, persistence and file checks. If elevation is needed, Windows asks for consent and opens a separate window. Only the lookback is passed. Insufficient access cannot establish a pass.
+The app opens with your current permissions. Quick scan checks Windows, IIS, .NET and updates. It skips intrusion checks. Admin deep scan also examines application mappings, processes, logs, persistence and recent files. If elevation is needed, Windows prompts for consent and opens a separate administrator window. Only the lookback period carries over. Missing evidence due to limited permissions remains unverified.
 
-- 环境检测 / Environment　核对系统识别依据、两个注册表视图、各站点与应用池依赖。Check build evidence, both registry views and site-to-pool dependencies.
-- 入侵排查 / Investigation　分别查看主机风险与漏洞归因。Verify the affected host and the suspected entry point separately.
-- 修复方案 / Remediation　每个 KB 只列一次。核对实际版本、目标版本、替代更新和重启时间。Check the deduplicated KBs, version floors, supersedence and reboot timeline.
+主窗口有六个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
+
+The main window has six tabs. Changes to Days take effect on the next scan.
+
+- 综合概览 / Overview　首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象。Read the overall verdict and next steps first, then review remediation and signs of exploitation for each CVE.
+- 环境检测 / Environment　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
+- 入侵排查 / Investigation　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
+- 修复方案 / Remediation　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
 - 下载配置 / Downloads　可选择 WSUS、OSS 清单或校验本地 CAB、MSU 和目录。仅已验证且本机缺失的离线包可以导入。Select WSUS or an OSS mapping, or verify a local CAB, MSU or folder. Only verified packages needed by this machine can be imported.
 - 复验报告 / Verification　选择同名主机较早的双漏洞 result.json，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
-- 关于 / About　查看版本、基线和微软官方资料。View version, baseline and Microsoft references.
 
-主窗口可切换中文、英文和双语。报告始终双语。下列命令行选项只用于脚本及完整版 CLI，各行是独立的示例。
-The main window supports Chinese, English and bilingual views. Reports stay bilingual. These independent examples apply to the script and the full CLI.
+主窗口可切换中文、英文和双语。报告始终双语。
+The main window supports Chinese, English and bilingual views. Reports stay bilingual.
 
+以下示例仅适用于单独分发的 PowerShell 脚本，每行可单独运行。
+The following examples use the separately distributed PowerShell script. Run each command independently.
 
 .\check-nemesiis.ps1 -Quick
 .\check-nemesiis.ps1 -CompareReport 'C:\Audit\previous\result.json'
 .\check-nemesiis.ps1 -LocalPackagePath 'C:\Audit\incoming'
-.\x2shell-check.exe nemes-local --quick
-.\x2shell-check.exe nemes-local --compare-report 'C:\Audit\previous\result.json'
-.\x2shell-check.exe nemes-local --local-package-path 'C:\Audit\incoming'
-
 
 检查期间可最小化窗口。扫描完成后，结果仅在内存中显示。需要保留结果时，按第 2 节导出。
-图形版、Rust 命令行和 PowerShell 脚本均不会调用安装程序或重启主机。
+图形版和 PowerShell 脚本均不会调用安装程序或重启主机。
 程序不会修改 IIS、重启服务或上传结果。未下载或下载失败时也可点击“手动安装”查看指引。
 You can minimize the window during the scan. Results stay in memory until you
-export them as described in section 2. The GUI, Rust CLI and PowerShell script
+export them as described in section 2. The GUI and PowerShell script
 never launch installers or reboot the host. They leave IIS and services unchanged
 and do not upload results. Select Manual install for guidance at any time,
 including before downloading or after a failure.
@@ -93,22 +92,22 @@ including before downloading or after a failure.
 先看综合结论和处置建议，再分别看 .NET Framework 与 IIS 的修复状态和利用迹象。
 GPUI 界面还会显示 IIS 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。
 查看环境检测、入侵排查、修复方案和复验报告。用滚轮或 Page Up / Page Down 翻页，Home / End 跳到首尾。
-回溯按钮在 7、14、30、90 天之间循环切换。点击“重新检查”才会应用新天数。
+点击“回溯”切换 7、14、30 或 90 天。再次检查时会应用新的时间范围。
 Read the overall verdict, then the remediation status and exploitation indicators
 for each CVE. Check the IIS service, disk versions, reboot, loaded versions,
 incident assessment and coverage.
 Use Environment, Investigation, Remediation and Verification to inspect evidence.
 Scroll or use Page Up, Page Down, Home and End. The Days button cycles through 7, 14, 30 and 90 days.
-Rescan applies the new lookback.
+The new setting applies to your next scan.
 
 需要带桌面的 Windows x64。程序先检查 DXGI 硬件适配器与 Direct3D 11 功能。
 硬件不可用、仅有软件或远程适配器、无法确认时直接使用 Win32 原生窗口。
 GPUI 初始化失败时也会尝试该窗口。点击“回溯”切换 7、14、30、90 天，默认 30 天。
-点击“开始扫描”或按 Enter 开始。原生窗口显示摘要，详细证据可按需生成报告查看。
+选择检查方式或按 Enter 开始。原生窗口显示摘要，详细证据可按需生成报告查看。
 Use a Windows x64 desktop session. The app checks for a usable hardware adapter and
 Direct3D 11 support before starting GPUI. Software or remote adapters, missing or
 uncertain hardware support and startup errors lead to the native Win32 window.
-Select Days to cycle through 7, 14, 30 or 90 days (default 30). Select Start scan
+Select Days to cycle through 7, 14, 30 or 90 days (default 30). Choose a scan mode
 or press Enter. Review the summary and generate a report for full evidence.
 
 GPUI 的 Windows 库包含一个使用 PowerShell 的应用重启函数。自查程序不调用该函数。
@@ -217,15 +216,10 @@ redirects and sends no WSUS identity. It never registers with or falls back to
 WSUS. The CSV supplies locations only. The client checks size and digests
 against the built-in catalog and verifies the Microsoft signature.
 
-按本机缺项下载，不要混用 WSUS 参数。独立版 IIS-check.exe 只提供图形界面。
-Choose the command for your edition to download missing updates on this host.
-Use OSS separately from WSUS. Standalone IIS-check.exe is GUI only.
+使用 PowerShell 脚本时，可按本机缺项下载。请勿同时指定 WSUS 参数。
+Use the PowerShell script to download missing updates for this host. Omit WSUS options.
 
-PowerShell
 .\check-nemesiis.ps1 -OssCsv 'D:\Updates\packages.csv'
-
-完整版 Rust 命令行 / Full Rust CLI
-.\x2shell-check.exe nemes-local --oss-csv 'D:\Updates\packages.csv'
 
 缺少映射时，核对 KB、Build 和 Product。403 时检查对象读取权限和签名有效期。
 404 时核对路径及大小写。校验失败时检查文件格式、版本和完整性。继续查看第 4 步
@@ -270,13 +264,11 @@ step 4, Review files and results, and step 6, Manual install.
    permission. Editing and applying stay offline. The app never switches
    ports or protocols automatically.
 
-   本独立版只提供图形界面。另行分发的 PowerShell 和完整版 Rust 命令行需要完整 URL，
-   使用 HTTPS 8531 时请显式指定 https://wsus.corp.example:8531。
-   命令行 URL 省略端口时，HTTPS 使用 443，HTTP 使用 8530。
-   This standalone app is GUI only. The separate PowerShell and full Rust CLI
-   editions require a full URL. For HTTPS 8531 specify
-   https://wsus.corp.example:8531 explicitly. Omitting the port in command-line
-   URLs uses 443 for HTTPS and 8530 for HTTP.
+   单独分发的 PowerShell 脚本需要完整 URL。使用 HTTPS 8531 时请显式指定
+   https://wsus.corp.example:8531。省略端口时，脚本对 HTTPS 使用 443，对 HTTP 使用 8530。
+   The separate PowerShell script requires a full URL. For HTTPS on port 8531,
+   specify https://wsus.corp.example:8531 explicitly. If you omit the port,
+   the script uses 443 for HTTPS and 8530 for HTTP.
 
    PowerShell 单独指定 -WsusUrl 默认下载本机缺项。仅查询本机缺项和所需前置包时，
    请同时指定以下两个参数。没有缺项时跳过查询。
@@ -377,12 +369,12 @@ step 4, Review files and results, and step 6, Manual install.
 
    补录值仅在本次运行中用于向同一 WSUS 按需登记。更换已应用的地址、清空设置、
    取消勾选登记并应用或退出程序后不再沿用。补录值不写入配置文件或报告，也不
-   影响扫描结果或补丁适用性。PowerShell 和完整版命令行不支持手动补录。
+   影响扫描结果或补丁适用性。PowerShell 脚本不支持手动补录。
    Manual entries apply only to registration with this WSUS in this session.
    Changing the applied endpoint, clearing settings, applying with registration
    unchecked or closing the app discards them. They stay out of configuration
    files and reports and do not affect scan results or patch applicability.
-   PowerShell and the full CLI do not accept manual entries.
+   The PowerShell script does not accept manual entries.
 
    允许登记后，身份验证可能使用本机完整 DNS 名称。程序只会在用户允许且服务器要求
    时调用 RegisterComputer。服务器要求通过 GetConfig.IsRegistrationRequired=true
@@ -404,8 +396,6 @@ step 4, Review files and results, and step 6, Manual install.
    In PowerShell, add -AllowWsusRegistration to -WsusUrl only when authorized.
    With this permission, even -WsusQueryOnly can register the host if required.
    Query-only mode never downloads packages.
-   完整版 Rust 命令行需同时使用 --allow-wsus-registration 和 --wsus-url。
-   For the full Rust CLI, pair --allow-wsus-registration with --wsus-url.
 
 3. 选择下载方式 / Choose packages
 
@@ -829,7 +819,6 @@ the update source or policy, or reboots automatically.
    and verified again. Failed, blocked and covered items get no install command.
 
    PowerShell    .\check-nemesiis.ps1 -LocalPackagePath D:\OfflineUpdates
-   Rust CLI      x2shell-check nemes-local --local-package-path D:\OfflineUpdates
    请勿同时指定 WSUS 或 OSS 参数。Do not combine with WSUS or OSS options.
 
 6. 手动安装 / Manual install
@@ -940,7 +929,7 @@ Windows 更新证据见 IISUpdates，系统修订号见 UBR。本机清单和通
 如导出失败，请查看窗口的错误提示，检查目录和写入权限。
 For automation, read Decision.RiskEn and Decision.ExitCode for the overall
 result. Review Decision.Framework and Decision.IIS separately. Each contains
-PatchState, Restart, ApplicableKBs and EvidenceKBs. Legacy Decision.PatchState,
+PatchState, Restart, ApplicableKBs and EvidenceKBs. The original Decision.PatchState,
 top-level Updates and Restart refer to .NET only. See IISUpdates for Windows
 update evidence and UBR for the OS revision. See section 5 for the host plan and
 reference table. If export fails, check the message in the window, the output
@@ -1129,10 +1118,10 @@ and isolated weak markers alone do not raise risk. MALICIOUS_FILE at host level
 indicates a known malicious hash match. For that or CORRELATED, preserve evidence
 immediately and investigate execution and the entry point separately.
 
-内置基线日期为 2026-12-16。后续替代更新、缺少基线的旧系统（如 Server 2008 R2）
-均需单独复核。权限不足、WMI 不可用、日志缺失或达到采集上限时，请查看采集缺口。
+内置基线日期为 2026-12-16。请单独复核后续替代更新和缺少基线的系统。
+权限不足、WMI 不可用、日志缺失或达到采集上限时，请查看采集缺口。
 The built-in baseline is dated 2026-12-16. Check superseding updates and systems
-without a matching baseline, such as Server 2008 R2, separately. Review coverage
+without a matching baseline separately. Review coverage
 gaps for limited permissions, unavailable WMI, missing logs or collection limits.
 
 5. 本机清单与双漏洞补丁对照 / Host plan and minimum updates for both CVEs
@@ -1292,11 +1281,10 @@ Windows 11 24H2, 25H2 and 26H2 devices can use KB5143587 (UBR 10187). An exact
 build match, current hotpatch registration and consistent evidence allow
 NOT_REQUIRED for the IIS reboot. Check the .NET reboot independently.
 
-未列出的系统（含 Server 2008 R2、2012、2012 R2）没有已核实的最少 KB 清单。
-请查微软支持周期与 ESU 资格，必要时安排迁移。
-
-For unlisted systems, including Server 2008 R2, 2012 and 2012 R2, no minimum set
-is verified. Check support and ESU eligibility and plan migration as needed.
+未列出的系统没有已核实的最少 KB 清单。请核对微软支持周期和适用的扩展安全更新（ESU），
+必要时安排迁移。
+For unlisted systems, no minimum set of KBs has been verified. Check Microsoft
+support dates and eligibility for Extended Security Updates (ESU). Plan migration as needed.
 
 本机检查覆盖 Windows IIS。
 使用 ASP.NET Forms 身份验证或基于 URL 授权的应用需要优先复核。
@@ -1399,6 +1387,12 @@ anomalous encoded quotes and line separators at ingress. Review block logs, enab
 and retain IIS access logs, restrict exposure and schedule updates promptly.
 
 参考资料 / References
+微软更新清单 / Microsoft update catalogue (MSRC)
+https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec
+Windows Server 扩展安全更新 / Extended Security Updates for Windows Server
+https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview
+ASP.NET 公告 / ASP.NET advisory
+https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748
 微软联合指导 / Microsoft joint guidance
 https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/
 .NET 更新表 / .NET release table
