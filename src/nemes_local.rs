@@ -979,6 +979,9 @@ pub(super) fn run(options: Options) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "desktop"))]
+    use clap::Parser;
+
     #[test]
     fn tool_version_tracks_the_standalone_package_in_both_builds() {
         // The command-line EngineVersion tracks the main crate independently.
