@@ -251,8 +251,12 @@ $r.WebServerFeatureInstalled=$null
     $r.IISInstalled=$true
     Assert-Result (Get-Decision $r).ExitCode 0 'management-only components do not require a web server'
     $r.W3CEnabled=$true
-    Assert-Result (Get-IisScope $r) UNKNOWN 'configuration plus management tools cannot confirm web service installation'
-    Assert-Result (Get-Decision $r).ExitCode 2 'enabled logging conflicting with absent role and service cannot pass'
+    Assert-Result (Get-IisScope $r) NOT_APPLICABLE 'retained W3C configuration does not override verified Web Server removal'
+    Assert-Result (Get-Decision $r).IIS.Restart NOT_APPLICABLE 'retained log settings require no IIS reboot'
+    Assert-Result (Get-Decision $r).ExitCode 0 'verified remediation with management tools and retained site configuration'
+    $r.IISInstalled=$null
+    Assert-Result (Get-IisScope $r) UNKNOWN 'unverified installation with only configuration still requires review'
+    $r.IISInstalled=$true
     $r.WebRoleInstalled=$true
     Set-VerifiedIisUpdate $r
     Assert-Result (Get-Decision $r).IIS.PatchState PATCHED 'role and W3C require Windows update checks even when W3SVC is absent'

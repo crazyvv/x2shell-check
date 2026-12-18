@@ -951,6 +951,7 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
     $kb=if ($os.BuildNumber -eq '20348') { 'KB5143584' } else { 'KB5143580' }
     Test-HostPlan $Report $Csv $Overview
     if (Test-VerifiedWebAbsence $Report) {
+        Write-Host "Web Server absent. WebServerFeatureInstalled=$($Report.WebServerFeatureInstalled) W3CState=$($Report.W3CState) IISRestart=$($Report.IISRestart)"
         Assert-Test ($Report.PSObject.Properties['IISBaseline'] -and $null -eq $Report.IISBaseline -and
             $Report.IISUpdates -is [array] -and $Report.IISUpdates.Count -eq 0) 'no IIS baseline or IIS update lookup without the Web service'
         Assert-Test ($d.IIS.PatchState -ceq 'NOT_APPLICABLE' -and $d.IIS.Restart -ceq 'NOT_APPLICABLE' -and

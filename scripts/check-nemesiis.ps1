@@ -1209,7 +1209,9 @@ function Get-IisScope($Data) {
     # 父角色可能只包含管理工具。不能凭日志文件判断是否安装了 Web 服务器。
     if ($Data.IISInstalled -eq $true -and $Data.WebRoleInstalled -eq $true -and
         ($Data.WebServerFeatureInstalled -eq $true -or $Data.W3CEnabled -eq $true)) { return 'APPLICABLE' }
-    if ($Data.WebServiceInstalled -eq $false -and $Data.WebRoleInstalled -eq $false -and $Data.W3CEnabled -ne $true -and
+    # Removing Web Server can leave W3C enabled in applicationHost.config.
+    # 卸载 Web 服务器后，站点配置仍可能保留 W3C 开关。
+    if ($Data.WebServiceInstalled -eq $false -and $Data.WebRoleInstalled -eq $false -and
         $null -ne $Data.IISInstalled -and !$Data.Workers.Count -and
         !($Data.Gaps.Keys -like 'Worker | *') -and $Data.Elevated) { return 'NOT_APPLICABLE' }
     return 'UNKNOWN'

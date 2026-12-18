@@ -49,9 +49,10 @@ pub(super) fn iis_scope(data: &Value) -> &'static str {
     match data["WebServiceInstalled"].as_bool() {
         Some(true) => "APPLICABLE",
         _ if web_role => "APPLICABLE",
+        // Removing Web Server can leave W3C enabled in applicationHost.config.
+        // Do not treat retained settings as evidence against verified absence.
         Some(false)
             if data["WebRoleInstalled"] == false
-                && data["W3CEnabled"] != true
                 && data["IISInstalled"].is_boolean()
                 && rows(&data["Workers"]).is_empty()
                 && !rows(&data["GapGuide"])
@@ -760,7 +761,8 @@ mod tests {
         assert_eq!(decide(&d)["Plan"]["MissingKBs"], "KB5143582");
         assert_eq!(decide(&d)["ExitCode"], 2);
         d["WebRoleInstalled"] = json!(false);
-        assert_eq!(iis_scope(&d), "UNKNOWN");
+        assert_eq!(iis_scope(&d), "NOT_APPLICABLE");
+        assert_eq!(decide(&d)["IIS"]["Restart"], "NOT_APPLICABLE");
         d["IISInstalled"] = Value::Null;
         assert_eq!(iis_scope(&d), "UNKNOWN");
         let mut d = verified();
