@@ -4,13 +4,17 @@
 
 mod checkpoint;
 mod diagnostic;
+mod pinned;
+mod pinned_stream;
+#[cfg(test)]
+mod pinned_tests;
 mod progress;
 pub(crate) use progress::cancelled;
 #[cfg(feature = "desktop")]
 pub(crate) use progress::{cancel_download, download_progress, pause_download, reset_download};
 mod recovery;
 use super::{
-    downloads::{FetchResult, parse_oss_url, parse_url, valid_oss_address},
+    downloads::{FetchResult, package_kind, parse_oss_url, parse_url, valid_oss_address},
     safe_path,
     wsus::{TransportError, TransportSecurity},
 };
@@ -80,7 +84,7 @@ struct Expected<'a> {
 }
 
 impl Expected<'_> {
-    fn filename(self, cab: bool) -> Option<String> {
+    fn filename(self, kind: &str) -> Option<String> {
         if !(1..=MAX_SIZE).contains(&self.size) || self.sha256.is_empty() {
             return None;
         }
@@ -91,7 +95,12 @@ impl Expected<'_> {
                 return None;
             }
         }
-        let ext = if cab { "cab" } else { "msu" };
+        let ext = match kind {
+            "CAB" => "cab",
+            "MSU" => "msu",
+            "EXE" if !self.sha1.is_empty() => "exe",
+            _ => return None,
+        };
         Some(format!("{}.{ext}", self.sha256.to_ascii_uppercase()))
     }
 }
@@ -167,7 +176,7 @@ fn fetch_file(
         return failure(Issue::new("Request", "URL_POLICY"), None);
     };
     let object = path.split_once('?').map_or(path, |(key, _)| key);
-    let Some(name) = expected.filename(object.to_ascii_lowercase().ends_with(".cab")) else {
+    let Some(name) = package_kind(object).and_then(|kind| expected.filename(kind)) else {
         return failure(Issue::new("Request", "PACKAGE_METADATA"), None);
     };
     let https = url.starts_with("https://");
@@ -274,22 +283,23 @@ fn receive_checked(
         let mut target = requested.map_or(size, |part| offset + part.length());
         let mut restarted = false;
         let result = (|| {
-            let prepared = open().map_err(Issue::http)?;
-            send(&prepared, &recovery::headers(requested), &[]).map_err(Issue::http)?;
-            let request = &prepared.request;
-            let segment = response_status(&prepared, false, requested, started).map_err(|err| {
-                *message = super::wsus::server_message(&err).map(str::to_owned);
-                let mut issue = err
-                    .downcast_ref::<TransportError>()
-                    .copied()
-                    .map_or_else(|| Issue::new("Response", "READ_FAILED"), Issue::http);
-                // Only a missing initial GET may trigger a CAB fallback.
-                // Large files already have Range set on that first request.
-                if offset > 0 && issue.state == "MISSING" {
-                    issue.state = FAILED;
-                }
-                issue
-            })?;
+            let mut prepared = open().map_err(Issue::http)?;
+            send(&mut prepared, &recovery::headers(requested), &[]).map_err(Issue::http)?;
+            let segment =
+                response_status(&mut prepared, false, requested, started).map_err(|err| {
+                    *message = super::wsus::server_message(&err).map(str::to_owned);
+                    let mut issue = err
+                        .downcast_ref::<TransportError>()
+                        .copied()
+                        .map_or_else(|| Issue::new("Response", "READ_FAILED"), Issue::http);
+                    // Only a missing initial GET may trigger a CAB fallback.
+                    // Large files already have Range set on that first request.
+                    if offset > 0 && issue.state == "MISSING" {
+                        issue.state = FAILED;
+                    }
+                    issue
+                })?;
+            let request = &mut prepared.request;
             let kind = Response::Package(segment.map_or(size, Segment::length));
             let length = response_length(request, kind, segment).map_err(Issue::http)?;
             if segment.is_none() {
@@ -386,6 +396,7 @@ fn acquire_inner(
         .map_err(|e| Issue::io("Directory", "OPEN_DIRECTORY", e))?;
     check_handle(&guard, true).map_err(|_| Issue::new("Directory", "UNSAFE_FILE"))?;
 
+    let kind = package_kind(name).ok_or_else(|| Issue::new("Cache", "PACKAGE_METADATA"))?;
     let target = safe_path(&dir.join(name), true).map_err(|e| Issue::path("Cache", e))?;
     match OpenOptions::new()
         .read(true)
@@ -394,14 +405,20 @@ fn acquire_inner(
         .open(&target)
     {
         Ok(mut file) => {
-            let measured = verify(&mut file, &target, expected)?;
+            let measured = verify(&mut file, &target, expected, kind)?;
             return Ok(("CACHED", measured));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(Issue::io("Cache", "OPEN_CACHE", e)),
     }
 
-    let ext = if name.ends_with(".cab") { "cab" } else { "msu" };
+    // An EXE gets its executable extension only on publication, after the
+    // on-disk digests, Authenticode chain, publisher and PE have all passed.
+    let ext = match kind {
+        "CAB" => "cab",
+        "MSU" => "msu",
+        _ => "tmp",
+    };
     let path = dir.join(format!(".{:032x}.partial.{ext}", rand::random::<u128>()));
     let open = |suffix: &str| -> Transfer<Staged> {
         let key = key.expect("network-only checkpoint");
@@ -449,7 +466,7 @@ fn acquire_inner(
         .sync_all()
         .map_err(|e| Issue::io("Write", "FLUSH_FILE", e))?;
     // Validate the bytes on disk, through the original open handle.
-    let measured = verify(&mut temp.file, &path, expected)?;
+    let measured = verify(&mut temp.file, &path, expected, kind)?;
     if key.is_some() && cancelled() {
         return Err(Issue::cancelled().bytes(expected.size));
     }
@@ -466,10 +483,16 @@ pub(super) fn local_package(
     sha1: &str,
     sha256: &str,
     size: u64,
-    cab: bool,
+    kind: &str,
 ) -> FetchResult {
     let run = || -> Transfer<(&str, String, String)> {
         let path = safe_path(source, false).map_err(|e| Issue::path("Verify", e))?;
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(kind))
+        {
+            return Err(Issue::new("Verify", "PACKAGE_FORMAT"));
+        }
         let mut input = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
@@ -478,9 +501,9 @@ pub(super) fn local_package(
             .map_err(|e| Issue::io("Verify", "READ_FILE", e))?;
         let expected = Expected { sha1, sha256, size };
         let name = expected
-            .filename(cab)
+            .filename(kind)
             .ok_or_else(|| Issue::new("Verify", "PACKAGE_METADATA"))?;
-        let hash = verify(&mut input, &path, expected)?;
+        let hash = verify(&mut input, &path, expected, kind)?;
         let Some(dir) = destination else {
             return Ok(("VERIFIED", String::new(), hash));
         };
@@ -605,7 +628,7 @@ fn check_digests(source: &mut impl Read, expected: Expected<'_>) -> Outcome<Stri
     Ok(measured)
 }
 
-fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<String> {
+fn verify(file: &mut File, path: &Path, expected: Expected<'_>, kind: &str) -> Transfer<String> {
     check_handle(file, false).map_err(|_| Issue::new("Verify", "UNSAFE_FILE"))?;
     let length = file
         .metadata()
@@ -629,17 +652,23 @@ fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<Stri
     })?;
     file.rewind().map_err(read_error)?;
     microsoft_signature(file, path).map_err(|err| err.bytes(length))?;
-    // Reject signed executables renamed to .msu. Legacy packages use a
-    // cabinet, whereas recent cumulative updates can use a WIM container.
+    // Check the catalog format even when the file is signed by Microsoft.
+    // The temporary filename deliberately carries no EXE extension.
     file.rewind().map_err(read_error)?;
-    let mut magic = [0u8; 8];
-    file.read_exact(&mut magic).map_err(read_error)?;
-    if !package_header(&magic)
-        || (path
-            .extension()
-            .is_some_and(|v| v.eq_ignore_ascii_case("cab"))
-            && !magic.starts_with(b"MSCF"))
-    {
+    let valid = match kind {
+        "EXE" => executable_header(file, length).map_err(read_error)?,
+        "CAB" | "MSU" => {
+            let mut magic = [0u8; 8];
+            file.read_exact(&mut magic).map_err(read_error)?;
+            if kind == "CAB" {
+                magic.starts_with(b"MSCF")
+            } else {
+                package_header(&magic)
+            }
+        }
+        _ => false,
+    };
+    if !valid {
         return Err(Issue::new("Verify", "PACKAGE_FORMAT").bytes(length));
     }
     Ok(measured)
@@ -647,6 +676,33 @@ fn verify(file: &mut File, path: &Path, expected: Expected<'_>) -> Transfer<Stri
 
 fn package_header(magic: &[u8; 8]) -> bool {
     magic.starts_with(b"MSCF") || magic == b"MSWIM\0\0\0"
+}
+
+// Read just the DOS stub and COFF header through the locked handle. The
+// bootstrapper may be PE32 even for a package targeting an x64 system.
+fn executable_header(file: &mut (impl Read + Seek), length: u64) -> io::Result<bool> {
+    if length < 64 {
+        return Ok(false);
+    }
+    let mut dos = [0u8; 64];
+    file.read_exact(&mut dos)?;
+    let offset = u64::from(u32::from_le_bytes(dos[60..64].try_into().unwrap()));
+    if !dos.starts_with(b"MZ") || offset < 64 || offset + 26 > length {
+        return Ok(false);
+    }
+    file.seek(io::SeekFrom::Start(offset))?;
+    let mut pe = [0u8; 26];
+    file.read_exact(&mut pe)?;
+    let sections = u64::from(u16::from_le_bytes([pe[6], pe[7]]));
+    let optional = u64::from(u16::from_le_bytes([pe[20], pe[21]]));
+    let flags = u16::from_le_bytes([pe[22], pe[23]]);
+    let magic = u16::from_le_bytes([pe[24], pe[25]]);
+    Ok(pe.starts_with(b"PE\0\0")
+        && flags & 0x0002 != 0 // IMAGE_FILE_EXECUTABLE_IMAGE
+        && flags & 0x2000 == 0 // exclude IMAGE_FILE_DLL
+        && (1..=96).contains(&sections)
+        && matches!((magic, optional), (0x10b, 96..) | (0x20b, 112..))
+        && offset + 24 + optional + sections * 40 <= length)
 }
 
 // Publication, renaming and cleanup act only on the original handles.
@@ -1038,11 +1094,29 @@ impl Drop for Http {
 
 // Fields drop in order, child request before the connection and session.
 struct Prepared {
+    request: Request,
+    sensitive_query: bool,
+}
+
+enum Request {
+    Native(NativeRequest),
+    Pinned(Box<pinned::Request>),
+}
+
+struct NativeRequest {
     request: Http,
     _connection: Http,
     _session: Http,
     tls_watch: Option<TlsWatch>,
-    sensitive_query: bool,
+}
+
+impl Request {
+    fn set_read_timeout(&self, ms: u32) -> HttpResult<()> {
+        match self {
+            Self::Native(native) => native.request.option(WINHTTP_OPTION_RECEIVE_TIMEOUT, ms),
+            Self::Pinned(socket) => socket.set_read_timeout(ms),
+        }
+    }
 }
 
 // Explicitly scoped to a single WinHTTP request. In particular this does
@@ -1072,6 +1146,54 @@ fn prepare(
 
 // Both prepare (SOAP) and fetch_file (GET) validate the pinned host first.
 fn open_request(
+    host: &str,
+    port: u16,
+    path: &str,
+    pinned_ip: &str,
+    soap: bool,
+    security: TransportSecurity,
+) -> HttpResult<Prepared> {
+    winhttp_request(host, port, path, pinned_ip, soap, security).or_else(|error| {
+        fallback_on_unsupported_pin(error, || {
+            fallback_request(host, port, path, pinned_ip, soap, security)
+        })
+    })
+}
+
+const PIN_OPERATION: &str = "WinHttpSetOption(RESOLUTION_HOSTNAME)";
+
+fn fallback_on_unsupported_pin(
+    error: TransportError,
+    fallback: impl FnOnce() -> HttpResult<Prepared>,
+) -> HttpResult<Prepared> {
+    // Only this pre-send failure denotes an unavailable API. Never replay
+    // requests, retry TLS failures or discard a policy error.
+    match error {
+        TransportError(PIN_OPERATION, ERROR_WINHTTP_INVALID_OPTION) => fallback(),
+        other => Err(other),
+    }
+}
+
+fn fallback_request(
+    host: &str,
+    port: u16,
+    path: &str,
+    pinned_ip: &str,
+    soap: bool,
+    security: TransportSecurity,
+) -> HttpResult<Prepared> {
+    let ip = pinned_ip
+        .parse()
+        .map_err(|_| TransportError("AddressPolicy", 0))?;
+    Ok(Prepared {
+        request: Request::Pinned(Box::new(pinned::Request::new(
+            host, port, path, ip, soap, security,
+        ))),
+        sensitive_query: !soap && path.contains('?'),
+    })
+}
+
+fn winhttp_request(
     host: &str,
     port: u16,
     path: &str,
@@ -1161,8 +1283,7 @@ fn open_request(
             request.option(WINHTTP_OPTION_SECURITY_FLAGS, flags)?;
         }
         if !pinned_ip.is_empty() {
-            // Preserve the original TLS/Host name. On older WinHTTP versions
-            // this option fails and we close WITHOUT sending or trying DNS.
+            // This handle must never be sent if the IP pin fails.
             let ip: Vec<_> = pinned_ip.encode_utf16().chain([0]).collect();
             if WinHttpSetOption(
                 request.0,
@@ -1171,7 +1292,7 @@ fn open_request(
                 size_of_val(ip.as_slice()) as u32,
             ) == 0
             {
-                return Err(last_error("WinHttpSetOption(RESOLUTION_HOSTNAME)"));
+                return Err(last_error(PIN_OPERATION));
             }
         }
         // Diagnostics are optional and do not change transport policy.
@@ -1186,16 +1307,22 @@ fn open_request(
             watch
         });
         Ok(Prepared {
-            request,
-            _connection: connection,
-            _session: session,
-            tls_watch,
+            request: Request::Native(NativeRequest {
+                request,
+                _connection: connection,
+                _session: session,
+                tls_watch,
+            }),
             sensitive_query,
         })
     }
 }
 
-fn header(request: &Http, query: u32, index: &mut u32) -> HttpResult<Option<String>> {
+fn header(request: &Request, query: u32, index: &mut u32) -> HttpResult<Option<String>> {
+    let request = match request {
+        Request::Pinned(socket) => return socket.header(query, index),
+        Request::Native(native) => &native.request,
+    };
     // No raw header block or cookies are ever queried. Status text and
     // Content-Type may be longer than the numeric and framing fields.
     let mut value = [0u16; 512];
@@ -1278,15 +1405,19 @@ pub(super) fn post(
     let headers =
         soap_headers(path, soap_action).map_err(|_| TransportError("RequestPolicy", 0))?;
     let started = Instant::now();
-    let prepared = prepare(host, port, path, pinned_ip, true, security)?;
-    send(&prepared, &headers, xml)?;
-    response_status(&prepared, true, None, started)?;
+    let mut prepared = prepare(host, port, path, pinned_ip, true, security)?;
+    send(&mut prepared, &headers, xml)?;
+    response_status(&mut prepared, true, None, started)?;
     let mut output = Vec::new();
-    receive_body(&prepared.request, Response::Soap, &mut output, started)?;
+    receive_body(&mut prepared.request, Response::Soap, &mut output, started)?;
     Ok(output)
 }
 
-fn send(prepared: &Prepared, headers: &[u16], body: &[u8]) -> HttpResult<()> {
+fn send(prepared: &mut Prepared, headers: &[u16], body: &[u8]) -> HttpResult<()> {
+    let native = match &mut prepared.request {
+        Request::Pinned(socket) => return socket.send(headers, body),
+        Request::Native(native) => native,
+    };
     let length = headers.len() as u32;
     let size = body.len() as u32;
     let body = if body.is_empty() {
@@ -1294,8 +1425,8 @@ fn send(prepared: &Prepared, headers: &[u16], body: &[u8]) -> HttpResult<()> {
     } else {
         body.as_ptr().cast()
     };
-    let request = &prepared.request;
-    let watch = prepared.tls_watch.as_ref();
+    let request = &native.request;
+    let watch = native.tls_watch.as_ref();
     let context = watch.map_or(0, |watch| watch.0);
     // SAFETY: the request, headers (code units) and body (bytes) remain live
     // until WinHttpReceiveResponse completes. All operations are synchronous.
@@ -1333,7 +1464,7 @@ enum Response {
 impl Response {
     fn length(self, cl: Option<&str>, transfer: Option<&str>) -> Outcome<Option<u64>> {
         if let Some(encoding) = transfer {
-            // WinHTTP returns decoded bytes. Keep the catalog length as an
+            // Both transports return decoded bytes. Keep the catalog length as an
             // exact hard limit even for chunked transfers. Never accept a
             // second length field, another encoding or an unbounded body.
             if cl.is_some() || !encoding.eq_ignore_ascii_case("chunked") {
@@ -1373,7 +1504,7 @@ impl Response {
     }
 }
 
-fn single_header(request: &Http, query: u32) -> HttpResult<Option<String>> {
+fn single_header(request: &Request, query: u32) -> HttpResult<Option<String>> {
     let mut index = 0;
     let value = header(request, query, &mut index)?;
     if value.is_some() && header(request, query, &mut index)?.is_some() {
@@ -1385,12 +1516,12 @@ fn single_header(request: &Http, query: u32) -> HttpResult<Option<String>> {
 // A 206 is a success only for an explicit single-range GET. The matching
 // Content-Range is checked before any body bytes are accepted.
 fn response_status(
-    prepared: &Prepared,
+    prepared: &mut Prepared,
     soap: bool,
     requested: Option<Segment>,
     started: Instant,
 ) -> anyhow::Result<Option<Segment>> {
-    let request = &prepared.request;
+    let request = &mut prepared.request;
     let status = header(request, WINHTTP_QUERY_STATUS_CODE, &mut 0)?
         .ok_or(TransportError("MissingStatus", 0))?;
     if status == "206" && requested.is_some() {
@@ -1435,7 +1566,7 @@ fn response_status(
                 .is_ok_and(|n| (1..=32768).contains(&n));
         let read = if soap && code == 500 {
             Some(receive_body(request, Response::Soap, &mut body, started))
-        } else if short_text && request.option(WINHTTP_OPTION_RECEIVE_TIMEOUT, 1500).is_ok() {
+        } else if short_text && request.set_read_timeout(1500).is_ok() {
             // Optional context must never delay a known HTTP error for the
             // full download timeout. The connection will not be reused.
             Some(receive_body(
@@ -1458,7 +1589,7 @@ fn response_status(
 }
 
 fn receive_body(
-    request: &Http,
+    request: &mut Request,
     kind: Response,
     output: &mut impl Write,
     started: Instant,
@@ -1473,7 +1604,7 @@ fn receive_body(
 }
 
 fn response_length(
-    request: &Http,
+    request: &mut Request,
     kind: Response,
     segment: Option<Segment>,
 ) -> HttpResult<Option<u64>> {
@@ -1515,7 +1646,7 @@ fn framing_error(state: &'static str) -> TransportError {
 }
 
 fn read_data(
-    request: &Http,
+    request: &mut Request,
     kind: Response,
     length: Option<u64>,
     output: &mut impl Write,
@@ -1524,25 +1655,31 @@ fn read_data(
     let mut remaining = length.unwrap_or(MAX_SOAP);
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let mut count = 0;
         if matches!(kind, Response::Package(_)) {
             *deadline += progress::ready().ok_or(TransportError("Cancelled", 0))?;
         }
         if Instant::now() >= *deadline {
             return Err(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT));
         }
-        // SAFETY: each read is synchronous and bounded by the live buffer.
-        if unsafe {
-            WinHttpReadData(
-                request.0,
-                buf.as_mut_ptr().cast(),
-                buf.len() as u32,
-                &mut count,
-            )
-        } == 0
-        {
-            return Err(last_error("WinHttpReadData"));
-        }
+        let count = match request {
+            Request::Pinned(socket) => socket.read(&mut buf, remaining, *deadline)?,
+            Request::Native(native) => {
+                let mut count = 0;
+                // SAFETY: each read is synchronous and bounded by the live buffer.
+                if unsafe {
+                    WinHttpReadData(
+                        native.request.0,
+                        buf.as_mut_ptr().cast(),
+                        buf.len() as u32,
+                        &mut count,
+                    )
+                } == 0
+                {
+                    return Err(last_error("WinHttpReadData"));
+                }
+                count as usize
+            }
+        };
         if Instant::now() >= *deadline {
             return Err(TransportError("Deadline", ERROR_WINHTTP_TIMEOUT));
         }
@@ -1556,14 +1693,14 @@ fn read_data(
                 _ => Ok(()),
             };
         }
-        remaining = remaining.checked_sub(u64::from(count)).ok_or_else(|| {
+        remaining = remaining.checked_sub(count as u64).ok_or_else(|| {
             framing_error(if length.is_none() {
                 "SOAP_SIZE_LIMIT"
             } else {
                 kind.mismatch()
             })
         })?;
-        output.write_all(&buf[..count as usize]).map_err(|e| {
+        output.write_all(&buf[..count]).map_err(|e| {
             TransportError("WriteBody", e.raw_os_error().unwrap_or_default() as u32)
         })?;
     }
@@ -1652,7 +1789,7 @@ mod tests {
             sha256: &"0".repeat(64),
             size: 4,
         };
-        let name = expected.filename(true).unwrap();
+        let name = expected.filename("CAB").unwrap();
         let mut message = None;
         let err = acquire(&dir, &name, expected, |file| {
             receive_package(
@@ -1982,6 +2119,75 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the pinned Microsoft EXE from the optional Windows verification workflow"]
+    fn kb5138063_real_exe_transfer() {
+        const TARGET: &str = "/Patches/DotNet35Setup.EXE?Signature=Mock%2BValue";
+        let expected = Expected {
+            sha1: "898F7F3A4AF771EAE8EBD8B24FDBAA28D6EBB20B",
+            sha256: "5DDD304A7D1CEB5F0D5DF3BA0D954EA1A356A546A50D3C3EC7E120D99014765A",
+            size: 105_534_808,
+        };
+        let mut exe = File::open(std::env::var_os("NEMES_TEST_EXE").unwrap()).unwrap();
+        check_digests(&mut exe, expected).unwrap();
+        exe.rewind().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Packages");
+        let name = expected.filename("EXE").unwrap();
+        let (port, server) = serve_object(TARGET, None, move |stream| chunked(stream, exe));
+        let result = acquire(&dir, &name, expected, |file| {
+            receive_package(
+                file,
+                expected.size,
+                &mut None,
+                &mut Recovery::default(),
+                || {
+                    fallback_request(
+                        "mirror.invalid",
+                        port,
+                        TARGET,
+                        "127.0.0.1",
+                        false,
+                        mode(false, false),
+                    )
+                },
+            )?;
+            assert!(fs::read_dir(&dir).unwrap().all(|entry| {
+                entry
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|v| v == "tmp")
+            }));
+            Ok(())
+        });
+        server.join().unwrap();
+        assert_eq!(result.unwrap(), ("VERIFIED", expected.sha256.to_owned()));
+        let cached = acquire(&dir, &name, expected, |_| panic!("unexpected GET")).unwrap();
+        assert_eq!(cached, ("CACHED", expected.sha256.to_owned()));
+        let original = dir.join(&name);
+        let verify_local = |kind| {
+            local_package(
+                &original,
+                None,
+                expected.sha1,
+                expected.sha256,
+                expected.size,
+                kind,
+            )
+        };
+        assert_eq!(verify_local("EXE").0, "VERIFIED");
+        assert_eq!(verify_local("MSU").0, FAILED);
+        // A mismatch on either pin invalidates the cache, without a GET.
+        let mismatch = Expected {
+            sha1: "0000000000000000000000000000000000000000",
+            ..expected
+        };
+        let err = acquire(&dir, &name, mismatch, |_| panic!("unexpected GET")).unwrap_err();
+        assert_eq!(err.state, HASH_ERROR);
+        println!("Rust EXE VERIFIED and CACHED, rejected a mismatched digest. No execution.");
+    }
+
+    #[test]
     #[ignore = "requires a pinned Microsoft CAB from the optional Windows verification workflow"]
     fn kb5137299_real_cab_transfer() {
         let expected = Expected {
@@ -1994,7 +2200,7 @@ mod tests {
         cab.rewind().unwrap();
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("Packages");
-        let name = expected.filename(true).unwrap();
+        let name = expected.filename("CAB").unwrap();
         let (port, server) = serve_get(None, move |stream| {
             // Simulate a cold WSUS content service beyond the old 30-second timeout.
             std::thread::sleep(Duration::from_secs(35));
@@ -2129,6 +2335,32 @@ mod tests {
     }
 
     #[test]
+    fn exe_header_requires_an_executable_pe_and_bounded_section_table() {
+        let mut header = [0u8; 512];
+        let valid =
+            |data: &[u8]| executable_header(&mut io::Cursor::new(data), data.len() as u64).unwrap();
+        assert!(!valid(b"MSCF"));
+        assert!(!valid(b"MSWIM\0\0\0"));
+        header[..2].copy_from_slice(b"MZ");
+        header[60] = 64;
+        assert!(!valid(&header));
+        header[64..68].copy_from_slice(b"PE\0\0");
+        header[70] = 1;
+        header[84] = 224;
+        header[86] = 2;
+        for magic in [0x10bu16, 0x20b] {
+            header[88..90].copy_from_slice(&magic.to_le_bytes());
+            assert!(valid(&header));
+            assert!(!valid(&header[..90]));
+        }
+        header[87] = 0x20; // DLL
+        assert!(!valid(&header));
+        header[87] = 0;
+        header[63] = 0xff; // out-of-bounds e_lfanew
+        assert!(!valid(&header));
+    }
+
+    #[test]
     fn wsus_catalog_sha1_is_checked_alongside_sha256() {
         let sha1 = "a9993e364706816aba3e25717850c26c9cd0d89d";
         let sha256 = hex::encode_upper(Sha256::digest(b"abc"));
@@ -2138,10 +2370,14 @@ mod tests {
             size: 3,
         };
         let sha1_only = Expected { sha256: "", ..both };
-        assert_eq!(both.filename(true), Some(format!("{sha256}.cab")));
-        assert_eq!(both.filename(false), Some(format!("{sha256}.msu")));
-        assert!(sha1_only.filename(false).is_none());
-        assert!(Expected { size: 0, ..both }.filename(false).is_none());
+        assert_eq!(both.filename("CAB"), Some(format!("{sha256}.cab")));
+        assert_eq!(both.filename("MSU"), Some(format!("{sha256}.msu")));
+        assert_eq!(both.filename("EXE"), Some(format!("{sha256}.exe")));
+        assert!(both.filename("DLL").is_none());
+        assert!(Expected { sha1: "", ..both }.filename("EXE").is_none());
+        assert!(sha1_only.filename("EXE").is_none());
+        assert!(sha1_only.filename("MSU").is_none());
+        assert!(Expected { size: 0, ..both }.filename("MSU").is_none());
         assert_eq!(check_digests(&mut &b"abc"[..], sha1_only), Err(HASH_ERROR));
         for expected in [both, Expected { sha1: "", ..both }] {
             assert_eq!(
@@ -2175,7 +2411,7 @@ mod tests {
                 sha1: "123",
                 ..both
             }
-            .filename(false)
+            .filename("MSU")
             .is_none()
         );
     }
@@ -2367,12 +2603,16 @@ mod tests {
         assert_eq!(certificate_exceptions(&mode(true, true)), Some(0x3300));
         assert_eq!(certificate_exceptions(&mode(false, true)), None);
         assert_eq!(certificate_exceptions(&mode(false, false)), None);
-        let supports_pin = super::super::reg_string(
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            "CurrentBuildNumber",
-        )
-        .and_then(|s| s.parse::<u32>().ok())
-        .is_some_and(|build| build >= 19043);
+        for error in [
+            TransportError("WinHttpSendRequest", 12009),
+            TransportError(PIN_OPERATION, 12175),
+            TransportError(PIN_OPERATION, 5),
+        ] {
+            let result = fallback_on_unsupported_pin(error, || panic!("unexpected fallback"));
+            assert!(
+                matches!(result, Err(TransportError(op, code)) if (op,code)==(error.0,error.1))
+            );
+        }
         for (soap, path) in [
             (
                 false,
@@ -2384,19 +2624,20 @@ mod tests {
                 let port = if https { 8531 } else { 8530 };
                 let prepared =
                     prepare("10.1.2.3", port, path, "", soap, mode(https, skip)).unwrap();
-                assert_eq!(prepared.tls_watch.is_some(), https);
+                let Request::Native(native) = prepared.request else {
+                    panic!("IP literal must use WinHTTP")
+                };
+                assert_eq!(native.tls_watch.is_some(), https);
                 assert!(prepare("127.0.0.1", port, path, "", soap, mode(https, skip)).is_err());
-                if supports_pin {
-                    prepare(
-                        "updates.example.test",
-                        port,
-                        path,
-                        "10.1.2.3",
-                        soap,
-                        mode(https, skip),
-                    )
-                    .unwrap();
-                }
+                prepare(
+                    "updates.example.test",
+                    port,
+                    path,
+                    "10.1.2.3",
+                    soap,
+                    mode(https, skip),
+                )
+                .unwrap();
             }
         }
     }
@@ -2412,7 +2653,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename(true).unwrap();
+        let name = expected.filename("CAB").unwrap();
         let key = checkpoint::key(URL, &name, size, false, false);
         let interrupted = acquire_inner(&dir, &name, expected, Some(&key), |file, log| {
             let mut sink = Sink {
@@ -2455,7 +2696,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename(true).unwrap();
+        let name = expected.filename("CAB").unwrap();
         let key = checkpoint::key(URL, &name, size, false, false);
         let other = root.path().join("user-file");
         fs::write(&other, b"unchanged").unwrap();
@@ -2491,7 +2732,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename(false).unwrap();
+        let name = expected.filename("MSU").unwrap();
         let target = dir.join(&name);
         let bad = "0".repeat(64);
         for (expected, state) in [
@@ -2615,7 +2856,7 @@ mod tests {
             sha256: &digest,
             size,
         };
-        let name = expected.filename(false).unwrap();
+        let name = expected.filename("MSU").unwrap();
         let root = tempfile::tempdir().unwrap();
         // Verify with exactly the same sharing mode and access rights as a
         // download. This catches providers that require a second file open.
@@ -2626,7 +2867,7 @@ mod tests {
         staged.file.rewind().unwrap();
         assert!(microsoft_signed(&staged.file, &staging_path));
         assert_eq!(
-            verify(&mut staged.file, &staging_path, expected).map_err(|issue| issue.state),
+            verify(&mut staged.file, &staging_path, expected, "MSU").map_err(|issue| issue.state),
             Err(FAILED)
         );
         drop(staged);

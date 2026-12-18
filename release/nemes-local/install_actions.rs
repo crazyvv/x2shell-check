@@ -71,6 +71,7 @@ impl Actions {
             let kind = match row["PackageType"].as_str() {
                 Some("CAB") => "CAB",
                 Some("MSU") => "MSU",
+                Some("EXE") => "EXE",
                 _ => continue,
             };
             let package = format!("{kb} {kind}");
@@ -83,8 +84,8 @@ impl Actions {
             };
             // One local path per KB and format. Never reuse an earlier
             // prerequisite's variable or copy a command from server metadata.
-            if kb == "KB5143582" {
-                for note in crate::nemes_local::KB5143582_PRECHECK {
+            if let Some(notes) = crate::nemes_local::package_precheck(kb) {
+                for note in notes {
                     commands.push(format!("# {note}"));
                 }
             }
@@ -102,9 +103,11 @@ impl Actions {
                 commands.push(format!(
                     "# Get-FileHash -LiteralPath {var} -Algorithm SHA256"
                 ));
-                commands.push(format!(
-                    r#"# & "$env:SystemRoot\System32\wusa.exe" {var} /quiet /norestart"#
-                ));
+                commands.push(if kind == "EXE" {
+                    format!("# & {var}")
+                } else {
+                    format!(r#"# & "$env:SystemRoot\System32\wusa.exe" {var} /quiet /norestart"#)
+                });
             }
         }
         Self {
@@ -184,8 +187,8 @@ pub(crate) fn write_clipboard(text: &str) -> bool {
 
 const GUIDE: &str = r#"1   获取完整补丁 / Get the full package
 
-下载成功后，点击“打开补丁目录”。下载失败时，请联系安全团队获取完整安装包，或在获准联网的电脑上按 KB 搜索 Microsoft Update Catalog，选择适用的 MSU。可用“复制 MSU 地址”复制目录链接。
-After downloading, select Open packages. If the download fails, ask your security team for a complete package or use an approved online computer to search Microsoft Update Catalog by KB for a matching MSU. Use Copy MSU link if available.
+下载成功后，点击“打开补丁目录”。下载失败时，请联系安全团队获取完整安装包，或在获准联网的电脑上按 KB 搜索 Microsoft Update Catalog，选择适用的完整包。可用“复制 MSU 地址”复制目录链接。
+After downloading, select Open packages. If the download fails, ask your security team for a complete package or use an approved online computer to search Microsoft Update Catalog by KB for a matching package. Use Copy MSU link if available.
 
 2   核对目标 / Check the target
 
@@ -197,8 +200,8 @@ Verify Windows version, build, architecture, .NET branch, prerequisites, Microso
 “复制命令”为每个已核验的补丁提供 3 行。在新开的管理员 PowerShell 窗口中逐行移除 # 并执行。第一行设置该 KB 的路径，第二行预检，确认可安装后再执行第三行。请在同一窗口内处理完一个补丁，再处理下一个。
 Copy commands gives you three lines per verified package. In a fresh elevated PowerShell window, uncomment and run one line at a time. Set the path for this KB, run the precheck, then install only if applicable. Finish each package in the same window before starting the next.
 
-下方是独立模板。请将 <CAB> 或 <MSU> 替换为完整文件路径，保留引号。文件移动后请更新路径。
-The examples below are standalone templates. Replace <CAB> or <MSU> with the full path in quotes. Update the path if the file has moved.
+下方是独立模板。请将 <CAB>、<MSU> 或 <EXE> 替换为完整文件路径，保留引号。文件移动后请更新路径。
+The examples below are standalone templates. Replace <CAB>, <MSU> or <EXE> with the full path in quotes. Update the path if the file has moved.
 
 CAB    先运行预检。仅当 Applicable 为 Yes、尚未安装且没有待重启时才执行安装。
 Run the precheck first. Install only when Applicable is Yes, the update is missing and no restart is pending.
@@ -209,6 +212,11 @@ MSU    比对可信哈希后可双击安装，或使用下方命令。不要为�
 Compare the hash with a trusted source. Double-click the verified MSU or use the command below. Choose only one format per update.
 # Get-FileHash -LiteralPath '<MSU>' -Algorithm SHA256
 # & "$env:SystemRoot\System32\wusa.exe" '<MSU>' /quiet /norestart
+
+EXE    KB5138063 适用于 Windows 11 26H1 x64 已安装的 .NET 3.5。核对哈希和微软签名后手动启动安装向导。
+For KB5138063, confirm Windows 11 26H1 x64 and .NET 3.5. Verify the hash and Microsoft signature before opening the installer.
+# Get-FileHash -LiteralPath '<EXE>' -Algorithm SHA256
+# & '<EXE>'
 
 4   安装后复查 / Verify after installation
 
@@ -338,6 +346,25 @@ pub(crate) fn show_manual() -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn verified_exe_gets_interactive_instructions_for_the_pinned_package_only() {
+        let hash = "5DDD304A7D1CEB5F0D5DF3BA0D954EA1A356A546A50D3C3EC7E120D99014765A";
+        let dir = if cfg!(windows) {
+            r"C:\Packages"
+        } else {
+            "/Packages"
+        };
+        let mut data = json!({"Directory":dir, "Items":[
+            {"State":"CACHED","KB":"KB5138063","PackageType":"EXE","SHA256":hash,"File":format!("{hash}.exe")}
+        ]});
+        let actions = Actions::new(&data);
+        assert!(actions.commands.contains("# & $KB5138063_EXE"));
+        assert!(actions.commands.contains("Get-FileHash"));
+        assert!(!actions.commands.contains("wusa") && !actions.commands.contains("/quiet"));
+        data["Items"][0]["KB"] = json!("KB5137299");
+        assert!(Actions::new(&data).commands.is_empty());
+    }
 
     #[test]
     fn copy_uses_only_validated_rows_and_inert_command_lines() {

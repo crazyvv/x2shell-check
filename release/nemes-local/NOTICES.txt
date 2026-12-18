@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.6
+CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.7
 独立版程序 / Standalone executable    IIS-check.exe
 
 基线来源 / Baseline source
@@ -27,7 +27,8 @@ oss-packages.csv 自动加载 OSS 映射。文件缺失、无效或使用自定�
 IIS-check.exe 旁的 Packages。只有匹配本机系统和内置目录且通过校验的完整包才会被识别，避免重复下载。
 “已安装”优先于“已下载”。点击“已下载”打开 Packages。下载完成后仍需另行安装。
 点击右侧“复制安装命令”，程序会在后台复核本地包，成功后仅复制该 KB 的单行 PowerShell 命令。
-命令不带行首 #，CAB 使用 DISM，MSU 使用 WUSA，均含 /NoRestart。程序不会执行命令。
+命令不带行首 #，CAB 使用 DISM，MSU 使用 WUSA，均含 /NoRestart。
+KB5138063 使用微软签名的 EXE，手动操作时会打开安装向导。程序不会执行安装命令。
 请先核实适用性并安装必要前置包。全局“复制命令”仍提供每行以 # 开头的多行指引。
 图形版只从 IIS-check.exe 同目录的可选文件 wsus-list.csv 读取机房列表。
 程序不会创建或修改列表。选择 IDC 只填入 IP，不联网、不登记、不改更新策略。
@@ -59,6 +60,7 @@ Click Downloaded to open Packages. Downloaded updates still need installation.
 Click Copy install command on the right to recheck the local package in the
 background. On success the app copies one PowerShell line for this KB only.
 It has no leading # and uses DISM for CAB or WUSA for MSU with /NoRestart.
+For KB5138063 the command opens the Microsoft-signed EXE interactively.
 The app never runs it. Check applicability and install prerequisites first.
 The global Copy commands action still prefixes each line with #.
 The desktop app reads the IDC list only from the optional wsus-list.csv
@@ -774,3 +776,33 @@ SPDX-License-Identifier: Unicode-3.0
 
 Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+
+httparse-1.10.1 (MIT)
+Copyright (c) 2015-2025 Sean McArthur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+schannel-0.1.30 (MIT)
+Copyright (c) 2015 steffengy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

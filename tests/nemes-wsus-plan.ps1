@@ -30,7 +30,13 @@ foreach ($pkg in $rustCatalog) {
     }
     Assert-WsusPlan (($pkg.WsusPayload | ConvertTo-Json -Compress) -ceq ($embedded.WsusPayload | ConvertTo-Json -Compress)) "WSUS child catalog $key"
     $sha1=Get-HexDigest $pkg.Digest
-    Assert-WsusPlan ($pkg.KB -cmatch '^KB[0-9]{7}$' -and $pkg.Name -match ('-'+$pkg.KB+'-x64.*_'+$sha1+'\.msu$')) "KB, architecture and SHA-1 identity $key"
+    if ($key -ceq 'Client/28000/KB5138063') {
+        Assert-WsusPlan ($pkg.Name -eq "dotnet35setup_$sha1.exe" -and $pkg.WsusPayload.Name -eq "${sha1}_DotNet35Setup.exe" -and
+            $pkg.WsusPayload.Digest -ceq $pkg.Digest -and $pkg.WsusPayload.SHA256 -ceq $pkg.SHA256 -and
+            $pkg.WsusPayload.Size -eq $pkg.Size -and $pkg.WsusPayload.ParentKB -ceq $pkg.KB) "EXE identity $key"
+    } else {
+        Assert-WsusPlan ($pkg.KB -cmatch '^KB[0-9]{7}$' -and $pkg.Name -match ('-'+$pkg.KB+'-x64.*_'+$sha1+'\.msu$')) "KB, architecture and SHA-1 identity $key"
+    }
     Assert-WsusPlan ($sha1.Length -eq 40 -and $pkg.SHA256 -cmatch '^[A-F0-9]{64}$' -and $pkg.Size -gt 0) "file metadata $key"
     foreach ($related in @($pkg.Prerequisites)+@($pkg.Recommended)+@($pkg.Supersedes)) {
         if ($related) { Assert-WsusPlan ($byProduct.ContainsKey("$($pkg.Product)/$($pkg.Build)/$related")) "same product and build $key $related" }
@@ -189,6 +195,29 @@ foreach ($product in 1,3) {
     Test-WsusPlan READY 'INSTALLED,VERIFIED,VERIFIED' 1 'KB5062560,KB5143581'
     Start-WsusPlan 14393 8245 'KB5137295' $product
     Test-WsusPlan READY 'VERIFIED' 1 'KB5137295'
+    $floor=if ($product -eq 1) { 9503 } else { 7692 }
+    foreach ($target in 'KB5143581','KB5134786') {
+        Start-WsusPlan 14393 8246 $target $product
+        $scenario.SSU=$floor-1
+        $scenario.FailKB='KB5134638'
+        $scenario.Failure='HASH_ERROR'
+        Test-WsusPlan INCOMPLETE 'HASH_ERROR,INSTALLED,BLOCKED' 1 'KB5134638'
+        Assert-WsusPlan (!$scenario.Report.Items[0].Recommended) "14393 product $product active SSU below $floor blocks dependent target $target"
+        Start-WsusPlan 14393 8246 $target $product
+        $scenario.SSU=$floor
+        $scenario.FailKB='KB5134638'
+        $scenario.Failure='HASH_ERROR'
+        Test-WsusPlan INCOMPLETE 'HASH_ERROR,INSTALLED,VERIFIED' 1 'KB5134638,KB5143581'
+        Assert-WsusPlan ($scenario.Report.Items[0].Recommended) "14393 product $product meeting $floor leaves SSU optional for $target"
+    }
+    Start-WsusPlan 14393 8246 'KB5143581' $product
+    $scenario.SSU=$floor-1
+    $scenario.Inventory.KB5134638='INSTALLED'
+    Test-WsusPlan INCOMPLETE 'REVIEW,INSTALLED,BLOCKED'
+    Start-WsusPlan 14393 8245 'KB5143581' $product
+    $scenario.SSU=9773
+    $scenario.Inventory.KB5062560='INSTALLED'
+    Test-WsusPlan INCOMPLETE 'INSTALLED,REVIEW,BLOCKED'
 }
 Start-WsusPlan 14393 8246 'KB5134786'
 $scenario.SSU=9773

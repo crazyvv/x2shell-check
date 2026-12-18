@@ -31,7 +31,7 @@ pub(super) use registration::{RegistrationDraft, RegistrationField};
 
 #[cfg(feature = "desktop")]
 pub(super) use report::{
-    KB5143582_PRECHECK, download_lines, oss_item_message, package_lines, server_response,
+    download_lines, oss_item_message, package_lines, package_precheck, server_response,
     summarize_downloads, transfer_lines,
 };
 
@@ -91,7 +91,7 @@ pub(super) struct Options {
     #[cfg(not(feature = "desktop"))]
     #[arg(long, conflicts_with_all = ["wsus_url", "skip_wsus_certificate_check", "allow_wsus_http_content", "allow_wsus_registration"])]
     pub(super) oss_csv: Option<String>,
-    /// 核验本地 CAB、MSU 或目录，仅导入本机所需的已验证包 / Verify a local CAB, MSU or directory and import verified missing packages
+    /// 核验本地 CAB、MSU、EXE 或目录，仅导入本机所需的已验证包 / Verify a local CAB, MSU, EXE or directory and import verified missing packages
     #[cfg(not(feature = "desktop"))]
     #[arg(long, value_parser = local_path, conflicts_with_all = ["oss_csv", "wsus_url", "skip_wsus_certificate_check", "allow_wsus_http_content", "allow_wsus_registration"])]
     pub(super) local_package_path: Option<PathBuf>,
@@ -268,34 +268,78 @@ impl Assessment {
             let path = self.folder.as_deref().context("尚未导出 / Not exported")?;
             return safe_path(path, false).context("报告目录不可用 / Report folder unavailable");
         }
-        let exe = env::current_exe()?;
+        let exe = env::current_exe().context(
+            "无法定位程序，请用“报告另存为” / Cannot locate the app. Use Save report as.",
+        )?;
         let parent = exe
             .parent()
-            .context("无法确定报告目录 / Cannot determine report folder")?;
-        self.export(parent).context("无法保存报告，请检查目录权限和磁盘空间 / Cannot save reports. Check folder permissions and free space")
+            .context("无法确定报告目录，请用“报告另存为” / Cannot determine report folder. Use Save report as.")?;
+        self.export(parent)
     }
 
     fn export(&mut self, parent: &Path) -> Result<PathBuf> {
-        // Neither the directory nor the files are needed for displaying results.
-        // Recheck every component at click time, including previous exports.
-        if let Some(folder) = &self.folder {
-            let path = safe_path(&folder.join("report.html"), true)?;
-            if path.try_exists()?
-                && report::matches_html(&self.data, &path)?
-                && safe_path(&folder.join("summary.csv"), true)?.is_file()
-                && safe_path(&folder.join("result.json"), true)?.is_file()
-            {
-                return Ok(path);
-            }
+        // F8 may reopen a prior export, including a copy made with Save as.
+        if let Some(folder) = &self.folder
+            && let Some(path) = self.reusable_report(folder)
+                .with_context(|| format!(
+                    "无法复核上次的报告，请用“报告另存为” / Cannot recheck the previous report. Use Save report as.\n{}",
+                    folder.display()
+                ))?
+        {
+            return Ok(path);
         }
-        let parent = safe_path(parent, false)?;
+        self.save_report_as(parent)
+    }
+
+    fn reusable_report(&self, folder: &Path) -> Result<Option<PathBuf>> {
+        let path = safe_path(&folder.join("report.html"), true)?;
+        Ok((path.try_exists()?
+            && report::matches_html(&self.data, &path)?
+            && safe_path(&folder.join("summary.csv"), true)?.is_file()
+            && safe_path(&folder.join("result.json"), true)?.is_file())
+        .then_some(path))
+    }
+
+    // Explicit Save as always creates a separate snapshot. Never consult an
+    // inaccessible old location or forget a good export if this one fails.
+    pub(super) fn save_report_as(&mut self, parent: &Path) -> Result<PathBuf> {
+        let path = self.publish_report(parent).map_err(|err| {
+            let denied = err.chain().any(|cause| cause.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::PermissionDenied));
+            err.context(if denied {
+                "Windows 拒绝访问，请用“报告另存为”选择可写的本机目录。 / Access denied. Use Save report as to choose a writable local folder."
+            } else {
+                "报告未保存，请检查磁盘空间或用“报告另存为”更换目录。 / Report not saved. Check free space or use Save report as."
+            })
+        })?;
+        self.folder = path.parent().map(Path::to_path_buf);
+        Ok(path)
+    }
+
+    fn publish_report(&self, parent: &Path) -> Result<PathBuf> {
+        let parent = safe_path(parent, false).with_context(|| {
+            format!("检查报告目录 / Check report folder    {}", parent.display())
+        })?;
+        ensure!(
+            fs::metadata(&parent)
+                .with_context(|| format!(
+                    "读取报告目录 / Read report folder    {}",
+                    parent.display()
+                ))?
+                .is_dir(),
+            "请选择本机目录 / Select a local folder    {}",
+            parent.display()
+        );
         let folder = parent.join(report_name(
             self.data["Host"].as_str().unwrap_or("localhost"),
         ));
         report::publish(&self.data, &folder)?;
-        let path = safe_path(&folder.join("report.html"), false)?;
-        self.folder = Some(folder);
-        Ok(path)
+        safe_path(&folder.join("report.html"), false).with_context(|| {
+            format!(
+                "检查已导出的报告 / Check exported report    {}",
+                folder.display()
+            )
+        })
     }
 }
 
@@ -571,7 +615,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.6","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.8.7","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -1296,6 +1340,49 @@ mod tests {
         assert!(next.folder.is_none());
         assert_ne!(next.export(root.path())?, first);
         assert_eq!(fs::read_dir(root.path())?.count(), 3);
+        Ok(())
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn save_as_survives_an_inaccessible_export_without_changing_the_verdict() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let mut data = json!({"Host":"example","Decision":{"Risk":"警告","RiskEn":"Warning"}});
+        report::add_summary(&mut data);
+        let mut check = Assessment {
+            data: data.clone(),
+            code: 6,
+            folder: None,
+        };
+        let invalid = root.path().join("not-a-directory");
+        fs::write(&invalid, "keep")?;
+        let err = check.export(&invalid).unwrap_err();
+        assert!(format!("{err:#}").contains("Save report as"));
+        assert!(check.folder.is_none());
+        let first = check.save_report_as(root.path())?;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&first)?;
+        let error = check.export(root.path()).unwrap_err();
+        assert!(format!("{error:#}").contains("previous report"));
+        assert_eq!(check.folder.as_deref(), first.parent());
+        let second = check.save_report_as(other.path())?;
+        assert!(second.starts_with(other.path()));
+        assert_eq!(check.report_path(false)?, second);
+        assert_eq!(fs::read_dir(check.report_path(true)?)?.count(), 3);
+        assert!(check.save_report_as(&invalid).is_err());
+        assert_eq!(check.folder.as_deref(), second.parent());
+        assert_eq!(check.code, 6);
+        assert_eq!(check.data, data);
+        drop(lock);
+        assert_eq!(fs::read(&first)?, fs::read(&second)?);
+        assert_eq!(fs::read_to_string(invalid)?, "keep");
+        let third = check.save_report_as(other.path())?;
+        assert_ne!(third, second);
+        assert!(second.is_file());
         Ok(())
     }
 

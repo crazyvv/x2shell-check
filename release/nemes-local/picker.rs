@@ -248,7 +248,7 @@ fn template(plan: Option<&str>, font_size: u16, oss: bool) -> Vec<u32> {
         if oss {
             "先用主地址，网络故障时可改用备用地址。不会回退到 WSUS。\r\nURL2 can take over on network errors. No WSUS fallback.\r\n安装说明 / See Manual install for instructions."
         } else {
-            "优先下载完整 CAB，仅有 MSU 时下载 MSU。安装步骤请点“手动安装”。\r\nThe app prefers a full CAB. If unavailable, it downloads a matching MSU.\r\nDownloads never install updates. See Manual install for steps."
+            "优先下载完整 CAB，仅有 MSU 时下载 MSU，KB5138063 使用 EXE。安装步骤请点“手动安装”。\r\nThe app prefers a full CAB. Otherwise it downloads a matching MSU or the KB5138063 EXE.\r\nDownloads never install updates. See Manual install for steps."
         },
     );
     item(

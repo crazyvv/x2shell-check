@@ -19,8 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const IMPORT_HELP: &str = "选择本地 CAB、MSU 或文件夹，检查文件摘要及微软签名。请先扫描本机，再核对适用性。\n\
-    Select a local CAB, MSU or folder to verify digests and Microsoft signatures. Scan this device first to check applicability.";
+const IMPORT_HELP: &str = "选择本地 CAB、MSU、EXE 或文件夹，检查文件摘要及微软签名。请先扫描本机，再核对适用性。\n\
+    Select a local CAB, MSU, EXE or folder to verify digests and Microsoft signatures. Scan this device first to check applicability.";
 pub(super) fn scan_help(lang: Lang) -> &'static str {
     tr(
         lang,
@@ -125,6 +125,7 @@ enum Action {
     Scan,
     Compare,
     Open(bool),
+    SaveAs,
     Copy,
 }
 
@@ -755,8 +756,10 @@ pub(super) fn wsus_warning(url: &str, settings: WsusOptions) -> Option<&'static 
 }
 
 pub(super) const REPORT_BUTTON: &str = "生成并查看报告 / Generate and view report";
-pub(super) const GUIDE_ZH: &str = "按 F8 导出 HTML、JSON 和 CSV，查看修复与缓解指引。";
-pub(super) const GUIDE_EN: &str = "Press F8 to save all three files and view remediation guidance.";
+pub(super) const SAVE_AS_BUTTON: &str = "报告另存为 / Save report as";
+pub(super) const GUIDE_ZH: &str =
+    "按 F8 导出并查看报告。用“报告另存为”在指定的本机目录中保存 HTML、JSON 和 CSV。";
+pub(super) const GUIDE_EN: &str = "Press F8 to export and view the report. Save report as writes HTML, JSON and CSV to a local folder you choose.";
 
 fn status_tone(code: &Value) -> u32 {
     match code.as_str() {
@@ -1295,6 +1298,38 @@ impl Dashboard {
                 })
                 .detach();
             }
+            Action::SaveAs => {
+                if matches!(self.phase, Phase::Complete(_)) {
+                    self.in_dialog = true;
+                    // The modal shell picker can dispatch messages. Release the
+                    // view borrow before showing it, just as for Compare.
+                    cx.spawn(async move |this, cx| {
+                        let choice = desk::browse(true, true);
+                        let _ = this.update(cx, |view, cx| {
+                            view.in_dialog = false;
+                            if let Phase::Complete(check) = &mut view.phase {
+                                let saved = choice.and_then(|parent| {
+                                    parent.map(|p| check.save_report_as(&p)).transpose()
+                                });
+                                view.notice = match saved {
+                                    Ok(Some(path)) => format!(
+                                        "{}    {}",
+                                        view.lang.pair("报告已保存", "Report saved"),
+                                        path.display()
+                                    ),
+                                    Ok(None) => view.lang.pair(
+                                        "已取消另存，扫描结果已保留。",
+                                        "Save canceled. Scan results retained.",
+                                    ),
+                                    Err(err) => format!("{err:#}"),
+                                };
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
             Action::Open(folder) => {
                 if let Phase::Complete(check) = &mut self.phase {
                     // Shell handlers may pump Windows messages. Release the view borrow first.
@@ -1404,6 +1439,7 @@ impl Dashboard {
             Action::OpenPackages => "packages".into(),
             Action::Open(false) => "report".into(),
             Action::Open(true) => "folder".into(),
+            Action::SaveAs => "report-save-as".into(),
             Action::Copy => "copy".into(),
         };
         row()
@@ -2368,15 +2404,14 @@ impl Dashboard {
                             id,
                             text(&update["Components"]),
                             text(&update["EvidenceKB"]),
-                            if update["KB"] == "KB5143582" && prerequisites.is_some() {
-                                match data["Decision"]["IIS"]["InstallReadiness"].as_str() {
-                                    Some("NEEDS_LCU") => {
-                                        lang.pair("先补累积更新", "LCU needed first")
+                            if let Some(readiness) = desk::readiness_for(data, &update["KB"]) {
+                                match readiness {
+                                    "SSU_RECOMMENDED" => {
+                                        lang.pair("建议更新服务堆栈", "SSU recommended")
                                     }
-                                    Some("NEEDS_SSU") => {
-                                        lang.pair("先更新服务堆栈", "SSU needed first")
-                                    }
-                                    Some("PREREQS_MET") => lang.pair(
+                                    "NEEDS_LCU" => lang.pair("先补累积更新", "LCU needed first"),
+                                    "NEEDS_SSU" => lang.pair("先更新服务堆栈", "SSU needed first"),
+                                    "PREREQS_MET" => lang.pair(
                                         "前置版本达标，核对适用性",
                                         "Version checks passed. Check applicability",
                                     ),
@@ -2764,18 +2799,20 @@ impl Render for Dashboard {
                 .child(self.scan_button(cx))
                 .child(div().flex_1());
             if matches!(self.phase, Phase::Complete(_)) {
-                footer = footer.child(self.button(
-                    tr(
-                        lang,
-                        if compact {
-                            "导出报告 / Export (F8)"
-                        } else {
-                            REPORT_BUTTON
-                        },
-                    ),
-                    Action::Open(false),
-                    cx,
-                ));
+                footer = footer
+                    .child(self.button(tr(lang, SAVE_AS_BUTTON), Action::SaveAs, cx))
+                    .child(self.button(
+                        tr(
+                            lang,
+                            if compact {
+                                "导出报告 / Export (F8)"
+                            } else {
+                                REPORT_BUTTON
+                            },
+                        ),
+                        Action::Open(false),
+                        cx,
+                    ));
             }
         }
         let mut content = col().gap_3().p_4();

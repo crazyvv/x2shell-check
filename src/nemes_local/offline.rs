@@ -10,15 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn kind(path: &Path) -> Option<bool> {
-    let ext = path.extension()?;
-    if ext.eq_ignore_ascii_case("cab") {
-        Some(true)
-    } else if ext.eq_ignore_ascii_case("msu") {
-        Some(false)
-    } else {
-        None
-    }
+fn kind(path: &Path) -> Option<&'static str> {
+    super::package_kind(path.file_name()?.to_str()?)
 }
 
 fn inputs(path: &Path) -> Result<Vec<PathBuf>> {
@@ -30,14 +23,28 @@ fn inputs(path: &Path) -> Result<Vec<PathBuf>> {
                 i < 4096,
                 "目录超过 4096 项 / Directory exceeds 4096 entries"
             );
-            let file = entry?.path();
-            if kind(&file).is_some() {
-                files.push(file);
-                ensure!(
-                    files.len() <= 128,
-                    "每批最多 128 个包 / Limit each batch to 128 packages"
-                );
+            let entry = entry?;
+            let file = entry.path();
+            let Some(format) = kind(&file) else {
+                continue;
+            };
+            // A shared directory may contain IIS-check.exe or other tools.
+            // Explicitly selected EXEs still get an UNSUPPORTED result.
+            if format == "EXE" {
+                let meta = entry.metadata()?;
+                if !meta.is_file()
+                    || !CATALOG
+                        .iter()
+                        .any(|p| p.kind() == format && p.size == meta.len())
+                {
+                    continue;
+                }
             }
+            files.push(file);
+            ensure!(
+                files.len() <= 128,
+                "每批最多 128 个包 / Limit each batch to 128 packages"
+            );
         }
         files.sort();
     } else if kind(&path).is_some() {
@@ -45,26 +52,26 @@ fn inputs(path: &Path) -> Result<Vec<PathBuf>> {
     }
     ensure!(
         !files.is_empty(),
-        "请选择 CAB、MSU 或含有补丁包的本地目录 / Select a CAB, MSU or local directory containing packages"
+        "请选择 CAB、MSU、EXE 或含有补丁包的本地目录 / Select a CAB, MSU, EXE or local directory containing packages"
     );
     Ok(files)
 }
 
-fn payload(base: &Package, cab: bool) -> Option<Package> {
-    if cab {
-        base.payload()
-    } else {
+fn payload(base: &Package, kind: &str) -> Option<Package> {
+    if base.kind() == kind {
         Some(base.clone())
+    } else {
+        base.payload().filter(|p| p.kind() == kind)
     }
 }
 
 // The file length and extension narrow the candidates only. Any new size
 // collision with distinct pins is ambiguous and fails closed.
-fn identify(data: &Value, length: u64, cab: bool) -> Option<Package> {
+fn identify(data: &Value, length: u64, kind: &str) -> Option<Package> {
     let mut options = CATALOG
         .iter()
-        .filter_map(|p| payload(p, cab))
-        .filter(|p| p.is_cab() == cab && p.size == length);
+        .filter_map(|p| payload(p, kind))
+        .filter(|p| p.size == length);
     let mut selected = options.next()?;
     for p in options {
         if p.sha256 != selected.sha256 || p.digest != selected.digest || p.kb != selected.kb {
@@ -83,7 +90,14 @@ fn position(data: &Value, items: &[Value], package: &Package) -> Option<(usize, 
     for (i, item) in items.iter().enumerate() {
         let kb = item["ForKB"].as_str().unwrap_or_default();
         for (j, p) in candidates(data, kb).iter().enumerate() {
-            if payload(p, package.is_cab()).is_some_and(|p| p.sha256 == package.sha256) {
+            if payload(p, package.kind()).is_some_and(|p| {
+                p.kb == package.kb
+                    && p.build == package.build
+                    && p.product == package.product
+                    && p.sha256 == package.sha256
+                    && p.digest == package.digest
+                    && p.size == package.size
+            }) {
                 return Some((i, j));
             }
         }
@@ -92,12 +106,7 @@ fn position(data: &Value, items: &[Value], package: &Package) -> Option<(usize, 
 }
 
 fn eligible(items: &[Value], index: usize, p: &Package) -> bool {
-    items[index]["State"] == "PLANNED"
-        && p.prerequisites.iter().all(|kb| {
-            items[..index]
-                .iter()
-                .any(|item| item["ForKB"] == *kb && success(item))
-        })
+    items[index]["State"] == "PLANNED" && super::dependencies_met(p, &items[index], &items[..index])
 }
 
 fn check_scope(data: &Value, p: &Package) -> &'static str {
@@ -163,12 +172,14 @@ fn import_files(
     let mut checks = vec![];
     let mut queue = vec![];
     for file in files {
-        let cab = kind(&file) == Some(true);
         let meta = safe_path(&file, false)
             .ok()
             .and_then(|p| fs::symlink_metadata(p).ok())
             .filter(|m| m.is_file());
-        let Some(package) = meta.as_ref().and_then(|m| identify(data, m.len(), cab)) else {
+        let Some(package) = meta
+            .as_ref()
+            .and_then(|m| identify(data, m.len(), kind(&file)?))
+        else {
             let code = if meta.is_some() {
                 "UNSUPPORTED"
             } else {
@@ -178,13 +189,12 @@ fn import_files(
             continue;
         };
         let pos = position(data, &items, &package).unwrap_or((usize::MAX, usize::MAX));
-        queue.push((pos, !cab, file, package));
+        queue.push((pos, package.kind() != "CAB", file, package));
     }
-    queue.sort_by_key(|(pos, msu, ..)| (*pos, *msu));
+    queue.sort_by_key(|(pos, fallback, ..)| (*pos, *fallback));
     let mut copied = false;
     for ((i, _), _, file, p) in queue {
-        let cab = p.is_cab();
-        let kind = if cab { "CAB" } else { "MSU" };
+        let kind = p.kind();
         progress(format!(
             "校验本地补丁 / Verifying local package    {} {kind}",
             p.kb
@@ -192,7 +202,7 @@ fn import_files(
         let stage = i < items.len() && eligible(&items, i, &p);
         let sha1 = hex::encode_upper(STANDARD.decode(&p.digest)?);
         let (state, name, measured, _, detail) =
-            transfer::local_package(&file, stage.then_some(dir), &sha1, &p.sha256, p.size, cab);
+            transfer::local_package(&file, stage.then_some(dir), &sha1, &p.sha256, p.size, kind);
         let imported = stage && matches!(state, "CACHED" | "VERIFIED");
         let scope = if imported {
             "IMPORTED"
@@ -250,6 +260,49 @@ fn import_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the pinned Microsoft EXE from the optional Windows verification workflow"]
+    fn kb5138063_real_exe_import() -> Result<()> {
+        use super::super::{
+            Plan,
+            cache::{CachedPatch, link_cached},
+        };
+        let source = PathBuf::from(std::env::var_os("NEMES_TEST_EXE").unwrap());
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("Packages");
+        let data = json!({"Build":28000,"ProductType":1,"Net35":true,
+            "Decision":{"Plan":{"MissingKBs":"KB5138063"}},
+            "Remediation":[{"KB":"KB5138063","State":"MISSING"}]});
+        let plan = || Plan {
+            data: &data,
+            inventory: [("KB5138063".to_owned(), "ABSENT")].into(),
+            ssu: None,
+            items: vec![],
+            needs: vec![],
+        };
+        let mut initial = plan();
+        initial.prepare(|_| {});
+        let imported = import_files(&data, inputs(&source)?, initial.items, &dir, |_| {})?;
+        let row = &imported["Items"][0];
+        assert_eq!(row["State"], "VERIFIED", "{imported}");
+        assert_eq!(row["PackageType"], "EXE");
+        assert_eq!(
+            row["File"],
+            "5DDD304A7D1CEB5F0D5DF3BA0D954EA1A356A546A50D3C3EC7E120D99014765A.exe"
+        );
+        let mut fresh = data.clone();
+        fresh["Downloads"] = plan().preview(Some(&dir), |_| {});
+        link_cached(&mut fresh);
+        assert_eq!(fresh["Downloads"]["Items"][0]["State"], "CACHED");
+        let command = CachedPatch::for_row(&fresh, 0)?.install_command(&dir)?;
+        let path = super::super::manual_package_path(row, &dir).unwrap();
+        assert_eq!(command, format!("& '{path}'"));
+        assert_eq!(row["InstallCommand"], command);
+        println!("Microsoft EXE imported and reverified from disk. Only checked command text.");
+        Ok(())
+    }
 
     #[cfg(windows)]
     #[test]
@@ -351,19 +404,66 @@ mod tests {
 
     #[test]
     fn local_identity_is_unambiguous_and_never_guessed_from_filename() {
-        assert_eq!(kind(Path::new("x.CaB")), Some(true));
-        assert_eq!(kind(Path::new("x.MSU.exe")), None);
-        assert!(identify(&Value::Null, 0, true).is_none());
+        assert_eq!(kind(Path::new("x.CaB")), Some("CAB"));
+        assert_eq!(kind(Path::new("x.MSU.exe")), Some("EXE"));
+        assert_eq!(kind(Path::new("x.exe.part")), None);
+        assert!(identify(&Value::Null, 0, "CAB").is_none());
         for p in CATALOG.iter() {
             let data = json!({"Build":p.build,"ProductType":if p.product=="Server" {3} else {1}});
             for item in [Some(p.clone()), p.payload()].into_iter().flatten() {
-                let pin = identify(&data, item.size, item.is_cab()).unwrap();
+                let pin = identify(&data, item.size, item.kind()).unwrap();
                 assert_eq!(
                     (pin.kb, pin.sha256, pin.product, pin.build),
                     (item.kb, item.sha256, item.product, item.build)
                 );
             }
         }
+    }
+
+    #[test]
+    fn exe_import_requires_the_pinned_format_and_target() -> Result<()> {
+        let data = json!({"Build":28000,"ProductType":1,"Net35":true});
+        let package = super::super::find(&data, "KB5138063").unwrap();
+        assert_eq!(kind(Path::new("DotNet35Setup.ExE")), Some("EXE"));
+        let pin = identify(&data, package.size, "EXE").unwrap();
+        assert_eq!(pin.kb, "KB5138063");
+        for wrong in ["CAB", "MSU"] {
+            assert!(identify(&data, package.size, wrong).is_none());
+        }
+        let plan = [json!({"ForKB":"KB5138063","State":"PLANNED"})];
+        assert_eq!(position(&data, &plan, &pin), Some((0, 0)));
+        assert_eq!(
+            position(&json!({"Build":14393,"ProductType":3}), &plan, &pin),
+            None
+        );
+
+        let tmp = tempfile::tempdir()?;
+        let other = tmp.path().join("IIS-check.exe");
+        let exe = tmp.path().join("DotNet35Setup.exe");
+        fs::write(&other, b"unrelated")?;
+        fs::File::create(&exe)?.set_len(package.size)?;
+        assert_eq!(inputs(tmp.path())?, [exe]);
+        let dir = tmp.path().join("Packages");
+        let result = import_files(&data, inputs(&other)?, plan.to_vec(), &dir, |_| {})?;
+        assert_eq!(result["LocalChecks"][0]["State"], "UNSUPPORTED");
+        assert_eq!(result["Items"][0]["State"], "MISSING");
+        assert!(result["Items"][0]["InstallCommand"].is_null());
+        assert!(!dir.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn server_2016_offline_import_waits_for_a_required_servicing_stack() {
+        let data = json!({"Build":14393,"ProductType":3});
+        let update = super::super::find(&data, "KB5143581").unwrap();
+        let mut items = [
+            json!({"ForKB":"KB5134638","State":"PLANNED"}),
+            json!({"ForKB":"KB5062560","State":"INSTALLED"}),
+            json!({"ForKB":"KB5143581","State":"PLANNED","RequiredSSU":"KB5134638"}),
+        ];
+        assert!(!eligible(&items, 2, update));
+        items[0]["State"] = json!("VERIFIED");
+        assert!(eligible(&items, 2, update));
     }
 
     #[test]

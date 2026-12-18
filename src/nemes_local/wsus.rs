@@ -102,6 +102,9 @@ pub(super) fn diagnostic(error: &anyhow::Error) -> Value {
             op.to_owned()
         }
         ("WinHttpSetOption(RESOLUTION_HOSTNAME)", _) => "DNS_PIN".into(),
+        ("PinnedConnect" | "PinnedTls", 10060) => "TIMEOUT".into(),
+        ("PinnedConnect", _) => "CONNECT".into(),
+        ("PinnedTls", _) => "TLS".into(),
         (_, 12002) => "TIMEOUT".into(),
         (_, 12007) => "DNS_RESOLVE".into(),
         (_, 12029..=12031) => "CONNECT".into(),
@@ -266,7 +269,7 @@ pub(super) fn endpoint_diagnostic(error: &anyhow::Error, origin: &str) -> Value 
             "TCP connection failed. Check listener, routing and firewall. WSUS typically uses HTTP 8530 or HTTPS 8531.",
         )
     } else if (matches!(code, "TLS" | "TLS_SECURITY_CHANNEL_ERROR")
-        || (code == "TIMEOUT" && op == "WinHttpSendRequest"))
+        || (code == "TIMEOUT" && matches!(op, "WinHttpSendRequest" | "PinnedTls" | "PinnedSend")))
         && origin.starts_with("https://")
         && origin.ends_with(":8530")
     {
@@ -278,7 +281,10 @@ pub(super) fn endpoint_diagnostic(error: &anyhow::Error, origin: &str) -> Value 
     } else if code == "TIMEOUT"
         && matches!(
             op,
-            "WinHttpReceiveResponse" | "WinHttpReadData" | "WinHttpQueryDataAvailable"
+            "WinHttpReceiveResponse"
+                | "WinHttpReadData"
+                | "WinHttpQueryDataAvailable"
+                | "PinnedRead"
         )
     {
         (
@@ -286,7 +292,10 @@ pub(super) fn endpoint_diagnostic(error: &anyhow::Error, origin: &str) -> Value 
             "已发送请求，等待 WSUS 响应超时。请核对 WsusPool、客户端 Web 服务及 IIS 日志。",
             "The request was sent. WSUS response timed out. Check WsusPool, ClientWebService and IIS logs.",
         )
-    } else if code == "TIMEOUT" && op == "WinHttpSendRequest" && origin.starts_with("https://") {
+    } else if code == "TIMEOUT"
+        && matches!(op, "WinHttpSendRequest" | "PinnedTls" | "PinnedSend")
+        && origin.starts_with("https://")
+    {
         (
             "Connect/TLS",
             "连接、TLS 协商或发送超时。请核对 HTTPS 监听、证书域名、TLS 和防火墙。跳过证书校验不能解决端口超时。",
@@ -1221,6 +1230,33 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_catalog_and_wsus_exe_digest_is_requested_once() -> Result<()> {
+        const EXE: &str = "iY9/Okr3cero69iyT9uqKNbrsgs=";
+        let url =
+            "http://wsus.example.test:8530/Content/0B/898F7F3A4AF771EAE8EBD8B24FDBAA28D6EBB20B.exe";
+        let reply = |digest| {
+            locations(
+                "node",
+                &[EXE.to_owned(), EXE.to_owned()],
+                server(4, |method, req| {
+                    assert_eq!(method, "GetFileLocations");
+                    assert_eq!(text(required(req, "fileDigests")?, "base64Binary")?, EXE);
+                    Ok(envelope(
+                        CLIENT,
+                        method,
+                        &format!(
+                            "<FileLocations><FileLocation><FileDigest>{digest}</FileDigest><Url>{url}</Url></FileLocation></FileLocations>"
+                        ),
+                    ))
+                }),
+            )
+        };
+        assert_eq!(reply(EXE)?[EXE], url);
+        assert!(reply(FIRST).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn rejects_mismatched_and_ambiguous_locations() {
         let row = format!(
             "<FileLocation><FileDigest>{FIRST}</FileDigest><Url>https://wsus.test/a.msu</Url></FileLocation>"
@@ -1330,6 +1366,9 @@ mod tests {
             ("WinHttpSendRequest", 12045, "TLS_INVALID_CA"),
             ("WinHttpSendRequest", 12037, "TLS_CERT_DATE_INVALID"),
             ("WinHttpReceiveResponse", 12002, "TIMEOUT"),
+            ("PinnedTls", 0x800b0109, "TLS"),
+            ("PinnedConnect", 10061, "CONNECT"),
+            ("PinnedRead", 12002, "TIMEOUT"),
             ("HTTP", 403, "HTTP_403"),
             ("HTTP", 503, "HTTP_503"),
             ("SOAP_ServerBusy", 500, "SOAP_ServerBusy"),

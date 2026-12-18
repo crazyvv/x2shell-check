@@ -12,15 +12,11 @@ fn variants<'a>(packages: &'a [&Package]) -> impl Iterator<Item = Package> + 'a 
         .flat_map(|base| base.payload().into_iter().chain([(*base).clone()]))
 }
 
-fn kind(p: &Package) -> &'static str {
-    if p.is_cab() { "CAB" } else { "MSU" }
-}
-
 fn filename(p: &Package) -> String {
     format!(
         "{}.{}",
         p.sha256.to_ascii_uppercase(),
-        kind(p).to_ascii_lowercase()
+        p.kind().to_ascii_lowercase()
     )
 }
 
@@ -44,7 +40,7 @@ fn verify(dir: &Path, p: &Package) -> bool {
         &hex::encode_upper(digest),
         &p.sha256,
         p.size,
-        p.is_cab(),
+        p.kind(),
     );
     state == "VERIFIED" && measured.eq_ignore_ascii_case(&p.sha256)
 }
@@ -54,7 +50,7 @@ fn record(item: &mut Value, p: &Package, dir: &Path) {
     item["State"] = json!("CACHED");
     item["Product"] = json!(p.product);
     item["Build"] = json!(p.build);
-    item["PackageType"] = json!(kind(p));
+    item["PackageType"] = json!(p.kind());
     item["PackageSize"] = json!(p.size);
     item["File"] = json!(filename(p));
     item["SHA256"] = json!(p.sha256.to_ascii_uppercase());
@@ -76,7 +72,7 @@ pub(super) fn restore_file(
     progress(format!(
         "复核本地补丁 / Checking local package    {} {}",
         p.kb,
-        kind(p)
+        p.kind()
     ));
     if !verify(dir, p) {
         // A later transport failure must not keep this exact file marked
@@ -126,7 +122,7 @@ mod desktop {
             item["KB"] == p.kb
                 && item["Build"] == p.build
                 && item["Product"] == p.product
-                && item["PackageType"] == kind(p)
+                && item["PackageType"] == p.kind()
                 && item["File"] == filename(p)
                 && item["SHA256"]
                     .as_str()
@@ -153,7 +149,7 @@ mod desktop {
             if let Some(p) = package {
                 data["Remediation"][index]["CachedPackage"] = json!({
                     "State":"CACHED", "KB":p.kb, "Build":p.build, "Product":p.product,
-                    "SHA256":p.sha256, "File":filename(&p), "PackageType":kind(&p)
+                    "SHA256":p.sha256, "File":filename(&p), "PackageType":p.kind()
                 });
             } else if let Some(file) = row["CachedPackage"]["File"].as_str()
                 && items
@@ -267,6 +263,28 @@ mod tests {
         link_cached(&mut data);
         assert!(CachedPatch::for_row(&data, 0).is_err());
         assert!(CachedPatch::for_row(&data, 1).is_ok());
+    }
+
+    #[test]
+    fn cached_exe_keeps_its_format_and_requires_reverification() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = json!({"Build":28000,"ProductType":1,"Net35":true,
+            "Decision":{"Plan":{"MissingKBs":"KB5138063"}},
+            "Remediation":[{"KB":"KB5138063","State":"MISSING"}]});
+        let exe = find(&data, "KB5138063").unwrap();
+        let mut item = json!({});
+        record(&mut item, exe, dir.path());
+        assert_eq!(item["PackageType"], "EXE");
+        assert_eq!(item["File"], format!("{}.exe", exe.sha256));
+        let path = super::super::manual_package_path(&item, dir.path()).unwrap();
+        assert_eq!(item["InstallCommand"], format!("& '{path}'"));
+        data["Downloads"] = json!({"Items":[item]});
+        link_cached(&mut data);
+        let patch = CachedPatch::for_row(&data, 0).unwrap();
+        let err = patch.install_command(dir.path()).unwrap_err();
+        assert!(CachedPatch::invalid_content(&err));
+        data["Remediation"][0]["CachedPackage"]["PackageType"] = json!("MSU");
+        assert!(CachedPatch::for_row(&data, 0).is_err());
     }
 
     #[test]

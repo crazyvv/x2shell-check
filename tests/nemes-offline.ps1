@@ -8,6 +8,27 @@ function Assert-Offline([bool]$Ok,[string]$Title) {
     if (!$Ok) { throw "Offline import / 离线导入 · $Title" }
 }
 
+# A non-loadable synthetic header exercises PE parsing in memory.
+& {
+    $bytes=[byte[]]::new(512)
+    $stream=[IO.MemoryStream]::new($bytes)
+    try {
+        $bytes[0]=77; $bytes[1]=90; $bytes[60]=64
+        Assert-Offline (!(Test-NemesExecutableHeader $stream)) 'MZ alone is insufficient'
+        $bytes[64]=80; $bytes[65]=69; $bytes[70]=1; $bytes[84]=224; $bytes[86]=2; $bytes[88]=11
+        foreach ($type in 1,2) {
+            $bytes[89]=$type
+            Assert-Offline (Test-NemesExecutableHeader $stream) 'PE32 and PE32+ setup headers'
+        }
+        $bytes[87]=32
+        Assert-Offline (!(Test-NemesExecutableHeader $stream)) 'DLL rejected'
+        $bytes[87]=0; $bytes[70]=20
+        Assert-Offline (!(Test-NemesExecutableHeader $stream)) 'section table exceeds file'
+        $bytes[70]=1; $bytes[63]=255
+        Assert-Offline (!(Test-NemesExecutableHeader $stream)) 'out of bounds PE pointer'
+    } finally { $stream.Dispose() }
+}
+
 $sets=(Get-Command -Name $checker).ParameterSets
 $params=($sets | Where-Object Name -eq 'Local').Parameters.Name
 Assert-Offline ($params -contains 'LocalPackagePath' -and !$($params -like '*Wsus*') -and $params -notcontains 'OssCsv') 'isolated arguments'
@@ -15,7 +36,7 @@ foreach ($pkg in $NemesCatalog) {
     $data=@{Build=$pkg.Build;ProductType=$(if ($pkg.Product -eq 'Server') {3} else {1})}
     foreach ($pin in @($pkg,$pkg.WsusPayload)) {
         if (!$pin) { continue }
-        $identified=Find-NemesLocalPin $data $pin.Size ($pin.Name -match '\.cab\z')
+        $identified=Find-NemesLocalPin $data $pin.Size ([IO.Path]::GetExtension($pin.Name))
         Assert-Offline ($identified.MatchesHost -and $identified.Pin.SHA256 -ceq $pin.SHA256 -and $identified.Key -ceq $pkg.KB) 'unambiguous pins'
     }
 }
@@ -98,6 +119,12 @@ try {
     [IO.File]::WriteAllText($dep,'MSCFtest-msu-333')
     $v=Get-NemesLocalPackages $data $inputPath $folder
     Assert-Offline ($v.State -eq 'READY' -and $v.Items[0].KB -eq 'KB5062572' -and $v.Items[1].File -eq ($os.SHA256+'.msu')) 'prerequisite before dependent MSU'
+    # An arbitrary EXE in the folder is ignored. An explicit selection reports it.
+    $exe=Join-Path $inputPath 'other.exe'
+    [IO.File]::WriteAllText($exe,'MSCFtest-msu')
+    Assert-Offline (@(Get-NemesLocalFiles $inputPath) -notcontains $exe) 'skip unrelated applications in directories'
+    $v=Get-NemesLocalPackages $data $exe $folder
+    Assert-Offline ($v.LocalChecks[0].State -eq 'UNSUPPORTED' -and !$v.Directory) 'renamed MSU rejected as EXE'
     Assert-Offline (!$signer.Online) 'never entered network'
 } finally {
     [IO.Directory]::Delete($folder,$true)

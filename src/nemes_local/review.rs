@@ -46,12 +46,19 @@ pub(super) fn add_remediation(data: &mut Value) {
                 "Registered. Check activation separately",
             )
         };
-        let (zh, en) = if kb == "KB5143582" && d["IIS"]["InstallReadiness"].is_string() {
+        // The legacy Framework fix can be standalone or folded into the IIS
+        // rollup. Do not apply its Windows prerequisites to the separate 4.8 KB.
+        let guidance = match kb {
+            "KB5143581" | "KB5143582" => &d["IIS"],
+            "KB5134786" => &d["Framework"],
+            _ => &Value::Null,
+        };
+        let (zh, en) = if guidance["InstallReadiness"].is_string() {
             (
-                format!("{zh}。{}", d["IIS"]["Advice"].as_str().unwrap_or_default()),
+                format!("{zh}。{}", guidance["Advice"].as_str().unwrap_or_default()),
                 format!(
                     "{en}. {}",
-                    d["IIS"]["AdviceEn"].as_str().unwrap_or_default()
+                    guidance["AdviceEn"].as_str().unwrap_or_default()
                 ),
             )
         } else {
@@ -202,10 +209,26 @@ mod tests {
     #[test]
     fn merge_leaves_48_separate() {
         let mut d = example();
+        d["Decision"]["IIS"]["InstallReadiness"] = json!("NEEDS_LCU");
+        d["Decision"]["IIS"]["Advice"] = json!("先安装 KB5062560");
+        d["Decision"]["IIS"]["AdviceEn"] = json!("Install KB5062560 first");
         add_remediation(&mut d);
         assert_eq!(d["Remediation"][0]["Components"], ".NET 4.x");
+        assert_eq!(d["Remediation"][0]["StatusEn"], "Missing");
         assert_eq!(d["Remediation"][1]["Components"], ".NET 3.5 + Windows IIS");
         assert_eq!(d["Remediation"][1]["State"], "REVIEW");
+        assert_eq!(d["Remediation"][1]["StatusZh"], "待核实。先安装 KB5062560");
+        d["Decision"]["Plan"]["KBs"] = json!("KB5137295, KB5134786");
+        d["Decision"]["Plan"]["MissingKBs"] = json!("KB5137295, KB5134786");
+        d["Decision"]["IIS"] = Value::Null;
+        d["Decision"]["Framework"]["InstallReadiness"] = json!("NEEDS_SSU");
+        d["Decision"]["Framework"]["AdviceEn"] = json!("Install SSU first");
+        add_remediation(&mut d);
+        assert_eq!(d["Remediation"][0]["StatusEn"], "Missing");
+        assert_eq!(
+            d["Remediation"][1]["StatusEn"],
+            "Missing. Install SSU first"
+        );
     }
     #[test]
     fn previous_report_is_scoped_and_untrusted() {

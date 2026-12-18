@@ -322,7 +322,8 @@ fn open_report(target_path: &Path, is_folder: bool) -> Result<()> {
         } else {
             "HTML 已保存，请在报告目录中手动打开 report.html。 / HTML saved. Open report.html in the report folder."
         };
-        return Err(std::io::Error::last_os_error()).context(message);
+        let err = std::io::Error::last_os_error();
+        return Err(err).with_context(|| format!("{message}\n{}", path.display()));
     }
     Ok(())
 }

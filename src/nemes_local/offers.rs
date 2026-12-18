@@ -13,7 +13,7 @@ pub(super) struct Offers {
     pub(super) registered: bool,
     live: Vec<LiveUpdate>,
     sync_targets: BTreeSet<String>,
-    msu_targets: BTreeSet<String>,
+    standalone_targets: BTreeSet<String>,
     first_phase_issues: usize,
     issues: Vec<(&'static str, MetadataIssue)>,
     global: BTreeSet<String>,
@@ -79,7 +79,10 @@ impl Package {
     // eligible just because its file name contains the requested KB.
     pub(super) fn payload(&self) -> Option<Self> {
         let payload = self.wsus_payload.as_ref()?;
-        if payload.digest == self.digest || !payload.name.to_ascii_lowercase().ends_with(".cab") {
+        if self.kind() != "MSU"
+            || payload.digest == self.digest
+            || super::package_kind(&payload.name) != Some("CAB")
+        {
             return None;
         }
         Some(Self {
@@ -101,17 +104,15 @@ impl Package {
         file.digest == self.digest
             && file.size == self.size
             && (file.sha256.is_empty() || file.sha256.eq_ignore_ascii_case(&self.sha256))
-            && file
-                .name
-                .to_ascii_lowercase()
-                .ends_with(if self.is_cab() { ".cab" } else { ".msu" })
+            && super::package_kind(&file.name) == Some(self.kind())
     }
 
     fn revision(&self, update: &LiveUpdate) -> Option<Self> {
         let [file] = update.files.as_slice() else {
             return None;
         };
-        if self.update_id != update.id
+        if self.kind() != "MSU"
+            || self.update_id != update.id
             || update.kb.as_deref() != Some(&self.kb)
             || update.revision == 0
             || !(1..=8 << 30).contains(&file.size)
@@ -203,6 +204,7 @@ impl Offers {
             // A retry must not inherit the previous CAB's revision evidence.
             record.remove("UpdateID");
             record.remove("RevisionNumber");
+            record.remove("MsuCatalogUrl");
         }
         let mut suffix = String::new();
         let mut suffix_en = String::new();
@@ -210,9 +212,12 @@ impl Offers {
         let mut sync_state = if synced { "COMPLETE" } else { "NOT_NEEDED" };
         let mut fallback = Vec::new();
         let mut limited = false;
-        let msu_queried = self.msu_targets.contains(&p.digest) || row["MsuOffered"] == true;
-        row["MsuQueried"] = json!(msu_queried);
-        let issues = if msu_queried {
+        let standalone_queried = self.standalone_targets.contains(&p.digest)
+            || row["MsuOffered"] == true
+            || row["ExeOffered"] == true;
+        row["MsuQueried"] = json!(standalone_queried && p.kind() == "MSU");
+        row["ExeQueried"] = json!(standalone_queried && p.kind() == "EXE");
+        let issues = if standalone_queried {
             &self.issues[..]
         } else {
             &self.issues[..self.first_phase_issues]
@@ -254,9 +259,9 @@ impl Offers {
                 .files
                 .iter()
                 .find_map(|f| candidates.iter().find(|v| v.matches(f)));
-            if advertised
-                .is_some_and(|f| f.digest != p.digest && f.update_id == p.update_id && !f.is_cab())
-            {
+            if advertised.is_some_and(|f| {
+                f.digest != p.digest && f.update_id == p.update_id && f.kind() == "MSU"
+            }) {
                 (
                     "REVISED",
                     "已验证 HTTPS 源返回同一更新的新 MSU",
@@ -273,6 +278,12 @@ impl Offers {
                     "NO_FILES",
                     "本次部署元数据未列出文件",
                     "No files in the returned update metadata",
+                )
+            } else if p.kind() == "EXE" {
+                (
+                    "UNVERIFIED",
+                    "未找到与内置摘要匹配的 EXE",
+                    "No EXE matched the pinned digest",
                 )
             } else if !u
                 .files
@@ -340,7 +351,7 @@ impl Offers {
         row["SupersedingKBs"] = json!(hints);
         row["MetadataState"] = json!(state);
         if let Some(file) = chosen {
-            let kind = if file.is_cab() { "CAB" } else { "MSU" };
+            let kind = file.kind();
             row["PackageType"] = json!(kind);
             row["PackageSize"] = json!(file.size);
             let size = file.size.div_ceil(1024 * 1024);
@@ -352,10 +363,12 @@ impl Offers {
             }
         }
         // Never link to a server-provided update ID or contact the public catalog here.
-        row["MsuCatalogUrl"] = json!(format!(
-            "https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid={}",
-            p.update_id
-        ));
+        if p.kind() == "MSU" {
+            row["MsuCatalogUrl"] = json!(format!(
+                "https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid={}",
+                p.update_id
+            ));
+        }
         if row["MsuOffered"] == true
             && row["CabOffered"] == true
             && chosen.is_some_and(Package::is_cab)
@@ -404,18 +417,19 @@ impl Offers {
             .flat_map(|p| self.variants(p).into_iter().map(move |v| (*p, v)))
             .filter(|(_, v)| self.lookup(v).is_some())
             .collect::<Vec<_>>();
-        row["MsuOffered"] = json!(variants.iter().any(|(_, v)| !v.is_cab()));
+        row["MsuOffered"] = json!(variants.iter().any(|(_, v)| v.kind() == "MSU"));
+        row["ExeOffered"] = json!(variants.iter().any(|(_, v)| v.kind() == "EXE"));
         row["CabOffered"] = json!(variants.iter().any(|(_, v)| v.is_cab()));
         if let Some((p, variant)) = variants
             .into_iter()
-            .filter(|(_, v)| !msu_only || !v.is_cab())
+            .filter(|(_, v)| !msu_only || v.kind() == "MSU")
             .min_by_key(|(_, v)| !v.is_cab())
         {
             let (raw, source) = self.lookup(&variant).ok_or("NO_LOCATION")?;
             row["KB"] = json!(p.kb);
             row["LocationSource"] = json!(source);
             self.annotate(row, p, Some(&variant));
-            let url = content_url_for(origin, raw, settings.allow_http_content, variant.is_cab())?;
+            let url = content_url_for(origin, raw, settings.allow_http_content, variant.kind())?;
             row["ContentProtocol"] = json!(if url.starts_with("https://") {
                 "https"
             } else {
@@ -424,7 +438,11 @@ impl Offers {
             let digest = STANDARD
                 .decode(&variant.digest)
                 .map_err(|_| "UNSUPPORTED")?;
-            if digest.len() != 20 || variant.sha256.len() != 64 {
+            if digest.len() != 20
+                || variant.sha256.len() != 64
+                || !variant.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                || !(1..=8 << 30).contains(&variant.size)
+            {
                 return Err("UNSUPPORTED");
             }
             row["ContentSHA1"] = json!(hex::encode_upper(digest));
@@ -449,12 +467,18 @@ impl Offers {
         let mut unresolved = Vec::new();
         for (p, variant) in targets {
             let mut url = self.lookup(variant).map(|(url, _)| url.to_owned());
-            for f in self
+            for (update, f) in self
                 .exact(p)
-                .flat_map(|u| &u.files)
-                .filter(|f| f.digest == variant.digest)
+                .flat_map(|u| u.files.iter().map(move |f| (u, f)))
+                .filter(|(_, f)| f.digest == variant.digest)
             {
                 ensure!(variant.matches(f), "Conflicting WSUS file metadata");
+                if variant.kind() == "EXE" {
+                    ensure!(
+                        update.kb.as_ref().is_none_or(|kb| kb == &p.kb),
+                        "Conflicting WSUS executable KB"
+                    );
+                }
                 if let Some(next) = &f.url {
                     ensure!(
                         url.as_ref().is_none_or(|old| old == next),
@@ -509,7 +533,7 @@ impl Offers {
             };
             let identity = if file.digest == child.digest {
                 (child.update_id.clone(), child.revision_number)
-            } else if !file.is_cab() && child.parent_id == p.update_id {
+            } else if file.kind() == "MSU" && child.parent_id == p.update_id {
                 // Never borrow a parent revision for another Catalog GUID.
                 (p.update_id.clone(), child.parent_revision)
             } else {
@@ -584,24 +608,30 @@ where
             .collect::<Vec<_>>();
         offers.exact_locations(session, &cabs, &mut queried)?;
     }
-    // No MSU lookup for a resolved CAB. A source rejection or a failed
-    // integrity check cannot cause a second, less restrictive selection.
-    let msus = packages
+    // EXE packages use the same pinned bytes in the Catalog and WSUS.
+    // Query them once, separately from CAB and MSU-only retries.
+    let standalone = packages
         .iter()
         .copied()
-        .filter(|p| msu_only || !p.payload().is_some_and(|cab| offers.lookup(&cab).is_some()))
+        .filter(|p| {
+            if msu_only {
+                p.kind() == "MSU"
+            } else {
+                !p.payload().is_some_and(|cab| offers.lookup(&cab).is_some())
+            }
+        })
         .map(|p| (p, p.clone()))
         .collect::<Vec<_>>();
     offers.first_phase_issues = offers.issues.len();
     offers
-        .msu_targets
-        .extend(msus.iter().map(|(p, _)| p.digest.clone()));
-    offers.exact_locations(session, &msus, &mut queried)?;
+        .standalone_targets
+        .extend(standalone.iter().map(|(p, _)| p.digest.clone()));
+    offers.exact_locations(session, &standalone, &mut queried)?;
 
     let mut ids = BTreeSet::new();
     let mut unresolved = Vec::new();
-    for (p, msu) in msus {
-        if offers.lookup(&msu).is_none() {
+    for (p, file) in standalone {
+        if offers.lookup(&file).is_none() {
             offers.sync_targets.insert(p.digest.clone());
             if msu_only && p.payload().is_some() {
                 ids.insert(p.update_id.clone());
@@ -630,7 +660,7 @@ where
                 offers
                     .variants(p)
                     .into_iter()
-                    .filter(|v| !msu_only || !v.is_cab())
+                    .filter(|v| !msu_only || v.kind() == "MSU")
                     .map(move |v| (p, v))
             })
             .collect::<Vec<_>>();
@@ -679,7 +709,7 @@ pub(super) fn with_probe<T>(
                 offers
                     .variants(p)
                     .iter()
-                    .any(|file| !file.is_cab() && offers.lookup(file).is_some())
+                    .any(|file| file.kind() == "MSU" && offers.lookup(file).is_some())
             }) {
                 return Ok(offers.clone());
             }
@@ -751,6 +781,170 @@ mod tests {
         format!(
             "<FileLocations><FileLocation><FileDigest>{digest}</FileDigest><Url>{WSUS}/{file}</Url></FileLocation></FileLocations>"
         )
+    }
+
+    fn exe_fixture() -> &'static Package {
+        CATALOG
+            .iter()
+            .find(|p| p.build == 28000 && p.product == "Client" && p.kb == "KB5138063")
+            .unwrap()
+    }
+
+    #[test]
+    fn exe_uses_one_pinned_child_lookup_and_distinguishes_deployment_evidence() -> Result<()> {
+        let p = exe_fixture();
+        let child = p.wsus_payload.as_ref().unwrap();
+        assert_eq!(p.kind(), "EXE");
+        assert_eq!(child.digest, p.digest);
+        assert_eq!(child.update_id, "43a05f18-1fc6-4324-9a84-4a967d8527a5");
+        assert_eq!(child.revision_number, 100);
+        assert!(p.payload().is_none());
+        let sha256 = STANDARD.encode(hex::decode(&p.sha256)?);
+        let info = format!(
+            r#"<Updates><Update><ID>7</ID><Xml><![CDATA[<UpdateIdentity UpdateID="{}" RevisionNumber="100"/><ExtendedProperties><KBArticleID>5138063</KBArticleID></ExtendedProperties><Files><File Digest="{}" FileName="{}" Size="105534808" PatchingType="SelfContained"><AdditionalDigest Algorithm="SHA256">{sha256}</AdditionalDigest></File></Files>]]></Xml></Update></Updates>"#,
+            child.update_id, p.digest, child.name,
+        );
+        let url = locations(&p.digest, "Content/0B/setup.EXE");
+        for direct in [true, false] {
+            let mut methods = Vec::new();
+            let offers = mock_probe(&[p], |method, body| {
+                methods.push(method.to_owned());
+                match method {
+                    "GetExtendedUpdateInfo2" => {
+                        assert_eq!(body.matches("<UpdateIdentity>").count(), 1);
+                        assert!(body.contains(&child.update_id));
+                        assert!(body.contains("<RevisionNumber>100</RevisionNumber>"));
+                        if direct {
+                            Ok(format!("{info}{url}"))
+                        } else {
+                            Err(wsus::TransportError("HTTP", 405).into())
+                        }
+                    }
+                    "GetFileLocations" if !direct => {
+                        assert_eq!(body.matches("<base64Binary>").count(), 1);
+                        assert!(body.contains(&p.digest));
+                        Ok(url.clone())
+                    }
+                    _ => panic!("unexpected {method}"),
+                }
+            })?;
+            assert_eq!(methods.len(), if direct { 1 } else { 2 });
+            let mut row = json!({});
+            let (source, file) = offers
+                .select(&mut row, &[p], WSUS, WsusOptions::default())
+                .unwrap();
+            assert_eq!(source, format!("{WSUS}/Content/0B/setup.EXE"));
+            assert_eq!(file.sha256, p.sha256);
+            assert_eq!(
+                row["ContentSHA1"],
+                "898F7F3A4AF771EAE8EBD8B24FDBAA28D6EBB20B"
+            );
+            assert_eq!(row["PackageType"], "EXE");
+            assert_eq!(row["PackageSize"], 105_534_808);
+            assert_eq!(row["ExeQueried"], true);
+            assert_eq!(row["ExeOffered"], true);
+            assert_eq!(row["MsuQueried"], false);
+            assert_eq!(row["MsuOffered"], false);
+            assert_eq!(row["CabOffered"], false);
+            assert!(row["MsuCatalogUrl"].is_null());
+            assert!(!row["MetadataEn"].as_str().unwrap().contains("MSU"));
+            assert_eq!(row["SyncState"], "NOT_NEEDED");
+            if direct {
+                assert_eq!(row["MetadataState"], "MATCHED");
+                assert_eq!(row["LocationSource"], "GET_EXTENDED_UPDATE_INFO2");
+                assert_eq!(row["UpdateID"], child.update_id);
+                assert_eq!(row["RevisionNumber"], 100);
+            } else {
+                assert_eq!(row["MetadataState"], "PINNED");
+                assert_eq!(row["LocationSource"], "GET_FILE_LOCATIONS");
+                assert_eq!(
+                    row["MetadataFallback"],
+                    json!(["GetExtendedUpdateInfo2:UNSUPPORTED"])
+                );
+                assert!(row["RevisionNumber"].is_null() && row["UpdateID"].is_null());
+            }
+            assert_eq!(
+                offers
+                    .select_msu(&mut json!({}), &[p], WSUS, WsusOptions::default())
+                    .err(),
+                Some("NO_LOCATION")
+            );
+        }
+
+        for conflicting in [
+            info.replace("105534808", "1000"),
+            info.replace(&child.name, "setup.msu"),
+            info.replace(&sha256, &STANDARD.encode([42u8; 32])),
+            info.replace("SelfContained", "Express"),
+            info.replace("5138063", "5137299"),
+        ] {
+            assert!(
+                mock_probe(&[p], |method, _| {
+                    assert_eq!(method, "GetExtendedUpdateInfo2");
+                    Ok(format!("{conflicting}{url}"))
+                })
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exe_requires_matching_url_type_and_cannot_be_revised_by_sync() {
+        let p = exe_fixture();
+        for (target, name) in [
+            (p, "setup.cab"),
+            (p, "setup.msu"),
+            (p, "setup.exe.cmd"),
+            (p, "setup.msu?file=setup.exe"),
+            (fixture(), "setup.exe"),
+        ] {
+            let offers = Offers::mock(HashMap::from([(
+                target.digest.clone(),
+                format!("{WSUS}/Content/{name}"),
+            )]));
+            let mut row = json!({});
+            assert_eq!(
+                offers
+                    .select(&mut row, &[target], WSUS, WsusOptions::default())
+                    .err(),
+                Some("SOURCE_REJECTED")
+            );
+            assert!(row["ContentSHA1"].is_null());
+        }
+        for name in ["DotNet35Setup.exe", "dotnet35setup.msu"] {
+            let other = STANDARD.encode([42u8; 20]);
+            let location = format!("{WSUS}/Content/{name}");
+            let offers = Offers {
+                trusted_metadata: true,
+                live: vec![LiveUpdate {
+                    id: p.update_id.clone(),
+                    kb: Some(p.kb.clone()),
+                    revision: 101,
+                    files: vec![LiveFile {
+                        name: name.to_owned(),
+                        size: p.size,
+                        digest: other.clone(),
+                        sha256: "AB".repeat(32),
+                        url: Some(location.clone()),
+                    }],
+                    ..Default::default()
+                }],
+                locations: HashMap::from([(other, location)]),
+                ..Default::default()
+            };
+            let mut row = json!({});
+            assert_eq!(
+                offers
+                    .select(&mut row, &[p], WSUS, WsusOptions::default())
+                    .err(),
+                Some("NO_LOCATION")
+            );
+            assert_eq!(row["ExeOffered"], false);
+            assert_eq!(row["MetadataState"], "UNVERIFIED");
+            assert!(row["MetadataEn"].as_str().unwrap().contains("EXE"));
+            assert!(!row["MetadataEn"].as_str().unwrap().contains("MSU"));
+        }
     }
 
     #[test]
@@ -1191,10 +1385,17 @@ mod tests {
                 assert_eq!(child.update_id.len(), 36);
                 assert_eq!(child.parent_id.len(), 36);
                 assert!(child.revision_number > 0);
-                assert_eq!(
-                    child.name.to_lowercase().rsplit_once('.').unwrap().0,
-                    p.name.to_lowercase().rsplit_once('_').unwrap().0
-                );
+                if p.kind() == "EXE" {
+                    let sha1 = hex::encode_upper(STANDARD.decode(&child.digest).unwrap());
+                    assert_eq!(child.name, format!("{sha1}_DotNet35Setup.exe"));
+                    assert_eq!(p.name, format!("dotnet35setup_{sha1}.exe").to_lowercase());
+                    assert_eq!(child.digest, p.digest);
+                } else {
+                    assert_eq!(
+                        child.name.to_lowercase().rsplit_once('.').unwrap().0,
+                        p.name.to_lowercase().rsplit_once('_').unwrap().0
+                    );
+                }
                 assert_eq!(STANDARD.decode(&child.digest).unwrap().len(), 20);
                 assert_eq!(hex::decode(&child.sha256).unwrap().len(), 32);
                 if let Some(variant) = p.payload() {
@@ -1205,6 +1406,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 47);
+        assert_eq!(count, 48);
     }
 }

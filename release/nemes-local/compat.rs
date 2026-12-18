@@ -5,8 +5,8 @@ use crate::{
     nemes_local::{Assessment, Options, download_lines, package_lines},
     open_report, stage_name, start_check,
     ui::{
-        DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, TABS, Tab, WSUS_BUTTON, cve_views,
-        source_status,
+        DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, SAVE_AS_BUTTON, TABS, Tab, WSUS_BUTTON,
+        cve_views, source_status,
     },
 };
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
 use anyhow::{Result, anyhow};
 use std::{
     io,
+    path::PathBuf,
     ptr::{null, null_mut},
     sync::mpsc::{Receiver, TryRecvError},
 };
@@ -231,6 +232,28 @@ fn windows_lines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
+// The directory picker is modal. On cancel preserve the current report,
+// scroll position and notice. Saving a copy never invokes a browser.
+fn save_as_notice(
+    check: &mut Assessment,
+    lang: Lang,
+    selection: Result<Option<PathBuf>>,
+) -> Option<String> {
+    let saved = match selection {
+        Ok(None) => return None,
+        Ok(Some(parent)) => check.save_report_as(&parent),
+        Err(error) => Err(error),
+    };
+    Some(match saved {
+        Ok(path) => format!(
+            "{}\n{}\n\n",
+            lang.pair("报告已保存", "Report saved"),
+            path.display()
+        ),
+        Err(error) => format!("{error:#}\n\n"),
+    })
+}
+
 impl State {
     fn page_text(&self, days: u32, url: &str) -> String {
         let l = self.lang;
@@ -250,8 +273,8 @@ impl State {
                 l.pair("回溯天数", "Lookback days"),
                 crate::ui::scan_help(l),
                 l.pair(
-                    "按 Enter 开始检查。仅按 F8 或点击生成报告时保存结果。",
-                    "Press Enter to start. Only F8 or the export button saves results."
+                    "按 Enter 开始检查。按 F8 生成并查看报告，或点击“报告另存为”选择目录。",
+                    "Press Enter to start. Press F8 to export and view, or select Save report as to choose a folder."
                 )
             );
         };
@@ -595,9 +618,15 @@ pub(super) fn launch() -> Result<i32> {
                     32,
                 ),
                 26..=29 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 356, 41),
-                30..=31 => (w!("BUTTON"), 0, WS_TABSTOP, 400, 34),
+                30..=31 => (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 399, 39),
                 16 | 19 | 20 => (w!("BUTTON"), 0, WS_TABSTOP, 440, 34),
-                21..=23 => (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, 400, 34),
+                21..=23 | 40 => (
+                    w!("BUTTON"),
+                    0,
+                    WS_TABSTOP | WS_DISABLED | BS_MULTILINE as u32,
+                    399,
+                    39,
+                ),
                 // The address is selectable even when it is wider than the window.
                 17 => (
                     w!("EDIT"),
@@ -665,9 +694,10 @@ pub(super) fn launch() -> Result<i32> {
         let download = control(19, DOWNLOAD_BUTTON, 368, 204)?;
         let packages = control(20, crate::ui::PACKAGES_BUTTON, 577, 231)?;
         let source_note = control(18, "", 16, 792)?;
-        let manual = control(21, install_actions::MANUAL, 16, 240)?;
-        let commands = control(22, install_actions::COMMANDS, 261, 245)?;
-        let links = control(23, install_actions::LINKS, 511, 297)?;
+        let manual = control(21, install_actions::MANUAL, 16, 179)?;
+        let commands = control(22, install_actions::COMMANDS, 200, 200)?;
+        let links = control(23, install_actions::LINKS, 405, 199)?;
+        let save_as = control(40, SAVE_AS_BUTTON, 609, 199)?;
         let lang_x = 725;
         let lang_button = control(32, "", lang_x, 83)?;
         let tab_pitch = (lang_x - 16) / TABS.len() as i32;
@@ -684,8 +714,8 @@ pub(super) fn launch() -> Result<i32> {
         let local_dir = control(27, "", 204, 183)?;
         let compare = control(28, "", 392, 183)?;
         let missing = control(29, "", 580, 228)?;
-        let pause = control(30, "暂停 / Pause", 261, 245)?;
-        let cancel = control(31, "取消下载 / Cancel transfer", 511, 297)?;
+        let pause = control(30, "暂停 / Pause", 200, 200)?;
+        let cancel = control(31, "取消下载 / Cancel transfer", 405, 199)?;
         let refresh_download = |state: &State, url: &str| {
             let rows = state.patch_rows();
             let offset = rows.len().min(PATCH_ROWS) as i32 * PATCH_HEIGHT;
@@ -775,6 +805,7 @@ pub(super) fn launch() -> Result<i32> {
                 compare,
                 missing,
                 report,
+                save_as,
                 folder,
                 scan,
                 lookback,
@@ -792,6 +823,7 @@ pub(super) fn launch() -> Result<i32> {
         let unlock_controls = |state: &State, url: &str| {
             let check = state.assessment();
             EnableWindow(report, check.is_some() as i32);
+            EnableWindow(save_as, check.is_some() as i32);
             EnableWindow(folder, check.is_some_and(|c| c.folder.is_some()) as i32);
             EnableWindow(compare, check.is_some() as i32);
             EnableWindow(
@@ -835,6 +867,7 @@ pub(super) fn launch() -> Result<i32> {
                 (download, DOWNLOAD_BUTTON),
                 (packages, crate::ui::PACKAGES_BUTTON),
                 (report, REPORT_BUTTON),
+                (save_as, SAVE_AS_BUTTON),
                 (folder, "目录 / Folder"),
                 (exit, "退出 / Exit"),
                 (manual, install_actions::MANUAL),
@@ -1185,15 +1218,22 @@ pub(super) fn launch() -> Result<i32> {
                     state.actions = Actions::default();
                     state.worker = Some(Worker::Scanning(start_check(days)));
                     refresh_download(&state, &wsus_url);
+                } else if source == save_as
+                    && let Some(Ok(check)) = &mut state.scan
+                {
+                    match save_as_notice(check, state.lang, desk::browse(true, true)) {
+                        Some(text) => show_result(&state, &wsus_url, days, text),
+                        None => {
+                            SetFocus(save_as);
+                        }
+                    }
                 } else if (source == folder || source == report)
                     && let Some(Ok(check)) = &mut state.scan
                 {
                     let folder_only = source == folder;
-                    let result = check
+                    let text = check
                         .report_path(folder_only)
-                        .and_then(|path| open_report(&path, folder_only));
-                    EnableWindow(folder, check.folder.is_some() as i32);
-                    let text = result
+                        .and_then(|path| open_report(&path, folder_only))
                         .err()
                         .map(|e| format!("{e:#}\n\n"))
                         .unwrap_or_default();
@@ -1231,6 +1271,31 @@ pub(super) fn launch() -> Result<i32> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn save_as_reports_the_full_path_and_keeps_the_last_copy_on_cancel_or_error() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = json!({"Host":"example","Decision":{"Risk":"警告","RiskEn":"Warning"}});
+        let mut check = Assessment {
+            code: 6,
+            data: data.clone(),
+            folder: None,
+        };
+        let selected = Ok(Some(root.path().to_path_buf()));
+        let notice = save_as_notice(&mut check, Lang::Both, selected).unwrap();
+        let folder = check.report_path(true)?;
+        let path = folder.join("report.html");
+        assert!(path.is_file() && notice.contains(&path.display().to_string()));
+        assert!(notice.starts_with("报告已保存 / Report saved"));
+        assert!(save_as_notice(&mut check, Lang::Both, Ok(None)).is_none());
+        let error = save_as_notice(&mut check, Lang::Both, Ok(Some(path))).unwrap();
+        assert!(error.contains("Save report as"));
+        assert_eq!(check.report_path(true)?, folder);
+        assert_eq!(check.data, data);
+        assert_eq!(check.code, 6);
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn patch_clicks_do_not_offer_commands_for_unverified_packages() {

@@ -100,7 +100,7 @@ pub(super) fn items(mut item: impl FnMut(u16, i32, [u16; 4], u32, &str)) {
          A  KB      B  架构 / Arch      C  主地址 / URL (URL1)      D  备用地址 / URL2\r\n\
          同一 KB 分架构填写，仅匹配 x64 或空值。主备填同一文件的完整网址，URL2 可留空。\r\n\
          Split a KB by Arch (x64, x86, ARM64). Only x64 or unspecified entries match.\r\n\
-         Use full URLs for the same CAB or MSU. The backup URL2 is optional.",
+         CAB / MSU / EXE    Use full URLs for the same file. URL2 is optional.",
     );
     item(
         EDIT,

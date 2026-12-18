@@ -59,10 +59,10 @@ fn valid_path(path: &str) -> bool {
         return false;
     };
     let file = suffix.rsplit('/').next().unwrap_or_default();
-    let lower = file.to_ascii_lowercase();
+
     path.len() <= 1600
         && file.len() > 4
-        && (lower.ends_with(".cab") || lower.ends_with(".msu"))
+        && super::package_kind(file).is_some()
         && suffix.split('/').all(|part| {
             !matches!(part, "" | "." | "..")
                 && part
@@ -114,7 +114,7 @@ pub(crate) fn parse_oss_url(url: &str) -> Option<(&str, u16, &str)> {
 struct Object {
     url: String,
     origin: String,
-    cab: bool,
+    kind: &'static str,
 }
 impl Object {
     fn parse(value: &str) -> Option<Self> {
@@ -123,12 +123,8 @@ impl Object {
         let origin = authority.to_ascii_lowercase();
         let url = format!("{origin}{target}");
         parse_oss_url(&url)?;
-        let cab = target
-            .split('?')
-            .next()?
-            .to_ascii_lowercase()
-            .ends_with(".cab");
-        Some(Self { url, origin, cab })
+        let kind = super::package_kind(target.split('?').next()?)?;
+        Some(Self { url, origin, kind })
     }
 
     fn same_location(&self, other: &Self) -> bool {
@@ -299,7 +295,7 @@ impl Mapping {
             );
             let parse = |value: &str, slot: usize| {
                 Object::parse(value).with_context(|| format!(
-                    "第 {n} 行的 URL{slot} 需要完整的 HTTP 或 HTTPS 补丁地址 / Line {n} needs a full HTTP or HTTPS CAB or MSU address for URL{slot}."
+                    "第 {n} 行的 URL{slot} 需要完整的 HTTP 或 HTTPS 补丁地址（CAB、MSU 或 EXE） / Line {n} needs a full HTTP or HTTPS CAB, MSU or EXE address for URL{slot}."
                 ))
             };
             let primary = parse(parts.next().unwrap_or_default(), 1)?;
@@ -314,7 +310,7 @@ impl Mapping {
             };
             if let Some(other) = &backup {
                 ensure!(
-                    primary.cab == other.cab && !primary.same_location(other),
+                    primary.kind == other.kind && !primary.same_location(other),
                     "第 {n} 行的 URL1 和 URL2 须为同一补丁格式的不同地址 / Line {n} requires distinct URLs for the same package format."
                 );
             }
@@ -396,8 +392,16 @@ impl Mapping {
                 "已跳过非 x64 架构 / Non-x64 row skipped"
             } else if targets.peek().is_none() {
                 "未收录该 KB 或目标系统 / Unknown KB or target"
-            } else if sources.primary.cab && !targets.any(|p| p.payload().is_some()) {
+            } else if sources.primary.kind == "CAB"
+                && targets.peek().is_some_and(|p| p.kind() == "MSU")
+                && !targets.clone().any(|p| p.payload().is_some())
+            {
                 "无可验证的 CAB，请使用 MSU / No verified CAB. Use the MSU."
+            } else if !targets.any(|p| {
+                p.kind() == sources.primary.kind
+                    || (sources.primary.kind == "CAB" && p.payload().is_some())
+            }) {
+                "文件类型与内置目录不符 / Package type does not match the catalog"
             } else {
                 continue;
             };
@@ -432,10 +436,12 @@ impl Mapping {
             let Some(sources) = self.sources(base) else {
                 continue;
             };
-            if !sources.primary.cab {
+            if sources.primary.kind == base.kind() {
                 return Ok((sources, base.clone()));
             }
-            if let Some(cab) = base.payload() {
+            if sources.primary.kind == "CAB"
+                && let Some(cab) = base.payload()
+            {
                 return Ok((sources, cab));
             }
             status = "UNSUPPORTED";
@@ -451,7 +457,7 @@ pub(crate) fn oss_config_summary(path: &str) -> Result<(String, [u8; 32])> {
     let mut matches = Vec::new();
     for base in super::CATALOG.iter() {
         if let Ok((object, p)) = map.select(&[base]) {
-            let kind = if p.is_cab() { "CAB" } else { "MSU" };
+            let kind = p.kind();
             matches.push(format!(
                 "{} {} · {} {kind} · x64 · {}",
                 p.product,
@@ -506,7 +512,7 @@ fn labels(
                         format!(
                             "{}   ·   {} {} MiB   ·   {}",
                             p.kb,
-                            if p.is_cab() { "CAB" } else { "MSU" },
+                            p.kind(),
                             p.size.div_ceil(1024 * 1024),
                             object.origins(compact)
                         ),
@@ -616,9 +622,16 @@ fn can_switch(state: &str, detail: &Value) -> bool {
             | "ResponseLength" | "ContentRange",
         ) => true,
         ("Response", "HTTP_ERROR") => (300..=599).contains(&native),
-        ("Request", "WinHttpConnect" | "WinHttpSendRequest" | "WinHttpReceiveResponse")
+        (
+            "Request",
+            "WinHttpConnect"
+            | "WinHttpSendRequest"
+            | "WinHttpReceiveResponse"
+            | "PinnedConnect"
+            | "PinnedSend",
+        )
         | ("Response", "WinHttpQueryHeaders")
-        | ("Receive", "WinHttpReadData") => {
+        | ("Receive", "WinHttpReadData" | "PinnedRead") => {
             matches!(
                 native,
                 // WinHTTP and Winsock timeout, resolution, connection and
@@ -718,13 +731,9 @@ fn stage(
             continue;
         }
         if automatic
-            && packages.last().is_some_and(|p| {
-                !p.prerequisites.iter().all(|dep| {
-                    prior
-                        .iter()
-                        .any(|item| item["ForKB"] == *dep && success(item))
-                })
-            })
+            && packages
+                .last()
+                .is_some_and(|p| !super::dependencies_met(p, row, prior))
         {
             row["State"] = json!("BLOCKED");
             continue;
@@ -750,7 +759,7 @@ fn stage(
         }
         let sha1 = hex::encode_upper(digest);
         let kb = &p.kb;
-        let kind = if p.is_cab() { "CAB" } else { "MSU" };
+        let kind = p.kind();
         let mib = p.size.div_ceil(1024 * 1024);
         row["KB"] = json!(kb);
         row["Build"] = json!(p.build);
@@ -813,7 +822,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn example_maps_every_supported_product_and_build_to_the_original_msu() {
+    fn example_maps_every_supported_product_and_build_to_the_catalog_file() {
         let template = include_str!("../../release/nemes-local/oss-packages.example.csv");
         assert_eq!(template.lines().next(), Some("KB,Arch,URL,URL2"));
         assert!(
@@ -839,6 +848,58 @@ mod tests {
         }
         assert_eq!(map.0.len(), files.len());
     }
+    #[test]
+    fn dotnet35_exe_is_selected_by_identity_and_can_use_its_own_mirror() {
+        let data =
+            json!({"Build":28000,"ProductType":1,"Decision":{"Plan":{"MissingKBs":"KB5138063"}}});
+        let csv = "KB,Arch,URL,URL2\n\
+            KB5137299,x64,https://oss.example/other.msu,\n\
+            KB5138063,arm64,https://foreign.example/setup.exe,\n\
+            KB5138063,x64,https://oss.example/dotnet35setup_898f7f3a4af771eae8ebd8b24fdbaa28d6ebb20b.exe,https://mirror.example/setup.EXE?sig=PRIVATE";
+        let map = Mapping::parse(csv).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut count = 0;
+        let result = stage(
+            "map.csv",
+            dir.path(),
+            &map,
+            prepared(&data, "ABSENT"),
+            |_| {},
+            |object, p, sha1| {
+                count += 1;
+                assert_eq!(p.kb, "KB5138063");
+                assert_eq!(p.size, 105534808);
+                assert_eq!(sha1, "898F7F3A4AF771EAE8EBD8B24FDBAA28D6EBB20B");
+                if count == 1 {
+                    assert_eq!(object.origin, "https://oss.example");
+                    return Err("OSS_DNS");
+                }
+                assert_eq!(object.origin, "https://mirror.example");
+                Ok((
+                    "VERIFIED",
+                    format!("{}.exe", p.sha256),
+                    p.sha256.clone(),
+                    None,
+                    None,
+                ))
+            },
+        );
+        assert_eq!(count, 2);
+        let row = &result["Items"][0];
+        assert_eq!(row["PackageType"], "EXE");
+        assert!(row["InstallCommand"].as_str().unwrap().ends_with(".exe'"));
+        assert!(!result.to_string().contains("PRIVATE"));
+        assert!(!row["InstallCommand"].as_str().unwrap().contains("wusa"));
+        assert!(Mapping::parse(&csv.replace("setup.EXE", "setup.msu")).is_err());
+        let wrong = Mapping::parse("KB,URL\nKB5138063,https://oss.example/setup.msu\nKB5137299,https://oss.example/setup.exe").unwrap();
+        for p in CATALOG
+            .iter()
+            .filter(|p| matches!(p.kb.as_str(), "KB5138063" | "KB5137299"))
+        {
+            assert!(matches!(wrong.select(&[p]), Err("UNSUPPORTED")));
+        }
+    }
+
     #[test]
     fn a_shared_kb_selects_one_architecture_and_its_own_mirror() {
         let data =
@@ -982,7 +1043,7 @@ mod tests {
             "http://10.1.1.1/a.cab?secret=%zz",
             "http://10.1.1.1/a.cab?secret=1,2",
             "file://10.1.1.1/a.cab",
-            "https://10.1.1.1/notanmsu.exe?name=ok.msu",
+            "https://10.1.1.1/notanmsu.cmd?name=ok.msu",
         ] {
             assert!(Object::parse(url).is_none(), "{url}");
         }
@@ -1339,6 +1400,8 @@ mod tests {
             Ok(failure("FAILED", "Response", "ContentRange", 0)),
             Ok(failure("FAILED", "Receive", "WinHttpReadData", 12030)),
             Ok(failure("FAILED", "Receive", "WinHttpReadData", 10054)),
+            Ok(failure("FAILED", "Request", "PinnedConnect", 10061)),
+            Ok(failure("FAILED", "Receive", "PinnedRead", 12030)),
             Ok(failure("FAILED", "Receive", "EarlyEof", 0)),
         ] {
             let mut calls = 0;
@@ -1382,6 +1445,8 @@ mod tests {
             Ok(failure("FAILED", "Request", "URL_POLICY", 0)),
             Ok(failure("FAILED", "Request", "WinHttpSendRequest", 12175)),
             Ok(failure("FAILED", "Request", "TLS_INVALID_CA", 12175)),
+            Ok(failure("FAILED", "Request", "PinnedTls", 12175)),
+            Ok(failure("FAILED", "Request", "PinnedTls", 10060)),
             Ok(failure("HASH_ERROR", "Verify", "HASH_MISMATCH", 0)),
             Ok(failure("HASH_ERROR", "Receive", "SizeMismatch", 0)),
             Ok(failure("SIGNATURE_ERROR", "Verify", "MICROSOFT_ROOT", 0)),

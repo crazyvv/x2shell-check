@@ -211,8 +211,8 @@ pub(super) const MANUAL_STEPS: &[(&str, &str)] = &[
         "2. For a CAB, open elevated PowerShell on the target. Use DISM /Online /Get-PackageInfo with /PackagePath pointing to the actual CAB. Run DISM /Online /Add-Package /NoRestart on that file only if preflight succeeds, Applicable is Yes, prerequisites are met, the package is not installed and no reboot is pending.",
     ),
     (
-        "3. MSU 可在目标机双击已核验的文件，按安装向导操作。无需为同一更新重复安装 CAB 和 MSU。",
-        "3. For an MSU, double-click the verified file on the target and follow the installer. Do not install both formats for the same update.",
+        "3. MSU 和 KB5138063 的 EXE 可在目标机双击已核验的文件，按安装向导操作。无需为同一更新重复安装 CAB 和 MSU。",
+        "3. For an MSU or the KB5138063 EXE, double-click the verified file on the target and follow the installer. Do not install both formats for the same update.",
     ),
     (
         "4. 按更新要求整机重启，然后重新扫描，核实补丁是否生效。",
@@ -346,6 +346,17 @@ pub(crate) const KB5143582_PRECHECK: [&str; 2] = [
     "安装 KB5143582 前，确认 Windows 版本至少为 17763.7558，已安装的 SSU 至少为 17763.7557。",
     "Before installing KB5143582, verify Windows build 17763.7558 or later and installed SSU 17763.7557 or later.",
 ];
+
+pub(crate) fn package_precheck(kb: &str) -> Option<[&'static str; 2]> {
+    match kb {
+        "KB5143582" => Some(KB5143582_PRECHECK),
+        "KB5134786" | "KB5143581" => Some([
+            "先核实 Windows 至少为 14393.8246。最低 SSU 版本为 Server 2016 的 14393.7692 或 Windows 10 1607 的 14393.9503。",
+            "Verify Windows 14393.8246 or later. The minimum SSU is 14393.7692 on Server 2016 or 14393.9503 on Windows 10 1607.",
+        ]),
+        _ => None,
+    }
+}
 
 fn package_values(data: &Value, english: bool) -> [String; 4] {
     let download = &data["Downloads"];
@@ -531,18 +542,24 @@ fn package_values(data: &Value, english: bool) -> [String; 4] {
             && let Some(command) = item["InstallCommand"].as_str()
             && let Some(precheck) = item["PrecheckCommand"].as_str()
         {
-            if item["KB"] == "KB5143582" {
-                results.push(KB5143582_PRECHECK[usize::from(english)].to_owned());
+            if let Some(note) = item["KB"].as_str().and_then(package_precheck) {
+                results.push(note[usize::from(english)].to_owned());
             }
-            let hint = match (item["PackageType"] == "MSU", english) {
-                (true, true) => {
+            let hint = match (item["PackageType"].as_str(), english) {
+                (Some("EXE"), true) => {
+                    "Compare the SHA-256 hash with the filename. Open the verified .NET 3.5 installer manually on Windows 11 26H1 x64."
+                }
+                (Some("EXE"), false) => {
+                    "核对 SHA-256 与文件名一致后，在 Windows 11 26H1 x64 上手动打开已核验的 .NET 3.5 安装程序。"
+                }
+                (Some("MSU"), true) => {
                     "Compare the SHA-256 hash with the filename before installing the MSU."
                 }
-                (true, false) => "安装 MSU 前，请核对 SHA-256 是否与文件名一致。",
-                (false, true) => {
+                (Some("MSU"), false) => "安装 MSU 前，请核对 SHA-256 是否与文件名一致。",
+                (_, true) => {
                     "Run CAB preflight in elevated PowerShell. Install only if DISM succeeds, Applicable is Yes, prerequisites are met and the package is neither installed nor pending. If uncertain, obtain a full MSU."
                 }
-                (false, false) => {
+                (_, false) => {
                     "在管理员 PowerShell 中预检 CAB。仅在 DISM 成功、Applicable 为 Yes、前置条件满足、尚未安装且无挂起状态时安装。无法核实时请获取完整 MSU。"
                 }
             };
@@ -1926,35 +1943,142 @@ pub(super) fn console(data: &Value) -> String {
     output
 }
 
+fn write_item(path: &Path, save: impl FnOnce(File) -> Result<()>) -> Result<()> {
+    // Opening a new report for writing does not require read access to it.
+    let file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| {
+            format!(
+                "无法创建报告文件 / Cannot create report file  {}",
+                path.display()
+            )
+        })?;
+    save(file).with_context(|| {
+        format!(
+            "无法写入报告文件 / Cannot write report file  {}",
+            path.display()
+        )
+    })
+}
+
 /// The caller validates and creates a dedicated directory for this run.
 pub(super) fn write(data: &Value, folder: &Path) -> Result<()> {
-    let create = |name: &str| {
-        File::create_new(folder.join(name))
-            .with_context(|| format!("无法创建报告 / Cannot create {name}"))
-    };
-    let mut output = BufWriter::new(create("result.json")?);
-    serde_json::to_writer_pretty(&mut output, data)?;
-    output.write_all(b"\n")?;
-    output.flush()?;
-    write_csv(data, create("summary.csv")?)?;
-    create("report.html")?.write_all(html(data).as_bytes())?;
+    write_item(&folder.join("result.json"), |file| {
+        let mut output = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut output, data)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+        Ok(())
+    })?;
+    write_item(&folder.join("summary.csv"), |file| write_csv(data, file))?;
+    write_item(&folder.join("report.html"), |mut file| {
+        file.write_all(html(data).as_bytes())?;
+        Ok(())
+    })
+}
+
+#[cfg(all(windows, any(feature = "desktop", test)))]
+fn move_report(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+        let path = std::path::absolute(path)?;
+        let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
+        if name.contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        // The caller has checked local paths. Keep long drive paths usable
+        // on servers where Win32 long path support is disabled.
+        if name.len() >= 260 && name.get(1) == Some(&(b':' as u16)) {
+            name.splice(..0, r"\\?\".encode_utf16());
+        }
+        name.push(0);
+        Ok(name)
+    }
+    let source = wide(source)?;
+    let target = wide(target)?;
+    // SAFETY: both strings are NUL-terminated and live until the call returns.
+    // No REPLACE_EXISTING or COPY_ALLOWED, even if a concurrent export raced us.
+    if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     Ok(())
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn publish_directory(
+    target: &Path,
+    mut rename: impl FnMut() -> std::io::Result<()>,
+    mut wait: impl FnMut(std::time::Duration),
+) -> Result<()> {
+    // An indexer or scanner can briefly hold a file after its writer closes.
+    // Retry only the same move, never regenerate the files or change the ACL.
+    let mut delays = [50, 125, 250, 400].into_iter();
+    loop {
+        match target.symlink_metadata() {
+            Ok(_) => anyhow::bail!(
+                "报告目录已存在 / Report folder already exists  {}",
+                target.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "无法检查报告目录 / Cannot check report folder  {}",
+                        target.display()
+                    )
+                });
+            }
+        }
+        match rename() {
+            Err(e)
+                if matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                    && let Some(ms) = delays.next() =>
+            {
+                wait(std::time::Duration::from_millis(ms));
+            }
+            outcome => return outcome.map_err(Into::into),
+        }
+    }
 }
 
 // All three files belong to one immutable assessment. Only expose the final
 // directory once every file has been closed successfully.
 #[cfg(any(feature = "desktop", test))]
 pub(super) fn publish(data: &Value, destination: &Path) -> Result<()> {
-    let parent = destination.parent().context("No report parent")?;
+    let parent = destination.parent().with_context(|| {
+        format!(
+            "无法确定报告父目录 / No report parent  {}",
+            destination.display()
+        )
+    })?;
     let staging = tempfile::Builder::new()
         .prefix(".export-")
-        .tempdir_in(parent)?;
+        .tempdir_in(parent)
+        .with_context(|| {
+            format!(
+                "无法创建临时报告目录 / Cannot create temporary report folder in  {}",
+                parent.display()
+            )
+        })?;
     write(data, staging.path())?;
-    anyhow::ensure!(
-        !destination.try_exists()?,
-        "报告目录已存在 / Report folder already exists"
-    );
-    std::fs::rename(staging.path(), destination)?;
+    #[cfg(not(windows))]
+    use std::fs::rename as move_report;
+    publish_directory(
+        destination,
+        || move_report(staging.path(), destination),
+        std::thread::sleep,
+    )
+    .with_context(|| {
+        format!(
+            "无法发布报告，目录重命名失败 / Cannot publish report by renaming folder  {} → {}",
+            staging.path().display(),
+            destination.display()
+        )
+    })?;
     // Relinquish the old path so the guard cannot remove a subsequently created folder.
     let _ = staging.keep();
     Ok(())
@@ -2292,6 +2416,91 @@ mod tests {
         let mut csv = vec![];
         write_csv(&data, &mut csv)?;
         assert!(String::from_utf8(csv)?.contains("EN_PackageResults"));
+        Ok(())
+    }
+
+    #[test]
+    fn publish_retries_only_transient_windows_move_errors() -> Result<()> {
+        use std::io::Error;
+        use std::time::Duration;
+        let root = tempfile::tempdir()?;
+        let target = root.path().join("report");
+        let mut errors = [5, 32, 33].into_iter();
+        let mut waits = Vec::new();
+        publish_directory(
+            &target,
+            || {
+                errors
+                    .next()
+                    .map_or(Ok(()), |code| Err(Error::from_raw_os_error(code)))
+            },
+            |delay| waits.push(delay),
+        )?;
+        assert_eq!(waits.len(), 3);
+        for code in [2, 3, 5, 32, 33, 80, 112, 183] {
+            let mut attempts = 0;
+            waits.clear();
+            let err = publish_directory(
+                &target,
+                || {
+                    attempts += 1;
+                    Err(Error::from_raw_os_error(code))
+                },
+                |delay| waits.push(delay),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<Error>().unwrap().raw_os_error(),
+                Some(code)
+            );
+            assert_eq!(attempts, if matches!(code, 5 | 32 | 33) { 5 } else { 1 });
+            assert_eq!(waits.len() + 1, attempts);
+            assert!(waits.iter().sum::<Duration>() <= Duration::from_secs(1));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn competing_export_during_backoff_cannot_be_overwritten() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let target = root.path().join("report");
+        let mut moves = 0;
+        let error = publish_directory(
+            &target,
+            || {
+                moves += 1;
+                Err(std::io::Error::from_raw_os_error(32))
+            },
+            |_| std::fs::write(&target, "other export").unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(moves, 1);
+        assert!(error.to_string().contains("already exists"));
+        assert_eq!(std::fs::read_to_string(&target)?, "other export");
+        Ok(())
+    }
+
+    #[test]
+    fn report_errors_name_the_failed_stage_and_path() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let missing = root.path().join("missing");
+        let err = publish(&Value::Null, &missing.join("report")).unwrap_err();
+        assert!(err.to_string().contains("temporary report folder"));
+        assert!(err.to_string().contains(&missing.display().to_string()));
+        for name in ["result.json", "summary.csv", "report.html"] {
+            let path = root.path().join(name);
+            let err = write_item(&path, |_| Err(std::io::Error::from_raw_os_error(5).into()))
+                .unwrap_err();
+            assert!(err.to_string().contains("Cannot write report file"));
+            assert!(err.to_string().contains(name));
+            assert_eq!(
+                err.downcast_ref::<std::io::Error>().unwrap().raw_os_error(),
+                Some(5)
+            );
+            let err = write_item(&path, |_| panic!("overwrote a file")).unwrap_err();
+            assert!(err.to_string().contains("Cannot create report file"));
+            assert!(err.to_string().contains(name));
+        }
         Ok(())
     }
 
