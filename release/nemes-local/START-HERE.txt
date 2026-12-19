@@ -3,7 +3,24 @@ CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-lo
 
 2.9.0 三项检查 / Three independent checks
 
-先看综合概览，再分别核对每项的适用性、补丁、重启和入侵线索。
+先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
+绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
+全部不适用时显示“无适用漏洞”。红色“漏洞修复未完成”时，请核对缺失更新、待重启或仍在使用的旧组件。
+黄色“漏洞修复待确认”时，请补充安装、版本或启动证据。
+
+第二行“入侵线索”单独判定，检查结果只覆盖本次可用的证据和时间范围。
+
+- 绿色“入侵线索检查完成”　范围内未发现线索，请保留复验报告。
+- 黄色“入侵线索待确认”　补齐日志或核实拦截记录、可疑请求与主机证据。
+- 红色“检测到入侵线索，需要联系安全人员”　即使补丁已生效也请立即保全证据。
+
+Read remediation first. After applicable updates and required reboots, rescan.
+Green indicates verified fixes or no applicable vulnerabilities. Red means remediation
+is incomplete. Yellow means more evidence is needed.
+Read the intrusion check independently. Green means no indicators in scope.
+Yellow means review is needed. Red means preserve evidence and contact security,
+even on a fully patched host.
+
 CVE-2026-142748 检查 .NET Framework，CVE-2026-105519 检查 IIS，
 CVE-2026-145705 检查 Windows HTTP.sys。未安装 IIS 时，仍须核对 HTTP.sys。
 Read the overall result and then each component's applicability, patch,
@@ -158,18 +175,11 @@ The GUI and PowerShell script both run a deep scan. They check Windows, IIS, .NE
 and applicable updates and inspect application mappings, processes, logs,
 persistence and recent files.
 
-补丁和必要的整机重启都已核实，但仍有可疑活动或审计证据需要复核时，
-综合结论为“补丁修复完成，入侵线索待核实”。请保全日志及主机证据，再按第 3 节处置。
-When all applicable updates and required reboots are verified but suspicious
-activity or audit gaps still need investigation, the verdict reads
-“Patching complete, intrusion indicators need review”. Preserve logs and host
-evidence and follow the guidance in section 3.
-
 主窗口有七个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
 
 The main window has seven tabs. Changes to Days take effect on the next scan.
 
-- 综合概览 / Overview　首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象。Read the overall verdict and next steps first, then review remediation and signs of exploitation for each CVE.
+- 综合概览 / Overview　首屏先显示漏洞修复，再显示入侵线索，分别列出三个 CVE 的修复状态和利用迹象。Read remediation and intrusion evidence separately, then review remediation and signs of exploitation for each CVE.
 - 环境检测 / Environment　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - 入侵排查 / Investigation　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - 修复方案 / Remediation　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
@@ -199,11 +209,11 @@ never launch installers or reboot the host. They leave IIS and services unchange
 and do not upload results. Select Manual install for guidance at any time,
 including before downloading or after a failure.
 
-先看综合结论和处置建议，再分别看 .NET Framework 与 IIS 的修复状态和利用迹象。
+先看两行结论和处置建议，再分别看 .NET Framework、IIS 与 HTTP.sys 的修复状态和利用迹象。
 GPUI 界面还会显示 IIS 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。
 查看环境检测、入侵排查、修复方案和复验报告。用滚轮或 Page Up / Page Down 翻页，Home / End 跳到首尾。
 点击“回溯”切换 7、14、30 或 90 天。再次检查时会应用新的时间范围。
-Read the overall verdict, then the remediation status and exploitation indicators
+Read both verdicts, then the remediation status and exploitation indicators
 for each CVE. Check the IIS service, disk versions, reboot, loaded versions,
 incident assessment and coverage.
 Use Environment, Investigation, Remediation and Verification to inspect evidence.
@@ -1253,15 +1263,20 @@ archive. Restrict access because results include hostnames and paths.
 
 3. 退出码与处置 / Exit codes and actions
 -----------------------------------------
-自动汇总请读取 result.json 的 Decision.Risk、Decision.RiskEn 和 Decision.ExitCode。
+自动汇总请分别读取 Decision.RemediationVerdict 和 Decision.IntrusionVerdict。
+每项的 State 取 PASS（绿）、REVIEW（黄）或 FAIL（红）。中英文文案为 Zh 和 En。
+旧版 Risk、RiskEn 和 ExitCode 保留供兼容，退出码不能单独作为修复结论。
+
+For automation use both verdict objects and read State, Zh and En.
+Legacy risk fields and process exit codes remain available for older consumers.
+
 分别检查 Decision.Framework（CVE-2026-142748）、Decision.IIS（CVE-2026-105519）
 和 Decision.HttpSys（CVE-2026-145705）。
 各项的 PatchState 和 Restart 表示该漏洞的补丁与重启状态。ApplicableKBs、EvidenceKBs
 给出适用与检出的更新。旧字段 Decision.PatchState、顶层 Updates 和 Restart 仅指 .NET。
 Windows 更新证据见 IISUpdates 和 HttpSysUpdates，系统修订号见 UBR。本机清单和通用对照表见第 5 节。
 如导出失败，请查看窗口的错误提示，检查目录和写入权限。
-For automation, read Decision.RiskEn and Decision.ExitCode for the overall
-result. Review Decision.Framework, Decision.IIS and Decision.HttpSys separately. Each contains
+Review Decision.Framework, Decision.IIS and Decision.HttpSys separately. Each contains
 PatchState, Restart, ApplicableKBs and EvidenceKBs. The original Decision.PatchState,
 top-level Updates and Restart refer to .NET only. See IISUpdates and HttpSysUpdates for Windows
 update evidence and UBR for the OS revision. See section 5 for the host plan and

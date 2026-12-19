@@ -24,7 +24,10 @@ use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::*,
-        System::{LibraryLoader::GetModuleHandleW, SystemServices::SS_CENTER},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            SystemServices::{SS_CENTER, SS_CENTERIMAGE, SS_NOPREFIX},
+        },
         UI::{
             Controls::{EM_SCROLLCARET, EM_SETSEL},
             Input::KeyboardAndMouse::*,
@@ -43,13 +46,6 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
             zh[a].as_str().unwrap_or("—"),
             en[b].as_str().unwrap_or("—")
         )
-    };
-    let verdict = pair("等级", "Risk");
-    // Keep both translations of longer conclusions above the host and CVE details.
-    let verdict = if verdict.chars().count() > 40 {
-        verdict.replacen(" / ", "\r\n", 1)
-    } else {
-        verdict
     };
     let state = |field: &str| {
         let d = &check.data["Decision"];
@@ -92,15 +88,15 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         .join("\r\n");
     let brief = |view: &crate::ui::CveView<'_>| {
         format!(
-            "{}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}\r\n补丁 / Patch    {}\r\n{}     {}\r\n重启 / Reboot    {}",
+            "{}\r\n补丁 / Patch    {}\r\n{}     {}\r\n重启 / Reboot    {}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}",
             view.title,
-            view.incident(),
-            windows_lines(&view.requests()),
-            view.coverage(),
             view.patch(),
             view.applicable(),
             view.evidence(),
-            view.reboot()
+            view.reboot(),
+            view.incident(),
+            windows_lines(&view.requests()),
+            view.coverage(),
         )
     };
     let host = crate::ui::host_timeline(&check.data).map_or_else(String::new, |lines| {
@@ -118,8 +114,7 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         )
     };
     format!(
-        "综合结论 / Overall    {}      退出码 / Exit code    {}\r\n\
-         {outcome}主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\r\n\
+        "{outcome}主机 / Host    {}      IIS Web 服务 / Web service    {}      退出码 / Exit code    {}\r\n\r\n\
          {}\r\n\r\n{}\r\n\r\n{}\r\n\r\n\
          {packages}\r\n{details}\r\n\r\n\
          建议 / Advice\r\n{}\r\n{}\r\n\r\n\
@@ -141,10 +136,9 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
          Defender 配置 / Defender settings    {}\r\n\
          Defender 历史日志单独检查。 / Defender event history is checked separately.\r\n\r\n\
          报告目录 / Report folder\r\n{}",
-        verdict,
-        check.code,
         en["Host"].as_str().unwrap_or("—"),
         pair("Web服务安装", "WebServiceInstalled"),
+        check.code,
         brief(&framework),
         brief(&iis),
         brief(&http),
@@ -240,6 +234,11 @@ const PATCH_NEXT: usize = 82;
 const PATCH_HEIGHT: i32 = 36;
 const BODY_TOP: i32 = 55;
 const BODY_HEIGHT: i32 = 298;
+const REMEDIATION_BANNER: usize = 44;
+const INTRUSION_BANNER: usize = 45;
+const REMEDIATION_HEIGHT: i32 = 37;
+const INTRUSION_HEIGHT: i32 = 31;
+const VERDICT_INSET: i32 = REMEDIATION_HEIGHT + INTRUSION_HEIGHT + 8;
 const PATCH_PAGER_Y: i32 = BODY_TOP + BODY_HEIGHT - (PATCH_PAGE_SIZE as i32 + 1) * PATCH_HEIGHT + 3;
 
 // Keep the controls at the same coordinates even on a partially filled page.
@@ -294,6 +293,13 @@ fn save_as_notice(
 }
 
 impl State {
+    fn overview_verdicts(&self) -> Option<[desk::Verdict<'_>; 2]> {
+        if self.page != Tab::Overview || self.worker.is_some() {
+            return None;
+        }
+        Some(desk::verdicts(&self.assessment()?.data["Decision"]))
+    }
+
     fn page_text(&self, days: u32, url: &str) -> String {
         let l = self.lang;
         if self.page == Tab::Hunt {
@@ -505,10 +511,35 @@ impl State {
 const ACTION: u32 = WM_APP + 1;
 const ENTER: u32 = WM_APP + 2;
 
+fn color_ref(rgb: u32) -> u32 {
+    // COLORREF stores red in the low byte, the shared palette stores blue there.
+    rgb.swap_bytes() >> 8
+}
+
 // Queue actions instead of borrowing mutable Rust state across reentrant Win32 calls.
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_CTLCOLORSTATIC
+                if matches!(
+                    GetDlgCtrlID(lp as HWND) as usize,
+                    REMEDIATION_BANNER | INTRUSION_BANNER
+                ) =>
+            {
+                // These two STATICs store a small palette index, never a Rust
+                // pointer. The system owns the DC brush for this paint call.
+                let tone = match GetWindowLongPtrW(lp as HWND, GWLP_USERDATA) {
+                    n if n == desk::Tone::Pass as isize => desk::Tone::Pass,
+                    n if n == desk::Tone::Fail as isize => desk::Tone::Fail,
+                    _ => desk::Tone::Review,
+                };
+                let (fg, bg) = tone.colors();
+                let dc = wp as HDC;
+                SetTextColor(dc, color_ref(fg));
+                SetBkColor(dc, color_ref(bg));
+                SetDCBrushColor(dc, color_ref(bg));
+                return GetStockObject(DC_BRUSH) as LRESULT;
+            }
             WM_CLOSE => {
                 PostMessageW(hwnd, ACTION, 0, 0);
             }
@@ -551,17 +582,16 @@ fn show_from_start(body: HWND, message: &str) {
     }
 }
 
-struct Window(HWND, HFONT, HFONT);
+struct Window(HWND, [HFONT; 4]);
 impl Drop for Window {
     fn drop(&mut self) {
         // Child controls must stop using the font before it is freed.
         unsafe {
             DestroyWindow(self.0);
-            if !self.1.is_null() {
-                DeleteObject(self.1);
-            }
-            if !self.2.is_null() {
-                DeleteObject(self.2);
+            for font in self.1 {
+                if !font.is_null() {
+                    DeleteObject(font);
+                }
             }
         }
     }
@@ -621,39 +651,29 @@ pub(super) fn launch() -> Result<i32> {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error().into());
         }
-        let font = CreateFontW(
-            -px(17),
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            0,
-            0,
-            w!("Segoe UI"),
-        );
-        let button_font = CreateFontW(
-            -px(15),
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            0,
-            0,
-            w!("Segoe UI"),
-        );
-        let _window = Window(hwnd, font, button_font);
+        let make_font = |size, weight| {
+            CreateFontW(
+                -px(size),
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                0,
+                0,
+                w!("Segoe UI"),
+            )
+        };
+        let font = make_font(17, FW_NORMAL as i32);
+        let button_font = make_font(15, FW_NORMAL as i32);
+        let fix_font = make_font(19, FW_BOLD as i32);
+        let intrusion_font = make_font(16, FW_SEMIBOLD as i32);
+        let _window = Window(hwnd, [font, button_font, fix_font, intrusion_font]);
         let control = |id: usize, label: &str, x: i32, width: i32| -> Result<HWND> {
             let (kind, extra, style, y, height) = match id {
                 10 => (
@@ -668,6 +688,20 @@ pub(super) fn launch() -> Result<i32> {
                 }
                 32 => (w!("BUTTON"), 0, WS_TABSTOP, 6, 44),
                 41..=43 => (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, BODY_TOP, 32),
+                REMEDIATION_BANNER => (
+                    w!("STATIC"),
+                    0,
+                    SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX,
+                    BODY_TOP,
+                    REMEDIATION_HEIGHT,
+                ),
+                INTRUSION_BANNER => (
+                    w!("STATIC"),
+                    0,
+                    SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX,
+                    BODY_TOP + REMEDIATION_HEIGHT + 3,
+                    INTRUSION_HEIGHT,
+                ),
                 PATCH_PREV | PATCH_NEXT => {
                     (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, PATCH_PAGER_Y, 32)
                 }
@@ -738,10 +772,12 @@ pub(super) fn launch() -> Result<i32> {
             if child.is_null() {
                 return Err(io::Error::last_os_error().into());
             }
-            let font = if id == 10 || button_font.is_null() {
-                font
-            } else {
-                button_font
+            let font = match id {
+                REMEDIATION_BANNER if !fix_font.is_null() => fix_font,
+                INTRUSION_BANNER if !intrusion_font.is_null() => intrusion_font,
+                10 => font,
+                _ if button_font.is_null() => font,
+                _ => button_font,
             };
             if !font.is_null() {
                 SendMessageW(child, WM_SETFONT, font as usize, 0);
@@ -749,6 +785,10 @@ pub(super) fn launch() -> Result<i32> {
             Ok(child)
         };
         let body = control(10, "", 16, 792)?;
+        let banners = [
+            control(REMEDIATION_BANNER, "", 16, 792)?,
+            control(INTRUSION_BANNER, "", 16, 792)?,
+        ];
         let previous = control(PATCH_PREV, "", 16, 194)?;
         let page_range = control(PATCH_RANGE, "", 214, 396)?;
         let next = control(PATCH_NEXT, "", 614, 194)?;
@@ -802,7 +842,14 @@ pub(super) fn launch() -> Result<i32> {
             let rows = state.patch_rows();
             let (height, first_row) = patch_layout(rows.len());
             let show_logs = state.page == Tab::Hunt && state.worker.is_none();
-            let inset = if show_logs { 36 } else { 0 };
+            let verdicts = state.overview_verdicts();
+            let inset = if verdicts.is_some() {
+                VERDICT_INSET
+            } else if show_logs {
+                36
+            } else {
+                0
+            };
             MoveWindow(
                 body,
                 px(16),
@@ -812,6 +859,18 @@ pub(super) fn launch() -> Result<i32> {
                 1,
             );
             let l = state.lang;
+            if let Some(verdicts) = verdicts {
+                for (bar, verdict) in banners.into_iter().zip(verdicts) {
+                    SetWindowLongPtrW(bar, GWLP_USERDATA, verdict.tone as isize);
+                    set_text(bar, &l.pair(verdict.zh, verdict.en));
+                    ShowWindow(bar, SW_SHOWNA);
+                    InvalidateRect(bar, null(), 1);
+                }
+            } else {
+                for bar in banners {
+                    ShowWindow(bar, SW_HIDE);
+                }
+            }
             for (button, zh, en) in [
                 (log_file, "添加日志文件", "Add log file"),
                 (log_dir, "添加日志目录", "Add log folder"),
@@ -1734,7 +1793,7 @@ mod tests {
                 null(),
             );
             assert!(!body.is_null(), "{}", io::Error::last_os_error());
-            let _guard = Window(body, null_mut(), null_mut());
+            let _guard = Window(body, [null_mut(); 4]);
             let long = "Previous line\r\n".repeat(100);
             set_text(body, &long);
             SendMessageW(body, EM_LINESCROLL, 0, 70);
@@ -1828,16 +1887,33 @@ mod tests {
             code: 2,
             folder: None,
             data: json!({
-                "Summary":{"等级":"补丁修复完成，入侵线索待核实"},
-                "SummaryEn":{"Risk":"Patching complete, intrusion indicators need review"}
+                "Summary":{"等级":"混合等级"},
+                "SummaryEn":{"Risk":"Mixed risk"},
+                "Decision":{
+                    "RemediationVerdict":{"State":"PASS","Zh":"漏洞修复完成","En":"Vulnerability remediation complete"},
+                    "IntrusionVerdict":{"State":"REVIEW","Zh":"入侵线索待确认","En":"Intrusion indicators need review"}
+                }
             }),
         };
         let display = summary(&report, false);
-        let header = display.split_once("主机 / Host").unwrap().0;
-        assert!(header.contains(
-            "补丁修复完成，入侵线索待核实\r\nPatching complete, intrusion indicators need review"
-        ));
-        assert!(header.contains("退出码 / Exit code    2"));
+        assert!(display.contains("退出码 / Exit code    2"));
+        assert!(!display.contains("Mixed risk") && !display.contains("混合等级"));
+        let mut state = State {
+            scan: Some(Ok(report)),
+            ..Default::default()
+        };
+        let [fix, intrusion] = state.overview_verdicts().unwrap();
+        assert_eq!((fix.tone, fix.zh), (desk::Tone::Pass, "漏洞修复完成"));
+        assert_eq!(
+            (intrusion.tone, intrusion.zh),
+            (desk::Tone::Review, "入侵线索待确认")
+        );
+        assert_eq!(color_ref(0x971d2a), 0x2a1d97);
+        state.page = Tab::Hunt;
+        assert!(state.overview_verdicts().is_none());
+        state.page = Tab::Overview;
+        state.worker = Some(Worker::Scanning(std::sync::mpsc::channel().1));
+        assert!(state.overview_verdicts().is_none());
     }
 
     #[test]
@@ -1877,7 +1953,7 @@ mod tests {
         assert!(display.contains("需补装 / Missing KBs    0 · 无 / None"));
         assert!(display.contains("已安装 / Installed KBs    KB5137299, KB5143899"));
         let overview = display.split_once("需补装 / Missing KBs").unwrap().0;
-        assert!(overview.starts_with("综合结论 / Overall    较高 / Elevated"));
+        assert!(overview.starts_with("主机 / Host") && !overview.contains("较高 / Elevated"));
         let (framework, iis) = overview.split_once("CVE-2026-105519").unwrap();
         let (iis, http) = iis.split_once("CVE-2026-145705").unwrap();
         assert!(http.contains("已拦截 / Blocked") && http.contains("Requests  9"));

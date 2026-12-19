@@ -25,6 +25,71 @@ pub enum Lang {
     Zh,
     En,
 }
+
+// Both renderers consume the two verdicts directly. Neither an exit code
+// nor the state of one check can set the color of the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(isize)]
+pub enum Tone {
+    Review = 0,
+    Pass = 1,
+    Fail = 2,
+}
+
+impl Tone {
+    pub fn colors(self) -> (u32, u32) {
+        match self {
+            Self::Pass => (0x10572e, 0xddf7e7),
+            Self::Review => (0x714200, 0xffefae),
+            Self::Fail => (0x971d2a, 0xffe5e7),
+        }
+    }
+}
+
+pub struct Verdict<'a> {
+    pub tone: Tone,
+    pub zh: &'a str,
+    pub en: &'a str,
+}
+
+pub fn verdicts(decision: &Value) -> [Verdict<'_>; 2] {
+    [
+        (
+            "RemediationVerdict",
+            "漏洞修复待确认",
+            "Remediation needs review",
+        ),
+        (
+            "IntrusionVerdict",
+            "入侵线索待确认",
+            "Intrusion indicators need review",
+        ),
+    ]
+    .map(|(key, fallback_zh, fallback_en)| {
+        let value = &decision[key];
+        let text = value["Zh"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .zip(value["En"].as_str().filter(|s| !s.is_empty()));
+        match (value["State"].as_str(), text) {
+            (Some(state @ ("PASS" | "REVIEW" | "FAIL")), Some((zh, en))) => Verdict {
+                tone: match state {
+                    "PASS" => Tone::Pass,
+                    "FAIL" => Tone::Fail,
+                    _ => Tone::Review,
+                },
+                zh,
+                en,
+            },
+            _ => Verdict {
+                tone: Tone::Review,
+                zh: fallback_zh,
+                en: fallback_en,
+            },
+        }
+    })
+}
+
 impl Lang {
     pub fn next(self) -> Self {
         match self {
@@ -349,9 +414,8 @@ pub fn comparison(diff: &Value, l: Lang) -> String {
 pub fn overview(data: &Value, l: Lang) -> String {
     let d = &data["Decision"];
     let mut s = vec![format!(
-        "{}    {}   ·   {}",
-        l.pair("综合结论", "Overall"),
-        l.pair(&val(&d["Risk"]), &val(&d["RiskEn"])),
+        "{}    {}",
+        l.pair("主机", "Host"),
         val(&data["Host"])
     )];
     for k in ["Framework", "IIS", "HttpSys"] {
@@ -797,6 +861,50 @@ pub fn attribution(data: &Value, l: Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remediation_and_intrusion_colors_are_independent_and_readable() {
+        let mut data = serde_json::json!({"Decision":{"Risk":"警告","ExitCode":6}});
+        for (fix, left) in [
+            ("PASS", Tone::Pass),
+            ("FAIL", Tone::Fail),
+            ("REVIEW", Tone::Review),
+        ] {
+            for (incident, right) in [
+                ("PASS", Tone::Pass),
+                ("FAIL", Tone::Fail),
+                ("REVIEW", Tone::Review),
+            ] {
+                data["Decision"]["RemediationVerdict"] =
+                    serde_json::json!({"State":fix,"Zh":"修复","En":"Fix"});
+                data["Decision"]["IntrusionVerdict"] =
+                    serde_json::json!({"State":incident,"Zh":"线索","En":"Indicators"});
+                let [remediation, intrusion] = verdicts(&data["Decision"]);
+                assert_eq!((remediation.tone, intrusion.tone), (left, right));
+                assert_eq!((remediation.zh, intrusion.en), ("修复", "Indicators"));
+            }
+        }
+        assert!(!overview(&data, Lang::Zh).contains("警告"));
+        let unknown = serde_json::json!({"RemediationVerdict":{"State":"PASS"}});
+        for v in verdicts(&unknown) {
+            assert_eq!(v.tone, Tone::Review);
+            assert!(v.zh.contains("待确认"));
+        }
+        let luminance = |color: u32| {
+            let channel = |shift: u32| {
+                let v = f64::from((color >> shift) & 255) / 255.;
+                if v < 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        };
+        for tone in [Tone::Pass, Tone::Review, Tone::Fail] {
+            let (fg, bg) = tone.colors();
+            assert!((luminance(bg) + 0.05) / (luminance(fg) + 0.05) >= 4.5);
+        }
+    }
     #[test]
     fn launch_accepts_only_the_fixed_action_and_lookback() {
         for mode in [Launch::Scan, Launch::LogFile, Launch::LogFolder] {

@@ -2,9 +2,9 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.9.0 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）、CVE-2026-105519（Windows IIS）、CVE-2026-145705（HTTP.sys）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.9.0 的首屏先显示漏洞修复，再显示入侵线索，随后列出 CVE-2026-142748（.NET Framework）、CVE-2026-105519（Windows IIS）、CVE-2026-145705（HTTP.sys）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.9.0 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.9.0 shows remediation first, followed by the intrusion check and remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -61,9 +61,30 @@ Only the lookback period carries over. The elevated process repeats the OSS conf
 
 The GUI, CLI and PowerShell script all run a deep scan. They check Windows, IIS, .NET and applicable updates and inspect application mappings, processes, logs, persistence and recent files. Run the CLI or script as administrator.
 
-**补丁修复完成，入侵线索待核实**（退出码 `2`）表示适用补丁与必要的整机重启均已核实，仍需复核可疑活动或补齐审计证据。请先保全日志和主机证据。仅因入侵排查未完成，无需重复安装补丁或重启。命中关联入侵线索或已知恶意文件哈希时，仍优先显示**紧急**（退出码 `5`）。
+先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
+绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
+全部不适用时显示“无适用漏洞”。红色“漏洞修复未完成”时，请核对缺失更新、待重启或仍在使用的旧组件。
+黄色“漏洞修复待确认”时，请补充安装、版本或启动证据。
 
-**Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
+第二行“入侵线索”单独判定，检查结果只覆盖本次可用的证据和时间范围。
+
+- 绿色“入侵线索检查完成”　范围内未发现线索，请保留复验报告。
+- 黄色“入侵线索待确认”　补齐日志或核实拦截记录、可疑请求与主机证据。
+- 红色“检测到入侵线索，需要联系安全人员”　即使补丁已生效也请立即保全证据。
+
+Read remediation first. After applicable updates and required reboots, rescan.
+Green indicates verified fixes or no applicable vulnerabilities. Red means remediation
+is incomplete. Yellow means more evidence is needed.
+Read the intrusion check independently. Green means no indicators in scope.
+Yellow means review is needed. Red means preserve evidence and contact security,
+even on a fully patched host.
+
+自动汇总请分别读取 Decision.RemediationVerdict 和 Decision.IntrusionVerdict。
+每项的 State 取 PASS（绿）、REVIEW（黄）或 FAIL（红）。中英文文案为 Zh 和 En。
+旧版 Risk、RiskEn 和 ExitCode 保留供兼容，退出码不能单独作为修复结论。
+
+For automation use both verdict objects and read State, Zh and En.
+Legacy risk fields and process exit codes remain available for older consumers.
 
 已确认没有 IIS Web 服务、.NET 已达标或不适用且无待复核线索时，仅有历史审计缺口仍可判为**通过**（退出码 `0`）。报告会单列缺口。
 
@@ -590,7 +611,7 @@ Read the `Framework` and `IIS` entries separately on the overview. `PATCHED` can
 
 导出后查看 `Decision.Framework` 和 `Decision.IIS` 的 `EvidenceRefs`、`Links` 与 `IncidentAdvice`。同一请求可计入两个专项，主机只计一次。关联计数可能包含同一请求后出现的多项证据。弱特征只统计。缺少 W3C、Sysmon 或 Defender 时会使用其他可用证据并标出缺口。详见[关联条件与限制](REVIEW.md)。
 
-After export, inspect `EvidenceRefs`, `Links` and `IncidentAdvice` under `Decision.Framework` and `Decision.IIS`. A request can appear in both CVE counts but counts once per host. One request may have several correlated observations. Weak markers are counted only. If W3C, Sysmon or Defender is unavailable, the tool uses remaining evidence and shows gaps. See [correlation criteria and limits](REVIEW.md).
+After export, inspect `EvidenceRefs`, `Links` and `IncidentAdvice` under `Decision.Framework`, `Decision.IIS` and `Decision.HttpSys`. A request can appear in both CVE counts but counts once per host. One request may have several correlated observations. Weak markers are counted only. If W3C, Sysmon or Defender is unavailable, the tool uses remaining evidence and shows gaps. See [correlation criteria and limits](REVIEW.md).
 
 ## 启动与复查 / Launch and rescan
 

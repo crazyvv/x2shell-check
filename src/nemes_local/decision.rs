@@ -995,12 +995,112 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
         result[format!("{key}Zh")] = json!(meaning);
         result[format!("{key}En")] = json!(en(meaning));
     }
+    add_verdicts(&mut result);
     result
+}
+
+// Derive the two public verdicts from independent evidence. Risk and ExitCode
+// remain compatible with earlier exports and are never inputs to these labels.
+fn verdict(state: &str, zh: &str, english: &str) -> Value {
+    json!({"State":state,"Zh":zh,"En":english})
+}
+
+fn remediation(checks: &[&Value]) -> Value {
+    let has = |state: &str| checks.iter().any(|c| c["PatchState"] == state);
+    if has("VULNERABLE_UNPATCHED") || has("PATCHED_STALE_WORKER") {
+        return verdict("FAIL", "漏洞修复未完成", "Remediation incomplete");
+    }
+    if has("PATCHED_PENDING_RESTART") {
+        return verdict(
+            "FAIL",
+            "漏洞修复未完成，需整机重启",
+            "Remediation incomplete. Full reboot required.",
+        );
+    }
+    let mut applies = false;
+    for check in checks {
+        if check["PatchState"] == "NOT_APPLICABLE" {
+            continue;
+        }
+        if check["PatchState"] != "PATCHED"
+            || !matches!(check["Restart"].as_str(), Some("VERIFIED" | "NOT_REQUIRED"))
+        {
+            return verdict("REVIEW", "漏洞修复待确认", "Remediation needs review");
+        }
+        applies = true;
+    }
+    if applies {
+        verdict("PASS", "漏洞修复完成", "Vulnerability remediation complete")
+    } else if checks.len() == 1 {
+        verdict("PASS", "不涉及", "Not applicable")
+    } else {
+        verdict("PASS", "无适用漏洞", "No applicable vulnerabilities")
+    }
+}
+
+fn intrusion(state: &Value) -> Value {
+    match state.as_str() {
+        Some("CORRELATED" | "MALICIOUS_FILE") => verdict(
+            "FAIL",
+            "检测到入侵线索，需要联系安全人员",
+            "Intrusion indicators detected. Contact security.",
+        ),
+        Some("NO_INDICATORS") => verdict("PASS", "入侵线索检查完成", "Intrusion check complete"),
+        _ => verdict(
+            "REVIEW",
+            "入侵线索待确认",
+            "Intrusion indicators need review",
+        ),
+    }
+}
+
+fn add_verdicts(result: &mut Value) {
+    let parts = ["Framework", "IIS", "HttpSys"];
+    result["RemediationVerdict"] = remediation(&parts.map(|side| &result[side]));
+    result["IntrusionVerdict"] = intrusion(&result["IncidentState"]);
+    for side in parts {
+        let check = &mut result[side];
+        check["RemediationVerdict"] = remediation(&[check]);
+        check["IntrusionVerdict"] = intrusion(&check["IncidentState"]);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_verdicts_match_powershell() {
+        let matrix: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/nemes-verdicts.json")).unwrap();
+        for row in matrix {
+            let mut d = json!({"IncidentState":row["audit"]});
+            for (side, key) in [("Framework", "net"), ("IIS", "iis"), ("HttpSys", "http")] {
+                let input = &row[key];
+                d[side] = json!({"PatchState":input[0].as_str().unwrap_or("PATCHED"),
+                    "Restart":input[1].as_str().unwrap_or("VERIFIED"),"IncidentState":"NO_INDICATORS"});
+            }
+            add_verdicts(&mut d);
+            let case = &row["case"];
+            assert_eq!(d["RemediationVerdict"]["State"], row["fix"], "{case}");
+            assert_eq!(d["IntrusionVerdict"]["State"], row["review"], "{case}");
+            let audit = match row["review"].as_str().unwrap() {
+                "PASS" => "入侵线索检查完成",
+                "FAIL" => "检测到入侵线索，需要联系安全人员",
+                _ => "入侵线索待确认",
+            };
+            assert_eq!(d["IntrusionVerdict"]["Zh"], audit, "{case}");
+            if row["fix"] == "PASS" {
+                let fix = if case == "outside scope" {
+                    "无适用漏洞"
+                } else {
+                    "漏洞修复完成"
+                };
+                assert_eq!(d["RemediationVerdict"]["Zh"], fix, "{case}");
+            }
+            assert_eq!(d["IIS"]["IntrusionVerdict"]["State"], "PASS", "{case}");
+        }
+    }
 
     fn verified() -> Value {
         json!({"Disk":[{"State":"FIXED","CLR":"4"},{"State":"FIXED","CLR":"2"}],"Baseline":{"KBs":["one","two"]},

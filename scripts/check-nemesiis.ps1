@@ -25,16 +25,16 @@
   Read the results / 查看结果
   Each run creates a folder next to the script by default. The name includes the host, UTC time and a short ID.
   每次运行默认在脚本所在目录下新建独立子目录，命名格式为 NemesIIS-主机名-UTC 时间-短编号。
-  Open report.html first for the overall risk, coverage gaps and recommended actions.
-  先打开 report.html 查看综合等级、采集缺口与处置建议。
+  Open report.html and read remediation first, then the independent intrusion check.
+  打开 report.html 先确认漏洞修复，再核对入侵线索。两项分别显示通过、待确认或需处理。
   Use summary.csv for fleet reporting and result.json for evidence review. Restrict access to host and path details.
   使用 summary.csv 汇总各主机结果，使用 result.json 复核证据。报告含主机及路径信息，请限制访问。
 
   Interpretation / 如何判读
   Check Decision.Framework (CVE-2026-142748), Decision.IIS (CVE-2026-105519) and Decision.HttpSys (CVE-2026-145705).
   分别查看 Decision.Framework（.NET 漏洞）、Decision.IIS（Windows IIS 漏洞）和 Decision.HttpSys（HTTP.sys 漏洞）。原 PatchState、Updates 和 Restart 字段仍指 .NET。
-  The overall risk includes all three checks and shared incident evidence. IIS Express and Visual Studio require separate review.
-  综合等级考虑三项检查和共用入侵线索。IIS Express 与 Visual Studio 请另行核查。
+  Read Decision.RemediationVerdict and Decision.IntrusionVerdict separately. IIS Express and Visual Studio require separate review.
+  修复与入侵排查结论各有 State、Zh、En 三个字段。IIS Express 与 Visual Studio 请另行核查。
   NOT_APPLICABLE indicates verified component absence or a Windows release outside the affected HTTP.sys product list.
   NOT_APPLICABLE 表示确认未安装对应组件或此 Windows 版本未列入 HTTP.sys 受影响范围。
   NOT_REQUIRED identifies a verified IIS hotpatch that takes effect without a reboot.
@@ -73,6 +73,7 @@
   单凭这些标志无法确认本次补丁仍需重启。
 
   Exit codes / 退出码
+  Use the two verdicts above for sign-off. 请按上述两项结论分别验收，退出码保留供旧版汇总使用。
   0 Pass（通过）/ Patched（已修复）   1 High（高危）   2 Review（补丁或入侵线索待核实）   3 Failed（运行失败）
   4 Elevated（较高）   5 Critical（紧急）   6 Warning（警告）
 .PARAMETER CompareReport
@@ -1904,6 +1905,52 @@ function Add-LogTrace($Data,[string]$Side,$Trace) {
 }
 
 
+# 只依据补丁与生效证据判定修复。保留旧版退出码供既有汇总脚本使用。
+function New-CheckVerdict([string]$State,[string]$Zh,[string]$En) {
+    [pscustomobject][ordered]@{State=$State; Zh=$Zh; En=$En}
+}
+
+function Get-RemediationVerdict([object[]]$Checks) {
+    $states=@($Checks | ForEach-Object { $_.PatchState })
+    if ('VULNERABLE_UNPATCHED' -in $states -or 'PATCHED_STALE_WORKER' -in $states) {
+        return New-CheckVerdict FAIL '漏洞修复未完成' 'Remediation incomplete'
+    }
+    if ('PATCHED_PENDING_RESTART' -in $states) {
+        return New-CheckVerdict FAIL '漏洞修复未完成，需整机重启' 'Remediation incomplete. Full reboot required.'
+    }
+    $applies=$false
+    foreach ($check in $Checks) {
+        if ($check.PatchState -eq 'NOT_APPLICABLE') { continue }
+        if ($check.PatchState -ne 'PATCHED' -or $check.Restart -notin 'VERIFIED','NOT_REQUIRED') {
+            return New-CheckVerdict REVIEW '漏洞修复待确认' 'Remediation needs review'
+        }
+        $applies=$true
+    }
+    if ($applies) { return New-CheckVerdict PASS '漏洞修复完成' 'Vulnerability remediation complete' }
+    if ($Checks.Count -eq 1) { return New-CheckVerdict PASS '不涉及' 'Not applicable' }
+    New-CheckVerdict PASS '无适用漏洞' 'No applicable vulnerabilities'
+}
+
+function Get-IntrusionVerdict([string]$State) {
+    if ($State -in 'CORRELATED','MALICIOUS_FILE') {
+        return New-CheckVerdict FAIL '检测到入侵线索，需要联系安全人员' 'Intrusion indicators detected. Contact security.'
+    }
+    if ($State -eq 'NO_INDICATORS') { return New-CheckVerdict PASS '入侵线索检查完成' 'Intrusion check complete' }
+    New-CheckVerdict REVIEW '入侵线索待确认' 'Intrusion indicators need review'
+}
+
+function Add-CheckVerdicts($Result) {
+    $checks=@($Result.Framework,$Result.IIS,$Result.HttpSys)
+    $Result.RemediationVerdict=Get-RemediationVerdict $checks
+    $Result.IntrusionVerdict=Get-IntrusionVerdict $Result.IncidentState
+    foreach ($check in $checks) {
+        Add-Member -InputObject $check -NotePropertyMembers @{
+            RemediationVerdict=Get-RemediationVerdict @($check)
+            IntrusionVerdict=Get-IntrusionVerdict $check.IncidentState
+        }
+    }
+}
+
 function Get-Decision($Data) {
     $index=$Data._TraceIndex
     if (!$index) {
@@ -2080,6 +2127,7 @@ function Get-Decision($Data) {
         $result["${key}Zh"]=$NemesLabelsZh[$key][$value]
         $result["${key}En"]=Get-CheckEnglish $NemesLabelsZh[$key][$value]
     }
+    Add-CheckVerdicts $result
     [pscustomobject]$result
 }
 
@@ -9162,6 +9210,49 @@ $HuntNames=& {
     foreach ($zh in $HuntFields.Keys) { $names[$zh]=$HuntFields[$zh].Split('|')[0] }
     $names
 }
+# 两项结论独立显示。旧版等级和退出码仅供既有汇总程序使用。
+$VerdictFields=[ordered]@{修复结论='RemediationVerdict';入侵结论='IntrusionVerdict'}
+$VerdictNames=& {
+    $names=[ordered]@{}
+    foreach ($prefix in @('')+@($CveChecks.Keys)) {
+        $en=if ($prefix) { $CveChecks[$prefix] } else { '' }
+        foreach ($label in $VerdictFields.Keys) {
+            $names[$prefix+$label+'代码']=$en+$VerdictFields[$label]+'State'
+            $names[$prefix+$label]=$en+$VerdictFields[$label]
+        }
+    }
+    $names
+}
+function Get-ReportVerdict($Decision,[string]$Field) {
+    $v=$Decision.$Field
+    if ($v.State -cin 'PASS','FAIL','REVIEW' -and $v.Zh -and $v.En) { return $v }
+    if ($Field -eq 'RemediationVerdict') { return New-CheckVerdict REVIEW '漏洞修复待确认' 'Remediation needs review' }
+    New-CheckVerdict REVIEW '入侵线索待确认' 'Intrusion indicators need review'
+}
+function Add-VerdictSummary($Data,$OutputFields,[switch]$English) {
+    foreach ($prefix in @('')+@($CveChecks.Keys)) {
+        $scope=if ($prefix) { $Data.Decision.($CveChecks[$prefix]) } else { $Data.Decision }
+        foreach ($label in $VerdictFields.Keys) {
+            $verdict=Get-ReportVerdict $scope $VerdictFields[$label]
+            if ($English) {
+                $OutputFields[$VerdictNames[$prefix+$label+'代码']]=$verdict.State
+                $OutputFields[$VerdictNames[$prefix+$label]]=$verdict.En
+            } else {
+                $OutputFields[$prefix+$label+'代码']=$verdict.State
+                $OutputFields[$prefix+$label]=$verdict.Zh
+            }
+        }
+    }
+}
+function Write-VerdictLine($Verdict,[string]$Line) {
+    if ([Console]::IsOutputRedirected -or $null -ne $env:NO_COLOR -or $env:TERM -eq 'dumb') {
+        Write-Host $Line
+        return
+    }
+    $color=switch ($Verdict.State) { 'PASS' { 'Green' } 'FAIL' { 'Red' } default { 'Yellow' } }
+    Write-Host $Line -ForegroundColor $color
+}
+
 function Add-HuntSummary($Data,$OutputFields,[switch]$English) {
     $name=if ($English) { 'HttpSysTargetKB' } else { 'HTTP.sys推荐KB' }
     $OutputFields[$name]=$Data.Decision.HttpSys.TargetKB
@@ -9472,6 +9563,7 @@ function Add-CveSummary($Data, $OutputFields, [switch]$English) {
     $name=if ($English) { 'InstallationOrder' } else { '安装顺序与重启' }
     $OutputFields[$name]=Format-NemesInstallationOrder $Data.InstallationPlan -English:$English
     Add-HuntSummary $Data $OutputFields -English:$English
+    Add-VerdictSummary $Data $OutputFields -English:$English
 }
 
 function Add-ReportLanguages($Data) {
@@ -9487,7 +9579,7 @@ function Add-ReportLanguages($Data) {
     }
     $en=[ordered]@{}
     foreach ($field in $Data.Summary.PSObject.Properties) {
-        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name) -or $DownloadNames.Contains($field.Name) -or $IncidentNames.Contains($field.Name) -or $PrerequisiteNames.Contains($field.Name) -or $InstallationNames.Contains($field.Name) -or $HuntNames.Contains($field.Name)) { continue }
+        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name) -or $DownloadNames.Contains($field.Name) -or $IncidentNames.Contains($field.Name) -or $PrerequisiteNames.Contains($field.Name) -or $InstallationNames.Contains($field.Name) -or $HuntNames.Contains($field.Name) -or $VerdictNames.Contains($field.Name)) { continue }
         $val=$field.Value
         if ($val -is [string] -and $field.Name -notin '主机','操作系统') { $val=Get-CheckEnglish $val }
         $key=if ($EvidenceNames.Contains($field.Name)) { $EvidenceNames[$field.Name] } else { $SummaryNames[$field.Name] }
@@ -9527,7 +9619,7 @@ function ConvertTo-SafeCsv($Row,$English) {
     $safe=[ordered]@{}
     # Append each pair of new language blocks after all existing columns.
     # 原有中英文列位置不变，新增列全部追加到末尾。
-    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames,$DownloadNames,$IncidentNames,$PrerequisiteNames,$InstallationNames,$HuntNames) {
+    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames,$DownloadNames,$IncidentNames,$PrerequisiteNames,$InstallationNames,$HuntNames,$VerdictNames) {
         foreach ($record in $Row,$English) {
             if (!$record) { continue }
             $prefix=if ($record -eq $English) { 'EN_' } else { '' }
@@ -9735,7 +9827,7 @@ function Format-CveIndicators($Check,[switch]$Html) {
     $correlations=if ([string]$Check.CorrelationCount -match '^[0-9]+$') { $Check.CorrelationCount } else { '—' }
     if ($Html) {
         return @"
-<div class="incident" data-state="$(ConvertTo-SafeText $Check.IncidentState)"><small>利用线索 / Exploitation indicators</small><strong>$(Format-Pair $Check.IncidentStateZh $Check.IncidentStateEn)</strong>
+<div class="incident" data-state="$(ConvertTo-SafeText $Check.IncidentState)" data-verdict="$((Get-ReportVerdict $Check IntrusionVerdict).State)"><small>利用线索 / Exploitation indicators</small><strong>$(Format-Pair $Check.IncidentStateZh $Check.IncidentStateEn)</strong>
 <span>可疑请求 / Requests <b>$requests</b>　关联 / Correlations <b>$correlations</b></span>
 <span>已拦截 / Blocked <b>$blocked</b>　需复核 / Review <b>$review</b></span>
 <span class="audit" data-state="$(ConvertTo-SafeText $Check.CoverageState)">审计 / Audit　$(Format-Pair $Check.CoverageStateZh $Check.CoverageStateEn)</span></div>
@@ -10066,7 +10158,8 @@ function New-ReportHtml($Data) {
     $s=$Data.Summary
     $en=$Data.SummaryEn
     $hostName=ConvertTo-SafeText $Data.Host
-    $color=if ($Data.Decision.ExitCode -eq 0) { '#006f6d' } elseif ($Data.Decision.ExitCode -in 1,3,5) { '#a52c36' } else { '#955500' }
+    $fix=Get-ReportVerdict $Data.Decision RemediationVerdict
+    $audit=Get-ReportVerdict $Data.Decision IntrusionVerdict
     $service=Format-ReportValue $s.W3SVC W3SVC
     $plan=Get-PackageLines $en
     $packageLines=@(Get-DownloadLines $Data | ForEach-Object { ConvertTo-SafeText $_ }) -join '<br>'
@@ -10078,7 +10171,7 @@ function New-ReportHtml($Data) {
     [void]$h.Append(@"
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>$hostName · NemesIIS 本机自查 / Local security check</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>$(ConvertTo-SafeText $fix.Zh) · $hostName · NemesIIS</title>
 <style>
 *{box-sizing:border-box}
 body{--line:#dbe4ea;--ink:#193047;--muted:#526b7f;--teal:#006f6d;--navy:#142d43;--red:#a52c36;--ochre:#955500;
@@ -10090,20 +10183,27 @@ small,dt,.muted{font-size:13px;color:var(--muted)}span[lang=en]{display:block;fo
 .overview{box-shadow:0 3px 12px #1932480a}.bar{padding:10px 20px;background:var(--navy);color:white}
 .bar strong{font-size:17px}.bar time{color:#d8e9f4;font-variant-numeric:tabular-nums}
 .results,.checks,dl{display:grid;gap:1px;background:var(--line)}
-.results{grid-template-columns:1.1fr repeat(3,minmax(0,1.7fr)) .85fr}
+.verdicts{display:grid;grid-template-columns:minmax(0,1fr);gap:1px;background:var(--line);border-bottom:1px solid var(--line)}
+[data-verdict=PASS]{--tone:#146034;--wash:#e9f8ee}
+[data-verdict=REVIEW]{--tone:#794c02;--wash:#fff4cc}
+[data-verdict=FAIL]{--tone:#a42031;--wash:#ffedef}
+.verdicts>div{border-left:6px solid var(--tone);padding:13px 18px;background:var(--wash);color:var(--tone)}
+.verdicts small,.verdicts span[lang=en]{color:inherit;font-weight:600}
+.verdicts strong{display:block;margin-top:4px;font-size:22px;line-height:1.3;text-wrap:balance}
+.verdicts span[lang=en]{font-size:15px}
+@media(min-width:701px){
+  .verdicts>div{display:grid;grid-template-columns:220px minmax(0,1fr);align-items:center;padding:10px 18px}
+  .verdicts strong{margin:0}.verdicts>div:first-child strong{font-size:24px}
+}
+.results{grid-template-columns:repeat(3,minmax(0,1fr)) .65fr}
 .results .counts{display:grid;gap:1px;padding:0;background:var(--line)}
 .counts a{padding:10px 12px;background:white}
 .results .cve{font-weight:500;color:var(--ink)}
 .cve>small{color:var(--ink);font-weight:700}
 .cve>strong,.cve>strong span[lang=en]{color:var(--tone,var(--muted))}
-.cve[data-state=PATCHED]{--tone:var(--teal)}
-.cve[data-state=VULNERABLE_UNPATCHED],.cve[data-state=PATCHED_STALE_WORKER]{--tone:var(--red)}
-.cve[data-state=UNKNOWN],.cve[data-state=PATCHED_PENDING_RESTART]{--tone:var(--ochre)}
 .cve>div{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:13px}
 .cve>div small{display:block;margin-bottom:2px}
-.cve .incident{--alert:var(--ochre)}
-.cve .incident[data-state=CORRELATED]{--alert:var(--red)}
-.cve .incident[data-state=NO_INDICATORS]{--alert:var(--teal)}
+.cve .incident{--alert:var(--tone)}
 .cve .incident strong,.cve .incident strong span[lang=en]{color:var(--alert);margin:0 0 3px}
 .incident>span{display:block;line-height:1.4;font-variant-numeric:tabular-nums}
 .incident .audit,.incident .audit span[lang=en]{color:var(--muted)}
@@ -10117,8 +10217,6 @@ small,dt,.muted{font-size:13px;color:var(--muted)}span[lang=en]{display:block;fo
 .comparison>div:last-child{grid-column:1/-1}
 .results>*,.checks>div,dl>div{min-width:0;background:white;padding:13px 18px}
 .results strong,.checks strong{display:block;margin-top:5px;font-size:16px;line-height:1.35}
-.results .grade{border-left:5px solid var(--risk);padding-left:15px}
-.grade strong{color:var(--risk);font-size:24px;text-wrap:balance}.grade span[lang=en]{font-size:16px;color:inherit;margin-top:5px;font-weight:600;text-wrap:balance}
 code{font-family:Consolas,monospace;font-size:12px;color:#426071;display:block;margin-top:4px}
 .results .metric{font-size:28px;font-variant-numeric:tabular-nums;color:var(--teal)}
 .results a{text-decoration:none}.results a:hover,.results a:focus-visible{background:#edf8f7;text-decoration:underline}
@@ -10149,49 +10247,51 @@ dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 
 @media(min-width:960px){#signals dl{grid-template-columns:repeat(4,1fr)}#host dl{grid-template-columns:repeat(3,1fr)}}
 .note,.empty,details{padding:12px 16px}.note p+p{margin-top:10px}.note{margin-top:12px}details{margin-top:16px}summary{cursor:pointer;font-weight:600}
 @media(max-width:1070px){
-  .results{grid-template-columns:repeat(3,minmax(0,1fr))}.grade{grid-column:span 2}
-  .results .counts{grid-row:1;grid-column:3;grid-template-columns:1fr 1fr}.results .counts a{padding:8px}
+  .results{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .results .counts{grid-column:1/-1;grid-template-columns:1fr 1fr}.results .counts a{padding:8px}
 }
 @media(max-width:920px){
   .plan{grid-template-columns:repeat(2,minmax(0,1fr))}.plan>div{padding:7px 10px}.plan>div:first-child{padding-left:6px}
-  body{padding:12px}.results>*,.results .grade{padding:10px}.grade strong,.results .metric{font-size:22px}
+  body{padding:12px}.results>*{padding:10px}.results .metric{font-size:22px}
   .checks>div{padding:10px 12px 10px 24px}.checks>div:before{left:10px;top:15px;width:8px;height:8px}
 }
 @media(max-width:700px){
   body{padding:8px;font-size:13px}header{margin-bottom:8px;gap:2px}h1{font-size:15px}h1 b{font-size:18px;margin-right:8px}
   small,dt,.bar,.action b{font-size:12px}.bar,.action{padding:8px 10px}.action{font-size:14px}
   .bar strong{font-size:15px}.results{grid-template-columns:1fr}.checks{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .results strong,.checks strong{font-size:14px;margin-top:2px}.grade strong{font-size:20px}.grade span[lang=en]{font-size:14px}
-  .results>*,.results .grade,.checks>div{padding:7px 9px}.checks>div:before{display:none}
-  .grade,.results .counts{grid-column:1/-1}.results .counts{grid-row:auto;grid-template-columns:1fr 1fr}.counts a{padding:6px 8px}
-  .grade strong,.grade code{display:inline;margin-left:8px}
+  .results strong,.checks strong{font-size:14px;margin-top:2px}.verdicts{grid-template-columns:1fr}.verdicts strong{font-size:19px}.verdicts>div{padding:9px 11px}.verdicts span[lang=en]{font-size:14px}
+  .results>*,.checks>div{padding:7px 9px}.checks>div:before{display:none}
+  .results .counts{grid-column:1/-1}.results .counts{grid-row:auto;grid-template-columns:1fr 1fr}.counts a{padding:6px 8px}
   .results .metric{font-size:19px;margin-left:5px;display:inline}nav a{padding:5px 8px}
   code{font-size:11px}dl{grid-template-columns:1fr 1fr}.cve>div{font-size:12px}
 }
 @media(max-width:410px){
   .bar,.action,.plan>div{padding:6px 8px;line-height:1.3}.bar{gap:3px}.action{font-size:13px}
   .results strong,.checks strong{font-size:13px;margin-top:1px;line-height:1.28}
-  .results>*,.results .grade,.checks>div{padding:5px 7px}
-  .overview span[lang=en]{line-height:1.25}.grade strong,.results .metric{font-size:18px}
+  .results>*,.checks>div{padding:5px 7px}
+  .overview span[lang=en]{line-height:1.25}.results .metric{font-size:18px}
 }
 @media print{
   body{padding:0;background:white;font-size:10pt}.table{overflow:visible}.incident-grid{min-width:0}td,th{font-size:8pt;padding:3px;min-width:0}
-  .bar,.bar time{color:var(--ink)}tr,.overview{break-inside:avoid}nav{display:none}h2{break-after:avoid}
+  .verdicts{print-color-adjust:exact}.bar,.bar time{color:var(--ink)}tr,.overview{break-inside:avoid}nav{display:none}h2{break-after:avoid}
 }
 </style></head>
-<body style="--risk:$color">
-<header><h1><b>NemesIIS</b>本机自查 / Local security check</h1><small>内部资料 / Internal use</small></header>
+<body>
+<header><h1><b>NemesIIS</b>漏洞修复与入侵排查 / Remediation and intrusion checks</h1><small>内部资料 / Internal use</small></header>
 <section class="overview" id="result" aria-label="检查结果 / Results">
 <div class="bar"><strong>$hostName</strong><time>$when UTC　·　回溯 / Lookback　$(ConvertTo-SafeText $Data.Days) 天 / days</time></div>
+<div class="verdicts">
+<div data-verdict="$($fix.State)"><small>漏洞修复 / Remediation</small><strong>$(Format-Pair $fix.Zh $fix.En)</strong></div>
+<div data-verdict="$($audit.State)"><small>入侵线索 / Intrusion indicators</small><strong>$(Format-Pair $audit.Zh $audit.En)</strong></div>
+</div>
 <div class="results">
-<div class="grade"><small>综合等级 / Overall risk</small><strong>$(Format-Pair $s.等级 $en.Risk)</strong><code>退出码 / Exit $(ConvertTo-SafeText $s.退出码)</code></div>
-<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.补丁状态)"><small>CVE-2026-142748 · .NET Framework</small><strong>$(Format-Pair $s.补丁状态说明 $en.PatchDescription)</strong><code>$(ConvertTo-SafeText $s.补丁状态)</code>
+<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.补丁状态)" data-verdict="$( (Get-ReportVerdict $Data.Decision.Framework RemediationVerdict).State )"><small>CVE-2026-142748 · .NET Framework</small><strong>$(Format-Pair $s.补丁状态说明 $en.PatchDescription)</strong><code>$(ConvertTo-SafeText $s.补丁状态)</code>
 $(Format-CveIndicators $Data.Decision.Framework -Html)
 <div data-state="$(ConvertTo-SafeText $s.重启验证)"><small>整机重启 / Server reboot</small>$(Format-Pair $s.重启验证说明 $en.RestartDescription)<code>$(ConvertTo-SafeText $s.重启验证)</code></div></a>
-<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.IIS补丁状态)"><small>CVE-2026-105519 · Windows IIS</small><strong>$(Format-Pair $s.IIS补丁状态说明 $en.IISPatchDescription)</strong><code>$(ConvertTo-SafeText $s.IIS补丁状态)</code>
+<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.IIS补丁状态)" data-verdict="$( (Get-ReportVerdict $Data.Decision.IIS RemediationVerdict).State )"><small>CVE-2026-105519 · Windows IIS</small><strong>$(Format-Pair $s.IIS补丁状态说明 $en.IISPatchDescription)</strong><code>$(ConvertTo-SafeText $s.IIS补丁状态)</code>
 $(Format-CveIndicators $Data.Decision.IIS -Html)
 <div data-state="$(ConvertTo-SafeText $s.IIS重启验证)"><small>整机重启 / Server reboot</small>$(Format-Pair $s.IIS重启验证说明 $en.IISRestartDescription)<code>$(ConvertTo-SafeText $s.IIS重启验证)</code></div></a>
-<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.'HTTP.sys补丁状态')"><small>CVE-2026-145705 · Windows HTTP.sys</small><strong>$(Format-Pair $s.'HTTP.sys补丁状态说明' $en.HttpSysPatchDescription)</strong><code>$(ConvertTo-SafeText $s.'HTTP.sys补丁状态')</code>
+<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.'HTTP.sys补丁状态')" data-verdict="$( (Get-ReportVerdict $Data.Decision.HttpSys RemediationVerdict).State )"><small>CVE-2026-145705 · Windows HTTP.sys</small><strong>$(Format-Pair $s.'HTTP.sys补丁状态说明' $en.HttpSysPatchDescription)</strong><code>$(ConvertTo-SafeText $s.'HTTP.sys补丁状态')</code>
 $(Format-CveIndicators $Data.Decision.HttpSys -Html)
 <div data-state="$(ConvertTo-SafeText $s.'HTTP.sys重启验证')"><small>整机重启 / Server reboot</small>$(Format-Pair $s.'HTTP.sys重启验证说明' $en.HttpSysRestartDescription)<code>$(ConvertTo-SafeText $s.'HTTP.sys重启验证')</code></div></a>
 <div class="counts">
@@ -10411,7 +10511,7 @@ $(Format-CveIndicators $Data.Decision.HttpSys -Html)
 </section><section id="guide"><h2>判读说明 / Interpretation guide</h2>
 <div class="note">
 <p>表单身份验证和 URL 授权配置帮助评估 CVE-2026-105519 的暴露风险。未启用这些功能也要为适用的 IIS 安装更新。CVE-2026-145705 涉及 Windows HTTP.sys，未安装 IIS 时仍需核对系统更新。单独的 HTTP 206 响应不能证明数据泄露。<span lang="en">Forms authentication and URL authorization settings help assess exposure to CVE-2026-105519. Applicable IIS updates are required even when these features are disabled. CVE-2026-145705 affects Windows HTTP.sys. Check Windows updates even without IIS. An HTTP 206 response alone cannot establish disclosure.</span></p>
-<p>综合等级考虑组件、采集缺口和入侵线索。PATCHED 表示补丁证据达标，不能排除历史入侵。请求命中或单项异常需要结合变更记录、终端和防火墙日志复核。<span lang="en">The overall rating considers component versions, coverage gaps and indicators of compromise. PATCHED confirms patch evidence only. Review request matches and individual findings against change records, endpoint telemetry and firewall logs.</span></p>
+<p>漏洞修复和入侵线索分别判断。PATCHED 表示补丁证据达标，不能排除历史入侵。请结合采集覆盖、变更记录和终端日志复核可疑活动。<span lang="en">Remediation and intrusion indicators are assessed separately. PATCHED verifies the update only. Review coverage, change records and endpoint logs for evidence of earlier compromise.</span></p>
 <p>PATCHED_STALE_WORKER 表示磁盘文件达到修复基线，但发现工作进程加载了旧版本。请核对进程号、模块路径和加载记录。<span lang="en">PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker loaded an older version. Verify the process ID, module path and load records.</span></p>
 <p>W3SVC 是 IIS 万维网发布服务，W3C 是日志格式。已安装 IIS Web 服务时，无论是否启用 W3C、有没有生成日志，都要核对并安装缺失的适用安全更新。缺少日志会影响入侵排查，不能证明漏洞不涉及。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Check and install missing security updates for an installed IIS web server even when W3C is disabled or no logs exist. Missing logs limit incident analysis and do not establish that a vulnerability is inapplicable.</span></p>
 <p>普通清单只供核对。嵌入证书主体不能证明签名有效，本工具不验证目录签名。除标明的本地安装日期外，时间均为 UTC。破折号表示未记录或不适用。<span lang="en">Inventory entries are informational. The embedded certificate subject does not establish signature validity. Catalog signatures are not verified. Times are in UTC except where a local installation date is indicated. A dash indicates missing or inapplicable data.</span></p>
@@ -10537,16 +10637,20 @@ function Invoke-NemesIISCheck {
     $folder=Write-ReportFiles $r $outputRoot
     $zh=$r.Summary
     $en=$r.SummaryEn
-    Write-Host "主机 / Host  $($r.Host)    综合等级 / Overall risk  $($zh.等级) / $($en.Risk)    退出码 / Exit code  $($en.ExitCode)"
-    Write-Host "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  $($en.PatchState)  $($zh.补丁状态说明) / $($en.PatchDescription)"
+    $fix=Get-ReportVerdict $r.Decision RemediationVerdict
+    $audit=Get-ReportVerdict $r.Decision IntrusionVerdict
+    Write-VerdictLine $fix "漏洞修复 / Remediation  $($fix.Zh) / $($fix.En)"
+    Write-VerdictLine $audit "入侵线索 / Intrusion indicators  $($audit.Zh) / $($audit.En)"
+    Write-Host "主机 / Host  $($r.Host)"
+    Write-VerdictLine $r.Decision.Framework.RemediationVerdict "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  $($en.PatchState)  $($zh.补丁状态说明) / $($en.PatchDescription)"
     Write-Host "  整机重启 / Server reboot  $($en.Restart)  $($zh.重启验证说明) / $($en.RestartDescription)"
-    Write-Host (Format-CveIndicators $r.Decision.Framework)
-    Write-Host "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  $($en.IISPatchState)  $($zh.IIS补丁状态说明) / $($en.IISPatchDescription)"
+    Write-VerdictLine $r.Decision.Framework.IntrusionVerdict (Format-CveIndicators $r.Decision.Framework)
+    Write-VerdictLine $r.Decision.IIS.RemediationVerdict "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  $($en.IISPatchState)  $($zh.IIS补丁状态说明) / $($en.IISPatchDescription)"
     Write-Host "  整机重启 / Server reboot  $($en.IISRestart)  $($zh.IIS重启验证说明) / $($en.IISRestartDescription)"
-    Write-Host (Format-CveIndicators $r.Decision.IIS)
-    Write-Host "CVE-2026-145705 · Windows HTTP.sys  补丁状态 / Patch status  $($en.HttpSysPatchState)  $($zh.'HTTP.sys补丁状态说明') / $($en.HttpSysPatchDescription)"
+    Write-VerdictLine $r.Decision.IIS.IntrusionVerdict (Format-CveIndicators $r.Decision.IIS)
+    Write-VerdictLine $r.Decision.HttpSys.RemediationVerdict "CVE-2026-145705 · Windows HTTP.sys  补丁状态 / Patch status  $($en.HttpSysPatchState)  $($zh.'HTTP.sys补丁状态说明') / $($en.HttpSysPatchDescription)"
     Write-Host "  整机重启 / Server reboot  $($en.HttpSysRestart)  $($zh.'HTTP.sys重启验证说明') / $($en.HttpSysRestartDescription)"
-    Write-Host (Format-CveIndicators $r.Decision.HttpSys)
+    Write-VerdictLine $r.Decision.HttpSys.IntrusionVerdict (Format-CveIndicators $r.Decision.HttpSys)
     foreach ($side in $CveChecks.Values) {
         $total,$blocked,$review,$before,$after,$unknown=foreach ($field in $HuntSideFields.Values) { Get-HuntMeasure $r.Hunt.$side $field }
         Write-Host "$($CveIds[$side]) · 可疑 / Suspicious $total · 已拦截 / Blocked $blocked · 需复核 / Review $review · 安装前 / Before $before · 安装后 / After $after · 时序未知 / Unknown $unknown"

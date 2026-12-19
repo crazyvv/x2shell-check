@@ -20,3 +20,22 @@ foreach ($case in $cases) {
     }
 }
 Write-Host "PASS $($cases.Count) three-CVE incident scenarios"
+
+$matrix=Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'nemes-verdicts.json') | ConvertFrom-Json
+foreach ($row in $matrix) {
+    $d=[ordered]@{ IncidentState=$row.audit }
+    foreach ($side in 'Framework','IIS','HttpSys') {
+        $field=@{ Framework='net'; IIS='iis'; HttpSys='http' }[$side]
+        $pair=if ($row.$field) { $row.$field } else { 'PATCHED','VERIFIED' }
+        $d[$side]=[pscustomobject]@{PatchState=$pair[0];Restart=$pair[1];IncidentState='NO_INDICATORS'}
+    }
+    Add-CheckVerdicts $d
+    if ($d.RemediationVerdict.State -cne $row.fix -or $d.IntrusionVerdict.State -cne $row.review) { throw "Split verdict failed / 独立结论错误 $($row.case)" }
+    $want=@{PASS='入侵线索检查完成';REVIEW='入侵线索待确认';FAIL='检测到入侵线索，需要联系安全人员'}
+    if ($d.IntrusionVerdict.Zh -cne $want[$row.review]) { throw "Intrusion heading / 入侵标题 $($row.case)" }
+    if ($row.fix -eq 'PASS' -and $d.RemediationVerdict.Zh -cne $(if ($row.case -eq 'outside scope') { '无适用漏洞' } else { '漏洞修复完成' })) {
+        throw "Remediation heading / 修复标题 $($row.case)"
+    }
+    if ($d.IIS.IntrusionVerdict.State -cne 'PASS') { throw 'Host verdict must not override site evidence' }
+}
+Write-Host "PASS $($matrix.Count) independent remediation and intrusion verdicts / 修复与入侵检查独立判定"

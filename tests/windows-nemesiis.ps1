@@ -728,11 +728,27 @@ public static class NemesWindow {
         return false;
     }
     // Check the launched app's summary without copying host details into the CI log.
+    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW", ExactSpelling=true)]
+    private static extern IntPtr GetControlData(IntPtr hwnd, int index);
+    public static bool VerdictMatches(IntPtr hwnd, uint pid, int id, string zh, string en, string state) {
+        IntPtr bar = GetDlgItem(hwnd, id);
+        int tone = state == "PASS" ? 1 : state == "FAIL" ? 2 : state == "REVIEW" ? 0 : -1;
+        return tone >= 0 && OwnedBy(bar, pid) && IsWindowVisible(bar) &&
+            ReadText(bar, 256) == zh + " / " + en && GetControlData(bar, -21).ToInt64() == tone;
+    }
     public static bool HasTripleResult(IntPtr hwnd, uint expectedPid) {
         IntPtr body = GetDlgItem(hwnd, 10);
         if (body == IntPtr.Zero || !OwnedBy(body, expectedPid) || !IsWindowVisible(body)) return false;
+        IntPtr remediation = GetDlgItem(hwnd, 44), intrusion = GetDlgItem(hwnd, 45);
+        ScreenRect fix, indicators, details;
+        if (!OwnedBy(remediation, expectedPid) || !OwnedBy(intrusion, expectedPid) ||
+            !IsWindowVisible(remediation) || !IsWindowVisible(intrusion) ||
+            !GetWindowRect(remediation, out fix) || !GetWindowRect(intrusion, out indicators) ||
+            !GetWindowRect(body, out details) || fix.Bottom > indicators.Top || indicators.Bottom > details.Top ||
+            fix.Bottom - fix.Top <= indicators.Bottom - indicators.Top ||
+            !ReadText(remediation,256).Contains("漏洞") || !ReadText(intrusion,256).Contains("入侵线索")) return false;
         string value = ReadText(body, 8192);
-        return value.Contains("综合结论") && value.Contains("Overall") &&
+        return !value.Contains("综合结论 / Overall") &&
                value.Contains("CVE-2026-142748") && value.Contains("CVE-2026-105519") &&
                value.Contains("CVE-2026-145705") &&
                value.Contains("本机适用 / Applicable KBs") && value.Contains("已安装 / Installed KBs") &&
@@ -913,6 +929,10 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
     catch { throw 'Unable to parse the exported GUI scan JSON' }
     Assert-Test ($scan.FinishedUtc -and ([datetimeoffset]$scan.FinishedUtc) -le $completedBy.AddMilliseconds(100)) 'editing the address and exporting use the already completed scan'
     if ($Compat) {
+        $fix=$scan.Decision.RemediationVerdict
+        $intrusion=$scan.Decision.IntrusionVerdict
+        Assert-Test ([NemesWindow]::VerdictMatches($Window,$App.Id,44,$fix.Zh,$fix.En,$fix.State)) 'first Win32 banner uses the remediation text and color from the report'
+        Assert-Test ([NemesWindow]::VerdictMatches($Window,$App.Id,45,$intrusion.Zh,$intrusion.En,$intrusion.State)) 'second Win32 banner uses the independent intrusion text and color'
         $rows=$scan.Remediation
         Assert-Test ($null -ne $rows -and [NemesWindow]::SelectPatchTab($Window,$App.Id,$true,$rows.Count)) 'Remediation shows only the rows present in the exported scan'
         for ($i=0; $i -lt $rows.Count; $i++) {
@@ -1044,7 +1064,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                     $code=[int]$Matches[1]
                     Assert-Test ($requestedUtc -and $App.MainWindowHandle -eq $window) 'same GUI window displays a result after Start scan'
                     if ($compat) {
-                        Assert-Test ([NemesWindow]::HasTripleResult($window,$App.Id)) 'Win32 result shows all three CVEs, the overall decision and the host KB plan'
+                        Assert-Test ([NemesWindow]::HasTripleResult($window,$App.Id)) 'Win32 shows remediation above intrusion, all three CVEs and the host KB plan'
                         Assert-Test ([NemesWindow]::CheckLogTab($window,$App.Id,$true)) 'Win32 log analysis and return to unchanged scan results'
                         Write-Host 'PASS  Win32 log analysis, three CVEs and overall verdict / 兼容窗口展示日志分析、三个漏洞及综合结论'
                     }
@@ -1390,12 +1410,17 @@ function Test-BilingualReport($Report, [string]$Folder) {
     $end=$html.IndexOf('</section>', $start)
     Assert-Test ($end -gt $start -and $end -lt $html.IndexOf('<h2')) 'overview precedes the first detailed heading'
     $overview=$html.Substring($start, $end-$start)
-    foreach ($title in '综合等级','Overall risk','整机重启','Server reboot','处置建议','Next steps','需复核线索','Findings',
+    foreach ($title in '漏洞修复 / Remediation','入侵线索 / Intrusion indicators','整机重启','Server reboot','处置建议','Next steps','需复核线索','Findings',
         'IIS Web 服务','IIS web service','磁盘组件','On-disk component','加载版本','Loaded version',
         '入侵线索','Indicators of compromise','采集覆盖','Coverage') {
         Assert-Test ($overview.Contains($title)) "overview heading $title"
     }
-    foreach ($value in $en.Risk,$en.RestartDescription,$en.Advice) {
+    $fix=$Report.Decision.RemediationVerdict
+    $audit=$Report.Decision.IntrusionVerdict
+    Assert-Test (!$overview.Contains('Overall risk') -and $overview.IndexOf('漏洞修复 / Remediation') -lt $overview.IndexOf('入侵线索 / Intrusion indicators')) 'independent verdicts with remediation first'
+    Assert-Test ($csv.EN_RemediationVerdictState -ceq $fix.State -and $csv.EN_IntrusionVerdictState -ceq $audit.State -and
+        $csv.修复结论 -ceq $fix.Zh -and $csv.入侵结论 -ceq $audit.Zh) 'both CSV verdicts agree with JSON'
+    foreach ($value in $fix.En,$audit.En,$en.RestartDescription,$en.Advice) {
         Assert-Test ($overview.Contains([Net.WebUtility]::HtmlEncode($value))) 'overview displays actual English results'
     }
     foreach ($term in '云安全中心','httpRuntime','WAF','41000616') {

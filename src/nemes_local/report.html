@@ -1,21 +1,24 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{host} · NemesIIS 本机自查 / Local security check</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{fix_title} · {host} · NemesIIS</title>
 <style>
 {css}</style></head>
-<body style="--risk:{color}">
-<header><h1><b>NemesIIS</b>本机自查 / Local security check</h1><small>内部资料 / Internal use</small></header>
+<body>
+<header><h1><b>NemesIIS</b>漏洞修复与入侵排查 / Remediation and intrusion checks</h1><small>内部资料 / Internal use</small></header>
 <section class="overview" id="result" aria-label="检查结果 / Results">
 <div class="bar"><strong>{host}</strong><time>{time} UTC　·　回溯 / Lookback　{days} 天 / days</time></div>
+<div class="verdicts">
+<div data-verdict="{fix_code}"><small>漏洞修复 / Remediation</small><strong>{fix}</strong></div>
+<div data-verdict="{audit_code}"><small>入侵线索 / Intrusion indicators</small><strong>{audit}</strong></div>
+</div>
 <div class="results">
-<div class="grade"><small>综合等级 / Overall risk</small><strong>{risk}</strong><code>退出码 / Exit {exit}</code></div>
-<a class="cve" href="#patch" data-state="{patch_code}"><small>CVE-2026-142748 · .NET Framework</small><strong>{patch}</strong><code>{patch_code}</code>
+<a class="cve" href="#patch" data-state="{patch_code}" data-verdict="{framework_verdict}"><small>CVE-2026-142748 · .NET Framework</small><strong>{patch}</strong><code>{patch_code}</code>
 {framework_indicators}
 <div data-state="{restart_code}"><small>整机重启 / Server reboot</small>{restart}<code>{restart_code}</code></div></a>
-<a class="cve" href="#patch" data-state="{iis_patch_code}"><small>CVE-2026-105519 · Windows IIS</small><strong>{iis_patch}</strong><code>{iis_patch_code}</code>
+<a class="cve" href="#patch" data-state="{iis_patch_code}" data-verdict="{iis_verdict}"><small>CVE-2026-105519 · Windows IIS</small><strong>{iis_patch}</strong><code>{iis_patch_code}</code>
 {iis_indicators}
 <div data-state="{iis_restart_code}"><small>整机重启 / Server reboot</small>{iis_restart}<code>{iis_restart_code}</code></div></a>
-<a class="cve" href="#patch" data-state="{http_patch_code}"><small>CVE-2026-145705 · Windows HTTP.sys</small><strong>{http_patch}</strong><code>{http_patch_code}</code>
+<a class="cve" href="#patch" data-state="{http_patch_code}" data-verdict="{http_verdict}"><small>CVE-2026-145705 · Windows HTTP.sys</small><strong>{http_patch}</strong><code>{http_patch_code}</code>
 {http_indicators}
 <div data-state="{http_restart_code}"><small>整机重启 / Server reboot</small>{http_restart}<code>{http_restart_code}</code></div></a>
 <div class="counts">
@@ -101,7 +104,7 @@
 </section><section id="guide"><h2>判读说明 / Interpretation guide</h2>
 <div class="note">
 <p>表单身份验证和 URL 授权配置帮助评估 CVE-2026-105519 的暴露风险。未启用这些功能也要为适用的 IIS 安装更新。CVE-2026-145705 涉及 Windows HTTP.sys，未安装 IIS 时仍需核对系统更新。单独的 HTTP 206 响应不能证明数据泄露。<span lang="en">Forms authentication and URL authorization settings help assess exposure to CVE-2026-105519. Applicable IIS updates are required even when these features are disabled. CVE-2026-145705 affects Windows HTTP.sys. Check Windows updates even without IIS. An HTTP 206 response alone cannot establish disclosure.</span></p>
-<p>综合等级考虑组件、采集缺口和入侵线索。PATCHED 表示补丁证据达标，不能排除历史入侵。请求命中或单项异常需要结合变更记录、终端和防火墙日志复核。<span lang="en">The overall rating considers component versions, coverage gaps and indicators of compromise. PATCHED confirms patch evidence only. Review request matches and individual findings against change records, endpoint telemetry and firewall logs.</span></p>
+<p>漏洞修复和入侵线索分别判断。PATCHED 表示补丁证据达标，不能排除历史入侵。请结合采集覆盖、变更记录和终端日志复核可疑活动。<span lang="en">Remediation and intrusion indicators are assessed separately. PATCHED verifies the update only. Review coverage, change records and endpoint logs for evidence of earlier compromise.</span></p>
 <p>PATCHED_STALE_WORKER 表示磁盘文件达到修复基线，但发现工作进程加载了旧版本。请核对进程号、模块路径和加载记录。<span lang="en">PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker loaded an older version. Verify the process ID, module path and load records.</span></p>
 <p>W3SVC 是 IIS 万维网发布服务，W3C 是日志格式。已安装 IIS Web 服务时，无论是否启用 W3C、有没有生成日志，都要核对并安装缺失的适用安全更新。缺少日志会影响入侵排查，不能证明漏洞不涉及。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Check and install missing security updates for an installed IIS web server even when W3C is disabled or no logs exist. Missing logs limit incident analysis and do not establish that a vulnerability is inapplicable.</span></p>
 <p>普通清单只供核对。嵌入证书主体不能证明签名有效，本工具不验证目录签名。除标明的本地安装日期外，时间均为 UTC。破折号表示未记录或不适用。<span lang="en">Inventory entries are informational. The embedded certificate subject does not establish signature validity. Catalog signatures are not verified. Times are in UTC except where a local installation date is indicated. A dash indicates missing or inapplicable data.</span></p>

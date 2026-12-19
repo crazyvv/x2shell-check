@@ -140,6 +140,42 @@ const HUNT_FIELDS: &[(&str, &str, &str, &str)] = &[
     ("拒绝情报数", "IocRejected", "IocSummary", "Rejected"),
 ];
 
+// New verdict columns are appended in both languages. The first pair covers
+// the host, followed by independently assessed CVEs in display order.
+const VERDICTS: &[(&str, &str)] = &[
+    ("修复结论", "RemediationVerdict"),
+    ("入侵结论", "IntrusionVerdict"),
+];
+
+fn verdict_scopes() -> impl Iterator<Item = (&'static str, &'static str)> {
+    std::iter::once(("", "")).chain(CHECKS.iter().map(|&(zh, key, _)| (zh, key)))
+}
+
+// Reports may also be rendered from incomplete snapshots. A missing or
+// invalid verdict must never be inferred from the legacy mixed exit code.
+fn verdict<'a>(decision: &'a Value, field: &str) -> (&'a str, &'a str, &'a str) {
+    let entry = &decision[field];
+    match (
+        entry["State"].as_str(),
+        entry["Zh"].as_str(),
+        entry["En"].as_str(),
+    ) {
+        (Some(code @ ("PASS" | "FAIL" | "REVIEW")), Some(zh), Some(en))
+            if !zh.is_empty() && !en.is_empty() =>
+        {
+            (code, zh, en)
+        }
+        _ if field == "RemediationVerdict" => {
+            ("REVIEW", "漏洞修复待确认", "Remediation needs review")
+        }
+        _ => (
+            "REVIEW",
+            "入侵线索待确认",
+            "Intrusion indicators need review",
+        ),
+    }
+}
+
 // Chinese and English summary suffixes followed by the two decision keys.
 const CHECK_FIELDS: &[(&str, &str, &str, &str)] = &[
     ("漏洞编号", "CVE", "CVE", "CVE"),
@@ -917,6 +953,21 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
             append(a.into(), b.into());
         }
     }
+    for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
+        for (zh, key) in verdict_scopes() {
+            for &(label, field) in VERDICTS {
+                for (z, e) in [("代码", "State"), ("", "")] {
+                    let name = if prefix.is_empty() {
+                        format!("{zh}{label}{z}")
+                    } else {
+                        format!("{key}{field}{e}")
+                    };
+                    headers.push(format!("{prefix}{name}"));
+                    values.push(csv_cell(&data[language][name]));
+                }
+            }
+        }
+    }
     csv.write_record(headers)?;
     csv.write_record(values)?;
     csv.flush()?;
@@ -1222,6 +1273,20 @@ pub(super) fn add_summary(data: &mut Value) {
             };
             summary[format!("{zh}{zh_suffix}")] = value(zh_field);
             english[format!("{key}{en_suffix}")] = value(en_field);
+        }
+    }
+    for (zh, key) in verdict_scopes() {
+        let scope = if key.is_empty() {
+            decision
+        } else {
+            &decision[key]
+        };
+        for &(label, field) in VERDICTS {
+            let (state, local, translated) = verdict(scope, field);
+            summary[format!("{zh}{label}代码")] = json!(state);
+            summary[format!("{zh}{label}")] = json!(local);
+            english[format!("{key}{field}State")] = json!(state);
+            english[format!("{key}{field}")] = json!(translated);
         }
     }
     summary["HTTP.sys推荐KB"] = decision["HttpSys"]["TargetKB"].clone();
@@ -1688,11 +1753,12 @@ fn incident_card(check: &Value) -> String {
         )
     };
     format!(
-        r#"<div class="incident" data-state="{}"><small>利用线索 / Exploitation indicators</small><strong>{}</strong>
+        r#"<div class="incident" data-state="{}" data-verdict="{}"><small>利用线索 / Exploitation indicators</small><strong>{}</strong>
         <span>可疑请求 / Requests <b>{}</b>　关联 / Correlations <b>{}</b></span>
         <span>已拦截 / Blocked <b>{}</b>　需复核 / Review <b>{}</b></span>
         <span class="audit" data-state="{}">审计 / Audit　{}</span></div>"#,
         escape(&text(&check["IncidentState"])),
+        verdict(check, "IntrusionVerdict").0,
         status("IncidentState"),
         count("RequestCount"),
         count("CorrelationCount"),
@@ -2061,12 +2127,9 @@ fn review_html(data: &Value) -> String {
 
 fn html(data: &Value) -> String {
     let summary = &data["SummaryEn"];
-    let exit = summary["ExitCode"].as_u64().unwrap_or(3);
-    let color = match exit {
-        0 => "#006f6d",
-        1 | 3 | 5 => "#a52c36",
-        _ => "#955500",
-    };
+    let decision = &data["Decision"];
+    let (fix_code, fix_zh, fix_en) = verdict(decision, "RemediationVerdict");
+    let (audit_code, audit_zh, audit_en) = verdict(decision, "IntrusionVerdict");
     let (mut findings, inventory): (Vec<_>, Vec<_>) = rows(&data["Findings"])
         .iter()
         .partition(|row| row["Kind"] != "Inventory");
@@ -2106,7 +2169,14 @@ fn html(data: &Value) -> String {
     format!(
         include_str!("report.html"),
         css = include_str!("report.css"),
-        color = color,
+        fix_title = escape(fix_zh),
+        fix_code = fix_code,
+        fix = pair(fix_zh, fix_en),
+        audit_code = audit_code,
+        audit = pair(audit_zh, audit_en),
+        framework_verdict = verdict(&decision["Framework"], "RemediationVerdict").0,
+        iis_verdict = verdict(&decision["IIS"], "RemediationVerdict").0,
+        http_verdict = verdict(&decision["HttpSys"], "RemediationVerdict").0,
         host = escape(&text(&summary["Host"])),
         iis_patch = pair(
             &text(&data["Summary"]["IIS补丁状态说明"]),
@@ -2141,8 +2211,6 @@ fn html(data: &Value) -> String {
         },
         time = escape(&time),
         days = escape(&text(&summary["LookbackDays"])),
-        risk = summary_pair(data, "Risk"),
-        exit = exit,
         patch = summary_pair(data, "PatchDescription"),
         patch_code = escape(&text(&summary["PatchState"])),
         restart = summary_pair(data, "RestartDescription"),
@@ -2232,7 +2300,52 @@ fn html(data: &Value) -> String {
 }
 
 #[cfg(any(not(feature = "desktop"), test))]
+fn terminal_color() -> bool {
+    use std::io::IsTerminal;
+    let out = std::io::stdout();
+    if !out.is_terminal()
+        || std::env::var_os("NO_COLOR").is_some()
+        || std::env::var("TERM").is_ok_and(|s| s == "dumb")
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::{
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
+        };
+        let mut mode = 0;
+        // SAFETY: stdout owns the borrowed handle, and mode is writable. Query
+        // the current VT setting without changing a caller's console mode.
+        let ok = unsafe { GetConsoleMode(out.as_raw_handle(), &mut mode) };
+        ok != 0 && mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+#[cfg(any(not(feature = "desktop"), test))]
+fn verdict_line(scope: &Value, field: &str, line: String, color: bool) -> String {
+    if !color {
+        return line;
+    }
+    let code = match verdict(scope, field).0 {
+        "PASS" => 92,
+        "FAIL" => 91,
+        _ => 93,
+    };
+    format!("\x1b[{code}m{line}\x1b[0m")
+}
+
+#[cfg(any(not(feature = "desktop"), test))]
 pub(super) fn console(data: &Value) -> String {
+    let color = terminal_color();
+    let decision = &data["Decision"];
+    let headline = |label: &str, field: &str| {
+        let (_, zh, en) = verdict(decision, field);
+        verdict_line(decision, field, format!("{label}  {zh} / {en}"), color)
+    };
     let zh = &data["Summary"];
     let en = &data["SummaryEn"];
     let defender = |key| {
@@ -2274,45 +2387,72 @@ pub(super) fn console(data: &Value) -> String {
         )
     };
     let lines = [
-        format!(
-            "主机 / Host  {}    综合等级 / Overall risk  {}    退出码 / Exit code  {}",
-            text(&en["Host"]),
-            value("等级", "Risk"),
-            text(&en["ExitCode"])
-        ),
-        format!(
-            "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  {}  {}",
-            text(&en["PatchState"]),
-            value("补丁状态说明", "PatchDescription")
+        headline("漏洞修复 / Remediation", "RemediationVerdict"),
+        headline("入侵线索 / Intrusion indicators", "IntrusionVerdict"),
+        format!("主机 / Host  {}", text(&en["Host"])),
+        verdict_line(
+            &decision["Framework"],
+            "RemediationVerdict",
+            format!(
+                "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  {}  {}",
+                text(&en["PatchState"]),
+                value("补丁状态说明", "PatchDescription")
+            ),
+            color,
         ),
         format!(
             "  整机重启 / Server reboot  {}  {}",
             text(&en["Restart"]),
             value("重启验证说明", "RestartDescription")
         ),
-        indicators("Framework"),
-        format!(
-            "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  {}  {}",
-            text(&en["IISPatchState"]),
-            value("IIS补丁状态说明", "IISPatchDescription")
+        verdict_line(
+            &decision["Framework"],
+            "IntrusionVerdict",
+            indicators("Framework"),
+            color,
+        ),
+        verdict_line(
+            &decision["IIS"],
+            "RemediationVerdict",
+            format!(
+                "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  {}  {}",
+                text(&en["IISPatchState"]),
+                value("IIS补丁状态说明", "IISPatchDescription")
+            ),
+            color,
         ),
         format!(
             "  整机重启 / Server reboot  {}  {}",
             text(&en["IISRestart"]),
             value("IIS重启验证说明", "IISRestartDescription")
         ),
-        indicators("IIS"),
-        format!(
-            "CVE-2026-145705 · Windows HTTP.sys  补丁状态 / Patch status  {}  {}",
-            text(&en["HttpSysPatchState"]),
-            value("HTTP.sys补丁状态说明", "HttpSysPatchDescription")
+        verdict_line(
+            &decision["IIS"],
+            "IntrusionVerdict",
+            indicators("IIS"),
+            color,
+        ),
+        verdict_line(
+            &decision["HttpSys"],
+            "RemediationVerdict",
+            format!(
+                "CVE-2026-145705 · Windows HTTP.sys  补丁状态 / Patch status  {}  {}",
+                text(&en["HttpSysPatchState"]),
+                value("HTTP.sys补丁状态说明", "HttpSysPatchDescription")
+            ),
+            color,
         ),
         format!(
             "  整机重启 / Server reboot  {}  {}",
             text(&en["HttpSysRestart"]),
             value("HTTP.sys重启验证说明", "HttpSysRestartDescription")
         ),
-        indicators("HttpSys"),
+        verdict_line(
+            &decision["HttpSys"],
+            "IntrusionVerdict",
+            indicators("HttpSys"),
+            color,
+        ),
         format!(
             "需复核线索 / Findings  {}    采集缺口 / Coverage gaps  {}",
             text(&en["FindingCount"]),
@@ -3362,7 +3502,8 @@ mod tests {
         let first = page.split("</section>").next().unwrap();
         let terminal = console(&data);
         for value in [
-            "Elevated",
+            "Remediation needs review",
+            "Intrusion indicators need review",
             "CVE-2026-142748",
             "CVE-2026-105519",
             "VERIFIED",
@@ -3426,6 +3567,57 @@ mod tests {
         let lines = package_lines(&data["SummaryEn"]);
         assert_eq!(lines[3].1, "KB5137282");
         assert!(lines[1].1.contains("KB5137282"));
+        Ok(())
+    }
+
+    #[test]
+    fn independent_verdicts_lead_outputs_and_keep_legacy_columns() -> Result<()> {
+        let mut data = json!({"Decision":{
+            "Risk":"旧版等级","RiskEn":"Legacy rating","ExitCode":5,
+            "RemediationVerdict":{"State":"PASS","Zh":"漏洞修复完成","En":"Vulnerability remediation complete"},
+            "IntrusionVerdict":{"State":"FAIL","Zh":"检测到入侵线索，需要联系安全人员","En":"Intrusion indicators detected. Contact security."},
+            "Framework":{"IntrusionVerdict":{"State":"REVIEW","Zh":"入侵线索待确认","En":"Intrusion indicators need review"}}
+        }});
+        add_summary(&mut data);
+        let page = html(&data);
+        let cli = console(&data);
+        let first = page
+            .split_once("id=\"result\"")
+            .unwrap()
+            .1
+            .split_once("class=\"results\"")
+            .unwrap()
+            .0;
+        for output in [first, cli.as_str()] {
+            assert!(!output.contains("Legacy rating") && !output.contains("Overall risk"));
+            assert!(output.find("漏洞修复完成").unwrap() < output.find("检测到入侵线索").unwrap());
+        }
+        assert!(first.contains("data-verdict=\"PASS\"") && first.contains("data-verdict=\"FAIL\""));
+        let d = &data["Decision"];
+        for (scope, field, code) in [
+            (d, "RemediationVerdict", 92),
+            (d, "IntrusionVerdict", 91),
+            (&d["Framework"], "IntrusionVerdict", 93),
+        ] {
+            assert_eq!(
+                verdict_line(scope, field, "demo".into(), true),
+                format!("\x1b[{code}mdemo\x1b[0m")
+            );
+            assert_eq!(verdict_line(scope, field, "demo".into(), false), "demo");
+        }
+        let mut bytes = Vec::new();
+        write_csv(&data, &mut bytes)?;
+        let row: std::collections::HashMap<String, String> =
+            csv::Reader::from_reader(bytes.as_slice())
+                .deserialize()
+                .next()
+                .unwrap()?;
+        assert_eq!(row["EN_Risk"], "Legacy rating");
+        assert_eq!(row["EN_ExitCode"], "5");
+        assert_eq!(row["修复结论"], "漏洞修复完成");
+        assert_eq!(row["EN_RemediationVerdictState"], "PASS");
+        assert_eq!(row["EN_IntrusionVerdictState"], "FAIL");
+        assert_eq!(row["EN_FrameworkIntrusionVerdictState"], "REVIEW");
         Ok(())
     }
 
@@ -3586,7 +3778,9 @@ mod tests {
         let first = html.split("</section>").next().unwrap();
         assert!(first.contains("id=\"result\""));
         assert!(!first.contains("<h2"));
-        assert!(first.contains("待核实") && first.contains("Needs review"));
+        assert!(
+            first.contains("漏洞修复待确认") && first.contains("Intrusion indicators need review")
+        );
         assert!(first.contains("Review &quot;A&quot;, B &amp; C"));
         assert!(first.contains("Findings</small><strong class=\"metric\">0</strong>"));
 
@@ -3615,6 +3809,7 @@ mod tests {
                 + 1
                 + 1
                 + HUNT_FIELDS.len()
+                + verdict_scopes().count() * VERDICTS.len() * 2
                 + CHECKS.len() * (RESPONSE_FIELDS.len() + HUNT_SIDE_FIELDS.len()))
         );
         assert_eq!(row["主机"], "' =1+1");

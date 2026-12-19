@@ -360,7 +360,7 @@ The GUI, CLI and PowerShell script all run a deep scan. They check Windows, IIS,
 
 The main window has seven tabs. Changes to **Days** take effect on the next scan.
 
-- **综合概览 / Overview**　首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象。Read the overall verdict and next steps first, then review remediation and signs of exploitation for each CVE.
+- **综合概览 / Overview**　首屏显示漏洞修复与入侵线索两条结论，分别列出三个 CVE 的修复状态和利用迹象。Read the overall verdict and next steps first, then review remediation and signs of exploitation for each CVE.
 - **环境检测 / Environment**　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - **入侵排查 / Investigation**　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - **修复方案 / Remediation**　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
@@ -1046,9 +1046,30 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 #### 如何判读 / Read the results
 
-**补丁修复完成，入侵线索待核实**（退出码 `2`）表示适用补丁与必要的整机重启均已核实，仍需复核可疑活动或补齐审计证据。请先保全日志和主机证据。仅因入侵排查未完成，无需重复安装补丁或重启。命中关联入侵线索或已知恶意文件哈希时，仍优先显示**紧急**（退出码 `5`）。
+先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
+绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
+全部不适用时显示“无适用漏洞”。红色“漏洞修复未完成”时，请核对缺失更新、待重启或仍在使用的旧组件。
+黄色“漏洞修复待确认”时，请补充安装、版本或启动证据。
 
-**Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
+第二行“入侵线索”单独判定，检查结果只覆盖本次可用的证据和时间范围。
+
+- 绿色“入侵线索检查完成”　范围内未发现线索，请保留复验报告。
+- 黄色“入侵线索待确认”　补齐日志或核实拦截记录、可疑请求与主机证据。
+- 红色“检测到入侵线索，需要联系安全人员”　即使补丁已生效也请立即保全证据。
+
+Read remediation first. After applicable updates and required reboots, rescan.
+Green indicates verified fixes or no applicable vulnerabilities. Red means remediation
+is incomplete. Yellow means more evidence is needed.
+Read the intrusion check independently. Green means no indicators in scope.
+Yellow means review is needed. Red means preserve evidence and contact security,
+even on a fully patched host.
+
+自动汇总请分别读取 Decision.RemediationVerdict 和 Decision.IntrusionVerdict。
+每项的 State 取 PASS（绿）、REVIEW（黄）或 FAIL（红）。中英文文案为 Zh 和 En。
+旧版 Risk、RiskEn 和 ExitCode 保留供兼容，退出码不能单独作为修复结论。
+
+For automation use both verdict objects and read State, Zh and En.
+Legacy risk fields and process exit codes remain available for older consumers.
 
 2.9.0 的 Rust 与 PowerShell 首屏分别展示三项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
@@ -1056,7 +1077,7 @@ In 2.9.0 the Rust and PowerShell summaries show remediation and signs of exploit
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
-| `Risk` / `RiskEn` / `ExitCode` | 综合结论与退出码，包含两项补丁、入侵线索和采集覆盖。Overall assessment across both patches, incident findings and coverage. |
+| `Risk` / `RiskEn` / `ExitCode` | 旧版兼容字段。请分开读取两行结论。Legacy compatibility fields. Read both verdicts separately. |
 | `Framework` | CVE-2026-142748。核对所有适用的 .NET 包、System.Web.dll 与重启顺序。Check all applicable .NET packages, System.Web.dll versions and reboot order. |
 | `HttpSys` | CVE-2026-145705。单独检查 HTTP.sys 和累积更新覆盖。Independent Windows HTTP.sys and supersedence checks. |
 | `IIS` | CVE-2026-105519。按 Windows 产品、Build 和 UBR 核对系统更新、重启或热补丁。Verify Windows product, build, UBR, update and reboot or hotpatch evidence. |
@@ -1138,9 +1159,9 @@ In JSON, `IISInstalled` covers components, `WebServiceInstalled` covers W3SVC, a
 | `FIXED` / `OLD` | 核对 .NET 磁盘与加载版本是否达到基线 | File or loaded version meets / falls below the .NET baseline. |
 | `Inventory` / `Incident` | 清单记录 / 关联入侵线索 | Inventory item / correlated indicators requiring urgent review. |
 
-CSV 中英文列按列名汇总，英文列以 `EN_` 开头。JSON 的 `Decision.Framework` 和 `Decision.IIS` 各自包含 `PatchState`、`Restart`、`ApplicableKBs`、`EvidenceKBs`、`Minimum`、`Version` 及双语建议。兼容字段 `Decision.PatchState`、顶层 `Restart` 和 `Updates` 仅适用于 .NET。综合结论读取 `Decision.Risk`、`Decision.RiskEn` 和 `Decision.ExitCode`。
+CSV 中英文列按列名汇总，英文列以 `EN_` 开头。JSON 的 `Decision.Framework`、`Decision.IIS` 和 `Decision.HttpSys` 各自包含 `PatchState`、`Restart`、`ApplicableKBs`、`EvidenceKBs`、`Minimum`、`Version` 及双语建议。兼容字段 `Decision.PatchState`、顶层 `Restart` 和 `Updates` 仅适用于 .NET。综合结论读取 `Decision.Risk`、`Decision.RiskEn` 和 `Decision.ExitCode`。
 
-Use CSV column names for aggregation. English columns start with `EN_`. In JSON, read the fields above under `Decision.Framework` and `Decision.IIS` for each vulnerability. The original `Decision.PatchState`, root `Restart` and `Updates` cover .NET only. Read `Decision.RiskEn` and `Decision.ExitCode` for the overall result. See `SummaryEn`, `LabelsEn`, `GapGuide[].NextStepEn` and `Findings[].RuleEn` for English details.
+Use CSV column names for aggregation. English columns start with `EN_`. In JSON, read the fields above under `Decision.Framework`, `Decision.IIS` and `Decision.HttpSys` for each vulnerability. The original `Decision.PatchState`, root `Restart` and `Updates` cover .NET only. Read `Decision.RiskEn` and `Decision.ExitCode` for the overall result. See `SummaryEn`, `LabelsEn`, `GapGuide[].NextStepEn` and `Findings[].RuleEn` for English details.
 
 **重启核对 / Reboot verification**
 

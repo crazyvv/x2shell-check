@@ -622,7 +622,7 @@ try {
         foreach ($folder in $first,$second) {
             Assert-Result (((Get-ChildItem $folder -File).Name | Sort-Object) -join ',') 'report.html,result.json,summary.csv' 'three report files per folder'
             Assert-Result (Import-Csv (Join-Path $folder 'summary.csv')).等级 '警告' 'warning in CSV'
-            Assert-Result ([IO.File]::ReadAllText((Join-Path $folder 'report.html')).Contains('警告')) $true 'warning in HTML'
+            Assert-Result ([IO.File]::ReadAllText((Join-Path $folder 'report.html')).Contains('漏洞修复未完成')) $true 'unpatched component is a remediation failure in HTML'
         }
     }
     & {
@@ -862,7 +862,7 @@ try {
         Assert-Result ($html -match '<script') $false 'inert HTML'
         Assert-Result ($html -match '&lt;script&gt;') $true 'HTML encoding'
         $first=$html.Substring(0,$html.IndexOf('</section>'))
-        foreach ($term in '综合等级 / Overall risk','Needs review','补丁状态待核实','Patch status unverified','<code>UNKNOWN</code>','Running（运行中）','Server reboot','Coverage gaps','Next steps',$json.Decision.AdviceEn) {
+        foreach ($term in '漏洞修复 / Remediation','入侵线索 / Intrusion indicators',$json.Decision.RemediationVerdict.En,$json.Decision.IntrusionVerdict.En,'补丁状态待核实','Patch status unverified','<code>UNKNOWN</code>','Running（运行中）','Server reboot','Coverage gaps','Next steps',$json.Decision.AdviceEn) {
             Assert-Result $first.Contains($term) $true "result first, includes $term"
         }
         foreach ($term in 'Sysmon7（模块加载事件）','Request（可疑请求）','Status（HTTP 状态码）','建议如何补证','How to verify','Interpretation guide','Suspicious request','module load records') {
@@ -1267,7 +1267,11 @@ try {
             Assert-Result $csv.等级 $case.want.Risk 'CSV preserves both outcomes'
             Assert-Result $csv.EN_Risk $case.want.RiskEn 'CSV preserves English review outcome'
             $page=New-ReportHtml $r
-            Assert-Result ($page.Contains($case.want.Risk) -and $page.Contains($case.want.RiskEn)) $true 'HTML preserves both outcomes'
+            Assert-Result ($page.Contains($d.RemediationVerdict.Zh) -and $page.Contains($d.IntrusionVerdict.En)) $true 'independent HTML outcomes'
+            Assert-Result $page.Contains('Overall risk') $false 'legacy risk is not a headline'
+            Assert-Result $csv.EN_RemediationVerdict $d.RemediationVerdict.En 'English remediation verdict'
+            Assert-Result $csv.入侵结论代码 $d.IntrusionVerdict.State 'intrusion verdict code'
+            Assert-Result $csv.EN_HttpSysRemediationVerdictState $d.HttpSys.RemediationVerdict.State 'HTTP.sys remediation code'
         }
         foreach ($key in 'PatchState','RuntimeState','ComponentState','IncidentState','CoverageState') {
             Assert-Result ($d.("${key}Zh") -match '[\u4e00-\u9fff]') $true "$key Chinese"

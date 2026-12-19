@@ -680,7 +680,7 @@ impl CveView<'_> {
     }
 
     fn column(&self) -> Div {
-        let tone = status_tone(&self.assessment["PatchState"]);
+        let [patch, intrusion] = desk::verdicts(self.assessment);
         col()
             .flex_1()
             .min_w_0()
@@ -689,29 +689,8 @@ impl CveView<'_> {
             .border_l_1()
             .border_color(rgb(LINE))
             .child(bold(self.title, 13., INK))
-            .child(label(
-                tr(self.lang, "利用线索 / Exploitation indicators"),
-                12.,
-                MUTED,
-            ))
-            .child(bold(
-                self.incident(),
-                15.,
-                status_tone(&self.assessment["IncidentState"]),
-            ))
-            .child(label(self.requests(), 13., INK))
-            .child(label(
-                format!("{}    {}", tr(self.lang, "审计 / Audit"), self.coverage()),
-                13.,
-                status_tone(&self.assessment["CoverageState"]),
-            ))
-            .child(
-                label(tr(self.lang, "补丁状态 / Patch status"), 12., MUTED)
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .pt_1(),
-            )
-            .child(bold(self.patch(), 14., tone))
+            .child(label(tr(self.lang, "补丁状态 / Patch status"), 12., MUTED))
+            .child(bold(self.patch(), 15., patch.tone.colors().0))
             .child(label(
                 format!("{}    {}", tr(self.lang, "重启 / Reboot"), self.reboot()),
                 13.,
@@ -719,6 +698,23 @@ impl CveView<'_> {
             ))
             .child(label(self.applicable(), 13., MUTED))
             .child(label(self.evidence(), 13., INK))
+            .child(
+                label(
+                    tr(self.lang, "利用线索 / Exploitation indicators"),
+                    12.,
+                    MUTED,
+                )
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .pt_1(),
+            )
+            .child(bold(self.incident(), 14., intrusion.tone.colors().0))
+            .child(label(self.requests(), 13., INK))
+            .child(label(
+                format!("{}    {}", tr(self.lang, "审计 / Audit"), self.coverage()),
+                13.,
+                status_tone(&self.assessment["CoverageState"]),
+            ))
     }
 }
 
@@ -785,9 +781,19 @@ pub(super) const GUIDE_EN: &str = "Press F8 to export and view the report. Save 
 
 fn status_tone(code: &Value) -> u32 {
     match code.as_str() {
-        Some("MALICIOUS_FILE" | "CORRELATED" | "OLD" | "VULNERABLE_UNPATCHED") => RED,
-        Some("FIXED" | "VERIFIED" | "NO_INDICATORS" | "COMPLETE" | "PATCHED") => TEAL,
-        Some("NO_WORKER" | "NOT_APPLICABLE" | "NOT_REQUIRED" | "BLOCKED") | None => INK,
+        Some(
+            "MALICIOUS_FILE"
+            | "CORRELATED"
+            | "OLD"
+            | "VULNERABLE_UNPATCHED"
+            | "PATCHED_PENDING_RESTART"
+            | "PATCHED_STALE_WORKER",
+        ) => RED,
+        Some(
+            "FIXED" | "VERIFIED" | "NO_INDICATORS" | "COMPLETE" | "PATCHED" | "NOT_APPLICABLE"
+            | "NOT_REQUIRED",
+        ) => desk::Tone::Pass.colors().0,
+        Some("NO_WORKER") | None => INK,
         _ => OCHRE,
     }
 }
@@ -861,12 +867,36 @@ fn localized_packages(lang: Lang, value: String) -> String {
     value
 }
 
-fn color(code: i32) -> u32 {
-    match code {
-        0 => TEAL,
-        1 | 3 | 5 => RED,
-        _ => OCHRE,
-    }
+fn overview_verdicts(data: &Value, lang: Lang) -> Div {
+    let [fix, intrusion] = desk::verdicts(&data["Decision"]);
+    let banner = |v: desk::Verdict<'_>, title_size: f32| {
+        let (ink, paper) = v.tone.colors();
+        row()
+            .flex_wrap()
+            .gap_x_3()
+            .px_4()
+            .py_2()
+            .w_full()
+            .rounded_md()
+            .bg(rgb(paper))
+            .border_l_4()
+            .border_color(rgb(ink))
+            .when(lang != Lang::En, |line| {
+                line.child(bold(v.zh, title_size, ink))
+            })
+            .when(lang != Lang::Zh, |line| {
+                line.child(bold(
+                    v.en,
+                    if lang == Lang::Both { 15. } else { title_size },
+                    ink,
+                ))
+            })
+    };
+    col()
+        .gap_1()
+        .flex_shrink_0()
+        .child(banner(fix, 23.))
+        .child(banner(intrusion, 17.))
 }
 
 impl Dashboard {
@@ -1947,7 +1977,6 @@ impl Dashboard {
         let lang = self.lang;
         let metric = |title: &str, value: String, tone| metric(tr(lang, title), value, tone);
         let decision = &data["Decision"];
-        let tone = color(check.code);
         let [(missing, required), _, _, (review, uncertain)] = package_lines(&data["SummaryEn"]);
         let missing_color = match decision["Plan"]["MissingCount"].as_u64() {
             Some(0) => INK,
@@ -1956,26 +1985,6 @@ impl Dashboard {
         };
         panel()
             .overflow_hidden()
-            .child(
-                row()
-                    .gap_3()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(label(tr(lang, "综合结论 / Overall"), 13., MUTED).flex_shrink_0())
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .when(lang != Lang::En, |v| {
-                                v.child(bold(text(&decision["Risk"]), 22., tone))
-                            })
-                            .when(lang != Lang::Zh, |v| {
-                                v.child(bold(text(&decision["RiskEn"]), 16., tone))
-                            }),
-                    ),
-            )
             .child(
                 row()
                     .items_stretch()
@@ -2782,7 +2791,8 @@ impl Dashboard {
                         13.,
                         MUTED,
                     ));
-                body.child(header)
+                body.child(overview_verdicts(data, lang))
+                    .child(header)
                     .child(self.overview(check))
                     .child(self.package_buttons(cx))
                     .child(self.timeline_card(data))
@@ -3362,6 +3372,8 @@ mod tests {
         assert!(view.contains("同一天 / Same day") && view.contains("2026-12-16"));
         assert!(!view.contains("Success UTC"));
         assert_eq!(status_tone(&json!("MALICIOUS_FILE")), RED);
+        assert_eq!(status_tone(&json!("PATCHED_PENDING_RESTART")), RED);
+        assert_eq!(status_tone(&json!("BLOCKED")), OCHRE);
         assert_ne!(status_tone(&json!("UNKNOWN")), TEAL);
     }
     #[test]
@@ -3373,7 +3385,10 @@ mod tests {
             summary(Lang::Both, &data, "Web服务安装", "WebServiceInstalled"),
             "未安装 / Absent"
         );
-        assert_ne!(color(2), color(0));
-        assert_ne!(color(6), color(1));
+        assert_eq!(status_tone(&json!("PATCHED")), desk::Tone::Pass.colors().0);
+        assert_ne!(
+            status_tone(&json!("UNKNOWN")),
+            status_tone(&json!("PATCHED"))
+        );
     }
 }
