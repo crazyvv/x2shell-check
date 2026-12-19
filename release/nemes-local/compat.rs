@@ -88,11 +88,10 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         .join("\r\n");
     let brief = |view: &crate::ui::CveView<'_>| {
         format!(
-            "{}\r\n补丁 / Patch    {}\r\n{}     {}\r\n重启 / Reboot    {}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}",
+            "{}\r\n补丁 / Patch    {}\r\n{}\r\n重启 / Reboot    {}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}",
             view.title,
             view.patch(),
-            view.applicable(),
-            view.evidence(),
+            view.overview_kbs("     "),
             view.reboot(),
             view.incident(),
             windows_lines(&view.requests()),
@@ -113,6 +112,13 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
             view.investigation()
         )
     };
+    let advice = |view: &crate::ui::CveView<'_>| {
+        if view.coverage_note(Lang::Both).is_some() {
+            String::new()
+        } else {
+            format!("{}\r\n", view.advice())
+        }
+    };
     format!(
         "{outcome}主机 / Host    {}      IIS Web 服务 / Web service    {}      退出码 / Exit code    {}\r\n\r\n\
          {}\r\n\r\n{}\r\n\r\n{}\r\n\r\n\
@@ -121,11 +127,11 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
          {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
          入侵线索 / Incident assessment    {}\r\n\
          采集覆盖 / Coverage    {}\r\n\r\n\
-         {}\r\n{}\r\n{}\r\n{}\r\n\
+         {}\r\n{}\r\n{}{}\r\n\
          .NET 磁盘组件 / On-disk components    {}\r\n\
          .NET 加载版本 / Loaded version    {}\r\n\r\n\
-         {}\r\n{}\r\n{}\r\n{}\r\n\r\n\
-         {}\r\n{}\r\n{}\r\n{}\r\n\r\n\
+         {}\r\n{}\r\n{}{}\r\n\r\n\
+         {}\r\n{}\r\n{}{}\r\n\r\n\
          不同漏洞可能共享证据。可疑请求本身无法确认利用成功。\r\n\
          Evidence may overlap. A suspicious request alone cannot establish exploitation.\r\n\r\n\
          {host}回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\
@@ -148,17 +154,17 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         state("CoverageState"),
         framework.title,
         framework.versions(),
-        framework.advice(),
+        advice(&framework),
         investigation(&framework),
         state("ComponentState"),
         state("RuntimeState"),
         iis.title,
         iis.versions(),
-        iis.advice(),
+        advice(&iis),
         investigation(&iis),
         http.title,
         http.versions(),
-        http.advice(),
+        advice(&http),
         investigation(&http),
         en["LookbackDays"],
         pair("W3C日志配置", "W3CLogging"),
@@ -387,7 +393,13 @@ impl State {
                 }
             }
             Tab::Reports => desk::comparison(&d["Comparison"], l),
-            Tab::Overview => desk::overview(d, l),
+            Tab::Overview => {
+                let mut body = desk::overview(d, l);
+                for note in cve_views(d).iter().filter_map(|view| view.coverage_note(l)) {
+                    body.push_str(&format!("\n{note}"));
+                }
+                body
+            }
             Tab::Hunt => unreachable!("log selection is available before scanning"),
             Tab::Downloads => unreachable!("downloads are available before scanning"),
         }
@@ -1941,6 +1953,9 @@ mod tests {
                         "ApplicableKBs":"KB5143579","EvidenceKBs":"KB5143899"
                     },
                     "HttpSys":{
+                        "CVE":"CVE-2026-145705","PatchState":"PATCHED","Restart":"VERIFIED",
+                        "Advice":"KB5143899 已覆盖 KB5135566，无需重复安装。",
+                        "AdviceEn":"KB5143899 covers KB5135566. No separate installation is needed.",
                         "PatchStateZh":"已核实","PatchStateEn":"Verified fix",
                         "IncidentStateZh":"已拦截","IncidentStateEn":"Blocked","RequestCount":9,
                         "ApplicableKBs":"KB5135566","EvidenceKBs":"KB5143899"
@@ -1958,6 +1973,7 @@ mod tests {
         let (iis, http) = iis.split_once("CVE-2026-145705").unwrap();
         assert!(http.contains("已拦截 / Blocked") && http.contains("Requests  9"));
         assert!(http.contains("KB5135566") && http.contains("KB5143899"));
+        assert_eq!(display.matches("KB5143899 已覆盖 KB5135566").count(), 1);
         assert!(!iis.contains("KB5135566") && !http.contains("Pending reboot"));
         assert!(framework.contains("CVE-2026-142748") && framework.contains("已修复 / Patched"));
         assert!(framework.contains("KB5137299") && framework.contains("已验证 / Verified"));

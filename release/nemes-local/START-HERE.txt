@@ -1,7 +1,7 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.0
+CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.1
 
-2.9.0 三项检查 / Three independent checks
+2.9.1 三项检查 / Three independent checks
 
 先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
 绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
@@ -29,12 +29,27 @@ activation and incident evidence. HTTP.sys can be used without IIS.
 标准服务器分支 / Standard Windows Server releases
 版本         HTTP.sys 首个基线             同时覆盖 IIS 的累积更新
 Version      HTTP.sys baseline            Cumulative target for both
-2016         14393 未列入受影响产品        KB5143581 仅针对适用的旧两项
+2016         14393 未列入受影响产品        KB5143581 覆盖 IIS 和内置 .NET
 2019         KB5134640  17763.9623        KB5143582  17763.9625
 2022         KB5133464  20348.6016        KB5143584  20348.6019
 2025         KB5134635  26100.34029       KB5143580  26100.34034
 
-右列适用且已生效时，无需再安装左列。只有 HTTP.sys 缺项时也可用该系统的
+客户端标准累积更新 / Client cumulative updates
+系统 / System          较早修复 / Earlier fix        合并更新 / Rollup     后继包 / Successor
+Windows 10 1607        KB5134786 (in-box .NET)     KB5143581             —
+Windows 10 1809        KB5134640 (HTTP.sys)        KB5143582             —
+Windows 10 21H2/22H2   KB5134642 (HTTP.sys)        KB5143583             —
+Windows 11 24H2/25H2/26H2  KB5135566 (HTTP.sys)    KB5143579             KB5143899
+Windows 11 26H1        KB5135564 (HTTP.sys)        KB5143578             KB5143901
+
+两项都缺失时按“修复方案”选择一个合并更新或已核实的后继包，保留必要前置包。
+Build 14393 合并 IIS 和内置 .NET 的修复，单独安装的 .NET 4.8 仍需核对 KB5137295。
+其他分支合并 IIS 和 HTTP.sys，.NET 独立核对。Windows 10 需确认适用的服务通道。
+Choose one rollup or a verified successor for both fixes. Keep required prerequisites.
+Build 14393 combines IIS and in-box .NET. Check KB5137295 separately for .NET 4.8.
+Other rows combine IIS and HTTP.sys. Verify Windows 10 servicing eligibility.
+
+合并更新或后继包已核实生效时，无需再安装旧包。只有 HTTP.sys 缺项时也可用该系统的
 累积更新。另行核对 .NET 分支、前置条件和热补丁通道。查看“修复方案”的
 安装顺序和重启要求，手动安装后复扫。下载或发现文件并不代表已修复。
 On the standard servicing branch, a verified cumulative target covers the
@@ -122,10 +137,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.9.0-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.9.1-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.9.0-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.9.1-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -147,7 +162,7 @@ an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
 点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start
-从目录联接启动程序时，2.9.0 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
+从目录联接启动程序时，2.9.1 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
 再用核实后的路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到
 本机固定盘上的普通目录，确保目录未同步、路径不经过联接或符号链接，再启动并重试。
 此项仅处理提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
@@ -159,7 +174,7 @@ fixed local drive with no junctions or symbolic links in the path. Launch it
 there and retry. Path checks for scans, configuration files, package folders
 and report exports remain in place.
 
-2.9.0 本机复验 / Verify remediation
+2.9.1 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -317,7 +332,7 @@ cumulative updates KB5062560, KB5062557 or KB5062572. If Windows permits, a
 single reboot can cover checkpoint KB5043080 and the next cumulative update.
 Whenever Windows prompts for a restart, reboot and rescan before continuing.
 
-2.9.0 单独下载前置包 / Download a prerequisite separately
+2.9.1 单独下载前置包 / Download a prerequisite separately
 ---------------------------------------------------------
 在“修复方案”中，每个前置 KB 单独排在目标补丁之前，标明必需或建议。
 Win32 每页最多显示 3 行，超过 3 行时翻页查看。先核对本机安装状态。
@@ -1525,21 +1540,22 @@ Read Decision.Plan in result.json for the packages applicable to this host.
     Number missing. A null Count or any unverified item makes this null.
     Confirmed missing items remain listed.
 
-KB 列表均为字符串，逗号加空格分隔，无项为空字符串。两项均不适用时两个数量均为 0。
+KB 列表均为字符串，逗号加空格分隔，无项为空字符串。三项均不适用时两个数量均为 0。
 SummaryEn 中 StandardKBs 和 StandardKBCount 对应 KBs 和 Count，其余四项同名。
 CSV 英文列名加 EN_ 前缀。
 KB lists are comma-and-space separated strings, empty when there are no entries.
-Both counts are 0 when neither CVE applies. In SummaryEn, StandardKBs and
+Both counts are 0 when none of the three CVEs applies. In SummaryEn, StandardKBs and
 StandardKBCount correspond to KBs and Count. The other four names are unchanged.
 English CSV columns use the EN_ prefix.
 
-例如 Windows 11 26H2 仅安装 .NET Framework 4.8.1、确认无 IIS 时，适用项仅为
-KB5137299。确认已安装后，适用数量为 1，缺失数量为 0。反之，同系统仅安装 IIS、
-确认无适用 .NET Framework 时，仅核对 KB5143579 或已核实的替代更新。
-For example, Windows 11 26H2 with only .NET Framework 4.8.1 and no IIS requires
-KB5137299 alone. A confirmed installation gives one applicable package and zero
-missing. An IIS host on the same OS with no applicable .NET Framework needs
-only KB5143579 or a verified equivalent.
+例如 Windows 11 26H2 未安装 IIS，仍需核对 HTTP.sys。KB5135566 已生效时，
+无需仅为 HTTP.sys 加装 KB5143579。使用 .NET Framework 4.8.1 时另查 KB5137299。
+Decision.CombinedUpdate 标明可合并的两项修复。按 Decision.Plan.MissingKBs 补装。
+HTTP.sys推荐KB 仅在确认缺失时填写，原始目标见 Decision.HttpSys.TargetKB。
+On Windows 11 26H2 without IIS, a verified KB5135566 satisfies the HTTP.sys check.
+Check KB5137299 separately for .NET Framework 4.8.1. Review Decision.CombinedUpdate
+and install the updates listed in Decision.Plan.MissingKBs. The summary target is
+blank unless the HTTP.sys update is confirmed missing.
 
 仅 .NET 和 IIS 的通用对照表 / .NET and IIS reference
 HTTP.sys 请参阅本文开头的三项检查对照表。See the HTTP.sys table above.

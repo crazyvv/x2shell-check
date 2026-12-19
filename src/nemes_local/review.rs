@@ -69,9 +69,30 @@ pub(super) fn add_remediation(data: &mut Value) {
             parts.push("Windows HTTP.sys");
         }
         let (state, zh, en) = if words(&p["MissingKBs"]).any(|k| k == kb) {
-            ("MISSING", "需补装", "Missing")
+            let combined = &d["CombinedUpdate"];
+            if combined["KB"] == kb {
+                (
+                    "MISSING",
+                    combined["Zh"].as_str().unwrap_or("需补装"),
+                    combined["En"].as_str().unwrap_or("Missing"),
+                )
+            } else {
+                ("MISSING", "需补装", "Missing")
+            }
         } else if words(&p["UnverifiedKBs"]).any(|k| k == kb) {
             ("REVIEW", "待核实", "Review")
+        } else if http
+            && d["HttpSys"]["PatchState"] == "PATCHED"
+            && matches!(
+                d["IIS"]["PatchState"].as_str(),
+                Some("PATCHED" | "NOT_APPLICABLE")
+            )
+        {
+            (
+                "REGISTERED",
+                d["HttpSys"]["Advice"].as_str().unwrap_or("已核实"),
+                d["HttpSys"]["AdviceEn"].as_str().unwrap_or("Verified"),
+            )
         } else {
             (
                 "REGISTERED",
@@ -88,6 +109,8 @@ pub(super) fn add_remediation(data: &mut Value) {
             _ => &Value::Null,
         };
         let (zh, en) = if guidance["InstallReadiness"].is_string() {
+            let zh = zh.trim_end_matches('。');
+            let en = en.trim_end_matches('.');
             let [versions_zh, versions_en] = readiness_summary(data, guidance);
             let advice = guidance["Advice"].as_str().unwrap_or_default();
             let advice_en = guidance["AdviceEn"].as_str().unwrap_or_default();

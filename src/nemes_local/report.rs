@@ -1289,7 +1289,17 @@ pub(super) fn add_summary(data: &mut Value) {
             english[format!("{key}{field}")] = json!(translated);
         }
     }
-    summary["HTTP.sys推荐KB"] = decision["HttpSys"]["TargetKB"].clone();
+    // Preserve the servicing target in Decision, but only recommend missing updates.
+    let http = &decision["HttpSys"];
+    let target = http["TargetKB"].as_str().unwrap_or_default();
+    let missing = decision["Plan"]["MissingKBs"].as_str().unwrap_or_default();
+    summary["HTTP.sys推荐KB"] = json!(if http["PatchState"] == "VULNERABLE_UNPATCHED"
+        && missing.split(',').any(|kb| kb.trim() == target)
+    {
+        target
+    } else {
+        ""
+    });
     english["HttpSysTargetKB"] = summary["HTTP.sys推荐KB"].clone();
     for &(zh, en, section, field) in HUNT_FIELDS {
         let source = if section == "Shared" {
@@ -2021,7 +2031,7 @@ fn check_details(data: &Value) -> String {
         out.push_str(&format!(
             "<h2>{cve} · {component}</h2><dl class='comparison'>"
         ));
-        out.push_str(&cell("适用 KB / Applicable KBs", "适用KB", "ApplicableKBs"));
+        out.push_str(&cell("基线 KB / Baseline KBs", "适用KB", "ApplicableKBs"));
         out.push_str(&cell("实装 KB / Observed KBs", "实装KB", "EvidenceKBs"));
         out.push_str(&cell("修复基线 / Fixed version", "修复基线", "Minimum"));
         out.push_str(&cell(
@@ -2037,7 +2047,7 @@ fn check_details(data: &Value) -> String {
             ));
         }
         if key == "HttpSys"
-            && data["Decision"][key]["TargetKB"]
+            && data["SummaryEn"]["HttpSysTargetKB"]
                 .as_str()
                 .is_some_and(|s| !s.is_empty())
         {
@@ -3670,6 +3680,13 @@ mod tests {
             );
         }
         assert!(page.contains("&lt;test-site&gt;") && !page.contains("<test-site>"));
+        assert!(!page.contains("推荐 KB / Target KB"));
+        let mut missing = data.clone();
+        missing["Decision"]["Plan"]["MissingKBs"] = json!("KB5143582");
+        missing["Decision"]["HttpSys"]["PatchState"] = json!("VULNERABLE_UNPATCHED");
+        add_summary(&mut missing);
+        assert_eq!(missing["SummaryEn"]["HttpSysTargetKB"], "KB5143582");
+        assert!(html(&missing).contains("推荐 KB / Target KB"));
         assert!(
             page.contains("Inconsistent response range")
                 && page.contains("Client-1")
@@ -3690,7 +3707,7 @@ mod tests {
                 .unwrap()?;
         for (field, value) in [
             ("EN_HttpSysCVE", "CVE-2026-145705"),
-            ("EN_HttpSysTargetKB", "KB5143582"),
+            ("EN_HttpSysTargetKB", ""),
             ("EN_HttpSysApplicableKBs", "KB5134640"),
             ("EN_HttpSysEvidenceKBs", "KB5143582"),
             ("EN_HttpSysHuntBefore", "0"),

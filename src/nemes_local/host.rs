@@ -607,7 +607,7 @@ impl HttpBaseline {
         self,
         ubr: Option<u32>,
         inventory: &HashMap<String, Registration>,
-        read: impl FnOnce(&str) -> Value,
+        read: impl Fn(&str) -> Value,
     ) -> (WindowsBaseline, Value) {
         let base = self.selected(ubr, inventory);
         let registered = |(kb, _): &OsUpdate| inventory.get(*kb).is_some_and(|r| r.qfe || r.cbs);
@@ -618,6 +618,22 @@ impl HttpBaseline {
             .find(registered)
             .unwrap_or(self.original);
         let mut row = read(chosen.0);
+        // A post-boot rollup still needs a reboot for IIS. It does not undo
+        // an independently verified HTTP.sys fix on the exact running build.
+        // update_row suppresses boot ordering for incomplete or conflicting evidence.
+        if base.superseding == Some(chosen)
+            && row["EvidenceKB"] == chosen.0
+            && row["BootRelation"] == "AFTER_BOOT"
+            && ubr == Some(self.original.1)
+            && registered(&self.original)
+        {
+            let original = read(self.original.0);
+            if original["EvidenceKB"] == self.original.0
+                && original["BootRelation"] == "BEFORE_BOOT"
+            {
+                row = original;
+            }
+        }
         row["KB"] = json!(self.original.0);
         row["Hotpatch"] = json!(self.hotpatches.contains(&chosen));
         if row["Found"] == false && self.hotpatches.iter().any(registered) {
@@ -2254,6 +2270,72 @@ mod tests {
     }
 
     #[test]
+    fn pending_iis_rollup_preserves_only_the_verified_active_http_sys_fix() {
+        let http = http_baseline(26300, 1).unwrap();
+        let boot = dmtf_time("20261215100000.000000+000").unwrap();
+        let now = boot + Duration::hours(1);
+        let event = |id, record, minutes| Event {
+            channel: "Update".into(),
+            id,
+            record,
+            at: boot + Duration::minutes(minutes),
+            fields: HashMap::from([
+                ("updateTitle".into(), "Windows (KB5143579)".into()),
+                (
+                    "updateGuid".into(),
+                    "{3ee9e980-890e-49ab-8106-57d95505224c}".into(),
+                ),
+                ("updateRevisionNumber".into(), "3".into()),
+            ]),
+        };
+        let events = [event(43, 10, 1), event(19, 11, 2)];
+        let day = boot.with_timezone(&Local).date_naive();
+        let mut inv = HashMap::new();
+        for (kb, date) in [("KB5135566", day.pred_opt()), ("KB5143579", Some(day))] {
+            let mut reg = Registration::default();
+            reg.add(false, true, date);
+            inv.insert(kb.to_owned(), reg);
+        }
+        let check =
+            |inventory: &HashMap<String, Registration>, ubr, complete, records: &[Event]| {
+                http.evidence(ubr, inventory, |id| {
+                    update_row(id, 26300, inventory, records, Some(boot), now, complete)
+                })
+                .1
+            };
+        let active = Some(10248);
+        let row = check(&inv, active, true, &events);
+        assert_eq!(row["EvidenceKB"], "KB5135566");
+        assert_eq!(row["BootRelation"], "BEFORE_BOOT");
+        let iis = http
+            .rollup
+            .evidence(26300, &inv, &events, Some(boot), now, true);
+        assert_eq!(iis["EvidenceKB"], "KB5143579");
+        assert_eq!(iis["BootRelation"], "AFTER_BOOT");
+        for ubr in [None, Some(10247), Some(10251)] {
+            assert_eq!(check(&inv, ubr, true, &events)["EvidenceKB"], "KB5143579");
+        }
+        assert_eq!(
+            check(&inv, active, false, &events)["BootRelation"],
+            "TIME_UNKNOWN"
+        );
+        assert_eq!(
+            check(&inv, active, true, &events[1..])["BootRelation"],
+            "UNPAIRED"
+        );
+        inv.get_mut("KB5135566").unwrap().conflict = true;
+        assert_eq!(
+            check(&inv, active, true, &events)["BootRelation"],
+            "AFTER_BOOT"
+        );
+        inv.remove("KB5135566");
+        assert_eq!(
+            check(&inv, active, true, &events)["EvidenceKB"],
+            "KB5143579"
+        );
+    }
+
+    #[test]
     fn windows_update_baselines_follow_product_and_build() {
         for (build, product, kb, revision) in [
             (14393, 3, "KB5143581", 9784),
@@ -2785,6 +2867,41 @@ mod tests {
             );
             assert_eq!(result["ExitCode"], case["exit"], "{}", case["name"]);
             assert_eq!(result["Plan"], case["plan"], "{}", case["name"]);
+            let pair = &result["CombinedUpdate"];
+            assert_eq!(pair["Includes"], case["combined"], "{}", case["name"]);
+            if case["combined"].is_string() {
+                assert_eq!(pair["KB"], case["rollup"]);
+                assert_eq!(pair["KB"], result["IIS"]["ApplicableKBs"]);
+                assert!(
+                    case["plan"]["MissingKBs"]
+                        .as_str()
+                        .unwrap()
+                        .split(", ")
+                        .any(|kb| pair["KB"] == kb)
+                );
+                assert_eq!(pair["CVEs"].as_array().unwrap().len(), 2);
+                for (field, lang) in [("Advice", "Zh"), ("AdviceEn", "En")] {
+                    assert!(
+                        result[field]
+                            .as_str()
+                            .unwrap()
+                            .contains(pair[lang].as_str().unwrap())
+                    );
+                }
+            }
+            let http = &result["HttpSys"];
+            if http["ApplicableKBs"] == "KB5135566"
+                && matches!(
+                    http["EvidenceKBs"].as_str(),
+                    Some("KB5143579" | "KB5143899")
+                )
+            {
+                let proof = format!("{} 已覆盖 KB5135566", http["EvidenceKBs"].as_str().unwrap());
+                assert_eq!(
+                    http["Advice"].as_str().unwrap().contains(&proof),
+                    http["PatchState"] == "PATCHED"
+                );
+            }
             if let Some(state) = case["restart"].as_str() {
                 assert_eq!(result["IIS"]["Restart"], state);
             }

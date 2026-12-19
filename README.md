@@ -305,18 +305,29 @@ If Defender detects a threat, stop execution and distribution. Preserve quaranti
 
 Download the Windows x64 ZIP from [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local). Extract it to a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe`**, choose 7, 14, 30 or 90 days (default 30), then select **Start scan** or press Enter. The standalone GUI scans offline without PowerShell.
 
-### 2.9.0 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
+### 2.9.1 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
 
-即使没有 IIS，仍独立检查 HTTP.sys。下表列出标准服务器分支，热补丁按独立证据核对。右列累积更新已生效时无需重复安装中间列，.NET Framework 仍按已安装的分支核对。
+两项修复都缺失时，“修复方案”只列一个可同时覆盖两项的 Windows 累积更新。表中列出各系统可合并的基线，前置包、独立 .NET 包和热补丁适用性另行核对。安装登记、系统版本和重启要求均核实后，不再推荐旧包。旧包单独安装不能证明已修复 IIS。
 
-HTTP.sys can be present without IIS. A verified Windows rollup in the last column also covers the HTTP.sys baseline. Evaluate hotpatches and .NET branches separately.
+When both fixes are missing, Remediation lists one cumulative Windows update for the pair. Verify prerequisites, separate .NET packages and hotpatch eligibility independently. A verified successor covers the earlier fix. The earlier package alone does not establish IIS coverage.
 
-| Server | CVE-2026-145705 · HTTP.sys | CVE-2026-105519 · IIS |
-| --- | --- | --- |
-| 2016 | 14393 未列入本项受影响产品 / Not listed | KB5143581 |
-| 2019 | KB5134640 | KB5143582 |
-| 2022 | KB5133464 | KB5143584 |
-| 2025 | KB5134635 | KB5143580 |
+| 系统 / System | Build | 较早修复 / Earlier fix | 合并推荐 / One cumulative update | 已核实后继包 / Verified successor |
+| --- | --- | --- | --- | --- |
+| Server 2016 / Windows 10 1607 | 14393 | KB5134786 · 内置 .NET | [KB5143581](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=4f10afd9-b74f-4bf2-a41c-bba78b7188f6) | — |
+| Server 2019 / Windows 10 1809 | 17763 | KB5134640 · HTTP.sys | [KB5143582](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=2d034742-616e-4b29-a796-d9df05571ffc) | — |
+| Windows 10 21H2 / 22H2 | 19044 / 19045 | KB5134642 · HTTP.sys | [KB5143583](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=de28e479-3857-4d92-9d23-b18b19bc5636) | — |
+| Server 2022 | 20348 | KB5133464 · HTTP.sys | [KB5143584](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=ea3a07d7-bf65-446d-a279-853c8a95f403) | — |
+| Server 2025 | 26100 | KB5134635 · HTTP.sys | [KB5143580](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=816c90aa-8479-4090-a723-118af930a5aa) | — |
+| Windows 11 24H2 / 25H2 / 26H2 | 26100 / 26200 / 26300 | KB5135566 · HTTP.sys | [KB5143579](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=9259271a-14af-4150-9684-a51836592851) | [KB5143899](https://support.microsoft.com/help/5143899) |
+| Windows 11 26H1 | 28000 | KB5135564 · HTTP.sys | [KB5143578](https://support.microsoft.com/help/5143578) | [KB5143901](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=8832a53e-2f6a-4f7b-9694-c8d33ad14e5f) |
+
+Build 14393 未列入 HTTP.sys（CVE-2026-145705）受影响产品。该行合并的是 IIS（CVE-2026-105519）和内置 .NET（CVE-2026-142748）。若 .NET 4.8 也缺修复，仍需 KB5137295。其他行合并 IIS 和 HTTP.sys。无 IIS 时仍须独立核对 HTTP.sys。Windows 10 还需确认 LTSC 或 ESU 等适用条件。
+
+On Build 14393, KB5143581 combines IIS and in-box .NET fixes. Check KB5137295 separately for .NET 4.8. HTTP.sys is outside the affected products for that build. All other rows combine IIS and HTTP.sys. Check HTTP.sys even without IIS. Verify Windows 10 servicing eligibility, including LTSC or ESU where applicable.
+
+`Decision.CombinedUpdate` 记录本次合并推荐的 KB、覆盖的旧 KB 和两个 CVE。缺项以 `Decision.Plan.MissingKBs` 为准。仅在 HTTP.sys 确认缺少目标更新时，汇总和 CSV 才填写 `HTTP.sys推荐KB` / `EN_HttpSysTargetKB`。完整目标保留在 `Decision.HttpSys.TargetKB`。
+
+`Decision.CombinedUpdate` identifies the single recommended update, earlier KB and both CVEs. Use `Decision.Plan.MissingKBs` for installation. Summary and CSV show a target only for a confirmed missing HTTP.sys fix. The servicing target remains available in `Decision.HttpSys.TargetKB`.
 
 在 **日志分析** 中选择仅属于本机的 WAF 或代理日志，再扫描。命令行可用 `--hunt-logs` 或 PowerShell 的 `-HuntLogs`。文件使用 UTF-8，可读取 W3C、CSV、JSON、JSONL 和单流 GZ。查看 `Hunt.Timeline`、`Hunt.Sources` 和每项的 `ResponseZh`。来源及站点代号仅在当前报告内有效。拦截、孤立的 206、ViewState 异常和自定义情报命中均不能单独证明利用成功。
 
@@ -336,7 +347,7 @@ For all three CVEs, these four releases lack verified applicable KBs and fixed-v
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.9.0 本机复验 / Verify remediation
+### 2.9.1 本机复验 / Verify remediation
 
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
@@ -344,7 +355,7 @@ The app opens with your current permissions. Select Start scan or press Enter in
 
 **点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start**
 
-从目录联接启动独立版时，2.9.0 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
+从目录联接启动独立版时，2.9.1 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
 
 When launched through a directory junction, the standalone app first tries to verify the actual local image path of the running `IIS-check.exe` and uses the verified path to request UAC elevation. If verification fails, extract the release again into a regular, unsynced folder on a fixed local drive with no junctions or symbolic links in the path, then retry. This change applies only to elevation. Existing path checks for scanning, configuration files, packages and reports remain in place.
 
@@ -924,9 +935,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.9.0 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.9.1 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.9.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.9.1 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -940,17 +951,17 @@ In `result.json`, use `Net35` only when `Net35Known` is `true`. Check `Net4Insta
 | `UnverifiedKBs` | 已知适用但安装证据待核实的 KB。请核对部署记录和替代关系。 | Known requirements with uncertain installation evidence. Check deployment and supersedence records. |
 | `MissingCount` | 确认缺失数量。`Count` 为 `null` 或有待核实项时为 `null`，此时仍可查看已确认缺项。 | Number missing. A null `Count` or any unverified item makes this null. Confirmed missing items remain listed. |
 
-KB 列表均为字符串，以逗号和空格分隔，无项时为 `""`。两项均不适用时，两个数量均为 `0`。汇总时，`SummaryEn.StandardKBs` 和 `StandardKBCount` 对应 `KBs` 和 `Count`，其余四项同名。CSV 英文列加 `EN_` 前缀。
+KB 列表均为字符串，以逗号和空格分隔，无项时为 `""`。三项均不适用时，两个数量均为 `0`。汇总时，`SummaryEn.StandardKBs` 和 `StandardKBCount` 对应 `KBs` 和 `Count`，其余四项同名。CSV 英文列加 `EN_` 前缀。
 
-KB lists are comma-and-space separated strings, empty (`""`) when there are no entries. Both counts are `0` when neither CVE applies. In `SummaryEn`, `StandardKBs` and `StandardKBCount` correspond to `KBs` and `Count`. The other four names are unchanged. English CSV columns use the `EN_` prefix.
+KB lists are comma-and-space separated strings, empty (`""`) when there are no entries. Both counts are `0` when none of the three CVEs applies. In `SummaryEn`, `StandardKBs` and `StandardKBCount` correspond to `KBs` and `Count`. The other four names are unchanged. English CSV columns use the `EN_` prefix.
 
-例如 Windows 11 26H2 只安装 .NET Framework 4.8.1、确认无 IIS 时，适用项仅为 **KB5137299**。已确认安装时，适用数量为 1，缺失数量为 0。反之，确认只有 IIS、未安装适用 .NET Framework 时，仅核对 **KB5143579** 或已核实的替代更新。
+例如 Windows 11 26H2 未安装 IIS 时，仍需核对 HTTP.sys。已核实 KB5135566 时，无需仅为 HTTP.sys 补装 KB5143579。使用 .NET Framework 4.8.1 时仍需另查 KB5137299。
 
-For example, Windows 11 26H2 with only .NET Framework 4.8.1 and no IIS requires **KB5137299** alone. A confirmed installation gives one applicable package and zero missing. An IIS host on the same OS with no applicable .NET Framework needs only **KB5143579** or a verified equivalent.
+On Windows 11 26H2 without IIS, check HTTP.sys independently. A verified KB5135566 satisfies this check. Check KB5137299 separately for .NET Framework 4.8.1.
 
 #### .NET 与 IIS 的最少补丁 / Minimum .NET and IIS updates
 
-HTTP.sys 的独立基线和合并方式见上面的 2.9.0 对照表。See the HTTP.sys table above for cumulative coverage.
+HTTP.sys 的独立基线和合并方式见上面的 2.9.1 对照表。See the HTTP.sys table above for cumulative coverage.
 
 **下表假设两项漏洞均适用且尚未安装相关更新。** .NET Framework 更新修复 CVE-2026-142748，Windows 带外更新修复 IIS 的 CVE-2026-105519。按产品、Build 和已安装分支选行。仅安装 3.5 时选 3.5 行。3.5 与 4.x 共存时优先选组合行，没有组合行则选对应的 4.x 行。表中已合并重复项与已验证的替代关系。已安装有效替代包或热补丁时无需重复安装。
 
@@ -1071,9 +1082,9 @@ even on a fully patched host.
 For automation use both verdict objects and read State, Zh and En.
 Legacy risk fields and process exit codes remain available for older consumers.
 
-2.9.0 的 Rust 与 PowerShell 首屏分别展示三项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.9.1 的 Rust 与 PowerShell 首屏分别展示三项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.9.0 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.9.1 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

@@ -78,6 +78,31 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
 }
 
 & {
+    function Get-QfeInventory {
+        $reads.QFE++
+        foreach ($id in $inventoryIds) {
+            $day=if ($id -eq 'KB5143579') { ([datetimeoffset]'2026-12-14T14:00:00Z').LocalDateTime.Date } else { $qfeDay }
+            [pscustomobject]@{HotFixID=$id; InstalledOn=$day}
+        }
+    }
+    $ids=@('KB5135566','KB5143579')
+    $data=Read-TestUpdates $ids 10248 -eventKB 'KB5143579' -NoFramework
+    $d=Get-Decision $data
+    Assert-OsUpdate ($d.HttpSys.PatchState -eq 'PATCHED' -and $d.HttpSys.Restart -eq 'VERIFIED' -and
+        $d.HttpSys.EvidenceKBs -eq 'KB5135566' -and $d.IIS.PatchState -eq 'PATCHED_PENDING_RESTART' -and
+        $d.IIS.EvidenceKBs -eq 'KB5143579' -and $d.Plan.KBs -eq 'KB5143579' -and !$d.Plan.MissingKBs) 'verified active HTTP.sys fix survives a pending IIS rollup'
+    foreach ($case in @(
+        (Read-TestUpdates $ids 10247 -eventKB 'KB5143579' -NoFramework),
+        (Read-TestUpdates $ids 10248 -eventKB 'KB5143579' -NoFramework -qfeDay $null),
+        (Read-TestUpdates @('KB5143579') 10248 -eventKB 'KB5143579' -NoFramework)
+    )) {
+        Assert-OsUpdate ($case.HttpSysUpdates[0].EvidenceKB -eq 'KB5143579' -and $case.HttpSysRestart -eq 'PENDING') 'never infer original HTTP.sys fix without registration, restart and exact active revision'
+    }
+    $partial=Read-TestUpdates $ids 10248 -eventKB 'KB5143579' -failCbs -NoFramework
+    Assert-OsUpdate ($partial.HttpSysRestart -eq 'UNKNOWN') 'incomplete evidence cannot restore an earlier HTTP.sys pass'
+}
+
+& {
     $hive=[pscustomobject]@{Path='';Value='10.0.14393.7692'}
     $hive | Add-Member ScriptMethod OpenSubKey {
         param($path,$write)
@@ -427,6 +452,42 @@ foreach ($case in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nemes-dual
         $actual=$d.Plan.$key
         Assert-OsUpdate (($null -eq $actual) -eq ($null -eq $expected) -and $actual -ceq $expected) "$($case.name) $key expected [$expected], got [$actual]"
     }
+    Assert-OsUpdate ($d.CombinedUpdate.Includes -eq $case.combined) "$($case.name) merge only when both fixes are missing"
+    $r.Decision=$d
+    $rows=@(Get-NemesRemediation $r)
+    if ($case.combined) {
+        $target=$case.rollup
+        $rows=@($rows | Where-Object KB -eq $target)
+        $pair=$d.CombinedUpdate
+        Assert-OsUpdate ($pair.KB -ceq $target -and $pair.CVEs.Count -eq 2 -and $d.Advice.Contains($pair.Zh) -and
+            $d.AdviceEn.Contains($pair.En) -and $rows.Count -eq 1 -and $rows[0].State -eq 'MISSING' -and
+            $rows[0].StatusZh.Contains($pair.Zh) -and $rows[0].StatusEn.Contains($pair.En) -and
+            $rows[0].KB -eq $target -and $rows[0].Includes -eq $case.combined) "$($case.name) one recommended cumulative update"
+        & {
+            function Get-NemesSSU($Build) { 9999 }
+            function Get-PackageStates($Keys,$StackRevision,$Build) {
+                if ($null -ne $StackRevision) { $StackRevision.Value=9999 }
+                $states=@{}
+                foreach ($id in $Keys) { $states[$id]=if ($id -eq $installedNow) { 'INSTALLED' } else { 'ABSENT' } }
+                $states
+            }
+            $missing=$d.Plan.MissingKBs -split ',\s*'
+            $installedNow=''
+            $ctx=Get-NemesDownloadPlan $r $missing @() @()
+            Assert-OsUpdate ($ctx.Steps[$target].Item.State -eq 'PLANNED' -and !$ctx.Steps.Contains($pair.Includes)) "$($case.name) only the rollup is planned for both fixes"
+            foreach ($pkg in @($ctx.Catalog[$target])+@($ctx.Newer[$target])) {
+                if (!$pkg) { continue }
+                $installedNow=$pkg.KB
+                $fresh=Get-NemesDownloadPlan $r $missing @() @()
+                Assert-OsUpdate ($fresh.Steps[$target].Item.State -eq 'INSTALLED' -and !$fresh.Steps.Contains($pair.Includes)) "$($case.name) skip newly installed $installedNow"
+            }
+        }
+    }
+    if ($d.HttpSys.ApplicableKBs -eq 'KB5135566' -and $d.HttpSys.EvidenceKBs -in 'KB5143579','KB5143899') {
+        $proof="$($d.HttpSys.EvidenceKBs) 已覆盖 KB5135566"
+        Assert-OsUpdate ($d.HttpSys.Advice.Contains($proof) -eq ($d.HttpSys.PatchState -eq 'PATCHED') -and
+            !@($rows | Where-Object KB -eq 'KB5135566').Count) "$($case.name) no redundant request or premature pass"
+    }
     if ($case.noIis) { Assert-OsUpdate (!$d.IIS.ApplicableKBs -and !$d.IIS.EvidenceKBs) "$($case.name) no IIS KB" }
     if ($case.noFramework) { Assert-OsUpdate (!$d.Framework.ApplicableKBs -and !$d.Framework.EvidenceKBs) "$($case.name) no Framework KB" }
     if ($case.restart) { Assert-OsUpdate ($d.IIS.Restart -eq $case.restart) "$($case.name) reboot" }
@@ -532,11 +593,16 @@ Assert-OsUpdate ($only35.PatchTimeline[0].Source -eq 'SUPERSEDING' -and
     Add-ReportLanguages $r
     $html=New-ReportHtml $r
     $csv=ConvertTo-SafeCsv $r.Summary $r.SummaryEn | ConvertFrom-Csv
-    Assert-OsUpdate ($csv.EN_HttpSysCVE -ceq 'CVE-2026-145705' -and $csv.EN_HttpSysTargetKB -ceq 'KB5143582' -and
+    Assert-OsUpdate ($csv.EN_HttpSysCVE -ceq 'CVE-2026-145705' -and $csv.EN_HttpSysTargetKB -ceq '' -and !$html.Contains('推荐 KB / Target KB') -and
         $csv.EN_HttpSysHuntAfter -ceq '1' -and $csv.EN_HttpSysHuntBefore -ceq '0' -and $csv.EN_FrameworkHuntBlocked -ceq '1' -and
         $csv.EN_HttpSysReview -ceq '1' -and $csv.EN_HttpSysResponse -ceq $r.Decision.HttpSys.ResponseEn -and
         $csv.EN_HuntDuplicates -ceq '1' -and $csv.EN_MachineKeyState -ceq 'SHARED' -and $csv.EN_IocRejected -ceq '0' -and
         $csv.EN_SharedHuntStandalone -ceq '1' -and $csv.EN_HuntViewState -ceq '1') 'independent hunt fields in CSV'
+    $r.Decision.HttpSys.PatchState='VULNERABLE_UNPATCHED'
+    $r.Decision.Plan.MissingKBs='KB5143582'
+    $r.Summary=New-Summary $r
+    Add-ReportLanguages $r
+    Assert-OsUpdate ($r.SummaryEn.HttpSysTargetKB -ceq 'KB5143582' -and (New-ReportHtml $r).Contains('推荐 KB / Target KB')) 'recommend only a confirmed missing target'
     Assert-OsUpdate ($html.Contains('Windows HTTP.sys') -and $html.Contains('Client-1') -and $html.Contains('Inconsistent response range') -and
         $html.Contains('Reused across configurations') -and $html.Contains('Source summary') -and
         $html.Contains('&lt;test-site&gt;') -and !$html.Contains('<test-site>')) 'safe log timeline and configuration observations'
