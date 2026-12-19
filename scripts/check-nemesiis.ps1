@@ -8634,7 +8634,10 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
                             ($null -ne $idx.ViewError -and $fields[$idx.ViewError] -in 'true','1'))
                         $at=ConvertTo-HuntTime "$day ${clock}Z"
                         if (!$at) { $huntState.Summary.Skipped++ }
-                        elseif (Add-HuntRecord $at $client $scope $method $uri $query $status $protocol $range $content $hit '' $false $view $true $requestId $line $user $rawSubStatus) { continue }
+                        elseif (Add-HuntRecord $at $client $scope $method $uri $query $status $protocol $range $content $hit '' $false $view $true $requestId $line $user $rawSubStatus) {
+                            # 原始弱特征按文件行数统计，可疑请求和跨来源时间线才去重。
+                            if ($hit.Rule) { continue }
+                        }
                     } catch { $huntState.Summary.Skipped++ }
                 }
                 if (!$hit) { continue }

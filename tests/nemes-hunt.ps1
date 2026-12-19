@@ -93,13 +93,17 @@ try {
     [IO.File]::WriteAllLines($w3c,@(
         '#Fields: date time c-ip cs-host cs-method cs-username cs-uri-stem cs-uri-query sc-status sc-substatus',
         '2026-12-16 08:00:02 192.0.2.3 example.test GET - /note%22%0Atext - 200 0',
+        '2026-12-16 08:00:02 192.0.2.3 example.test GET - /note%22%0Atext - 200 0',
+        '2026-12-16 08:00:02 192.0.2.3 example.test GET - /note%22 - 200 0',
+        '2026-12-16 08:00:02 192.0.2.3 example.test GET - /note%22 - 200 0',
         '2026-12-16 08:00:02 192.0.2.3 example.test GET redact-user /note%22%0Atext - 200 0',
         '2026-12-16 08:00:02 192.0.2.3 example.test GET - /note%22%0Atext - 200 1'
     ))
     Read-RequestLog (Get-Item $w3c) $row @{Bytes=1MB} @{}
     Get-HuntLogEvidence
     Test-HuntCase ($r.Hunt.Framework.Existing -eq 3 -and !$r.Hunt.NewAttempts -and $r.Counts.Request -eq 3 -and
-        $r.Hunt.Duplicates -eq 3 -and $r.Hunt.Sources[0].Count -eq 3) 'W3C user, substatus, overlap'
+        $r.Hunt.Duplicates -eq 8 -and $r.Hunt.Sources[0].Count -eq 3) 'W3C user, substatus, overlap'
+    Test-HuntCase ($row.WeakFramework -eq 2) 'raw weak marker counts retained while duplicate attacks collapse'
     Test-HuntCase ((ConvertTo-Json $r.Hunt -Depth 8) -notmatch 'redact|example\.test|note|192\.0') 'identity redaction'
 
     $r=New-HuntCase

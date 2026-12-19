@@ -914,10 +914,13 @@ fn read_log(
         stats.first = Some(stats.first.map_or(row.utc, |v| v.min(row.utc)));
         stats.last = Some(stats.last.map_or(row.utc, |v| v.max(row.utc)));
         let hit = classify_request(row.uri, row.query, true);
-        if !http && schema.duplicate(s, line, row.utc.and_utc(), site, hit.signal) {
-            continue;
-        }
+        // Weak marker counts describe physical lines in this log. Only deduplicate
+        // actual request findings and the cross-source timeline.
+        let duplicate = !http && schema.duplicate(s, line, row.utc.and_utc(), site, hit.signal);
         if let Some(rule) = hit.rule {
+            if duplicate {
+                continue;
+            }
             let mut details = json!({"Status":row.status,"SubStatus":row.substatus,"Source":area,"Signal":hit.signal});
             if let Some(site_id) = site {
                 details["SiteId"] = json!(site_id);
@@ -1481,6 +1484,7 @@ mod tests {
             "GET - /note%22 - 200 0",
             "GET - /manual/../site - 200 0",
             "GET - /admin/note%22%0Atext - 200 0",
+            "GET - /admin/note%22%0Atext - 200 0",
             "GET redact-user /admin/note%22%0Atext - 200 0",
             "GET - /note%22%0Atext/web.config - 403 0",
             "HEAD - /note%22%0Atext/web.config - 200 0",
@@ -1509,6 +1513,7 @@ mod tests {
         assert_eq!(rows[6]["Details"]["Signal"], "RequestBoth");
         assert_eq!(rows[7]["Details"]["AuthUnavailable"], true);
         assert!(rows[7]["Details"]["AuthAnomaly"].is_null());
+        assert_eq!(scan.data["Logs"][0]["WeakFramework"], 2);
         assert_eq!(rows[8]["Details"]["Occurrences"], 2);
         assert_eq!(rows[9]["Details"]["Occurrences"], 1);
         assert_eq!(scan.data["Logs"][0]["MissingAuthField"], 1);
