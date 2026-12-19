@@ -24,7 +24,10 @@ use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::*,
-        System::{LibraryLoader::GetModuleHandleW, SystemServices::SS_CENTER},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            SystemServices::{SS_CENTER, SS_CENTERIMAGE, SS_NOPREFIX},
+        },
         UI::{
             Controls::{EM_SCROLLCARET, EM_SETSEL},
             Input::KeyboardAndMouse::*,
@@ -43,13 +46,6 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
             zh[a].as_str().unwrap_or("—"),
             en[b].as_str().unwrap_or("—")
         )
-    };
-    let verdict = pair("等级", "Risk");
-    // Keep both translations of longer conclusions above the host and CVE details.
-    let verdict = if verdict.chars().count() > 40 {
-        verdict.replacen(" / ", "\r\n", 1)
-    } else {
-        verdict
     };
     let state = |field: &str| {
         let d = &check.data["Decision"];
@@ -70,7 +66,7 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
             )
     };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
-    let [framework, iis] = cve_views(&check.data);
+    let [framework, iis, http] = cve_views(&check.data);
     let downloads = if include_downloads {
         download_lines(&check.data).replace('\n', "\r\n")
     } else {
@@ -92,15 +88,15 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         .join("\r\n");
     let brief = |view: &crate::ui::CveView<'_>| {
         format!(
-            "{}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}\r\n补丁 / Patch    {}\r\n{}     {}\r\n重启 / Reboot    {}",
+            "{}\r\n补丁 / Patch    {}\r\n{}     {}\r\n重启 / Reboot    {}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}",
             view.title,
-            view.incident(),
-            view.requests(),
-            view.coverage(),
             view.patch(),
             view.applicable(),
             view.evidence(),
-            view.reboot()
+            view.reboot(),
+            view.incident(),
+            windows_lines(&view.requests()),
+            view.coverage(),
         )
     };
     let host = crate::ui::host_timeline(&check.data).map_or_else(String::new, |lines| {
@@ -118,9 +114,8 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         )
     };
     format!(
-        "综合结论 / Overall    {}      退出码 / Exit code    {}\r\n\
-         {outcome}主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\r\n\
-         {}\r\n\r\n{}\r\n\r\n\
+        "{outcome}主机 / Host    {}      IIS Web 服务 / Web service    {}      退出码 / Exit code    {}\r\n\r\n\
+         {}\r\n\r\n{}\r\n\r\n{}\r\n\r\n\
          {packages}\r\n{details}\r\n\r\n\
          建议 / Advice\r\n{}\r\n{}\r\n\r\n\
          {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
@@ -130,7 +125,8 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
          .NET 磁盘组件 / On-disk components    {}\r\n\
          .NET 加载版本 / Loaded version    {}\r\n\r\n\
          {}\r\n{}\r\n{}\r\n{}\r\n\r\n\
-         两项可能共享证据。可疑请求本身无法确认利用成功。\r\n\
+         {}\r\n{}\r\n{}\r\n{}\r\n\r\n\
+         不同漏洞可能共享证据。可疑请求本身无法确认利用成功。\r\n\
          Evidence may overlap. A suspicious request alone cannot establish exploitation.\r\n\r\n\
          {host}回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\
          线索 / Indicators    请求 / Requests {}    进程 / Processes {}    WebShell {}    文件 / Files {}\r\n\
@@ -140,12 +136,12 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
          Defender 配置 / Defender settings    {}\r\n\
          Defender 历史日志单独检查。 / Defender event history is checked separately.\r\n\r\n\
          报告目录 / Report folder\r\n{}",
-        verdict,
-        check.code,
         en["Host"].as_str().unwrap_or("—"),
         pair("Web服务安装", "WebServiceInstalled"),
+        check.code,
         brief(&framework),
         brief(&iis),
+        brief(&http),
         zh["建议"].as_str().unwrap_or("—"),
         en["Advice"].as_str().unwrap_or("—"),
         state("IncidentState"),
@@ -160,6 +156,10 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         iis.versions(),
         iis.advice(),
         investigation(&iis),
+        http.title,
+        http.versions(),
+        http.advice(),
+        investigation(&http),
         en["LookbackDays"],
         pair("W3C日志配置", "W3CLogging"),
         n("Request"),
@@ -213,6 +213,7 @@ struct State {
     lang: Lang,
     page: Tab,
     patch_page: usize,
+    logs: desk::LogSelection,
     latest: String,
     settings: crate::nemes_local::WsusOptions,
     scan: Option<Result<Assessment>>,
@@ -233,6 +234,11 @@ const PATCH_NEXT: usize = 82;
 const PATCH_HEIGHT: i32 = 36;
 const BODY_TOP: i32 = 55;
 const BODY_HEIGHT: i32 = 298;
+const REMEDIATION_BANNER: usize = 44;
+const INTRUSION_BANNER: usize = 45;
+const REMEDIATION_HEIGHT: i32 = 37;
+const INTRUSION_HEIGHT: i32 = 31;
+const VERDICT_INSET: i32 = REMEDIATION_HEIGHT + INTRUSION_HEIGHT + 8;
 const PATCH_PAGER_Y: i32 = BODY_TOP + BODY_HEIGHT - (PATCH_PAGE_SIZE as i32 + 1) * PATCH_HEIGHT + 3;
 
 // Keep the controls at the same coordinates even on a partially filled page.
@@ -287,8 +293,23 @@ fn save_as_notice(
 }
 
 impl State {
+    fn overview_verdicts(&self) -> Option<[desk::Verdict<'_>; 2]> {
+        if self.page != Tab::Overview || self.worker.is_some() {
+            return None;
+        }
+        Some(desk::verdicts(&self.assessment()?.data["Decision"]))
+    }
+
     fn page_text(&self, days: u32, url: &str) -> String {
         let l = self.lang;
+        if self.page == Tab::Hunt {
+            let mut body = self.logs.inputs(l, desk::elevated());
+            if let Some(check) = self.assessment() {
+                body.push_str("\n\n");
+                body.push_str(&self.logs.results(l, &check.data).join("\n"));
+            }
+            return body;
+        }
         if self.page == Tab::Downloads {
             let help=l.pair("在下方选择下载配置，或校验本地文件或目录。补丁仅供手动安装。","Choose Download settings below, or verify a local file or folder. Installation is manual.");
             return format!(
@@ -300,7 +321,7 @@ impl State {
         }
         let Some(check) = self.assessment() else {
             return format!(
-                "IIS-check   v{}   ·   CVE-2026-142748   ·   CVE-2026-105519\n\n{}   {days}\n\n{}\n\n{}",
+                "IIS-check   v{}   ·   CVE-2026-142748   ·   CVE-2026-105519   ·   CVE-2026-145705\n\n{}   {days}\n\n{}\n\n{}",
                 env!("CARGO_PKG_VERSION"),
                 l.pair("回溯天数", "Lookback days"),
                 crate::ui::scan_help(l),
@@ -367,6 +388,7 @@ impl State {
             }
             Tab::Reports => desk::comparison(&d["Comparison"], l),
             Tab::Overview => desk::overview(d, l),
+            Tab::Hunt => unreachable!("log selection is available before scanning"),
             Tab::Downloads => unreachable!("downloads are available before scanning"),
         }
     }
@@ -489,10 +511,35 @@ impl State {
 const ACTION: u32 = WM_APP + 1;
 const ENTER: u32 = WM_APP + 2;
 
+fn color_ref(rgb: u32) -> u32 {
+    // COLORREF stores red in the low byte, the shared palette stores blue there.
+    rgb.swap_bytes() >> 8
+}
+
 // Queue actions instead of borrowing mutable Rust state across reentrant Win32 calls.
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_CTLCOLORSTATIC
+                if matches!(
+                    GetDlgCtrlID(lp as HWND) as usize,
+                    REMEDIATION_BANNER | INTRUSION_BANNER
+                ) =>
+            {
+                // These two STATICs store a small palette index, never a Rust
+                // pointer. The system owns the DC brush for this paint call.
+                let tone = match GetWindowLongPtrW(lp as HWND, GWLP_USERDATA) {
+                    n if n == desk::Tone::Pass as isize => desk::Tone::Pass,
+                    n if n == desk::Tone::Fail as isize => desk::Tone::Fail,
+                    _ => desk::Tone::Review,
+                };
+                let (fg, bg) = tone.colors();
+                let dc = wp as HDC;
+                SetTextColor(dc, color_ref(fg));
+                SetBkColor(dc, color_ref(bg));
+                SetDCBrushColor(dc, color_ref(bg));
+                return GetStockObject(DC_BRUSH) as LRESULT;
+            }
             WM_CLOSE => {
                 PostMessageW(hwnd, ACTION, 0, 0);
             }
@@ -535,17 +582,16 @@ fn show_from_start(body: HWND, message: &str) {
     }
 }
 
-struct Window(HWND, HFONT, HFONT);
+struct Window(HWND, [HFONT; 4]);
 impl Drop for Window {
     fn drop(&mut self) {
         // Child controls must stop using the font before it is freed.
         unsafe {
             DestroyWindow(self.0);
-            if !self.1.is_null() {
-                DeleteObject(self.1);
-            }
-            if !self.2.is_null() {
-                DeleteObject(self.2);
+            for font in self.1 {
+                if !font.is_null() {
+                    DeleteObject(font);
+                }
             }
         }
     }
@@ -605,39 +651,29 @@ pub(super) fn launch() -> Result<i32> {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error().into());
         }
-        let font = CreateFontW(
-            -px(17),
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            0,
-            0,
-            w!("Segoe UI"),
-        );
-        let button_font = CreateFontW(
-            -px(15),
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            0,
-            0,
-            w!("Segoe UI"),
-        );
-        let _window = Window(hwnd, font, button_font);
+        let make_font = |size, weight| {
+            CreateFontW(
+                -px(size),
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                0,
+                0,
+                w!("Segoe UI"),
+            )
+        };
+        let font = make_font(17, FW_NORMAL as i32);
+        let button_font = make_font(15, FW_NORMAL as i32);
+        let fix_font = make_font(19, FW_BOLD as i32);
+        let intrusion_font = make_font(16, FW_SEMIBOLD as i32);
+        let _window = Window(hwnd, [font, button_font, fix_font, intrusion_font]);
         let control = |id: usize, label: &str, x: i32, width: i32| -> Result<HWND> {
             let (kind, extra, style, y, height) = match id {
                 10 => (
@@ -651,6 +687,21 @@ pub(super) fn launch() -> Result<i32> {
                     (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44)
                 }
                 32 => (w!("BUTTON"), 0, WS_TABSTOP, 6, 44),
+                41..=43 => (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, BODY_TOP, 32),
+                REMEDIATION_BANNER => (
+                    w!("STATIC"),
+                    0,
+                    SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX,
+                    BODY_TOP,
+                    REMEDIATION_HEIGHT,
+                ),
+                INTRUSION_BANNER => (
+                    w!("STATIC"),
+                    0,
+                    SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX,
+                    BODY_TOP + REMEDIATION_HEIGHT + 3,
+                    INTRUSION_HEIGHT,
+                ),
                 PATCH_PREV | PATCH_NEXT => {
                     (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, PATCH_PAGER_Y, 32)
                 }
@@ -721,10 +772,12 @@ pub(super) fn launch() -> Result<i32> {
             if child.is_null() {
                 return Err(io::Error::last_os_error().into());
             }
-            let font = if id == 10 || button_font.is_null() {
-                font
-            } else {
-                button_font
+            let font = match id {
+                REMEDIATION_BANNER if !fix_font.is_null() => fix_font,
+                INTRUSION_BANNER if !intrusion_font.is_null() => intrusion_font,
+                10 => font,
+                _ if button_font.is_null() => font,
+                _ => button_font,
             };
             if !font.is_null() {
                 SendMessageW(child, WM_SETFONT, font as usize, 0);
@@ -732,6 +785,10 @@ pub(super) fn launch() -> Result<i32> {
             Ok(child)
         };
         let body = control(10, "", 16, 792)?;
+        let banners = [
+            control(REMEDIATION_BANNER, "", 16, 792)?,
+            control(INTRUSION_BANNER, "", 16, 792)?,
+        ];
         let previous = control(PATCH_PREV, "", 16, 194)?;
         let page_range = control(PATCH_RANGE, "", 214, 396)?;
         let next = control(PATCH_NEXT, "", 614, 194)?;
@@ -760,6 +817,9 @@ pub(super) fn launch() -> Result<i32> {
         let commands = control(22, install_actions::COMMANDS, 200, 200)?;
         let links = control(23, install_actions::LINKS, 405, 199)?;
         let save_as = control(40, SAVE_AS_BUTTON, 609, 199)?;
+        let log_file = control(41, "", 16, 258)?;
+        let log_dir = control(42, "", 280, 258)?;
+        let log_clear = control(43, "", 544, 264)?;
         let lang_x = 725;
         let lang_button = control(32, "", lang_x, 83)?;
         let tab_pitch = (lang_x - 16) / TABS.len() as i32;
@@ -781,8 +841,45 @@ pub(super) fn launch() -> Result<i32> {
         let refresh_download = |state: &State, url: &str| {
             let rows = state.patch_rows();
             let (height, first_row) = patch_layout(rows.len());
-            MoveWindow(body, px(16), px(BODY_TOP), px(792), px(height), 1);
+            let show_logs = state.page == Tab::Hunt && state.worker.is_none();
+            let verdicts = state.overview_verdicts();
+            let inset = if verdicts.is_some() {
+                VERDICT_INSET
+            } else if show_logs {
+                36
+            } else {
+                0
+            };
+            MoveWindow(
+                body,
+                px(16),
+                px(BODY_TOP + inset),
+                px(792),
+                px(height - inset),
+                1,
+            );
             let l = state.lang;
+            if let Some(verdicts) = verdicts {
+                for (bar, verdict) in banners.into_iter().zip(verdicts) {
+                    SetWindowLongPtrW(bar, GWLP_USERDATA, verdict.tone as isize);
+                    set_text(bar, &l.pair(verdict.zh, verdict.en));
+                    ShowWindow(bar, SW_SHOWNA);
+                    InvalidateRect(bar, null(), 1);
+                }
+            } else {
+                for bar in banners {
+                    ShowWindow(bar, SW_HIDE);
+                }
+            }
+            for (button, zh, en) in [
+                (log_file, "添加日志文件", "Add log file"),
+                (log_dir, "添加日志目录", "Add log folder"),
+                (log_clear, "清空选择", "Clear selection"),
+            ] {
+                set_text(button, &l.pair(zh, en));
+                EnableWindow(button, show_logs as i32);
+                ShowWindow(button, if show_logs { SW_SHOWNA } else { SW_HIDE });
+            }
             let range = state.patch_range();
             let paged = rows.len() > PATCH_PAGE_SIZE;
             if paged {
@@ -885,6 +982,9 @@ pub(super) fn launch() -> Result<i32> {
             }
             for button in [
                 lang_button,
+                log_file,
+                log_dir,
+                log_clear,
                 previous,
                 next,
                 local_dir,
@@ -1010,9 +1110,12 @@ pub(super) fn launch() -> Result<i32> {
             settings,
             ..Default::default()
         };
-        let deep_request = desk::requested_deep_days();
-        if let Some(n) = deep_request {
+        let deep_request = desk::requested_launch();
+        if let Some((mode, n)) = deep_request {
             days = n;
+            if mode != desk::Launch::Scan {
+                state.page = Tab::Hunt;
+            }
         }
         let message = if notice.is_empty() {
             notice
@@ -1022,8 +1125,13 @@ pub(super) fn launch() -> Result<i32> {
         show_result(&state, &wsus_url, days, message);
         ShowWindow(hwnd, SW_SHOW);
         SetFocus(scan);
-        if deep_request.is_some() {
-            PostMessageW(hwnd, ACTION, 0, scan as LPARAM);
+        if let Some((mode, _)) = deep_request {
+            let target = match mode {
+                desk::Launch::Scan => scan,
+                desk::Launch::LogFile => log_file,
+                desk::Launch::LogFolder => log_dir,
+            };
+            PostMessageW(hwnd, ACTION, 0, target as LPARAM);
         }
         let mut msg = MSG::default();
         loop {
@@ -1288,8 +1396,36 @@ pub(super) fn launch() -> Result<i32> {
                             show_result(&state, &wsus_url, days, notice);
                         }
                     }
+                } else if state.page == Tab::Hunt && source == log_clear {
+                    state.logs.clear();
+                    show_result(&state, &wsus_url, days, String::new());
+                } else if state.page == Tab::Hunt && [log_file, log_dir].contains(&source) {
+                    let folder = source == log_dir;
+                    let result = if desk::elevated() {
+                        desk::select_log(folder).and_then(|selection| {
+                            if let Some(path) = selection {
+                                state.logs.add(path)?;
+                            }
+                            Ok(())
+                        })
+                    } else {
+                        let mode = if folder {
+                            desk::Launch::LogFolder
+                        } else {
+                            desk::Launch::LogFile
+                        };
+                        match desk::elevate(mode, days) {
+                            Ok(()) => return Ok(crate::exit_code()),
+                            Err(err) => Err(err),
+                        }
+                    };
+                    let notice = result
+                        .err()
+                        .map(|e| format!("{e:#}\n\n"))
+                        .unwrap_or_default();
+                    show_result(&state, &wsus_url, days, notice);
                 } else if source == scan && !desk::elevated() {
-                    match desk::deep_scan(days) {
+                    match desk::elevate(desk::Launch::Scan, days) {
                         // Drop the original window only after Windows starts the elevated scan.
                         Ok(()) => return Ok(crate::exit_code()),
                         Err(e) => set_text(source_note, &format!("{e:#}")),
@@ -1306,7 +1442,10 @@ pub(super) fn launch() -> Result<i32> {
                     }
                     state.scan = None;
                     state.actions = Actions::default();
-                    state.worker = Some(Worker::Scanning(start_check(days)));
+                    state.worker = Some(Worker::Scanning(start_check(
+                        days,
+                        state.logs.scan_inputs(),
+                    )));
                     refresh_download(&state, &wsus_url);
                 } else if source == save_as
                     && let Some(Ok(check)) = &mut state.scan
@@ -1654,7 +1793,7 @@ mod tests {
                 null(),
             );
             assert!(!body.is_null(), "{}", io::Error::last_os_error());
-            let _guard = Window(body, null_mut(), null_mut());
+            let _guard = Window(body, [null_mut(); 4]);
             let long = "Previous line\r\n".repeat(100);
             set_text(body, &long);
             SendMessageW(body, EM_LINESCROLL, 0, 70);
@@ -1748,20 +1887,37 @@ mod tests {
             code: 2,
             folder: None,
             data: json!({
-                "Summary":{"等级":"补丁修复完成，入侵线索待核实"},
-                "SummaryEn":{"Risk":"Patching complete, intrusion indicators need review"}
+                "Summary":{"等级":"混合等级"},
+                "SummaryEn":{"Risk":"Mixed risk"},
+                "Decision":{
+                    "RemediationVerdict":{"State":"PASS","Zh":"漏洞修复完成","En":"Vulnerability remediation complete"},
+                    "IntrusionVerdict":{"State":"REVIEW","Zh":"入侵线索待确认","En":"Intrusion indicators need review"}
+                }
             }),
         };
         let display = summary(&report, false);
-        let header = display.split_once("主机 / Host").unwrap().0;
-        assert!(header.contains(
-            "补丁修复完成，入侵线索待核实\r\nPatching complete, intrusion indicators need review"
-        ));
-        assert!(header.contains("退出码 / Exit code    2"));
+        assert!(display.contains("退出码 / Exit code    2"));
+        assert!(!display.contains("Mixed risk") && !display.contains("混合等级"));
+        let mut state = State {
+            scan: Some(Ok(report)),
+            ..Default::default()
+        };
+        let [fix, intrusion] = state.overview_verdicts().unwrap();
+        assert_eq!((fix.tone, fix.zh), (desk::Tone::Pass, "漏洞修复完成"));
+        assert_eq!(
+            (intrusion.tone, intrusion.zh),
+            (desk::Tone::Review, "入侵线索待确认")
+        );
+        assert_eq!(color_ref(0x971d2a), 0x2a1d97);
+        state.page = Tab::Hunt;
+        assert!(state.overview_verdicts().is_none());
+        state.page = Tab::Overview;
+        state.worker = Some(Worker::Scanning(std::sync::mpsc::channel().1));
+        assert!(state.overview_verdicts().is_none());
     }
 
     #[test]
-    fn both_verdicts_precede_advice_and_keep_separate_evidence() {
+    fn three_verdicts_precede_advice_and_keep_separate_evidence() {
         let report = Assessment {
             code: 4,
             folder: None,
@@ -1783,6 +1939,11 @@ mod tests {
                         "IncidentStateZh":"仅见可疑请求","IncidentStateEn":"Requests only","RequestCount":4,
                         "CoverageStateZh":"有缺口","CoverageStateEn":"Partial coverage","CorrelationCount":0,
                         "ApplicableKBs":"KB5143579","EvidenceKBs":"KB5143899"
+                    },
+                    "HttpSys":{
+                        "PatchStateZh":"已核实","PatchStateEn":"Verified fix",
+                        "IncidentStateZh":"已拦截","IncidentStateEn":"Blocked","RequestCount":9,
+                        "ApplicableKBs":"KB5135566","EvidenceKBs":"KB5143899"
                     }
                 }
             }),
@@ -1792,8 +1953,12 @@ mod tests {
         assert!(display.contains("需补装 / Missing KBs    0 · 无 / None"));
         assert!(display.contains("已安装 / Installed KBs    KB5137299, KB5143899"));
         let overview = display.split_once("需补装 / Missing KBs").unwrap().0;
-        assert!(overview.starts_with("综合结论 / Overall    较高 / Elevated"));
+        assert!(overview.starts_with("主机 / Host") && !overview.contains("较高 / Elevated"));
         let (framework, iis) = overview.split_once("CVE-2026-105519").unwrap();
+        let (iis, http) = iis.split_once("CVE-2026-145705").unwrap();
+        assert!(http.contains("已拦截 / Blocked") && http.contains("Requests  9"));
+        assert!(http.contains("KB5135566") && http.contains("KB5143899"));
+        assert!(!iis.contains("KB5135566") && !http.contains("Pending reboot"));
         assert!(framework.contains("CVE-2026-142748") && framework.contains("已修复 / Patched"));
         assert!(framework.contains("KB5137299") && framework.contains("已验证 / Verified"));
         assert!(

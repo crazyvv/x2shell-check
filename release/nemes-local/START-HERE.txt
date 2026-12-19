@@ -1,5 +1,96 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519  |  Windows x64  |  nemes-local-v2.8.10
+CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.0
+
+2.9.0 三项检查 / Three independent checks
+
+先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
+绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
+全部不适用时显示“无适用漏洞”。红色“漏洞修复未完成”时，请核对缺失更新、待重启或仍在使用的旧组件。
+黄色“漏洞修复待确认”时，请补充安装、版本或启动证据。
+
+第二行“入侵线索”单独判定，检查结果只覆盖本次可用的证据和时间范围。
+
+- 绿色“入侵线索检查完成”　范围内未发现线索，请保留复验报告。
+- 黄色“入侵线索待确认”　补齐日志或核实拦截记录、可疑请求与主机证据。
+- 红色“检测到入侵线索，需要联系安全人员”　即使补丁已生效也请立即保全证据。
+
+Read remediation first. After applicable updates and required reboots, rescan.
+Green indicates verified fixes or no applicable vulnerabilities. Red means remediation
+is incomplete. Yellow means more evidence is needed.
+Read the intrusion check independently. Green means no indicators in scope.
+Yellow means review is needed. Red means preserve evidence and contact security,
+even on a fully patched host.
+
+CVE-2026-142748 检查 .NET Framework，CVE-2026-105519 检查 IIS，
+CVE-2026-145705 检查 Windows HTTP.sys。未安装 IIS 时，仍须核对 HTTP.sys。
+Read the overall result and then each component's applicability, patch,
+activation and incident evidence. HTTP.sys can be used without IIS.
+
+标准服务器分支 / Standard Windows Server releases
+版本         HTTP.sys 首个基线             同时覆盖 IIS 的累积更新
+Version      HTTP.sys baseline            Cumulative target for both
+2016         14393 未列入受影响产品        KB5143581 仅针对适用的旧两项
+2019         KB5134640  17763.9623        KB5143582  17763.9625
+2022         KB5133464  20348.6016        KB5143584  20348.6019
+2025         KB5134635  26100.34029       KB5143580  26100.34034
+
+右列适用且已生效时，无需再安装左列。只有 HTTP.sys 缺项时也可用该系统的
+累积更新。另行核对 .NET 分支、前置条件和热补丁通道。查看“修复方案”的
+安装顺序和重启要求，手动安装后复扫。下载或发现文件并不代表已修复。
+On the standard servicing branch, a verified cumulative target covers the
+earlier HTTP.sys update. Server 2016 is absent from the affected products for
+CVE-2026-145705. Check .NET branches, prerequisites and hotpatches separately.
+Follow Remediation for manual installation and reboot steps, then rescan.
+
+日志分析 / Log analysis
+1. 在“日志分析”中添加本机相关的日志文件或目录，点击“开始扫描”或“重新扫描”。
+   未提权时先确认管理员授权，再选择文件。清空选择后需重新扫描才会更新结果。
+   Use Add log file or Add log folder, then Start scan or Rescan. The file
+   picker opens after elevation. Clearing selections applies on the next scan.
+2. 仅导入获授权且属于本机的 WAF、代理或站点日志。优先按主机、站点和时段筛选。
+   外部文件不自动验证归属。Client-1、Site-1 等代号仅在本次报告内有效。
+   Scope exports to this host, site and time window. External log ownership is
+   not automatically verified. Client and site aliases apply within one run.
+3. BLOCKED 表示有明确拦截动作。ATTEMPT 表示可疑请求。REVIEW 需要补证。
+   CORRELATED 表示多项证据相关，立即保全日志并交安全团队复核。日志不足时，
+   INCOMPLETE 不能证明未被利用。补丁生效也不能排除历史入侵。
+   BLOCKED requires an explicit protection action. ATTEMPT indicates suspicious
+   traffic. REVIEW needs corroboration. Escalate CORRELATED and preserve evidence.
+   INCOMPLETE indicates gaps. Patching cannot rule out historical compromise.
+4. 对照 Hunt.Sources 和 Hunt.Timeline 复核先后关系。按可信安装时间区分
+   Before、After 和 UnknownTime。安装时间与重启生效时间可能不同。
+   Check the source summary and timeline. Before and After compare event time
+   with a verified installation timestamp. Activation can occur later.
+5. 使用“生成并查看报告”导出。外部日志只保留汇总与脱敏线索。报告另含
+   主机名、路径等本机证据，须限制访问。脚本版按原流程自动导出。
+   Use Generate and view report. Imported evidence is summarized and redacted.
+   Restrict reports containing local host names and paths. The script exports automatically.
+
+输入样例 / Input example
+.\check-nemesiis.ps1 -Days 30 -HuntLogs 'D:\IR\proxy.csv','D:\IR\waf.jsonl.gz'
+CSV 表头示例 / Example CSV header
+timestamp,clientIp,host,method,requestUri,status,protocol,Range,Content-Range
+时间建议使用含时区的 ISO 8601。无时区按 UTC。缺少响应字段时需补证。
+Use ISO 8601 timestamps with an offset. Unqualified times are read as UTC.
+Missing response fields limit the assessment of HTTP.sys.
+支持 UTF-8 W3C、CSV、JSON 和 JSONL，支持单流 GZ。每行一个记录或 JSON 对象、
+数组、records 对象。每行上限 128 KiB。最多选择 16 个来源，向下 3 层，
+导入 128 个文件，合计分析最多 100000 条记录。超限时分批检查。
+Use UTF-8 W3C, CSV, JSON or JSONL, optionally single-member GZ. Use one record,
+object, array or records envelope per line. Limits are 128 KiB per line,
+16 selections, three subdirectory levels, 128 imported files and 100,000
+records. Split larger inputs by time and check coverage before closing a case.
+
+可选本机情报 / Optional indicators
+在 EXE 或脚本同级放置 ioc-ip.txt、ioc-domain.txt、ioc-sha256.txt。每个文件
+最多 1 MiB、8192 个不同值，每行一个 UTF-8 条目，# 开头为注释。仅使用可信
+来源。命中需人工复核。Forms、URL 授权和 MachineKey 仅核对可读配置中
+显式声明的线索。密钥复用、ViewState 异常均不能单独证明泄露。
+Place the optional lists next to the executable or script. Use one trusted
+value per UTF-8 line, # for comments, up to 1 MiB and 8,192 distinct entries
+per file. A match prompts review. Forms authentication, URL authorization
+and MachineKey checks cover explicit declarations in readable configuration.
+Key reuse and ViewState anomalies alone do not establish disclosure.
 
 1. 运行自查 / Run the check
 ---------------------------
@@ -16,9 +107,9 @@ The desktop app cannot run on Windows Server 2008, 2008 R2, 2012 or 2012 R2.
 It requires newer Windows APIs even without a GPU.
 The 2.8.8 standalone build removes static Windows ICU imports. Startup and downloads still require verification on an actual Server 2016 host.
 
-对这四个旧系统，两项 CVE 均无已核实的适用 KB 或修复版本基线。缺少基线不能证明系统安全。
+对这四个旧系统，三项 CVE 均无已核实的适用 KB 或修复版本基线。缺少基线不能证明系统安全。
 请勿套用较新系统的 KB 或版本号。限制对外暴露，核实应用依赖并安排迁移。
-For both CVEs, these four releases lack verified applicable KBs and fixed-version
+For all three CVEs, these four releases lack verified applicable KBs and fixed-version
 baselines. A missing baseline does not establish safety. Do not apply KBs or
 version thresholds from newer systems. Limit exposure, review application
 dependencies and plan migration.
@@ -31,10 +122,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.8.10-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.9.0-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.8.10-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.9.0-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -56,7 +147,7 @@ an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
 点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start
-从目录联接启动程序时，2.8.10 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
+从目录联接启动程序时，2.9.0 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
 再用核实后的路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到
 本机固定盘上的普通目录，确保目录未同步、路径不经过联接或符号链接，再启动并重试。
 此项仅处理提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
@@ -68,7 +159,7 @@ fixed local drive with no junctions or symbolic links in the path. Launch it
 there and retry. Path checks for scans, configuration files, package folders
 and report exports remain in place.
 
-2.8.10 本机复验 / Verify remediation
+2.9.0 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -84,23 +175,17 @@ The GUI and PowerShell script both run a deep scan. They check Windows, IIS, .NE
 and applicable updates and inspect application mappings, processes, logs,
 persistence and recent files.
 
-补丁和必要的整机重启都已核实，但仍有可疑活动或审计证据需要复核时，
-综合结论为“补丁修复完成，入侵线索待核实”。请保全日志及主机证据，再按第 3 节处置。
-When all applicable updates and required reboots are verified but suspicious
-activity or audit gaps still need investigation, the verdict reads
-“Patching complete, intrusion indicators need review”. Preserve logs and host
-evidence and follow the guidance in section 3.
+主窗口有七个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
 
-主窗口有六个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
+The main window has seven tabs. Changes to Days take effect on the next scan.
 
-The main window has six tabs. Changes to Days take effect on the next scan.
-
-- 综合概览 / Overview　首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象。Read the overall verdict and next steps first, then review remediation and signs of exploitation for each CVE.
+- 综合概览 / Overview　首屏先显示漏洞修复，再显示入侵线索，分别列出三个 CVE 的修复状态和利用迹象。Read remediation and intrusion evidence separately, then review remediation and signs of exploitation for each CVE.
 - 环境检测 / Environment　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - 入侵排查 / Investigation　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - 修复方案 / Remediation　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
 - 下载配置 / Downloads　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU、EXE 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU, EXE or folder. Only verified packages needed by this machine can be imported.
-- 复验报告 / Verification　选择同名主机较早的双漏洞 result.json，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
+- 日志分析 / Log analysis　选择补充日志，复核来源和时间线。Select extra logs and review the timeline.
+- 复验报告 / Verification　选择同名主机较早的 result.json，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 主窗口可切换中文、英文和双语。报告始终双语。
 The main window supports Chinese, English and bilingual views. Reports stay bilingual.
@@ -124,11 +209,11 @@ never launch installers or reboot the host. They leave IIS and services unchange
 and do not upload results. Select Manual install for guidance at any time,
 including before downloading or after a failure.
 
-先看综合结论和处置建议，再分别看 .NET Framework 与 IIS 的修复状态和利用迹象。
+先看两行结论和处置建议，再分别看 .NET Framework、IIS 与 HTTP.sys 的修复状态和利用迹象。
 GPUI 界面还会显示 IIS 服务、磁盘组件、整机重启、加载版本、入侵线索和采集覆盖。
 查看环境检测、入侵排查、修复方案和复验报告。用滚轮或 Page Up / Page Down 翻页，Home / End 跳到首尾。
 点击“回溯”切换 7、14、30 或 90 天。再次检查时会应用新的时间范围。
-Read the overall verdict, then the remediation status and exploitation indicators
+Read both verdicts, then the remediation status and exploitation indicators
 for each CVE. Check the IIS service, disk versions, reboot, loaded versions,
 incident assessment and coverage.
 Use Environment, Investigation, Remediation and Verification to inspect evidence.
@@ -232,7 +317,7 @@ cumulative updates KB5062560, KB5062557 or KB5062572. If Windows permits, a
 single reboot can cover checkpoint KB5043080 and the next cumulative update.
 Whenever Windows prompts for a restart, reboot and rescan before continuing.
 
-2.8.10 单独下载前置包 / Download a prerequisite separately
+2.9.0 单独下载前置包 / Download a prerequisite separately
 ---------------------------------------------------------
 在“修复方案”中，每个前置 KB 单独排在目标补丁之前，标明必需或建议。
 Win32 每页最多显示 3 行，超过 3 行时翻页查看。先核对本机安装状态。
@@ -1178,22 +1263,28 @@ archive. Restrict access because results include hostnames and paths.
 
 3. 退出码与处置 / Exit codes and actions
 -----------------------------------------
-自动汇总请读取 result.json 的 Decision.Risk、Decision.RiskEn 和 Decision.ExitCode。
-分别检查 Decision.Framework（CVE-2026-142748）和 Decision.IIS（CVE-2026-105519）。
+自动汇总请分别读取 Decision.RemediationVerdict 和 Decision.IntrusionVerdict。
+每项的 State 取 PASS（绿）、REVIEW（黄）或 FAIL（红）。中英文文案为 Zh 和 En。
+旧版 Risk、RiskEn 和 ExitCode 保留供兼容，退出码不能单独作为修复结论。
+
+For automation use both verdict objects and read State, Zh and En.
+Legacy risk fields and process exit codes remain available for older consumers.
+
+分别检查 Decision.Framework（CVE-2026-142748）、Decision.IIS（CVE-2026-105519）
+和 Decision.HttpSys（CVE-2026-145705）。
 各项的 PatchState 和 Restart 表示该漏洞的补丁与重启状态。ApplicableKBs、EvidenceKBs
 给出适用与检出的更新。旧字段 Decision.PatchState、顶层 Updates 和 Restart 仅指 .NET。
-Windows 更新证据见 IISUpdates，系统修订号见 UBR。本机清单和通用对照表见第 5 节。
+Windows 更新证据见 IISUpdates 和 HttpSysUpdates，系统修订号见 UBR。本机清单和通用对照表见第 5 节。
 如导出失败，请查看窗口的错误提示，检查目录和写入权限。
-For automation, read Decision.RiskEn and Decision.ExitCode for the overall
-result. Review Decision.Framework and Decision.IIS separately. Each contains
+Review Decision.Framework, Decision.IIS and Decision.HttpSys separately. Each contains
 PatchState, Restart, ApplicableKBs and EvidenceKBs. The original Decision.PatchState,
-top-level Updates and Restart refer to .NET only. See IISUpdates for Windows
+top-level Updates and Restart refer to .NET only. See IISUpdates and HttpSysUpdates for Windows
 update evidence and UBR for the OS revision. See section 5 for the host plan and
 reference table. If export fails, check the message in the window, the output
 folder and write permissions.
 
-0  通过    确认未安装 IIS Web 服务，.NET 达标或不适用。完整条件见第 4 节。
-   Pass  IIS web service absent and .NET verified or inapplicable. See section 4.
+0  通过    确认未安装 IIS Web 服务，.NET 和 HTTP.sys 达标或不适用。完整条件见第 4 节。
+   Pass  IIS absent, .NET and HTTP.sys verified or inapplicable. See section 4.
 
 0  已修复  IIS 主机的适用更新及审计证据达标，范围内未见异常。
    Patched  Applicable updates and required audit checks verified on the IIS host. No alerts in scope.
@@ -1383,13 +1474,13 @@ and isolated weak markers alone do not raise risk. MALICIOUS_FILE at host level
 indicates a known malicious hash match. For that or CORRELATED, preserve evidence
 immediately and investigate execution and the entry point separately.
 
-内置基线日期为 2026-12-16。请单独复核后续替代更新和缺少基线的系统。
+内置基线日期为 2026-12-18。请单独复核后续替代更新和缺少基线的系统。
 权限不足、WMI 不可用、日志缺失或达到采集上限时，请查看采集缺口。
-The built-in baseline is dated 2026-12-16. Check superseding updates and systems
+The built-in baseline is dated 2026-12-18. Check superseding updates and systems
 without a matching baseline separately. Review coverage
 gaps for limited permissions, unavailable WMI, missing logs or collection limits.
 
-5. 本机清单与双漏洞补丁对照 / Host plan and minimum updates for both CVEs
+5. 本机清单与 .NET 和 IIS 补丁对照 / Host plan and .NET and IIS updates
 ---------------------------------------------------------------------------
 先确认组件，再看缺失的 KB。程序分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。
 只有 3.5 时核对 CLR 2，3.5 与 4.x 共存时分别核对 CLR 2 和 CLR 4。确认未安装某项
@@ -1450,7 +1541,8 @@ KB5137299 alone. A confirmed installation gives one applicable package and zero
 missing. An IIS host on the same OS with no applicable .NET Framework needs
 only KB5143579 or a verified equivalent.
 
-双漏洞通用对照表 / Reference for hosts affected by both CVEs
+仅 .NET 和 IIS 的通用对照表 / .NET and IIS reference
+HTTP.sys 请参阅本文开头的三项检查对照表。See the HTTP.sys table above.
 
 下表假设两项均适用且尚未安装相关更新。.NET Framework 更新修复 CVE-2026-142748，
 Windows 带外更新修复 IIS 的 CVE-2026-105519。按产品、Build 和已安装分支选行。
@@ -1672,14 +1764,14 @@ path handling risk. Keep higher targets in place.
 
 此配置仅针对兼容的 CLR 4 应用，对 CLR 2 无效。变更前备份配置和权限，记录站点和应用池设置。
 先在隔离环境验证登录、授权、重定向和核心业务，检查 IIS 和应用错误日志。
-若业务异常，限制入口访问后恢复原配置及权限并复测。打补丁并按要求重启后复扫两个漏洞，
+若业务异常，限制入口访问后恢复原配置及权限并复测。打补丁并按要求重启后复扫三个漏洞，
 经审批撤销临时防护时逐项验证并保留变更记录。
 This configuration change applies to compatible CLR 4 apps only and does not
 protect CLR 2. Back up settings and permissions and record site and pool settings.
 Test sign-in, authorization, redirects and critical workflows in isolation and
 check IIS and application errors. If services regress, restrict access, restore
 the saved settings and permissions, and repeat the checks. After patching and any
-required reboot, rescan both vulnerabilities. Verify each approved removal of a
+required reboot, rescan all three vulnerabilities. Verify each approved removal of a
 temporary protection and keep change records.
 
 为所有对外站点（含默认站点）绑定 WAF 模板，按规则名称查找虚拟补丁，确认覆盖、启用并设为拦截。

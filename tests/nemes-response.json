@@ -1,0 +1,10 @@
+[
+  {"name":"explicit block only","requests":1,"hunt":{"NewAttempts":1,"NewBlocked":1,"IIS":{"Attempts":1,"Blocked":1}},"expected":["NO_INDICATORS","BLOCKED","INCOMPLETE","BLOCKED"]},
+  {"name":"blocked and observed","requests":2,"hunt":{"NewAttempts":2,"NewBlocked":1,"IIS":{"Attempts":1,"Blocked":1},"Framework":{"Attempts":1}},"expected":["ATTEMPT","BLOCKED","INCOMPLETE","ATTEMPT"]},
+  {"name":"HTTP.sys separate from IIS","requests":1,"hunt":{"NewAttempts":1,"HttpSysCoverage":true,"HttpSys":{"Attempts":1,"Review":1}},"expected":["NO_INDICATORS","NO_INDICATORS","REVIEW","REVIEW"]},
+  {"name":"neutral ViewState and key reuse review","requests":1,"hunt":{"Shared":{"Standalone":1,"Attempts":1},"ViewState":1},"expected":["NO_INDICATORS","NO_INDICATORS","INCOMPLETE","REVIEW"]},
+  {"name":"incomplete input retains attack evidence","requests":1,"hunt":{"NewAttempts":1,"Limited":true,"IIS":{"Attempts":1,"Review":1}},"expected":["INCOMPLETE","REVIEW","INCOMPLETE","REVIEW"]},
+  {"name":"clean traffic with response context","requests":0,"hunt":{"HttpSysCoverage":true},"expected":["NO_INDICATORS","NO_INDICATORS","NO_INDICATORS","NO_INDICATORS"]},
+  {"name":"historical request counted once","requests":1,"local":true,"hunt":{"Framework":{"Attempts":1,"Existing":1}},"expected":["ATTEMPT","NO_INDICATORS","INCOMPLETE","ATTEMPT"]},
+  {"name":"IIS Defender alert cannot imply HTTP.sys exploitation","requests":0,"alert":true,"hunt":{"HttpSysCoverage":true},"expected":["NO_INDICATORS","REVIEW","NO_INDICATORS","REVIEW"]}
+]

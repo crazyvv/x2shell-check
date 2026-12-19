@@ -495,13 +495,13 @@ fn replacement(build: u32, kb: &str) -> Option<&'static str> {
 type OsUpdate = (&'static str, u32);
 
 #[derive(Clone, Copy)]
-struct IisBaseline {
+struct WindowsBaseline {
     standard: OsUpdate,
     hotpatch: Option<OsUpdate>,
     superseding: Option<OsUpdate>,
 }
 
-fn iis_baseline(build: u32, product: u32) -> Option<IisBaseline> {
+fn iis_baseline(build: u32, product: u32) -> Option<WindowsBaseline> {
     let (standard, hotpatch, superseding) = match (build, product) {
         (14393, 1..=3) => (("KB5143581", 9784), None, None),
         (17763, 1..=3) => (("KB5143582", 9625), None, None),
@@ -516,14 +516,125 @@ fn iis_baseline(build: u32, product: u32) -> Option<IisBaseline> {
         (28000, 1) => (("KB5143578", 3782), None, Some(("KB5143901", 3784))),
         _ => return None,
     };
-    Some(IisBaseline {
+    Some(WindowsBaseline {
         standard,
         hotpatch,
         superseding,
     })
 }
 
-impl IisBaseline {
+// MSRC CVRF 2026-Dec, CVE-2026-145705. HTTP.sys can be used without
+// W3SVC. The standard 105519 rollups supersede these older fixes. Keep the
+// original floor for devices on the earlier security update.
+#[derive(Clone, Copy)]
+struct HttpBaseline {
+    original: OsUpdate,
+    hotpatches: &'static [OsUpdate],
+    rollup: WindowsBaseline,
+}
+
+fn http_baseline(build: u32, product: u32) -> Option<HttpBaseline> {
+    let rollup = iis_baseline(build, product)?;
+    let (original, hotpatches): (_, &[OsUpdate]) = match rollup.standard.0 {
+        "KB5143582" => (("KB5134640", 9623), &[]),
+        "KB5143583" => (("KB5134642", 7940), &[]),
+        "KB5143584" => (("KB5133464", 6016), &[]),
+        // /help/5143588 and /help/5143994 explicitly include the December 8
+        // hotpatches. Never mix this server chain with Windows 11 build 26100.
+        "KB5143580" => (
+            ("KB5134635", 34029),
+            &[
+                ("KB5134633", 33917),
+                ("KB5143439", 33919),
+                ("KB5143588", 33922),
+                ("KB5143994", 33923),
+            ],
+        ),
+        "KB5143579" => (
+            ("KB5135566", 10248),
+            &[
+                ("KB5135659", 10185),
+                ("KB5143587", 10187),
+                ("KB5144098", 10191),
+            ],
+        ),
+        "KB5143578" => (("KB5135564", 3779), &[]),
+        _ => return None,
+    };
+    Some(HttpBaseline {
+        original,
+        hotpatches,
+        rollup,
+    })
+}
+
+impl HttpBaseline {
+    fn keys(self) -> impl Iterator<Item = OsUpdate> {
+        [self.original, self.rollup.standard]
+            .into_iter()
+            .chain(self.rollup.superseding)
+            .chain(self.hotpatches.iter().copied())
+    }
+
+    fn selected(
+        self,
+        ubr: Option<u32>,
+        inventory: &HashMap<String, Registration>,
+    ) -> WindowsBaseline {
+        let registered = |(kb, _): &OsUpdate| inventory.get(*kb).is_some_and(|r| r.qfe || r.cbs);
+        let superseding = self
+            .rollup
+            .superseding
+            .filter(registered)
+            .unwrap_or(self.rollup.standard);
+        // A known hotpatch build with no usable registration is inconclusive.
+        // An inactive registration is insufficient for a restart waiver.
+        let hotpatch = self
+            .hotpatches
+            .iter()
+            .copied()
+            .find(|u| Some(u.1) == ubr)
+            .or_else(|| self.hotpatches.iter().copied().rev().find(registered))
+            .or_else(|| self.hotpatches.first().copied());
+        WindowsBaseline {
+            standard: self.original,
+            hotpatch,
+            superseding: Some(superseding),
+        }
+    }
+
+    fn evidence(
+        self,
+        ubr: Option<u32>,
+        inventory: &HashMap<String, Registration>,
+        read: impl FnOnce(&str) -> Value,
+    ) -> (WindowsBaseline, Value) {
+        let base = self.selected(ubr, inventory);
+        let registered = |(kb, _): &OsUpdate| inventory.get(*kb).is_some_and(|r| r.qfe || r.cbs);
+        let active = base.hotpatch.filter(|(_, rev)| Some(*rev) == ubr);
+        let chosen = [active, base.superseding, Some(self.original), base.hotpatch]
+            .into_iter()
+            .flatten()
+            .find(registered)
+            .unwrap_or(self.original);
+        let mut row = read(chosen.0);
+        row["KB"] = json!(self.original.0);
+        row["Hotpatch"] = json!(self.hotpatches.contains(&chosen));
+        if row["Found"] == false && self.hotpatches.iter().any(registered) {
+            row["EvidenceConflict"] = json!(true);
+        }
+        (base, row)
+    }
+
+    fn report(self, build: u32, selected: WindowsBaseline) -> Value {
+        let mut value = selected.report(build);
+        value["TargetKB"] = json!(self.rollup.standard.0);
+        value["HotpatchKBs"] = json!(self.hotpatches.iter().map(|u| u.0).collect::<Vec<_>>());
+        value
+    }
+}
+
+impl WindowsBaseline {
     // Verified cumulative hotpatches only. See Microsoft Support /help/5143994
     // (Server 2025 includes KB5143588) and /help/5144098 (client includes
     // KB5143587). Require exact registration as well as this running revision.
@@ -1321,7 +1432,8 @@ fn updates(
     wmi: Option<&WMIConnection>,
     events: &[Event],
     kbs: &[&str],
-    iis: Option<IisBaseline>,
+    iis: Option<WindowsBaseline>,
+    http: Option<HttpBaseline>,
     boot: Option<DateTime<Utc>>,
 ) {
     let build = s.data["Build"].as_u64().unwrap_or_default() as u32;
@@ -1345,6 +1457,11 @@ fn updates(
             inventory.entry(kb.to_owned()).or_default();
         }
     }
+    if let Some(base) = http {
+        for (kb, _) in base.keys() {
+            inventory.entry(kb.to_owned()).or_default();
+        }
+    }
     let mut complete = !s.data["GapGuide"]
         .as_array()
         .is_some_and(|g| g.iter().any(|row| row["Area"] == "Update"));
@@ -1365,7 +1482,8 @@ fn updates(
         s.gap("Update", "无法读取本机 QFE 补丁清单");
     }
     let mut stack = ServicingStack::default();
-    let check_stack = matches!(build, 17763 | 20348) && !s.data["IISBaseline"].is_null();
+    let check_stack =
+        matches!(build, 17763 | 20348) && (http.is_some() || !s.data["IISBaseline"].is_null());
     if cbs_records(
         s,
         &mut inventory,
@@ -1398,6 +1516,15 @@ fn updates(
             s.data["IISRestart"] = json!(base.restart(&row, ubr));
             s.data["IISUpdates"] = json!([row]);
         }
+    }
+    if let Some(base) = http {
+        let ubr = s.data["UBR"].as_u64().and_then(|n| u32::try_from(n).ok());
+        let (selected, row) = base.evidence(ubr, &inventory, |id| {
+            update_row(id, build, &inventory, events, boot, s.until, complete)
+        });
+        s.data["HttpSysBaseline"] = base.report(build, selected);
+        s.data["HttpSysRestart"] = json!(selected.restart(&row, ubr));
+        s.data["HttpSysUpdates"] = json!([row]);
     }
     if kbs.is_empty() {
         return;
@@ -1583,6 +1710,7 @@ fn patch_timeline(data: &Value) -> Value {
     for (source, cve) in [
         ("Updates", "CVE-2026-142748"),
         ("IISUpdates", "CVE-2026-105519"),
+        ("HttpSysUpdates", "CVE-2026-145705"),
     ] {
         for row in data[source].as_array().into_iter().flatten() {
             let kb = row["KB"].as_str().unwrap_or("?");
@@ -1601,7 +1729,12 @@ fn patch_timeline(data: &Value) -> Value {
                     "Current registration unverified".to_owned(),
                 )
             } else if row["Hotpatch"] == true {
-                if data["IISRestart"] == "NOT_REQUIRED" {
+                let restart = if source == "HttpSysUpdates" {
+                    "HttpSysRestart"
+                } else {
+                    "IISRestart"
+                };
+                if data[restart] == "NOT_REQUIRED" {
                     (
                         "已核实热补丁，无需重启",
                         "Verified hotpatch. No restart required.".to_owned(),
@@ -1718,6 +1851,20 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
     if scope == "NOT_APPLICABLE" {
         s.data["IISRestart"] = json!("NOT_APPLICABLE");
     }
+    let consistent = s.data["HostProfile"]["State"] != "CONFLICT";
+    let http = http_baseline(build, product).filter(|_| consistent);
+    s.data["HttpSysScope"] = json!(if http.is_some() {
+        "APPLICABLE"
+    } else if consistent && build == 14393 && matches!(product, 1..=3) {
+        s.data["HttpSysRestart"] = json!("NOT_APPLICABLE");
+        "NOT_APPLICABLE"
+    } else {
+        "UNKNOWN"
+    });
+    if let Some(base) = http {
+        let ubr = s.data["UBR"].as_u64().and_then(|n| u32::try_from(n).ok());
+        s.data["HttpSysBaseline"] = base.report(build, base.selected(ubr, &HashMap::new()));
+    }
     s.data["IISMaintenance"] = Value::Null;
     // Only installed components qualify for optional maintenance guidance.
     let iis = if (scope == "APPLICABLE"
@@ -1734,7 +1881,7 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
         iis.filter(|_| scope == "APPLICABLE")
             .map(|base| base.report(build))
     );
-    if matches!(build, 17763 | 20348) && !s.data["IISBaseline"].is_null() {
+    if matches!(build, 17763 | 20348) && (http.is_some() || !s.data["IISBaseline"].is_null()) {
         s.data["ServicingStackRevision"] = Value::Null;
     } else if build == 14393
         && (!s.data["IISBaseline"].is_null()
@@ -1746,7 +1893,7 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
         // .NET 4.8 separately, including when IIS is absent.
         s.data["ServicingStackRevision"] = json!(super::package_inventory::active_14393_ssu());
     }
-    if net.is_some() || iis.is_some() {
+    if net.is_some() || iis.is_some() || http.is_some() {
         if s.expired() {
             s.gap("Update", "超时未采集");
         } else {
@@ -1756,6 +1903,7 @@ pub(super) fn collect_updates(s: &mut Scan, events: &[Event], host: Inventory) {
                 events,
                 net.map_or(&[][..], |base| base.kbs),
                 iis,
+                http,
                 boot,
             );
         }
@@ -2064,6 +2212,44 @@ mod tests {
                     assert!(baseline(build, product, net, true).is_none());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn http_sys_roots_and_successors_require_the_correct_product() {
+        for (build, product, original, oob) in [
+            (17763, 3, "KB5134640", "KB5143582"),
+            (19044, 1, "KB5134642", "KB5143583"),
+            (20348, 2, "KB5133464", "KB5143584"),
+            (26100, 3, "KB5134635", "KB5143580"),
+            (26100, 1, "KB5135566", "KB5143579"),
+            (26200, 1, "KB5135566", "KB5143579"),
+            (26300, 1, "KB5135566", "KB5143579"),
+            (28000, 1, "KB5135564", "KB5143578"),
+        ] {
+            let base = http_baseline(build, product).unwrap();
+            let mut inv = HashMap::new();
+            let selected = base.selected(None, &inv);
+            assert_eq!(selected.standard.0, original);
+            assert_eq!(selected.superseding.unwrap().0, oob);
+            for &(id, rev) in base.hotpatches {
+                inv.insert(
+                    id.to_owned(),
+                    Registration {
+                        qfe: true,
+                        ..Default::default()
+                    },
+                );
+                let (selected, row) = base.evidence(Some(rev), &inv, |id| {
+                    update_row(id, build, &inv, &[], None, Utc::now(), true)
+                });
+                assert_eq!(row["EvidenceKB"], id);
+                assert_eq!(selected.restart(&row, Some(rev)), "NOT_REQUIRED");
+                assert_eq!(selected.restart(&row, Some(rev + 1)), "UNKNOWN");
+            }
+        }
+        for (build, product) in [(14393, 3), (14393, 1), (20348, 1), (26300, 3), (17763, 0)] {
+            assert!(http_baseline(build, product).is_none());
         }
     }
 
@@ -2482,7 +2668,7 @@ mod tests {
         assert_eq!(timeline.success.unwrap().record, 8);
     }
     #[test]
-    fn shared_dual_cve_decisions_and_package_sets() {
+    fn shared_three_cve_decisions_and_package_sets() {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("../../tests/nemes-dual.json")).unwrap();
         let boot = dmtf_time("20261214130000.000000+000").unwrap();
@@ -2496,7 +2682,7 @@ mod tests {
             let net4 = line != "未安装";
             let net = baseline(build, product, line, net35);
             let mut d = json!({
-                "Elevated":true, "Build":build, "UBR":case["ubr"],
+                "Elevated":true, "Build":build, "ProductType":product, "UBR":case["ubr"],
                 "Net35":net35,"Net35Known":true,"Net4":line,"Net4Installed":net4,
                 "FrameworkInstalled":net35 || net4,
                 "AspNet":if web && (net35 || net4) { "有相关配置" } else { "未知" },
@@ -2565,6 +2751,19 @@ mod tests {
                 d["IISUpdates"] = json!([row]);
                 d["IISBaseline"] = os.report(build);
             }
+            if let Some(base) = http_baseline(build, product) {
+                let ubr = case["ubr"].as_u64().map(|v| v as u32);
+                let (selected, row) = base.evidence(ubr, &inventory, |id| {
+                    update_row(id, build, &inventory, &events, Some(boot), now, complete)
+                });
+                d["HttpSysScope"] = json!("APPLICABLE");
+                d["HttpSysRestart"] = json!(selected.restart(&row, ubr));
+                d["HttpSysBaseline"] = base.report(build, selected);
+                d["HttpSysUpdates"] = json!([row]);
+            } else {
+                assert_eq!(build, 14393);
+                d["HttpSysScope"] = json!("NOT_APPLICABLE");
+            }
             if let Some(area) = case["gap"].as_str() {
                 d["GapGuide"] = json!([{"Area":area}]);
             }
@@ -2579,12 +2778,17 @@ mod tests {
                 "{}",
                 case["name"]
             );
+            assert_eq!(
+                result["HttpSys"]["PatchState"], case["httpStatus"],
+                "{}",
+                case["name"]
+            );
             assert_eq!(result["ExitCode"], case["exit"], "{}", case["name"]);
             assert_eq!(result["Plan"], case["plan"], "{}", case["name"]);
             if let Some(state) = case["restart"].as_str() {
                 assert_eq!(result["IIS"]["Restart"], state);
             }
-            for cve in ["Framework", "IIS"] {
+            for cve in ["Framework", "IIS", "HttpSys"] {
                 if result[cve]["PatchState"] == "NOT_APPLICABLE" {
                     assert_eq!(result[cve]["ApplicableKBs"], "");
                     assert_eq!(result[cve]["EvidenceKBs"], "");

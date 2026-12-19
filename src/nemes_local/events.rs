@@ -577,8 +577,27 @@ fn auxiliary_review(s: &mut Scan, event: &Event) {
             _ => return,
         };
         let Some(indicator) = indicator else {
+            // WFP 5156 is prefiltered to the built-in set. Never interpolate
+            // values from operator files in Windows event service queries.
+            let source = match event.id {
+                3 => s
+                    .iocs
+                    .network(field("DestinationHostname"), field("DestinationIp")),
+                22 => s.iocs.network(field("QueryName"), ""),
+                _ => None,
+            };
+            if let Some(source) = source {
+                super::exposure::hit(s);
+                details["Signal"] = json!("CustomIOC");
+                details["IocSource"] = json!(source);
+                s.finding_en("Process",
+                    "域名查询或外联目标命中本地情报，请复核原始事件与进程用途",
+                    "A DNS query or outbound destination matched a local indicator. Review the event and process.",
+                    &format!("{} #{}", event.channel, event.record), Some(event.at), details);
+            }
             return;
         };
+        details["IocSource"] = json!("Microsoft");
         details["Indicator"] = json!(indicator);
         if worker_name(image) {
             kind = "Process";
@@ -1314,6 +1333,37 @@ mod tests {
         );
         assert_eq!(scan.data["Counts"]["Incident"], 0);
         assert!(!scan.data["Findings"].to_string().contains("private"));
+    }
+
+    #[test]
+    fn custom_network_hits_keep_provenance_without_leaking_list_or_assigning_a_cve() {
+        let mut scan = Scan::new(Default::default(), r"C:\Windows".into());
+        scan.iocs.read("ip", "192.0.2.3");
+        scan.iocs.read("domain", "example.test");
+        let net =
+            r#"<Data Name="Initiated">true</Data><Data Name="DestinationIp">192.0.2.3</Data>"#;
+        let dns = r#"<Data Name="QueryName">EXAMPLE.TEST.</Data>"#;
+        for event in [
+            auxiliary("Sysmon3", 3, "Microsoft-Windows-Sysmon", net),
+            auxiliary(
+                "Sysmon3",
+                3,
+                "Microsoft-Windows-Sysmon",
+                &net.replace("true", "false"),
+            ),
+            auxiliary("Sysmon22", 22, "Microsoft-Windows-Sysmon", dns),
+            auxiliary("Sysmon22", 22, "Other", dns),
+        ] {
+            review(&mut scan, &event);
+        }
+        assert_eq!(scan.data["IocSummary"]["Hits"], 2);
+        let rows = &scan.data["Findings"];
+        assert_eq!(rows[0]["Details"]["Signal"], "CustomIOC");
+        assert_eq!(rows[0]["Details"]["IocSource"], "ioc-ip.txt");
+        assert_eq!(rows[1]["Details"]["IocSource"], "ioc-domain.txt");
+        assert!(rows[1]["Details"]["CVE"].is_null());
+        assert!(!rows.to_string().to_lowercase().contains("example.test"));
+        assert!(!rows.to_string().contains("192.0.2.3"));
     }
 
     #[test]

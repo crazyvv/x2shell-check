@@ -1,0 +1,16 @@
+[
+  {"case":"updates verified with incomplete audit","audit":"INCOMPLETE","fix":"PASS","review":"REVIEW"},
+  {"case":"updates verified with clean audit","audit":"NO_INDICATORS","fix":"PASS","review":"PASS"},
+  {"case":"verified update plus strong host evidence","audit":"CORRELATED","fix":"PASS","review":"FAIL"},
+  {"case":"verified update plus known file","audit":"MALICIOUS_FILE","fix":"PASS","review":"FAIL"},
+  {"case":"unconfirmed activity and hotpatch","audit":"REVIEW","http":["PATCHED","NOT_REQUIRED"],"fix":"PASS","review":"REVIEW"},
+  {"case":"explicit block only","audit":"BLOCKED","fix":"PASS","review":"REVIEW"},
+  {"case":"attempt not linked to execution","audit":"ATTEMPT","fix":"PASS","review":"REVIEW"},
+  {"case":"missing OS fix on non-IIS host","iis":["NOT_APPLICABLE","NOT_APPLICABLE"],"http":["VULNERABLE_UNPATCHED","UNKNOWN"],"audit":"NO_INDICATORS","fix":"FAIL","review":"PASS"},
+  {"case":"incomplete reboot proof","http":["PATCHED","UNKNOWN"],"audit":"NO_INDICATORS","fix":"REVIEW","review":"PASS"},
+  {"case":"one pending reboot","iis":["PATCHED_PENDING_RESTART","PENDING"],"audit":"NO_INDICATORS","fix":"FAIL","review":"PASS"},
+  {"case":"loaded component still old","net":["PATCHED_STALE_WORKER","VERIFIED"],"audit":"INCOMPLETE","fix":"FAIL","review":"REVIEW"},
+  {"case":"missing evidence cannot cancel known gap","net":["UNKNOWN","UNKNOWN"],"http":["VULNERABLE_UNPATCHED","UNKNOWN"],"audit":"CORRELATED","fix":"FAIL","review":"FAIL"},
+  {"case":"unknown state never clears","net":["UNKNOWN","UNKNOWN"],"audit":"UNKNOWN","fix":"REVIEW","review":"REVIEW"},
+  {"case":"outside scope","net":["NOT_APPLICABLE","NOT_APPLICABLE"],"iis":["NOT_APPLICABLE","NOT_APPLICABLE"],"http":["NOT_APPLICABLE","NOT_APPLICABLE"],"audit":"NO_INDICATORS","fix":"PASS","review":"PASS"}
+]

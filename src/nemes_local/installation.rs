@@ -258,7 +258,7 @@ pub(super) fn build(data: &Value, items: &[Value]) -> Value {
     let missing = &plan["MissingKBs"];
     let unverified = &plan["UnverifiedKBs"];
     let pending = items.iter().any(|r| r["State"] == "PENDING")
-        || ["Framework", "IIS"]
+        || ["Framework", "IIS", "HttpSys"]
             .iter()
             .any(|&key| decision[key]["Restart"] == "PENDING")
         || (ids(missing).next().is_some()

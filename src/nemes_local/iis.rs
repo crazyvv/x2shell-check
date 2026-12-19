@@ -326,7 +326,7 @@ fn installation(s: &mut Scan) {
     }
 }
 
-fn decode_xml(bytes: &[u8]) -> anyhow::Result<String> {
+pub(super) fn decode_xml(bytes: &[u8]) -> anyhow::Result<String> {
     let le = bytes.starts_with(&[0xff, 0xfe]);
     if le || bytes.starts_with(&[0xfe, 0xff]) {
         anyhow::ensure!(bytes.len().is_multiple_of(2), "invalid UTF-16");
@@ -345,7 +345,7 @@ fn decode_xml(bytes: &[u8]) -> anyhow::Result<String> {
     }
 }
 
-fn read_config(path: &Path) -> anyhow::Result<Option<String>> {
+pub(super) fn read_config(path: &Path) -> anyhow::Result<Option<String>> {
     const LIMIT: u64 = 16 * 1024 * 1024;
     let path = safe_path(path, true)?;
     let file = match File::open(path) {
@@ -359,7 +359,7 @@ fn read_config(path: &Path) -> anyhow::Result<Option<String>> {
     decode_xml(&bytes).map(Some)
 }
 
-fn parse_xml(text: &str) -> Result<Document<'_>, roxmltree::Error> {
+pub(super) fn parse_xml(text: &str) -> Result<Document<'_>, roxmltree::Error> {
     Document::parse_with_options(
         text,
         ParsingOptions {

@@ -2,7 +2,7 @@
 
 <#
 .SYNOPSIS
-  NemesIIS local security check / NemesIIS 本机安全自查（CVE-2026-142748 / CVE-2026-105519）
+  NemesIIS local security check / NemesIIS 本机安全自查（CVE-2026-142748 / CVE-2026-105519 / CVE-2026-145705）
 .DESCRIPTION
   Before you start / 运行前
   Run as administrator in 64-bit Windows PowerShell 5.1 or PowerShell 7 on the Windows host under review.
@@ -25,18 +25,18 @@
   Read the results / 查看结果
   Each run creates a folder next to the script by default. The name includes the host, UTC time and a short ID.
   每次运行默认在脚本所在目录下新建独立子目录，命名格式为 NemesIIS-主机名-UTC 时间-短编号。
-  Open report.html first for the overall risk, coverage gaps and recommended actions.
-  先打开 report.html 查看综合等级、采集缺口与处置建议。
+  Open report.html and read remediation first, then the independent intrusion check.
+  打开 report.html 先确认漏洞修复，再核对入侵线索。两项分别显示通过、待确认或需处理。
   Use summary.csv for fleet reporting and result.json for evidence review. Restrict access to host and path details.
   使用 summary.csv 汇总各主机结果，使用 result.json 复核证据。报告含主机及路径信息，请限制访问。
 
   Interpretation / 如何判读
-  Check Decision.Framework (CVE-2026-142748) and Decision.IIS (CVE-2026-105519) independently.
-  分别查看 Decision.Framework（.NET 漏洞）和 Decision.IIS（Windows IIS 漏洞）。原 PatchState、Updates 和 Restart 字段仍指 .NET。
-  The overall risk includes both checks and shared incident evidence. IIS Express and Visual Studio require separate review.
-  综合等级考虑两项检查和共用入侵线索。IIS Express 与 Visual Studio 请另行核查。
-  NOT_APPLICABLE means that the corresponding component (.NET Framework or Windows IIS Web Server) is confirmed absent.
-  NOT_APPLICABLE 表示已确认未安装对应组件（.NET Framework 或 Windows IIS Web 服务器）。
+  Check Decision.Framework (CVE-2026-142748), Decision.IIS (CVE-2026-105519) and Decision.HttpSys (CVE-2026-145705).
+  分别查看 Decision.Framework（.NET 漏洞）、Decision.IIS（Windows IIS 漏洞）和 Decision.HttpSys（HTTP.sys 漏洞）。原 PatchState、Updates 和 Restart 字段仍指 .NET。
+  Read Decision.RemediationVerdict and Decision.IntrusionVerdict separately. IIS Express and Visual Studio require separate review.
+  修复与入侵排查结论各有 State、Zh、En 三个字段。IIS Express 与 Visual Studio 请另行核查。
+  NOT_APPLICABLE indicates verified component absence or a Windows release outside the affected HTTP.sys product list.
+  NOT_APPLICABLE 表示确认未安装对应组件或此 Windows 版本未列入 HTTP.sys 受影响范围。
   NOT_REQUIRED identifies a verified IIS hotpatch that takes effect without a reboot.
   NOT_REQUIRED 仅指已核实的免重启 IIS 热补丁。
   Decision.Plan.KBs lists applicable updates. CoveredKBs lists actual installed packages. MissingKBs lists missing baseline updates. Check prerequisites and applicability before installation.
@@ -73,6 +73,7 @@
   单凭这些标志无法确认本次补丁仍需重启。
 
   Exit codes / 退出码
+  Use the two verdicts above for sign-off. 请按上述两项结论分别验收，退出码保留供旧版汇总使用。
   0 Pass（通过）/ Patched（已修复）   1 High（高危）   2 Review（补丁或入侵线索待核实）   3 Failed（运行失败）
   4 Elevated（较高）   5 Critical（紧急）   6 Warning（警告）
 .PARAMETER CompareReport
@@ -100,6 +101,11 @@
   Extra log folders / 补充日志目录
   Supply one or more absolute local paths to additional IIS W3C log directories.
   可指定一个或多个本地绝对路径，补充 IIS W3C 日志目录。
+.PARAMETER HuntLogs
+  Optional local WAF and proxy files or folders for this host. Supply up to 16 paths.
+  可选，仅选择本机的 WAF 或代理日志文件或目录，最多 16 个路径。支持 UTF-8 W3C、CSV、JSON、JSONL 和单流 GZ。
+  Use one record per line and UTC timestamps. Review blocked requests separately from host evidence.
+  每行一条记录，建议使用 UTC 时间。按来源、站点和响应结果核对时间线。拦截记录不能证明利用成功。
 .PARAMETER MaxLogMB
   Log size limit / 日志读取上限
   Apply a separate limit of 1 to 8192 MiB to IIS access logs and HTTPERR logs. The default is 256 MiB each.
@@ -245,6 +251,7 @@ param(
     [string]$CompareReport,
     [string[]]$WebRoot = @(),
     [string[]]$LogPath = @(),
+    [string[]]$HuntLogs = @(),
     [ValidateRange(1,8192)][int]$MaxLogMB = 256,
     [ValidateRange(100,1000000)][int]$MaxFiles = 50000,
     [ValidateRange(100,500000)][int]$MaxEvents = 20000,
@@ -318,6 +325,7 @@ $NemesLabelsZh = [ordered]@{
         NO_WORKER='无运行中的工作进程'
     }
     IncidentState = @{
+        BLOCKED='仅见明确拦截的请求'
         CORRELATED='高度疑似入侵，需应急复核'
         MALICIOUS_FILE='命中已知恶意文件哈希'
         REVIEW='主机线索待复核'
@@ -365,6 +373,8 @@ $NemesLabelsZh = [ordered]@{
         Incident='关联入侵线索，需应急复核'; Inventory='清单记录，供核对'
     }
     Area = @{
+        Hunt='多来源日志'
+        HttpSysScope='HTTP.sys 响应证据'
         TraceScope='时序关联范围'
         AuthScope='授权上下文'
         Security5156='安全日志中命中目标 IP 的连接'
@@ -385,6 +395,7 @@ $NemesLabelsZh = [ordered]@{
         DefenderScope='Defender 历史记录范围'
     }
     Signal = @{
+        CustomIOC='自定义情报命中'
         AuthAnomalyIIS='IIS 匿名访问线索'
         Connection='工作进程外联命中'
         Drop='可疑文件线索'
@@ -408,6 +419,7 @@ $NemesLabelsZh = [ordered]@{
         RequestFramework='运行时编译相关请求'
     }
     Details = @{
+        IocSource='情报来源'
         Occurrences='记录数'
         AuthUnavailable='授权信息不足'
         KeyExposure='配置访问线索，未证实密钥泄露'
@@ -582,6 +594,15 @@ $NemesEnglish = @{
     '未安装 IIS Web 角色和 W3SVC，无工作进程。仍建议保持 Windows 更新。' = 'The IIS Web Server role and W3SVC are absent with no workers. Keep Windows up to date.'
     '无法确定 IIS 服务适用性，请核实 Web 角色、W3SVC、工作进程及权限。' = 'IIS applicability is uncertain. Verify the Web Server role, W3SVC, workers and access rights.'
     '当前系统没有匹配的 IIS 补丁基线，请核对微软公告及支持范围。' = 'No matching IIS patch baseline for this OS. Check Microsoft guidance and support status.'
+    'HTTP.sys 更新和 Windows 版本已核实' = 'HTTP.sys update and Windows version verified'
+    'Windows 版本低于 HTTP.sys 修复基线' = 'Windows version below the HTTP.sys fix baseline'
+    'HTTP.sys 补丁状态待核实' = 'HTTP.sys patch status unverified'
+    '微软受影响产品列表未列出 Windows 版本 14393，本项不涉及。' = 'Windows build 14393 is outside the affected product list published by Microsoft.'
+    '已核实 HTTP.sys 热补丁和对应系统版本，本项无需重启。' = 'Verified HTTP.sys hotpatch and active Windows revision. No reboot is required for this fix.'
+    'HTTP.sys 更新安装晚于本次启动，请安排整机重启并复查。' = 'The HTTP.sys update was installed after the last boot. Reboot the host and rescan.'
+    'Windows 版本低于 HTTP.sys 修复基线。即使未安装 IIS，也请安装适用的 Windows 累积更新并整机重启。' = 'Windows is below the HTTP.sys fix baseline. Install the applicable cumulative Windows update and reboot even if IIS is absent.'
+    '核对 HTTP.sys 所在 Windows 版本、适用更新和重启记录。未安装 IIS 也需独立核实。' = 'Verify the Windows version, applicable HTTP.sys update and restart history, even if IIS is absent.'
+    '全部适用更新和重启要求均已核实。请保留报告并复核历史审计覆盖。' = 'All applicable updates and reboot requirements are verified. Retain the report and check historical audit coverage.'
     'IIS 更新和 Windows 版本已核实' = 'IIS update and Windows version verified'
     'Windows 版本低于 IIS 修复基线' = 'Windows build below the IIS fix'
     '不涉及' = 'Not affected'
@@ -631,6 +652,10 @@ $NemesEnglish = @{
     '跳过 Windows 兼容性目录联接，目标已在辅助目录扫描范围内' = 'Skipped a Windows compatibility junction whose target is already in scope.'
     '近期 ASP.NET 编译元数据，供核对部署记录' = 'Recent ASP.NET compilation metadata. Check deployment records.'
     'ASP.NET 编译元数据中的虚拟路径出现多项异常特征' = 'The virtual path in ASP.NET compilation metadata contains multiple suspicious indicators.'
+    '部分本地情报文件或条目不可读、无效或超限，已跳过' = 'Some local indicator files or entries were unreadable, invalid or over the limit and were skipped.'
+    '部分认证、授权或 MachineKey 配置不可读、引用外部配置或超限' = 'Some authentication, authorization or MachineKey sections were unreadable, external or over the limit.'
+    '文件 SHA-256 命中本地情报，请复核文件来源' = 'The file SHA-256 matched a local indicator. Review its origin.'
+    '域名查询或外联目标命中本地情报，请复核原始事件与进程用途' = 'A DNS query or outbound destination matched a local indicator. Review the event and process.'
     '文件 SHA-256 与微软公布的 NemesIIS 相关恶意文件完全匹配' = 'The SHA-256 matches a malicious file linked to NemesIIS by Microsoft.'
     '无法读取本机更新事件 19、20 和 43' = 'Cannot read Windows Update events 19, 20 and 43.'
     '更新记录不完整或相互冲突' = 'Update evidence is incomplete or inconsistent.'
@@ -662,6 +687,24 @@ $NemesEnglish = @{
     '部分检查有缺口' = 'Partial coverage'
     '范围内未发现入侵线索' = 'No indicators found in scope'
     '审计证据不足' = 'Insufficient audit evidence'
+    '补丁修复完成，仅见被拦截的请求' = 'Patching complete, only blocked requests observed'
+    '补丁修复完成，存在攻击尝试，入侵线索待核实' = 'Patching complete, review attempted attacks for possible impact'
+    '仅见明确的拦截记录。核对同一时段的源站和其他入口，拦截一条请求不能排除其他尝试。' = 'Only explicit blocks were observed. Check origin logs and other entry points for the same period. A block does not rule out other attempts.'
+    '疑似异常的 HTTP.sys 响应。保全代理和源站日志，核对请求范围、响应边界与返回内容，评估敏感数据是否外泄。' = 'Possible anomalous HTTP.sys response. Preserve proxy and origin logs. Verify the requested range, response bounds and content, then assess potential data exposure.'
+    '核对 HTTP.sys 使用情况和代理、源站响应记录。仅凭访问日志无法确认内存泄露。' = 'Review HTTP.sys usage and proxy and origin responses. Access logs alone cannot establish memory disclosure.'
+    '缺少可核对的 HTTP/2 范围请求和响应字段。请补充同一时段的代理或网关日志。' = 'HTTP/2 range request and response evidence is incomplete. Collect proxy or gateway logs for the same period.'
+    '核对请求与源站响应，结合编译、页面变更和工作进程活动复查。' = 'Check origin responses against compilation events, page changes and worker activity.'
+    '核实同一资源的身份、授权策略与源站响应，排除正常登录和重定向。' = 'Verify identity, authorization policy and origin responses for the same resource. Account for normal sign-ins and redirects.'
+    '仅见日志线索，不能据此认定利用成功。' = 'Log indicators alone do not establish successful exploitation.'
+    '复核共享 MachineKey 的应用边界和访问权限。如确认泄露，协调轮换密钥并使旧票据失效。' = 'Review which applications share MachineKey material and who has access. If exposure is confirmed, coordinate rotation and invalidate old tickets.'
+    '复核 ViewState 异常与发布记录、请求校验失败和会话活动。如确认密钥泄露，协调轮换。' = 'Compare ViewState anomalies with deployments, request validation failures and session activity. Coordinate key rotation if disclosure is confirmed.'
+    '请补充缺失时段的日志，检查字段和读取上限，再复核来源和时间线。' = 'Collect logs from missing periods, verify fields and read limits, then review sources and the timeline.'
+    'HTTP.sys 响应证据' = 'HTTP.sys response evidence'
+    '多来源日志' = 'Multi-source logs'
+    '部分补充日志无法读取、解析或超出分析及显示上限' = 'Some log records were unreadable, malformed or beyond analysis or display limits.'
+    '仅见明确拦截的请求' = 'Only explicitly blocked requests observed'
+    '情报来源' = 'Indicator source'
+    '自定义情报命中' = 'Custom indicator match'
     '仅见可疑请求' = 'Suspicious requests only'
     '主机线索待复核' = 'Host findings need review'
     '命中已知恶意文件哈希' = 'Known malicious file hash matched'
@@ -918,6 +961,7 @@ $NemesEnglish = @{
     '没有可读的站点日志目录' = 'No readable site log directory was found.'
     '没有可读的 HTTPERR 目录' = 'No readable HTTPERR directory was found.'
     '压缩日志未展开' = 'Compressed logs were not extracted.'
+    'GZ 仅用于补充分析，不计入 W3C 连续覆盖' = 'GZ logs are supplemental and do not establish continuous W3C coverage.'
     '已达到日志字节上限' = 'The log byte limit was reached.'
     '读取日志失败' = 'Could not read a log file.'
     '回溯窗口内没有可解析记录，无法验证覆盖' = 'No records could be parsed within the review period. Coverage is unverified.'
@@ -994,8 +1038,10 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.8.10'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-16'
-        CVEs = @('CVE-2026-142748','CVE-2026-105519'); UBR = $null; ServicingStackRevision = $null
+        ToolVersion = '2.9.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
+        CVEs = @('CVE-2026-142748','CVE-2026-105519','CVE-2026-145705'); UBR = $null; ServicingStackRevision = $null
+        HttpSysBaseline = $null; HttpSysUpdates = @(); HttpSysRestart = 'UNKNOWN'
+        Exposure = @{}; IocSummary = @{}; Hunt = @{}
         IISBaseline = $null; IISMaintenance = $null; IISUpdates = @(); IISRestart = 'UNKNOWN'
         Host = [Environment]::MachineName; StartUtc = $now.ToString('o'); Days = $Days
         SinceUtc = $now.AddDays(-$Days).ToString('o'); PSVersion = "$($PSVersionTable.PSVersion)"
@@ -1214,6 +1260,13 @@ function New-PatchDecision($Cve,$State,$Restart,$Advice,$Base,$Updates,$Minimum,
             UNKNOWN { $meaning='IIS 补丁状态待核实' }
         }
     }
+    if ($Cve -eq 'CVE-2026-145705') {
+        switch ($State) {
+            PATCHED { $meaning='HTTP.sys 更新和 Windows 版本已核实' }
+            VULNERABLE_UNPATCHED { $meaning='Windows 版本低于 HTTP.sys 修复基线' }
+            UNKNOWN { $meaning='HTTP.sys 补丁状态待核实' }
+        }
+    }
     $boot=$NemesLabelsZh.Restart[$Restart]
     $evidence=@(foreach ($u in $Updates) {
         if ($u.Found) { if ($u.EvidenceKB) { $u.EvidenceKB } else { $u.KB } }
@@ -1376,8 +1429,30 @@ function Get-IisDecision($Data) {
             else { '无法确定 IIS 服务适用性，请核实 Web 角色、W3SVC、工作进程及权限。' }
         return New-PatchDecision 'CVE-2026-105519' $scope $scope $advice $null @() '' ''
     }
-    $base=$Data.IISBaseline
-    $row=if ($Data.IISUpdates.Count) { $Data.IISUpdates[0] }
+    Get-NemesWindowsDecision $Data
+}
+
+function Get-HttpSysDecision($Data,$Iis) {
+    if ($Data.HttpSysScope -eq 'NOT_APPLICABLE') {
+        $decision=New-PatchDecision 'CVE-2026-145705' 'NOT_APPLICABLE' 'NOT_APPLICABLE' '微软受影响产品列表未列出 Windows 版本 14393，本项不涉及。' $null @() '' ''
+        $target=''
+    } else {
+        $decision=Get-NemesWindowsDecision $Data -HttpSys
+        $row=if ($Data.HttpSysUpdates.Count) { $Data.HttpSysUpdates[0] }
+        $target=if (!$Iis.ApplicableKBs -and ($row.EvidenceKB -eq $decision.ApplicableKBs -or $row.Hotpatch)) { $decision.ApplicableKBs }
+            else { $Data.HttpSysBaseline.TargetKB }
+    }
+    Add-Member -InputObject $decision -NotePropertyName TargetKB -NotePropertyValue ([string]$target)
+    $decision
+}
+
+function Get-NemesWindowsDecision($Data,[switch]$HttpSys) {
+    if ($HttpSys) {
+        $cve='CVE-2026-145705'; $base=$Data.HttpSysBaseline; $updates=$Data.HttpSysUpdates; $activation=$Data.HttpSysRestart
+    } else {
+        $cve='CVE-2026-105519'; $base=$Data.IISBaseline; $updates=$Data.IISUpdates; $activation=$Data.IISRestart
+    }
+    $row=if ($updates.Count) { $updates[0] }
     $kb=if ($base.KBs.Count) { $base.KBs[0] }
     $hot=$row.EvidenceKB -and $row.EvidenceKB -eq $base.HotpatchKB
     $successor=$row.EvidenceKB -and $row.EvidenceKB -eq $base.SupersedingKB
@@ -1388,14 +1463,14 @@ function Get-IisDecision($Data) {
     $pattern="^10\.0\.$build\.(\d+)$"
     $floor=if ($minimum -match $pattern) { [long]$Matches[1] }
     $hotFloor=if ($base.HotpatchMinimum -match $pattern) { [long]$Matches[1] }
-    $valid=$Data.IISUpdates.Count -eq 1 -and $kb -and $row.KB -eq $kb -and $row.Found -eq $true -and
+    $valid=$updates.Count -eq 1 -and $kb -and $row.KB -eq $kb -and $row.Found -eq $true -and
         $row.CurrentState -eq 'INSTALLED' -and ($row.EvidenceKB -eq $kb -or $hot -or $successor) -and
         ([bool]$row.Hotpatch -eq $hot) -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false
     $restart='UNKNOWN'
     if ($valid -and $Data.Elevated) {
-        if ($hot -and $Data.IISRestart -eq 'NOT_REQUIRED' -and $null -ne $ubr -and $ubr -eq $floor) { $restart='NOT_REQUIRED' }
-        elseif (!$hot -and $Data.IISRestart -eq 'VERIFIED' -and $row.BootRelation -eq 'BEFORE_BOOT') { $restart='VERIFIED' }
-        elseif (!$hot -and $Data.IISRestart -eq 'PENDING' -and $row.BootRelation -eq 'AFTER_BOOT') { $restart='PENDING' }
+        if ($hot -and $activation -eq 'NOT_REQUIRED' -and $null -ne $ubr -and $ubr -eq $floor) { $restart='NOT_REQUIRED' }
+        elseif (!$hot -and $activation -eq 'VERIFIED' -and $row.BootRelation -eq 'BEFORE_BOOT') { $restart='VERIFIED' }
+        elseif (!$hot -and $activation -eq 'PENDING' -and $row.BootRelation -eq 'AFTER_BOOT') { $restart='PENDING' }
     }
     $state='UNKNOWN'
     if (!$Data.Elevated) {
@@ -1414,15 +1489,23 @@ function Get-IisDecision($Data) {
     } else {
         $advice='核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。'
     }
+    $target=if ($HttpSys) { $base.TargetKB } else { $kb }
+    if ($HttpSys) {
+        $advice=if ($restart -eq 'NOT_REQUIRED') { '已核实 HTTP.sys 热补丁和对应系统版本，本项无需重启。' }
+            elseif ($state -eq 'PATCHED') { $advice }
+            elseif ($state -eq 'PATCHED_PENDING_RESTART') { 'HTTP.sys 更新安装晚于本次启动，请安排整机重启并复查。' }
+            elseif ($state -eq 'VULNERABLE_UNPATCHED') { 'Windows 版本低于 HTTP.sys 修复基线。即使未安装 IIS，也请安装适用的 Windows 累积更新并整机重启。' }
+            else { '核对 HTTP.sys 所在 Windows 版本、适用更新和重启记录。未安装 IIS 也需独立核实。' }
+    }
     $readiness=$null
-    if ($build -eq 14393 -and $kb -eq 'KB5143581' -and $Data.Elevated -and
+    if ($build -eq 14393 -and $target -eq 'KB5143581' -and $Data.Elevated -and
         $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
         ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
         $minimumUBR=8246
         $readiness=Get-Nemes14393Readiness $ubr $Data.ServicingStackRevision $Data.ProductType
         if ($readiness) { $advice=Get-Nemes14393Advice $readiness $Data.ProductType }
-    } elseif ((($build -eq 17763 -and $Data.ProductType -in 1,2,3 -and $kb -eq 'KB5143582') -or
-        ($build -eq 20348 -and $Data.ProductType -in 2,3 -and $kb -eq 'KB5143584')) -and $Data.Elevated -and
+    } elseif ((($build -eq 17763 -and $Data.ProductType -in 1,2,3 -and $target -eq 'KB5143582') -or
+        ($build -eq 20348 -and $Data.ProductType -in 2,3 -and $target -eq 'KB5143584')) -and $Data.Elevated -and
         $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
         ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
         $minimumUBR=if ($build -eq 17763) { 7558 } else { 3932 }
@@ -1430,7 +1513,7 @@ function Get-IisDecision($Data) {
         $readiness=Get-NemesRollupReadiness $ubr $stack $minimumUBR (Get-NemesStackMinimum $build $Data.ProductType)
         $advice=Get-NemesRollupAdvice $build $readiness $stack
     }
-    $decision=New-PatchDecision 'CVE-2026-105519' $state $restart $advice $base $Data.IISUpdates $minimum $version
+    $decision=New-PatchDecision $cve $state $restart $advice $base $updates $minimum $version
     if ($readiness) {
         Add-Member -InputObject $decision -NotePropertyMembers @{
             InstallReadiness=$readiness
@@ -1453,11 +1536,17 @@ function Test-OutdatedBranch($Data,$KB) {
     return $false
 }
 
-function Get-StandardPlan($Data,$Patch,$Iis) {
-    $osKB=$Iis.ApplicableKBs
+function Get-StandardPlan($Data,$Patch,$Iis,$Http) {
+    $httpOnly=!$Iis.ApplicableKBs -and $Http.TargetKB
+    if ($httpOnly) {
+        $osKB=$Http.TargetKB; $original=$Http.ApplicableKBs; $check=$Http; $source=$Data.HttpSysUpdates
+    } else {
+        $osKB=$original=$Iis.ApplicableKBs; $check=$Iis; $source=$Data.IISUpdates
+    }
     $scopeKnown=($Patch -eq 'NOT_APPLICABLE' -or ($Data.Baseline.KBs.Count -and
         $Data.Net35Known -ne $false -and (!$Data.Net35Known -or $null -ne $Data.Net4Installed))) -and
-        ($Iis.PatchState -eq 'NOT_APPLICABLE' -or $osKB)
+        ($Iis.PatchState -eq 'NOT_APPLICABLE' -or $Iis.ApplicableKBs) -and
+        (!$Data.HttpSysScope -or $Http.PatchState -eq 'NOT_APPLICABLE' -or $Http.TargetKB)
     $packages=@(); $covered=@(); $missing=@(); $unverified=@()
     $candidates=@()
     if ($Data.Baseline.KBs.Count) { $candidates+=$Data.Baseline.KBs }
@@ -1468,24 +1557,30 @@ function Get-StandardPlan($Data,$Patch,$Iis) {
         # 14393 上仅在 IIS 适用时合并 KB5134786 与 KB5143581。
         $merged=$Data.Build -eq 14393 -and $kb -eq 'KB5134786' -and $osKB -eq 'KB5143581'
         if (!$merged -and $kb -notin $packages) { $packages+=$kb }
-        $row=if ($windows) { $Data.IISUpdates | Where-Object KB -eq $kb | Select-Object -First 1 }
+        $row=if ($windows) { $source | Where-Object KB -eq $original | Select-Object -First 1 }
             else { $Data.Updates | Where-Object KB -eq $kb | Select-Object -First 1 }
         $reliable=$Data.Elevated -and $row.Incomplete -eq $false -and $row.EvidenceConflict -eq $false
         if ($reliable -and $row.Found -and $row.CurrentState -eq 'INSTALLED' -and $row.EvidenceKB -and
-            (!$row.Hotpatch -or $Iis.Restart -eq 'NOT_REQUIRED')) {
+            (!$row.Hotpatch -or $check.Restart -eq 'NOT_REQUIRED')) {
             if ($row.EvidenceKB -notin $covered) { $covered+=$row.EvidenceKB }
         } elseif (!$merged) {
-            $old=if ($windows) { $Iis.PatchState -eq 'VULNERABLE_UNPATCHED' } else { Test-OutdatedBranch $Data $kb }
+            $old=if ($windows) { $check.PatchState -eq 'VULNERABLE_UNPATCHED' } else { Test-OutdatedBranch $Data $kb }
             if ($reliable -and $row.Found -eq $false -and $old) { $missing+=$kb }
             else { $unverified+=$kb }
         }
     }
-    [pscustomobject][ordered]@{
+    $plan=[pscustomobject][ordered]@{
         KBs=$packages -join ', '; Count=$(if ($scopeKnown) { $packages.Count } else { $null })
         CoveredKBs=$covered -join ', '; MissingKBs=$missing -join ', '
         MissingCount=$(if ($scopeKnown -and !$unverified.Count) { $missing.Count } else { $null })
         UnverifiedKBs=$unverified -join ', '
     }
+    if ($httpOnly -and $osKB -in $missing) {
+        Add-Member -InputObject $plan -NotePropertyName HttpSysOnly -NotePropertyValue ([ordered]@{
+            Target=$osKB; Original=$original; HotpatchKBs=$Data.HttpSysBaseline.HotpatchKBs
+        })
+    }
+    $plan
 }
 
 # Keep the in-memory join index separate from the capped report and never export it.
@@ -1671,7 +1766,7 @@ function Get-CveTrace($Index,$Gaps,$Side) {
     $limited=$Index.Limited
     foreach ($gap in $Gaps.Keys) {
         $area=($gap -split ' \| ',2)[0]
-        if ($area -in 'Update','Boot','DLL') { continue }
+        if ($area -in 'Update','Boot','DLL','HttpSysScope') { continue }
         if ($Side -eq 'Framework' -and $area -eq 'CrashScope') { continue }
         if ($Side -eq 'IIS' -and $area -in 'ASPNET1309','Sysmon7') { continue }
         $limited=$true
@@ -1743,6 +1838,119 @@ function Get-CveTrace($Index,$Gaps,$Side) {
 }
 
 
+# Only existing site/worker chains can establish a correlated incident.
+# 不将外部请求直接关联到本机进程，也不把通用情报归给某个漏洞。
+function Add-LogTrace($Data,[string]$Side,$Trace) {
+    $hunt=$Data.Hunt
+    $row=$hunt.$Side
+    $http=$Side -eq 'HttpSys'
+    $limited=$hunt.Limited -or ($http -and !$hunt.HttpSysCoverage) -or $Trace.CoverageState -eq 'LIMITED'
+    if ($http) {
+        $Trace=[ordered]@{Attribution='NONE'; AttributionZh='未建立漏洞利用关联。'
+            AttributionEn='No exploit correlation established.'; EvidenceRefs=''; Links=@()
+            RequestCount=0; DefenderCount=0; WeakCount=0; CrashCount=0; AuthCount=0
+            KeyExposureCount=0; NetworkCount=0; ProcessCount=0; FollowOnCount=0; CorrelationCount=0}
+    }
+    $added=[math]::Max(0,([int]$row.Attempts-[int]$row.Existing))
+    $total=[long]$Trace.RequestCount+$added
+    $blocked=[math]::Min([long]$row.Blocked,$total)
+    $review=[int]$row.Review
+    $state=if ($Trace.IncidentState -in 'CORRELATED','REVIEW') { $Trace.IncidentState }
+        elseif ($review) { 'REVIEW' }
+        elseif ($blocked -and $blocked -eq $total) { 'BLOCKED' }
+        elseif ($total) { 'ATTEMPT' }
+        elseif ($limited) { 'INCOMPLETE' }
+        else { 'NO_INDICATORS' }
+    $response=if ($state -eq 'CORRELATED') { '多项主机证据相关。立即保全日志、进程与文件，核实入侵路径及密钥影响。' }
+        elseif ($state -eq 'BLOCKED') { '仅见明确的拦截记录。核对同一时段的源站和其他入口，拦截一条请求不能排除其他尝试。' }
+        elseif ($state -eq 'REVIEW' -and $http) { '疑似异常的 HTTP.sys 响应。保全代理和源站日志，核对请求范围、响应边界与返回内容，评估敏感数据是否外泄。' }
+        elseif ($state -eq 'REVIEW' -and ($Trace.KeyExposureCount -or $Trace.Attribution -eq 'HOST_ONLY')) { $Trace.IncidentAdvice }
+        elseif ($state -in 'REVIEW','ATTEMPT' -and $Side -eq 'IIS') { '核实同一资源的身份、授权策略与源站响应，排除正常登录和重定向。' }
+        elseif ($state -in 'REVIEW','ATTEMPT' -and $Side -eq 'Framework') { '核对请求与源站响应，结合编译、页面变更和工作进程活动复查。' }
+        elseif ($state -eq 'INCOMPLETE' -and $http) { '缺少可核对的 HTTP/2 范围请求和响应字段。请补充同一时段的代理或网关日志。' }
+        elseif ($http) { '核对 HTTP.sys 使用情况和代理、源站响应记录。仅凭访问日志无法确认内存泄露。' }
+        else { $Trace.IncidentAdvice }
+    $advice=@($response)
+    if ($Side -eq 'Framework' -and $Data.Exposure.MachineKey -eq 'SHARED') {
+        $advice+='复核共享 MachineKey 的应用边界和访问权限。如确认泄露，协调轮换密钥并使旧票据失效。'
+    }
+    if ($Side -eq 'Framework' -and $hunt.ViewState) {
+        $advice+='复核 ViewState 异常与发布记录、请求校验失败和会话活动。如确认密钥泄露，协调轮换。'
+    }
+    if ($http -or $Trace.IncidentState -ne $state) {
+        $Trace.IncidentAdvice=$response
+        $Trace.IncidentAdviceEn=Get-CheckEnglish $response
+    }
+    if ($added) {
+        if ($Trace.Attribution -eq 'NONE') {
+            $Trace.Attribution='UNVERIFIED'
+            $Trace.AttributionZh='仅见日志线索，不能据此认定利用成功。'
+            $Trace.AttributionEn=Get-CheckEnglish $Trace.AttributionZh
+        }
+        $Trace.EvidenceRefs="Hunt.$Side ($added) $($Trace.EvidenceRefs)".Trim()
+    }
+    $Trace.ResponseZh=$advice -join ' '
+    $Trace.ResponseEn=($advice | ForEach-Object { Get-CheckEnglish $_ }) -join ' '
+    $Trace.RequestCount=$total
+    $Trace.Blocked=$blocked
+    $Trace.Review=$review
+    $Trace.CoverageState=if ($limited) { 'LIMITED' } else { 'COMPLETE' }
+    $Trace.IncidentState=$state
+    foreach ($key in 'IncidentState','CoverageState') {
+        $value=$NemesLabelsZh[$key][$Trace[$key]]
+        $Trace[$key+'Zh']=$value
+        $Trace[$key+'En']=Get-CheckEnglish $value
+    }
+    $Trace
+}
+
+
+# 只依据补丁与生效证据判定修复。保留旧版退出码供既有汇总脚本使用。
+function New-CheckVerdict([string]$State,[string]$Zh,[string]$En) {
+    [pscustomobject][ordered]@{State=$State; Zh=$Zh; En=$En}
+}
+
+function Get-RemediationVerdict([object[]]$Checks) {
+    $states=@($Checks | ForEach-Object { $_.PatchState })
+    if ('VULNERABLE_UNPATCHED' -in $states -or 'PATCHED_STALE_WORKER' -in $states) {
+        return New-CheckVerdict FAIL '漏洞修复未完成' 'Remediation incomplete'
+    }
+    if ('PATCHED_PENDING_RESTART' -in $states) {
+        return New-CheckVerdict FAIL '漏洞修复未完成，需整机重启' 'Remediation incomplete. Full reboot required.'
+    }
+    $applies=$false
+    foreach ($check in $Checks) {
+        if ($check.PatchState -eq 'NOT_APPLICABLE') { continue }
+        if ($check.PatchState -ne 'PATCHED' -or $check.Restart -notin 'VERIFIED','NOT_REQUIRED') {
+            return New-CheckVerdict REVIEW '漏洞修复待确认' 'Remediation needs review'
+        }
+        $applies=$true
+    }
+    if ($applies) { return New-CheckVerdict PASS '漏洞修复完成' 'Vulnerability remediation complete' }
+    if ($Checks.Count -eq 1) { return New-CheckVerdict PASS '不涉及' 'Not applicable' }
+    New-CheckVerdict PASS '无适用漏洞' 'No applicable vulnerabilities'
+}
+
+function Get-IntrusionVerdict([string]$State) {
+    if ($State -in 'CORRELATED','MALICIOUS_FILE') {
+        return New-CheckVerdict FAIL '检测到入侵线索，需要联系安全人员' 'Intrusion indicators detected. Contact security.'
+    }
+    if ($State -eq 'NO_INDICATORS') { return New-CheckVerdict PASS '入侵线索检查完成' 'Intrusion check complete' }
+    New-CheckVerdict REVIEW '入侵线索待确认' 'Intrusion indicators need review'
+}
+
+function Add-CheckVerdicts($Result) {
+    $checks=@($Result.Framework,$Result.IIS,$Result.HttpSys)
+    $Result.RemediationVerdict=Get-RemediationVerdict $checks
+    $Result.IntrusionVerdict=Get-IntrusionVerdict $Result.IncidentState
+    foreach ($check in $checks) {
+        Add-Member -InputObject $check -NotePropertyMembers @{
+            RemediationVerdict=Get-RemediationVerdict @($check)
+            IntrusionVerdict=Get-IntrusionVerdict $check.IncidentState
+        }
+    }
+}
+
 function Get-Decision($Data) {
     $index=$Data._TraceIndex
     if (!$index) {
@@ -1751,8 +1959,10 @@ function Get-Decision($Data) {
     }
     Set-TraceSites $index.Tracks
     foreach ($track in $index.Tracks.Values) { $track.Times=@($track.Marks | Sort-Object { $_.Ms }) }
-    $netTrace=Get-CveTrace $index $Data.Gaps Framework
-    $iisTrace=Get-CveTrace $index $Data.Gaps IIS
+    $netTrace=Add-LogTrace $Data Framework (Get-CveTrace $index $Data.Gaps Framework)
+    $iisTrace=Add-LogTrace $Data IIS (Get-CveTrace $index $Data.Gaps IIS)
+    $httpTrace=Add-LogTrace $Data HttpSys $null
+    $traceStates=@($netTrace.IncidentState,$iisTrace.IncidentState,$httpTrace.IncidentState)
     $hostLinks=[Collections.Generic.List[object]]::new()
     foreach ($src in 'Child','NetworkIOC','DefenderPayload') {
         foreach ($dest in 'Drop','Task','Exclusion') { [void](Join-TraceWindow $index.Tracks $src $dest 300 $hostLinks) }
@@ -1786,7 +1996,8 @@ function Get-Decision($Data) {
     $coverage = if ($Data.Gaps.Count) { 'LIMITED' } else { 'COMPLETE' }
     $incident = if ($Data.Counts.Incident -or $iisTrace.Attribution -eq 'HOST_ONLY' -or 'CORRELATED' -in $netTrace.IncidentState,$iisTrace.IncidentState) { 'CORRELATED' }
         elseif ($Data.Counts.MaliciousFile) { 'MALICIOUS_FILE' }
-        elseif ($signals -gt [int]$Data.Counts.Request -or 'REVIEW' -in $netTrace.IncidentState,$iisTrace.IncidentState) { 'REVIEW' }
+        elseif ($signals -gt [int]$Data.Counts.Request -or 'REVIEW' -in $traceStates -or $Data.Hunt.Shared.Attempts) { 'REVIEW' }
+        elseif ('BLOCKED' -in $traceStates -and 'ATTEMPT' -notin $traceStates -and $signals -eq [int]$Data.Hunt.NewBlocked) { 'BLOCKED' }
         elseif ($signals) { 'ATTEMPT' }
         elseif (@($Data.Gaps.Keys | Where-Object { $_ -notmatch '^(DLL|Update|Boot) \|' }).Count) { 'INCOMPLETE' }
         else { 'NO_INDICATORS' }
@@ -1872,26 +2083,43 @@ function Get-Decision($Data) {
     }
     # Only the reason for review changes. Keep exit code 2 and any urgent verdict.
     # 仅在所有适用修复已核实时区分入侵复核，保留退出码及更高优先级的结论。
-    $patched=($Data.WebServiceInstalled -eq $true -and $os -eq 'PATCHED' -and
+    $http=Get-HttpSysDecision $Data $iis
+    $httpState=if (!$Data.HttpSysScope -and !$Data.HttpSysBaseline) { 'NOT_APPLICABLE' } else { $http.PatchState }
+    if ($code -notin 1,5) {
+        if ($httpState -eq 'VULNERABLE_UNPATCHED') {
+            $rank='高危'; $code=1; $action=$http.Advice
+        } elseif ($code -notin 4,6 -and $httpState -eq 'PATCHED_PENDING_RESTART') {
+            $rank='较高'; $code=4; $action=$http.Advice
+        } elseif ($code -eq 0 -and $httpState -eq 'PATCHED') {
+            $action='全部适用更新和重启要求均已核实。请保留报告并复核历史审计覆盖。'
+        } elseif ($code -notin 4,6 -and $httpState -eq 'UNKNOWN') {
+            $rank='待核实'; $code=2; $action=$http.Advice
+        }
+    }
+    $patched=$httpState -in 'PATCHED','NOT_APPLICABLE' -and (
+        ($Data.WebServiceInstalled -eq $true -and $os -eq 'PATCHED' -and
         ($noFramework -or $patch -eq 'PATCHED') -and $Data.WebServerFeatureInstalled -ne $false) -or
-        ($Data.WebServiceInstalled -eq $false -and $patch -eq 'PATCHED' -and $os -eq 'NOT_APPLICABLE')
-    $incidentReview=$incident -in 'REVIEW','ATTEMPT' -or
+        ($Data.WebServiceInstalled -eq $false -and ($patch -eq 'PATCHED' -or ($noFramework -and $httpState -eq 'PATCHED')) -and $os -eq 'NOT_APPLICABLE'))
+    $incidentReview=$incident -in 'REVIEW','ATTEMPT','BLOCKED' -or
         ($incident -eq 'INCOMPLETE' -and @($Data.Gaps.Keys -notlike 'Worker | *').Count)
-    if ($code -eq 2 -and $patched -and $incidentReview) {
-        $rank='补丁修复完成，入侵线索待核实'
+    if (($code -eq 2 -or ($code -eq 0 -and $Data.HttpSysScope -eq 'APPLICABLE')) -and $patched -and $incidentReview) {
+        $rank=if ($incident -eq 'BLOCKED') { '补丁修复完成，仅见被拦截的请求' }
+            elseif ($incident -eq 'ATTEMPT' -and $Data.Hunt.NewAttempts) { '补丁修复完成，存在攻击尝试，入侵线索待核实' }
+            else { '补丁修复完成，入侵线索待核实' }
         $action=if ($runtime -eq 'UNKNOWN') { '适用补丁和重启要求均已核实。工作进程加载版本仍待确认，请核对模块加载记录，保全日志并复核入侵线索。' }
             elseif ($incident -eq 'INCOMPLETE') { '适用补丁和重启要求均已核实。入侵排查存在采集缺口，请用集中日志或终端记录补证。' }
             elseif ((!$noFramework -and $Data.Restart -eq 'VERIFIED') -or $iis.Restart -eq 'VERIFIED') { '补丁与整机重启已核实。请保全日志和主机证据，按下方线索逐项复核。' }
             else { '适用补丁和重启要求均已核实。请保全日志和主机证据，逐项复核可疑线索。' }
     }
-    if ($signals -and $code -ne 5 -and ((!$noFramework -and $patch -ne 'PATCHED') -or $null -eq $Data.WebServiceInstalled -or ($Data.WebServiceInstalled -and $os -ne 'PATCHED'))) {
+    if ($signals -and $code -ne 5 -and ($httpState -notin 'PATCHED','NOT_APPLICABLE' -or (!$noFramework -and $patch -ne 'PATCHED') -or $null -eq $Data.WebServiceInstalled -or ($Data.WebServiceInstalled -and $os -ne 'PATCHED'))) {
         $action+=" 另有 $signals 条线索需复核，请先保全日志和主机证据。"
     }
     $result=[ordered]@{ Risk=$rank; ExitCode=$code; Advice=$action; RiskEn=Get-CheckEnglish $rank; AdviceEn=Get-CheckEnglish $action
-        Framework=Get-FrameworkDecision $Data $patch; IIS=$iis; Plan=Get-StandardPlan $Data $patch $iis }
+        Framework=Get-FrameworkDecision $Data $patch; IIS=$iis; HttpSys=$http; Plan=Get-StandardPlan $Data $patch $iis $http }
     $result.HostLinks=$hostLinks.ToArray()
     Add-Member -InputObject $result.Framework -NotePropertyMembers $netTrace
     Add-Member -InputObject $result.IIS -NotePropertyMembers $iisTrace
+    Add-Member -InputObject $result.HttpSys -NotePropertyMembers $httpTrace
     $states=[ordered]@{ PatchState=$patch; ComponentState=$component; RuntimeState=$runtime; IncidentState=$incident; CoverageState=$coverage }
     foreach ($key in $states.Keys) {
         $value=$states[$key]
@@ -1899,6 +2127,7 @@ function Get-Decision($Data) {
         $result["${key}Zh"]=$NemesLabelsZh[$key][$value]
         $result["${key}En"]=Get-CheckEnglish $NemesLabelsZh[$key][$value]
     }
+    Add-CheckVerdicts $result
     [pscustomobject]$result
 }
 
@@ -4857,6 +5086,11 @@ function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
         $ctx.Inventory[$pkg.KB]='REVIEW'
         if ($pkg.Supersedes) { $ctx.Newer[$pkg.Supersedes]+=@($pkg) }
     }
+    # HTTP.sys-only work can be superseded by an earlier applicable
+    # Windows fix installed after this scan. Hold it for a fresh scan.
+    $http=$Data.Decision.Plan.HttpSysOnly
+    $alternatives=if ($http.Target) { @($http.Original)+@($http.HotpatchKBs) }
+    foreach ($kb in $alternatives) { if ($kb) { $ctx.Inventory[$kb]='REVIEW' } }
     $keys=[string[]]$ctx.Inventory.Keys
     $stack=$null
     $stackRef=if (($Data.Build -eq 17763 -and ('KB5143582' -in $Missing -or 'KB5062557' -in $Missing -or 'KB5005112' -in $Missing)) -or
@@ -4865,6 +5099,11 @@ function Get-NemesDownloadPlan($Data,$Missing,$Covered,$Unverified) {
     if ($states -isnot [Collections.IDictionary]) { throw 'Inventory unavailable' }
     foreach ($kb in $keys) {
         if ($states[$kb] -cin 'INSTALLED','PENDING','REVIEW','ABSENT','SUPERSEDED') { $ctx.Inventory[$kb]=$states[$kb] }
+    }
+    if ($http.Target -and $ctx.Inventory[$http.Target] -eq 'ABSENT') {
+        foreach ($kb in $alternatives) {
+            if ($kb -and $ctx.Inventory[$kb] -ne 'ABSENT') { $ctx.Inventory[$http.Target]='REVIEW' }
+        }
     }
     foreach ($kb in $Covered) {
         if ($ctx.Inventory[$kb] -eq 'ABSENT') { $ctx.Inventory[$kb]='INSTALLED' }
@@ -5343,6 +5582,7 @@ function Get-NemesDownloads($Data,[string]$Address,[string]$Parent,[switch]$Skip
         })
         Write-Host "需补装 / Missing KBs  $($missing -join ', ')"
         $guidance=if ($Data.Decision.IIS.InstallReadiness) { $Data.Decision.IIS }
+            elseif ($Data.Decision.HttpSys.InstallReadiness) { $Data.Decision.HttpSys }
             elseif ($Data.Decision.Framework.InstallReadiness) { $Data.Decision.Framework }
         if ($guidance) {
             Write-Host "$(Get-NemesPrerequisiteText $Data $guidance) / $(Get-NemesPrerequisiteText $Data $guidance -English)"
@@ -5552,8 +5792,9 @@ function Set-NemesFrameworkProfile {
 
 function Get-NemesPatchTimeline($Data) {
     $boot=if ($Data.BootUtc) { $Data.BootUtc } else { '?' }
-    foreach ($key in 'Updates','IISUpdates') {
-        $cve=if ($key -eq 'Updates') { 'CVE-2026-142748' } else { 'CVE-2026-105519' }
+    foreach ($key in 'Updates','IISUpdates','HttpSysUpdates') {
+        $cve=if ($key -eq 'Updates') { 'CVE-2026-142748' } elseif ($key -eq 'IISUpdates') { 'CVE-2026-105519' } else { 'CVE-2026-145705' }
+        $activation=if ($key -eq 'HttpSysUpdates') { $Data.HttpSysRestart } else { $Data.IISRestart }
         foreach ($row in $Data.$key) {
             $reason=if ($row.BootRelation) { $row.BootRelation } else { 'TIME_UNKNOWN' }
             if ($row.EvidenceConflict) {
@@ -5563,7 +5804,7 @@ function Get-NemesPatchTimeline($Data) {
             } elseif (!$row.Found) {
                 $zh='未核实当前更新登记'; $en='Current registration unverified'
             } elseif ($row.Hotpatch) {
-                if ($Data.IISRestart -eq 'NOT_REQUIRED') { $zh='已核实热补丁，无需重启'; $en='Verified hotpatch. No restart required.' }
+                if ($activation -eq 'NOT_REQUIRED') { $zh='已核实热补丁，无需重启'; $en='Verified hotpatch. No restart required.' }
                 else { $zh='热补丁版本待核实'; $en='Verify the active hotpatch revision.' }
             } else {
                 $zh=$NemesLabelsZh.BootRelation[$reason]
@@ -5720,6 +5961,44 @@ function Get-IisBaseline([int]$Build,[int]$ProductType,$Ubr=$null) {
         KBs=@($kb); Minimum="10.0.$Build.$revision"
         HotpatchKB=$hot; AlternateHotpatchKB=$other; HotpatchMinimum=$(if ($hot) { "10.0.$Build.$hotRevision" } else { $null })
         SupersedingKB=$next; SupersedingMinimum=$(if ($next) { "10.0.$Build.$nextRevision" } else { $null })
+    }
+}
+
+# MSRC CVRF 2026-Dec. HTTP.sys is part of Windows and does not require W3SVC.
+# 原始修复与后续带外包分别保留。Server 2025 热补丁链见 /help/5143588 和 /help/5143994。
+function Get-HttpSysBaseline([int]$Build,[int]$ProductType,$Ubr=$null,$Inventory=@{}) {
+    $rollup=Get-IisBaseline $Build $ProductType $Ubr
+    if (!$rollup) { return }
+    $hot=[ordered]@{}
+    switch ($rollup.KBs[0]) {
+        KB5143582 { $kb='KB5134640'; $revision=9623 }
+        KB5143583 { $kb='KB5134642'; $revision=7940 }
+        KB5143584 { $kb='KB5133464'; $revision=6016 }
+        KB5143580 {
+            $kb='KB5134635'; $revision=34029
+            $hot=[ordered]@{KB5134633=33917; KB5143439=33919; KB5143588=33922; KB5143994=33923}
+        }
+        KB5143579 {
+            $kb='KB5135566'; $revision=10248
+            $hot=[ordered]@{KB5135659=10185; KB5143587=10187; KB5144098=10191}
+        }
+        KB5143578 { $kb='KB5135564'; $revision=3779 }
+        default { return }
+    }
+    $next=$rollup.KBs[0]; $minimum=$rollup.Minimum
+    if ($rollup.SupersedingKB -and ($Inventory[$rollup.SupersedingKB].QFE -or $Inventory[$rollup.SupersedingKB].CBS)) {
+        $next=$rollup.SupersedingKB; $minimum=$rollup.SupersedingMinimum
+    }
+    $selected=$null
+    foreach ($id in $hot.Keys) {
+        if ($hot[$id] -eq $Ubr -and $null -ne $Ubr) { $selected=$id; break }
+        if (!$selected -or $Inventory[$id].QFE -or $Inventory[$id].CBS) { $selected=$id }
+    }
+    [ordered]@{
+        KBs=@($kb); Minimum="10.0.$Build.$revision"
+        TargetKB=$rollup.KBs[0]; HotpatchKBs=@($hot.Keys); HotpatchKB=$selected
+        HotpatchMinimum=$(if ($selected) { "10.0.$Build.$($hot[$selected])" } else { $null })
+        SupersedingKB=$next; SupersedingMinimum=$minimum
     }
 }
 
@@ -5925,10 +6204,17 @@ function Get-UpdateEvidence {
     $r.IISRestart=if ($iisScope -eq 'NOT_APPLICABLE') { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
     $r.IISUpdates=@()
     $r.IISBaseline=if (!$maintenanceOnly) { $iisBase }
+    $httpBase=if ($r.HostProfile.State -ne 'CONFLICT') { Get-HttpSysBaseline $r.Build $r.ProductType $r.UBR }
+    $r.HttpSysBaseline=$httpBase
+    $r.HttpSysScope=if ($httpBase) { 'APPLICABLE' }
+        elseif ($r.HostProfile.State -ne 'CONFLICT' -and $r.Build -eq 14393 -and $r.ProductType -in 1,2,3) { 'NOT_APPLICABLE' }
+        else { 'UNKNOWN' }
+    $r.HttpSysRestart=if ($r.HttpSysScope -eq 'NOT_APPLICABLE') { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
+    $r.HttpSysUpdates=@()
     $r.ServicingStackRevision=$null
     $r.Restart=if ($r.FrameworkInstalled -eq $false) { 'NOT_APPLICABLE' } else { 'UNKNOWN' }
     $r.Updates=@()
-    if (!$r.Baseline -and !$iisBase) { return }
+    if (!$r.Baseline -and !$iisBase -and !$httpBase) { return }
     $inventory=@{}
     $now=([datetimeoffset]$r.StartUtc).UtcDateTime
     $complete=$true
@@ -5936,6 +6222,14 @@ function Get-UpdateEvidence {
     if ($iisBase) {
         $windowsKB=$iisBase.KBs[0]
         foreach ($id in $windowsKB,$iisBase.HotpatchKB,$iisBase.SupersedingKB,$iisBase.AlternateHotpatchKB) {
+            if ($id) { $inventory[$id]=@{} }
+        }
+    }
+    $httpKB=$null
+    if ($httpBase) {
+        $httpKB=$httpBase.KBs[0]
+        $rollup=Get-IisBaseline $r.Build $r.ProductType
+        foreach ($id in (@($httpKB,$httpBase.TargetKB,$rollup.SupersedingKB)+@($httpBase.HotpatchKBs))) {
             if ($id) { $inventory[$id]=@{} }
         }
     }
@@ -5964,8 +6258,7 @@ function Get-UpdateEvidence {
     } catch { $complete=$false; Add-Gap Update '无法读取本机 QFE 补丁清单' }
     try {
         $stack=$null
-        $stackRef=if (($r.Build -eq 17763 -and 'KB5143582' -in $r.IISBaseline.KBs) -or
-            ($r.Build -eq 20348 -and 'KB5143584' -in $r.IISBaseline.KBs)) { [ref]$stack }
+        $stackRef=if ($r.Build -in 17763,20348 -and ($r.IISBaseline -or $httpBase)) { [ref]$stack }
         foreach ($pkg in (Get-CbsInventory $inventory $stackRef $r.Build)) {
             Add-UpdateRegistration $inventory[$pkg.KB] $true $pkg.Installed $pkg.Day $pkg.At
         }
@@ -6013,9 +6306,22 @@ function Get-UpdateEvidence {
     $allKBs=@()
     if ($r.Baseline) { $allKBs+=$r.Baseline.KBs }
     if ($windowsKB) { $allKBs+=$windowsKB }
+    if ($httpKB) {
+        $allKBs+=$httpKB
+        $httpBase=Get-HttpSysBaseline $r.Build $r.ProductType $r.UBR $inventory
+        $r.HttpSysBaseline=$httpBase
+    }
     foreach ($kb in $allKBs) {
         $actual=$kb
-        if ($kb -eq $windowsKB) {
+        if ($kb -eq $httpKB) {
+            $active=if ("10.0.$($r.Build).$($r.UBR)" -eq $httpBase.HotpatchMinimum) { $httpBase.HotpatchKB }
+            foreach ($candidate in $active,$httpBase.SupersedingKB,$httpKB,$httpBase.HotpatchKB) {
+                if ($candidate -and ($inventory[$candidate].QFE -or $inventory[$candidate].CBS)) {
+                    $actual=$candidate
+                    break
+                }
+            }
+        } elseif ($kb -eq $windowsKB) {
             $active=if ($iisBase.HotpatchKB -in 'KB5143994','KB5144098') { $iisBase.HotpatchKB }
             foreach ($candidate in $active,$iisBase.SupersedingKB,$windowsKB,$iisBase.HotpatchKB,$iisBase.AlternateHotpatchKB) {
                 if ($candidate -and ($inventory[$candidate].QFE -or $inventory[$candidate].CBS)) {
@@ -6027,7 +6333,7 @@ function Get-UpdateEvidence {
             ($inventory['KB5143581'].QFE -or $inventory['KB5143581'].CBS)) { $actual='KB5143581' }
         $item=$inventory[$actual]
         $found=($item.QFE -or $item.CBS) -and !$item.Conflict
-        if (!$found -and $kb -ne $windowsKB) { Add-Gap Update "未检出 $kb，核实替代更新或安装记录" }
+        if (!$found -and $kb -ne $windowsKB -and $kb -ne $httpKB) { Add-Gap Update "未检出 $kb，核实替代更新或安装记录" }
         $day=if ($item.QfeDay) { $item.QfeDay } else { $item.CbsDay }
         # Official bundle pages support.microsoft.com/help/5139772 and /5139776.
         # 总包事件只能补充同日本机子包的时间证据，不能证明特定子包已安装。
@@ -6069,25 +6375,34 @@ function Get-UpdateEvidence {
             Event19=$(if ($end) { $end.Record } else { $null })
             Event43=$(if ($begin) { $begin.Record } else { $null })
         }
-        if ($kb -eq $windowsKB) {
-            $row | Add-Member -NotePropertyName Hotpatch -NotePropertyValue ($actual -in $iisBase.HotpatchKB,$iisBase.AlternateHotpatchKB)
+        if ($kb -eq $windowsKB -or $kb -eq $httpKB) {
+            $isHttp=$kb -eq $httpKB
+            $activeBase=if ($isHttp) { $httpBase } else { $iisBase }
+            $hot=if ($isHttp) { $actual -in $httpBase.HotpatchKBs } else { $actual -in $iisBase.HotpatchKB,$iisBase.AlternateHotpatchKB }
+            $row | Add-Member -NotePropertyName Hotpatch -NotePropertyValue $hot
+            if ($isHttp -and !$found) {
+                foreach ($id in $httpBase.HotpatchKBs) {
+                    if ($inventory[$id].QFE -or $inventory[$id].CBS) { $row.EvidenceConflict=$true }
+                }
+            }
             # Optional maintenance evidence never enters the required update or reboot plan.
-            if ($maintenanceOnly) {
+            if (!$isHttp -and $maintenanceOnly) {
                 $below=$null -ne $r.UBR -and [long]$r.UBR -lt [long]($iisBase.Minimum.Split('.')[-1]) -and
                     "10.0.$($r.Build).$($r.UBR)" -ne $iisBase.HotpatchMinimum
                 $row | Add-Member -NotePropertyName BelowBaseline -NotePropertyValue $below
                 $r.IISMaintenance=$row
                 continue
             }
-            $r.IISUpdates=@($row)
-            $r.IISRestart=Get-RestartState $r.IISUpdates $r.BootUtc $r.Pending
+            $activation=Get-RestartState @($row) $r.BootUtc $r.Pending
             # /help/5143587 and /help/5143588 require no restart. Match the exact active revision.
             # 仅在热补丁已登记且当前版本完全匹配时免除该补丁的重启要求。
             if ($row.Hotpatch) {
-                $r.IISRestart=if ($actual -eq $iisBase.HotpatchKB -and $found -and !$row.Incomplete -and !$row.EvidenceConflict -and
+                $activation=if ($actual -eq $activeBase.HotpatchKB -and $found -and !$row.Incomplete -and !$row.EvidenceConflict -and
                     $row.BootRelation -ne 'CONFLICT' -and $null -ne $r.UBR -and
-                    "10.0.$($r.Build).$($r.UBR)" -eq $iisBase.HotpatchMinimum) { 'NOT_REQUIRED' } else { 'UNKNOWN' }
+                    "10.0.$($r.Build).$($r.UBR)" -eq $activeBase.HotpatchMinimum) { 'NOT_REQUIRED' } else { 'UNKNOWN' }
             }
+            if ($isHttp) { $r.HttpSysUpdates=@($row); $r.HttpSysRestart=$activation }
+            else { $r.IISUpdates=@($row); $r.IISRestart=$activation }
         } else { $r.Updates+=$row }
     }
     if ($r.Baseline) {
@@ -6154,11 +6469,11 @@ function Get-DiskEvidence {
     }
 }
 
-function Read-SafeXml($Path) {
+function Read-SafeXml($Path,[long]$MaxChars=16777216) {
     $settings = [Xml.XmlReaderSettings]::new()
     $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
     $settings.XmlResolver = $null
-    $settings.MaxCharactersInDocument = 16777216
+    $settings.MaxCharactersInDocument = $MaxChars
     $stream = [IO.File]::Open((Resolve-LocalPath $Path),'Open','Read','ReadWrite, Delete')
     try {
         $reader = [Xml.XmlReader]::Create($stream,$settings)
@@ -6169,6 +6484,192 @@ function Read-SafeXml($Path) {
             return $doc
         } finally { $reader.Dispose() }
     } finally { $stream.Dispose() }
+}
+
+# Report explicit declarations only. Shared or external config, encrypted values
+# and inheritance require manual review. No configuration content is exported.
+function Get-DeclaredAuthorization($Node,[bool]$Native) {
+    $state=$null
+    foreach ($item in $Node.SelectNodes('*')) {
+        if ($Native) {
+            if ($item.LocalName -ceq 'clear') { $state=$null; continue }
+            if ($item.LocalName -cne 'add') { return $null }
+            $action=$item.GetAttribute('accessType')
+        } else { $action=$item.LocalName }
+        $users=$item.GetAttribute('users').Trim()
+        $roles=$item.GetAttribute('roles').Trim()
+        if (!$users -and !$roles) { return $null }
+        if ($action -eq 'allow') { $restricted=$users -ne '*' -or !!$roles -or !!$item.GetAttribute('verbs') }
+        elseif ($action -eq 'deny') { $restricted=$true }
+        else { return $null }
+        $state=$state -or $restricted
+    }
+    return $state
+}
+
+function Add-ExposureConfig($State,$Xml) {
+    if (!$Xml.SelectSingleNode('/configuration')) { throw 'configuration' }
+    $State.Configs++
+    $localKeys=@{}
+    $incomplete=$false
+    foreach ($scope in $Xml.SelectNodes('/configuration | /configuration/location')) {
+        foreach ($node in $scope.SelectNodes('system.web/authentication | system.web/authorization | system.web/machineKey | system.webServer/security/authorization')) {
+            if ($node.HasAttribute('configSource') -or $node.HasAttribute('configProtectionProvider') -or
+                $node.SelectSingleNode("*[local-name()='EncryptedData']")) {
+                $incomplete=$true
+                continue
+            }
+            switch ($node.LocalName) {
+                'authentication' {
+                    $mode=$node.GetAttribute('mode')
+                    if ($mode -eq 'forms') { $State.FormsAuth=$true }
+                    elseif ($mode -in 'none','windows','passport') { if (!$State.FormsAuth) { $State.FormsAuth=$false } }
+                    else { $incomplete=$true }
+                }
+                'authorization' {
+                    $value=Get-DeclaredAuthorization $node ($node.ParentNode.LocalName -ceq 'security')
+                    if ($null -eq $value) { $incomplete=$true }
+                    else { $State.UrlAuthorization=$State.UrlAuthorization -or $value }
+                }
+                'machineKey' {
+                    foreach ($field in 'validationKey','decryptionKey') {
+                        if (!$node.HasAttribute($field)) { continue }
+                        $value=$node.GetAttribute($field).Trim()
+                        if ($value -match '^AutoGenerate(?:,|\z)') { $State.Auto=$true }
+                        elseif (($field -eq 'validationKey' -and $value -cmatch '^(?:[0-9a-fA-F]{2}){20,64}\z') -or
+                            ($field -eq 'decryptionKey' -and $value.Length -in 16,32,48,64 -and $value -cmatch '^[0-9a-fA-F]+\z')) {
+                            # Compare only across distinct files. Hashes stay local to this scan.
+                            $sha=[Security.Cryptography.SHA256]::Create()
+                            try {
+                                $hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($value.ToUpperInvariant())))
+                                $localKeys[$hash]=$true
+                            } finally { $sha.Dispose() }
+                        } else { $incomplete=$true }
+                    }
+                }
+            }
+        }
+    }
+    foreach ($hash in $localKeys.Keys) {
+        if ($State.Seen.ContainsKey($hash)) { $State.Shared=$true }
+        $State.Seen[$hash]=$true
+    }
+    if ($incomplete) { $State.Gaps++ }
+}
+
+function Get-ExposureEvidence {
+    $state=@{Configs=0;Gaps=0;Seen=@{}}
+    if ($r.IISEvidence -contains 'applicationHost.config' -and !(Test-Expired)) {
+        try { Add-ExposureConfig $state (Read-SafeXml "$env:windir\System32\inetsrv\config\applicationHost.config") }
+        catch { $state.Gaps++ }
+    } elseif ($r.IISInstalled -eq $true) { $state.Gaps++ }
+    $left=16MB
+    $i=0
+    foreach ($root in $webDirs.Keys) {
+        if ($i -ge 256 -or $left -le 0 -or (Test-Expired)) { $state.Gaps+=$webDirs.Count-$i; break }
+        $i++
+        try {
+            $path=Resolve-LocalPath ([IO.Path]::Combine($root,'web.config')) -AllowMissing
+            if (![IO.File]::Exists($path)) {
+                if ([IO.Directory]::Exists($path)) { throw 'directory' }
+                continue
+            }
+            $size=[IO.FileInfo]::new($path).Length
+            if ($size -gt 2MB -or $size -gt $left) { throw 'size' }
+            $left-=$size
+            Add-ExposureConfig $state (Read-SafeXml $path 2097152)
+        } catch { $state.Gaps++ }
+    }
+    $mode=if ($state.Shared) { 'SHARED' } elseif ($state.Seen.Count) { 'EXPLICIT' }
+        elseif ($state.Auto -and !$state.Gaps) { 'AUTO' } else { 'UNKNOWN' }
+    $result=[ordered]@{MachineKey=$mode;Configs=$state.Configs;Gaps=$state.Gaps}
+    foreach ($field in 'FormsAuth','UrlAuthorization') {
+        $result[$field]=if ($state[$field]) { 'ENABLED' }
+            elseif ($state.Gaps -or $null -eq $state[$field]) { 'UNKNOWN' } else { 'DISABLED' }
+    }
+    if ($state.Gaps) { Add-Gap IIS '部分认证、授权或 MachineKey 配置不可读、引用外部配置或超限' }
+    $r.Exposure=$result
+}
+
+# Optional, local UTF-8 lists. Parsing is exact, bounded and independent of the
+# built-in indicators. Never submit data from these files to event service XPath.
+function ConvertTo-LocalIocIP([string]$Text) {
+    if ($Text.Length -gt 45 -or $Text -cnotmatch '^[0-9a-fA-F:.]+\z') { return }
+    if ($Text.Contains('.') -and $Text.Substring($Text.LastIndexOf(':')+1) -cnotmatch '^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}\z') { return }
+    if (!$Text.Contains(':') -and !$Text.Contains('.')) { return }
+    $address=$null
+    if (![Net.IPAddress]::TryParse($Text,[ref]$address)) { return }
+    if ($address.IsIPv4MappedToIPv6) { $address=$address.MapToIPv4() }
+    return $address.ToString()
+}
+
+function ConvertTo-LocalIocDomain([string]$Text) {
+    $name=$Text -creplace '\.\z',''
+    if ($name.Length -gt 253 -or !$name.Contains('.') -or $name -cnotmatch '[A-Za-z]' -or
+        $name -cnotmatch '^[0-9a-zA-Z.-]+\z') { return }
+    foreach ($part in $name.Split('.')) {
+        if (!$part -or $part.Length -gt 63 -or $part.StartsWith('-') -or $part.EndsWith('-')) { return }
+    }
+    return $name.ToLowerInvariant()
+}
+
+function Test-LocalIocIP([string]$Address) {
+    if (!$script:NemesLocalIocs.IPs.Count) { return $false }
+    $key=ConvertTo-LocalIocIP $Address
+    return !!$key -and $script:NemesLocalIocs.IPs.Contains($key)
+}
+
+function Test-LocalIocDomain([string]$Name) {
+    if (!$script:NemesLocalIocs.Domains.Count) { return $false }
+    $key=ConvertTo-LocalIocDomain $Name
+    return !!$key -and $script:NemesLocalIocs.Domains.Contains($key)
+}
+
+function Add-LocalIocHit { $r.IocSummary.Hits++ }
+
+function Load-LocalIocs([string]$Directory=$PSScriptRoot) {
+    $script:NemesLocalIocs=@{}
+    $r.IocSummary=[ordered]@{IPs=0;Domains=0;Hashes=0;Hits=0;Rejected=0}
+    $names=@{IPs='ip';Domains='domain';Hashes='sha256'}
+    foreach ($kind in $names.Keys) {
+        $set=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $script:NemesLocalIocs[$kind]=$set
+        try {
+            $path=Resolve-LocalPath ([IO.Path]::Combine($Directory,('ioc-'+$names[$kind]+'.txt'))) -AllowMissing
+            if (![IO.File]::Exists($path)) {
+                if ([IO.Directory]::Exists($path)) { throw 'directory' }
+                continue
+            }
+            $file=[IO.File]::Open((Resolve-LocalPath $path),'Open','Read','Read')
+            try {
+                if ($file.Length -gt 1MB) { throw 'size' }
+                $bytes=[byte[]]::new($file.Length)
+                $offset=0
+                while ($offset -lt $bytes.Length) {
+                    $n=$file.Read($bytes,$offset,$bytes.Length-$offset)
+                    if (!$n) { throw 'truncated' }
+                    $offset+=$n
+                }
+                $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes).TrimStart([char]0xFEFF)
+            } finally { $file.Dispose() }
+            $lines=0
+            if ($text.EndsWith("`n")) { $text=$text.Substring(0,$text.Length-1) }
+            foreach ($line in $text.Split([char]10)) {
+                if (++$lines -gt 16384) { $r.IocSummary.Rejected++; break }
+                $item=$line.Trim()
+                if (!$item -or $item.StartsWith('#')) { continue }
+                $key=switch ($kind) {
+                    IPs { ConvertTo-LocalIocIP $item }
+                    Domains { ConvertTo-LocalIocDomain $item }
+                    Hashes { if ($item -cmatch '^[A-Fa-f0-9]{64}\z') { $item.ToUpperInvariant() } }
+                }
+                if (!$key -or ($set.Count -ge 8192 -and !$set.Contains($key))) { $r.IocSummary.Rejected++ }
+                else { [void]$set.Add($key) }
+            }
+        } catch { $r.IocSummary.Rejected++ }
+        $r.IocSummary[$kind]=$set.Count
+    }
+    if ($r.IocSummary.Rejected) { Add-Gap File '部分本地情报文件或条目不可读、无效或超限，已跳过' }
 }
 
 function Get-EmbeddedSigner($Path) {
@@ -6940,11 +7441,21 @@ function Read-NemesAuxEvent([int]$Id, $Fields, $Channel, $Reference, $Stamp) {
         }
         # Ordinal comparisons prevent Unicode lookalikes and culture-dependent matches.
         # 严格按字符比较，避免区域设置影响。
+        $localName=$domain; $localIP=$ip
         $domain=([string]$domain).ToLowerInvariant() -replace '\.\z',''
         $ip=([string]$ip) -creplace '^::(?:ffff|FFFF):',''
         if ([Array]::IndexOf($NemesNetworkNames,$domain) -ge 0) { $details.Indicator=$domain }
         elseif ([Array]::IndexOf($NemesNetworkIps,$ip) -ge 0) { $details.Indicator=$ip }
-        else { return }
+        elseif ($Id -in 3,22 -and ($r.IocSummary.IPs -or $r.IocSummary.Domains)) {
+            if (Test-LocalIocDomain $localName) { $details.IocSource='ioc-domain.txt' }
+            elseif (Test-LocalIocIP $localIP) { $details.IocSource='ioc-ip.txt' }
+            else { return }
+            Add-LocalIocHit
+            $details.Signal='CustomIOC'
+            Add-Finding Process '域名查询或外联目标命中本地情报，请复核原始事件与进程用途' $Reference $Stamp $details
+            return
+        } else { return }
+        $details.IocSource='Microsoft'
         if ($image -match '(^|[\\/])w3wp\.exe\z') {
             $worker=$true
             $kind='Process'
@@ -7490,6 +8001,452 @@ function Get-TreeFiles([string]$Root, [string]$Area, [int]$Depth, $Budget) {
     }
 }
 
+# Only derived, pseudonymous event summaries enter the report. Never emit URLs,
+# request bodies, credentials, IP addresses, request headers or a raw log line.
+# 报告仅包含脱敏事件摘要，不保留请求、客户地址、请求头及原始日志。
+function New-HuntIndex {
+    $summary=[ordered]@{ Files=0; Records=0; Duplicates=0; Skipped=0; Limited=$false
+        MissingContext=0; HttpSysCoverage=$false; ViewState=0; NewAttempts=0; NewBlocked=0
+        Timeline=[Collections.Generic.List[object]]::new()
+        Sources=[Collections.Generic.List[object]]::new() }
+    foreach ($side in 'Framework','IIS','HttpSys','Shared') {
+        $summary[$side]=[ordered]@{ Attempts=0; Blocked=0; Review=0; Before=0; After=0; UnknownTime=0; Existing=0 }
+    }
+    $summary.Shared.Standalone=0
+    @{
+        Summary=$summary; Seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        Archive=[Collections.Generic.List[string]]::new()
+        Events=[Collections.Generic.List[object]]::new()
+        Hash=[Security.Cryptography.SHA256]::Create()
+        CsvPattern=[regex]::new('\G(?:"((?>[^"]+|"")*)"|([^",]*))(,|\z)')
+        InvalidRange=$false; NativeLimit=if ($HuntLogs) { 50000 } else { 100000 }
+        InputBytes=[long]$MaxLogMB*1MB; OutputBytes=[long]$MaxLogMB*1MB
+        Entries=$MaxFiles; CoveredRoots=@{}; Imported=0
+    }
+}
+
+# Return $true only for an exact duplicate. Legacy W3C detection still runs
+# after exhaustion of the separate multi-source budget.
+function Add-HuntRecord([datetime]$At,[string]$Client,[string]$Site,[string]$Method,[string]$Uri,
+    [string]$Query,[string]$Status,[string]$Protocol,[string]$Range,[string]$ContentRange,
+    $Hit,[string]$Waf,[bool]$Blocked,[bool]$ViewState,[bool]$Native,[string]$RequestId,[string]$Raw,
+    [string]$User,[string]$SubStatus) {
+    $summary=$huntState.Summary
+    if ($summary.Records -ge 100000 -or ($Native -and $summary.Records -ge $huntState.NativeLimit)) {
+        $summary.Limited=$true; $summary.Skipped++; return $false
+    }
+    $ip=$null
+    if ($Client.Length -gt 64 -or $Client -notmatch '^[a-f0-9:.]+$' -or
+        (!$Client.Contains(':') -and $Client -notmatch '^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$') -or
+        ![Net.IPAddress]::TryParse($Client,[ref]$ip)) { $Client='' } else { $Client=$ip.ToString() }
+    if ($ip -and $ip.IsIPv4MappedToIPv6) { $Client=$ip.MapToIPv4().ToString() }
+    $Site=$Site.ToLowerInvariant()
+    if ($Site.Length -gt 512 -or $Site -match '[\x00-\x1f]|\|.*\|') { $Site='' }
+    if ($Status -notmatch '^[1-5][0-9]{2}$') { $Status='' }
+    if ($Method -notmatch '^[a-z]{1,16}$') { $Method='' }
+    $Method=$Method.ToUpperInvariant()
+    if ($Query -eq '-') { $Query='' }
+    $Protocol=$Protocol.ToLowerInvariant()
+    $Range=$Range.ToLowerInvariant()
+    $ContentRange=$ContentRange.ToLowerInvariant()
+    $custom=$r.IocSummary.IPs -gt 0 -and $Client -and (Test-LocalIocIP $Client)
+    $rest=0L
+    $ms=[Math]::DivRem($At.Ticks,10000L,[ref]$rest)
+    if ($Query) { $UriForHash=$Uri+'?'+$Query } else { $UriForHash=$Uri }
+    if ($RequestId -eq '-') { $RequestId='' }
+    if ($Protocol -eq '-') { $Protocol='' }
+    if ($Range -eq '-') { $Range='' }
+    if ($ContentRange -eq '-') { $ContentRange='' }
+    # Preserve query distinctions in the in-memory fingerprint, never in output.
+    if ($Client -and $Site) { $Raw='' }
+    $stamp=@($At.Ticks,$Client,$Site,$Method,$UriForHash,$Status,$Protocol,$Range,$ContentRange,$Waf,$Blocked,$ViewState,$RequestId,$User,$SubStatus,$Raw) -join [char]0
+    $signature=[Convert]::ToBase64String($huntState.Hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($stamp)))
+    if (!$huntState.Seen.Add($signature)) { $summary.Duplicates++; return $true }
+    $summary.Records++
+    if (!$Client -or !$Site -or !$Status) { $summary.MissingContext++ }
+    if ($custom) { Add-LocalIocHit }
+    $rangeGet=$Method -eq 'GET' -and $Status -eq '206' -and $Protocol -in 'http/2','http/2.0','h2' -and $Range -match '^bytes=.+'
+    $anomaly=$false
+    if ($Status -eq '206') {
+        if ($rangeGet -and $ContentRange -match '^bytes[ +]+([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19}|\*)$') {
+            $summary.HttpSysCoverage=$true
+            $anomaly=[uint64]$Matches[1] -gt [uint64]$Matches[2] -or ($Matches[3] -ne '*' -and [uint64]$Matches[2] -ge [uint64]$Matches[3])
+        } else { $huntState.InvalidRange=$true }
+    }
+    $framework=$Waf -eq 'Framework' -or $Hit.Signal -in 'RequestFramework','RequestBoth'
+    $iis=$Waf -eq 'IIS' -or $Hit.Signal -in 'RequestIIS','RequestBoth'
+    $path=($Uri -split '[?#]',2)[0]
+    for ($i=0; $i -lt 2 -and $path.Contains('%'); $i++) { $path=[Uri]::UnescapeDataString($path) }
+    $path=$path.ToLowerInvariant()
+    if (!$path.StartsWith('/') -or $path -match '[?#\\]') { $path=''; $ViewState=$false }
+    $dynamic=$path -match '\.(?:aspx?|ashx|asmx)$'
+    $probe=$Method -eq 'GET' -and $Status -eq '404' -and $path -match '~[1-9][0-9]*\.con$'
+    $partial=$rangeGet -and $path -match '/(?:(?:web|machine)\.config|[^/]*~[1-9][0-9]*\.con)$'
+    $denied=$Method -eq 'GET' -and $Status -in '401','403'
+    if (!$framework -and !$iis -and !$custom -and !$ViewState -and !$anomaly -and
+        !$dynamic -and !$probe -and !$partial -and !$denied) { return $false }
+    $key=[Convert]::ToBase64String($huntState.Hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($path)))
+    if (!$path) { $key='' }
+    $suffix=''
+    if ($iis -and $path.Contains('/../') -and $path -notmatch '//|\\') {
+        $tail=$path.Substring($path.LastIndexOf('/../',[StringComparison]::Ordinal)+3)
+        if ($tail.Length -gt 1 -and $tail -notmatch '/\.{1,2}(?:/|$)') {
+            $suffix=[Convert]::ToBase64String($huntState.Hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($tail)))
+        }
+    }
+    $folder=''
+    if ($probe -or $partial) {
+        $dir=$path.Substring(0,$path.LastIndexOf('/')+1)
+        $folder=[Convert]::ToBase64String($huntState.Hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($dir)))
+    }
+    $huntState.Events.Add([pscustomobject]@{
+        Ms=$ms; Client=$Client; Site=$Site; Method=$Method; Code=[int]$Status; Native=$Native -and [bool]$Hit.Rule
+        PathKey=$key; Suffix=$suffix; Folder=$folder; Waf=$Waf; Blocked=$Blocked; Framework=$framework; IIS=$iis
+        Denied=$denied; Dynamic=$dynamic; Probe=$probe; Config=$path -match '/(?:web|machine)\.config$'; Partial=$partial; Anomaly=$anomaly
+        ViewState=$ViewState; Custom=$custom; Order=$summary.Records
+    })
+    return $false
+}
+
+function ConvertTo-HuntTime($Stamp) {
+    if ($Stamp -is [datetime]) {
+        if ($Stamp.Kind -eq [DateTimeKind]::Unspecified) { return [datetime]::SpecifyKind($Stamp,[DateTimeKind]::Utc) }
+        return $Stamp.ToUniversalTime()
+    }
+    if ($Stamp -is [datetimeoffset]) { return $Stamp.UtcDateTime }
+    if ($Stamp -notmatch '^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)?$') { return }
+    $parsed=[datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParse($Stamp,[Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::AssumeUniversal,[ref]$parsed)) { return $parsed.UtcDateTime }
+}
+
+function Get-HuntField([hashtable]$Fields,[string[]]$Names) {
+    foreach ($key in $Names) {
+        $item=$Fields[$key]
+        if ($null -ne $item -and $item -ne '' -and $item -ne '-') { return $item }
+    }
+}
+
+function Import-HuntRow([hashtable]$Fields,[string]$FallbackSite,[string]$Raw) {
+    $stamp=Get-HuntField $Fields 'timestamp','timeGenerated','datetime','utc','@timestamp'
+    if ($Fields.date -and $Fields.time) { $stamp="$($Fields.date) $($Fields.time)Z" }
+    elseif (!$stamp) { $stamp=$Fields.time }
+    $at=ConvertTo-HuntTime $stamp
+    if (!$at) { throw 'HuntTime' }
+    if ($at -lt $since -or $at -gt $until) { return }
+    $client=Get-HuntField $Fields 'clientIp','c-ip','client_ip','clientip_s','remote_addr','srcip'
+    $site=Get-HuntField $Fields 's-sitename','site','siteid'
+    $domain=Get-HuntField $Fields 'cs-host','host','hostname','host_s','hostname_s','server_name'
+    $requestId=Get-HuntField $Fields 'requestId','trackingReference','eventId'
+    $method=Get-HuntField $Fields 'cs-method','method','requestMethod','httpMethod','request_method'
+    $uri=Get-HuntField $Fields 'cs-uri-stem','cs-uri','requestUri','url','uri','path','requesturi_s','request_uri'
+    $query=Get-HuntField $Fields 'cs-uri-query','query','queryString'
+    $status=Get-HuntField $Fields 'sc-status','httpStatus','status','statusCode','httpStatusCode'
+    $protocol=Get-HuntField $Fields 'cs-version','protocol','httpVersion','server_protocol'
+    $range=Get-HuntField $Fields 'Range','cs(Range)','http_range','requestRange'
+    $content=Get-HuntField $Fields 'Content-Range','sc(Content-Range)','contentRange','sent_http_content_range'
+    # Do not use System.Uri here. It can collapse dot segments before detection.
+    if ($uri -match '^https?://([^/?#]+)(/.*)$') {
+        if (!$domain) { $domain=$Matches[1] }
+        $uri=$Matches[2]
+    }
+    if (!$site -and !$domain) { $site=$FallbackSite }
+    if ($site -or $domain) { $site="$site|$domain" }
+    $waf=''
+    if ($Fields.category -eq 'FrontDoorWebApplicationFirewallLog') {
+        $rule=Get-HuntField $Fields 'ruleId','ruleid_s'
+        if (!$rule) { $rule=((Get-HuntField $Fields 'ruleName','rulename_s') -split '[-_/]')[-1] }
+        if ($rule -match '^99001022$') { $waf='Framework' }
+        elseif ($rule -match '^99001023$') { $waf='IIS' }
+    }
+    if (!$waf -and !$uri) { throw 'HuntUri' }
+    if ($uri.Length -gt 65536 -or $query.Length -gt 65536) { throw 'HuntLength' }
+    $action=Get-HuntField $Fields 'action','action_s'
+    $blocked=$action -in 'Block','Blocked','Deny','Denied'
+    $viewState=$false
+    if ($method -eq 'POST' -and $uri -match '\.aspx(?:[?#]|$)') {
+        $length=0L
+        $large=([long]::TryParse($Fields.ViewStateLength,[ref]$length) -and $length -ge 65536) -or
+            ([string]$Fields.__VIEWSTATE).Length -ge 65536
+        $viewState=($large -and $status -in '400','500') -or [string]$Fields.ViewStateError -in 'true','1'
+    }
+    $hit=Get-RequestSignal $uri -LogRecord -AsRecord -Query $query
+    $null=Add-HuntRecord $at $client $site $method $uri $query $status $protocol $range $content $hit $waf $blocked $viewState $false $requestId $Raw $Fields['cs-username'] $Fields['sc-substatus']
+}
+
+function Add-HuntFields($Record,[hashtable]$Fields,[string]$Context='') {
+    if ($Record -isnot [pscustomobject]) { throw 'HuntType' }
+    foreach ($p in $Record.PSObject.Properties) {
+        $key=$p.Name.Trim()
+        if ((!$Context -and $key -eq 'properties') -or
+            ($Context -in '','properties' -and $key -in 'headers','requestHeaders','responseHeaders')) {
+            if ($p.Value -is [pscustomobject]) { Add-HuntFields $p.Value $Fields $key }
+            continue
+        }
+        if ($Context -eq 'requestHeaders' -and $key -notin 'Range','http_range','cs(Range)','requestRange') { continue }
+        if ($Context -eq 'responseHeaders' -and $key -notin 'Content-Range','sc(Content-Range)','contentRange','sent_http_content_range') { continue }
+        if ($Context -eq 'headers' -and $key -notin 'Range','http_range','cs(Range)','requestRange','Content-Range','sc(Content-Range)','contentRange','sent_http_content_range') { continue }
+        if (!$Fields.ContainsKey($key) -and ($p.Value -is [string] -or $p.Value -is [ValueType])) {
+            $Fields[$key]=$p.Value
+        }
+    }
+}
+
+function Split-HuntCsv([string]$Line) {
+    # One bounded record per physical line, with CSV-escaped quotes.
+    $start=0
+    $width=0
+    do {
+        $cell=$huntState.CsvPattern.Match($Line,$start)
+        if (!$cell.Success -or ++$width -gt 512) { throw 'HuntCsv' }
+        if ($cell.Groups[1].Success) { $cell.Groups[1].Value.Replace('""','"') }
+        else { $cell.Groups[2].Value }
+        $start+=$cell.Length
+    } while ($cell.Groups[3].Value)
+}
+
+function Import-HuntLine([string]$Line,$Layout) {
+    $line=$Line.Trim()
+    if (!$line) { return }
+    if ($line[0] -in '{','[') {
+        # Reject extreme nesting before ConvertFrom-Json, including on PS 5.1.
+        $depth=0
+        foreach ($token in [regex]::Matches($line,'"(?>[^"\\]+|\\.)*"|[{}\[\]]')) {
+            if ($token.Value -in '{','[') { if (++$depth -gt 16) { throw 'HuntDepth' } }
+            elseif ($token.Value -in '}',']') { $depth-- }
+        }
+        $parsed=ConvertFrom-Json -InputObject $line -ErrorAction Stop
+        if ($parsed -is [pscustomobject] -and $parsed.records -is [array]) { $parsed=$parsed.records }
+        if (!$parsed) { throw 'HuntJson' }
+        foreach ($obj in $parsed) {
+            if ($huntState.Summary.Records -ge 100000 -or (Test-Expired)) { throw 'HuntLimit' }
+            $fields=@{}
+            try { Add-HuntFields $obj $fields; Import-HuntRow $fields $Layout.Site $line }
+            catch { $huntState.Summary.Skipped++ }
+        }
+        return
+    }
+    if ($line[0] -eq '#') {
+        if ($line -notlike '#Fields:*') { return }
+        $Layout.Csv=$false
+        $Layout.Header=$null
+        $columns=$line.Substring(8).Trim() -split '\s+'
+    } elseif (!$Layout.Header) {
+        $Layout.Csv=$true
+        $columns=@(Split-HuntCsv $line)
+    } else {
+        if ($Layout.Csv) { $values=@(Split-HuntCsv $line) } else { $values=$line -split '\s+' }
+        if ($values.Length -ne $Layout.Header.Length) { throw 'HuntWidth' }
+        $fields=@{}
+        for ($i=0;$i -lt $values.Length;$i++) { $fields[$Layout.Header[$i]]=$values[$i].Trim() }
+        Import-HuntRow $fields $Layout.Site $line
+        return
+    }
+    $known=@{}
+    if ($columns.Length -lt 2 -or $columns.Length -gt 512) { throw 'HuntHeader' }
+    for ($i=0;$i -lt $columns.Length;$i++) {
+        $key=$columns[$i].Trim()
+        if (!$key -or $known.ContainsKey($key)) { throw 'HuntHeader' }
+        $known[$key]=$true; $columns[$i]=$key
+    }
+    $Layout.Header=$columns
+}
+
+function Read-HuntFile([string]$Path) {
+    $path=Resolve-LocalPath $Path
+    $summary=$huntState.Summary
+    $layout=@{ Header=$null; Csv=$false; Site='' }
+    if ($path -match '[\\/]W3SVC([0-9]{1,10})[\\/][^\\/]+\z') { $layout.Site='w3svc'+$Matches[1] }
+    $source=[IO.File]::Open($path,'Open','Read','Read')
+    $gzip=$null
+    try {
+        if (!$source.Length -or $source.Length -gt $huntState.InputBytes) { throw 'HuntSize' }
+        $huntState.InputBytes-=$source.Length
+        $stream=$source
+        if ($path -like '*.gz') {
+            # GZipStream on old .NET may silently stop at a truncated trailer.
+            # Verify the stored byte count for the supported single-member files.
+            if ($source.Length -lt 18) { throw 'HuntGzip' }
+            $trailer=[byte[]]::new(4)
+            $source.Position=$source.Length-4
+            if ($source.Read($trailer,0,4) -ne 4) { throw 'HuntGzip' }
+            $expected=[BitConverter]::ToUInt32($trailer,0)
+            $source.Position=0
+            $gzip=[IO.Compression.GZipStream]::new($source,[IO.Compression.CompressionMode]::Decompress,$true)
+            $stream=$gzip
+        }
+        $huntState.Imported++
+        $count=0L
+        $buf=[byte[]]::new(65536)
+        $latin=[Text.Encoding]::GetEncoding(28591)
+        $utf8=[Text.UTF8Encoding]::new($false,$true)
+        $carry=''; $drop=$false
+        do {
+            if (Test-Expired) { throw 'HuntLimit' }
+            $n=$stream.Read($buf,0,[int][Math]::Min($huntState.OutputBytes+1L,65536L))
+            if ($n -gt $huntState.OutputBytes) { $huntState.OutputBytes=0; throw 'HuntSize' }
+            $count+=$n; $huntState.OutputBytes-=$n
+            $lines=($carry+$latin.GetString($buf,0,$n)).Split([char]10)
+            $last=$lines.Length-1
+            $carry=$lines[$last]
+            if (!$n -and $carry) { $last++ }
+            for ($i=0;$i -lt $last;$i++) {
+                if ($drop) { $drop=$false; continue }
+                if (!$lines[$i]) { continue }
+                if ($summary.Records -ge 100000 -or (($i % 128) -eq 0 -and (Test-Expired))) { throw 'HuntLimit' }
+                if ($lines[$i].Length -gt 128KB) { $summary.Skipped++; continue }
+                try { Import-HuntLine ($utf8.GetString($latin.GetBytes($lines[$i])).TrimStart([char]0xfeff)) $layout }
+                catch { $summary.Skipped++ }
+            }
+            if ($carry.Length -gt 128KB) {
+                if (!$drop) { $summary.Skipped++ }
+                $drop=$true; $carry=''
+            }
+        } while ($n)
+        if (($gzip -and $expected -ne $count) -or (!$gzip -and $source.Length -ne $count)) { throw 'HuntSize' }
+        $summary.Files++
+    } finally {
+        if ($gzip) { $gzip.Dispose() }
+        $source.Dispose()
+    }
+}
+
+function Get-HuntInstallTime($Updates) {
+    $latest=$null
+    foreach ($update in $Updates) {
+        if ($update.Found -ne $true -or $update.Incomplete -ne $false -or $update.EvidenceConflict -ne $false -or
+            $update.BootRelation -notin 'BEFORE_BOOT','AFTER_BOOT') { return }
+        $date=ConvertTo-HuntTime $update.InstalledUtc
+        if (!$date) { return }
+        if ($date -gt $latest) { $latest=$date }
+    }
+    if ($latest) { $rest=0L; [Math]::DivRem($latest.Ticks,10000L,[ref]$rest) }
+}
+
+function Complete-HuntIndex {
+    $summary=$huntState.Summary
+    $patch=@{ Framework=(Get-HuntInstallTime $r.Updates); IIS=(Get-HuntInstallTime $r.IISUpdates)
+              HttpSys=(Get-HuntInstallTime $r.HttpSysUpdates) }
+    $clients=@{}; $sites=@{}; $sourceCounts=@{}
+    $denials=@{}; $probes=@{}; $accepted=@{}; $pages=@{}
+    $position=0
+    foreach ($item in ($huntState.Events | Sort-Object Ms,Order)) {
+        if ((++$position % 256) -eq 0 -and (Test-Expired)) { $summary.Skipped+=$huntState.Events.Count-$position+1; break }
+        $scope="$($item.Client)|$($item.Site)"
+        $full="$scope|$($item.PathKey)"
+        $page="$($item.Site)|$($item.PathKey)"
+        $directory="$scope|$($item.Folder)"
+        $canJoin=$item.Client -and $item.Site -and $item.PathKey
+        $signals=[ordered]@{}
+        $review=@{}
+        if ($item.Framework) { $signals.Framework=if ($item.Waf -eq 'Framework') { 'WAF' } else { 'Request' } }
+        if ($item.IIS) { $signals.IIS=if ($item.Waf -eq 'IIS') { 'WAF' } else { 'Request' } }
+        if ($item.Anomaly) { $signals.HttpSys='RangeAnomaly'; $review.HttpSys=$true }
+        if ($item.ViewState) { $summary.ViewState++; $signals.Shared='ViewState'; $review.Shared=$true }
+        elseif ($item.Custom) { $signals.Shared='CustomIP'; $review.Shared=$true }
+        # Always compare in event time, not file order. A filter action, matching IP
+        # alone, or a timestamp tie must never promote a request to possible success.
+        if ($canJoin -and !$item.Blocked) {
+            $begin=$item.Ms-300000L
+            if ($item.Method -eq 'GET' -and $item.Code -in 200,206) {
+                if ($item.IIS) {
+                    foreach ($key in $item.PathKey,$item.Suffix) {
+                        if (!$key) { continue }
+                        $refused=$denials["$scope|$key"]
+                        if ($refused -ge $begin -and $refused -lt $item.Ms) {
+                            $signals.IIS='DeniedThenAllowed'; $review.IIS=$true; break
+                        }
+                    }
+                }
+                if ($item.Dynamic -and !$item.Framework -and !$item.IIS -and !$pages.ContainsKey($page)) {
+                    $prior=$accepted[$scope]
+                    if ($prior -and $prior.Ms -ge $begin -and $prior.Ms -lt $item.Ms -and $item.PathKey -cne $prior.PathKey) {
+                        $signals.Framework='NewPage'; $review.Framework=$true
+                    }
+                }
+                if ($item.Partial -and !$item.Anomaly) {
+                    $prior=$probes[$directory]
+                    if ($prior -and $prior.Ms -ge $begin -and $prior.Ms -lt $item.Ms -and ($item.Config -or $prior.PathKey -ceq $item.PathKey)) {
+                        $signals.HttpSys='ProbeSequence'
+                    }
+                }
+            }
+            if ($item.Denied -and $item.PathKey) { $denials[$full]=$item.Ms }
+            if ($item.Probe) { $probes[$directory]=$item }
+            if ($item.Framework -and (($item.Code -ge 200 -and $item.Code -lt 300) -or $item.Code -eq 500)) {
+                $accepted[$scope]=$item
+            }
+        }
+        if ($item.Dynamic -and $item.Site) { $pages[$page]=$true }
+        if (!$signals.Count) { continue }
+        if ($item.Client -and !$clients.ContainsKey($item.Client)) { $clients[$item.Client]='Client-'+($clients.Count+1) }
+        if ($item.Site -and !$sites.ContainsKey($item.Site)) { $sites[$item.Site]='Site-'+($sites.Count+1) }
+        $client=if ($item.Client) { $clients[$item.Client] } else { 'Unknown' }
+        $site=if ($item.Site) { $sites[$item.Site] } else { 'Unknown' }
+        if (!$sourceCounts.ContainsKey($scope)) { $sourceCounts[$scope]=[pscustomobject]@{ Client=$client; Site=$site; Count=0 } }
+        $sourceCounts[$scope].Count++
+        if ($signals.Shared -and $signals.Count -eq 1) { $summary.Shared.Standalone++ }
+        elseif (!$item.Native) { $summary.NewAttempts++; if ($item.Blocked) { $summary.NewBlocked++ } }
+        foreach ($side in $signals.Keys) {
+            $row=$summary[$side]
+            $row.Attempts++
+            if ($item.Native -and (($side -eq 'Framework' -and $item.Framework) -or ($side -eq 'IIS' -and $item.IIS))) { $row.Existing++ }
+            if ($item.Blocked -and $side -ne 'Shared') { $row.Blocked++; $outcome='BLOCKED' }
+            elseif ($review[$side]) { $row.Review++; $outcome='REVIEW' }
+            else { $outcome='ATTEMPT' }
+            if (!$patch[$side] -or $patch[$side] -eq $item.Ms) { $row.UnknownTime++ }
+            elseif ($item.Ms -lt $patch[$side]) { $row.Before++ } else { $row.After++ }
+            if ($summary.Timeline.Count -lt 256) {
+                $summary.Timeline.Add([pscustomobject]@{ Utc=[datetime]::new($item.Ms*10000L,[DateTimeKind]::Utc).ToString('yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture)
+                    Client=$client; Site=$site; Signal=$signals[$side]; Outcome=$outcome
+                    Status=if ($item.Code) { $item.Code } else { $null }; Side=$side })
+            } else { $summary.Limited=$true }
+        }
+    }
+    foreach ($entry in ($sourceCounts.Values | Sort-Object @{Expression='Count';Descending=$true},Client,Site)) {
+        if ($summary.Sources.Count -ge 64) { $summary.Limited=$true; break }
+        $summary.Sources.Add($entry)
+    }
+    if ($summary.Skipped) { $summary.Limited=$true }
+    if ($summary.Limited -or $huntState.InvalidRange) { $summary.HttpSysCoverage=$false }
+    if ($summary.Limited) { Add-Gap Hunt '部分补充日志无法读取、解析或超出分析及显示上限' }
+    $r.Hunt=$summary
+}
+
+function Get-HuntLogEvidence {
+    if (!$huntState) { $huntState=New-HuntIndex }
+    $summary=$huntState.Summary
+    try {
+        $roots=@($HuntLogs | Select-Object -First 16)
+        if ($HuntLogs.Count -gt 16) { $summary.Skipped+=$HuntLogs.Count-16 }
+        $roots+=$huntState.Archive.ToArray()
+        foreach ($root in $roots) {
+            if ((Test-Expired) -or $summary.Records -ge 100000) { $summary.Skipped++; break }
+            try {
+                $root=Resolve-LocalPath $root
+                if ([IO.Directory]::Exists($root)) {
+                    if ([IO.Path]::GetPathRoot($root) -eq $root) { throw 'HuntRoot' }
+                    $files=@(Get-TreeFiles $root Hunt 3 $huntState | Where-Object { $_.Name -match '\.(?:csv|jsonl?|ndjson|txt|log|w3c)(?:\.gz)?$|\.gz$' } | Select-Object -First 129)
+                    if (!$files.Count -or ($r.Gaps.Keys -like 'Hunt | *')) { $summary.Limited=$true }
+                } else { $files=@([IO.FileInfo]::new($root)) }
+                foreach ($file in $files) {
+                    if ($huntState.Imported -ge 128 -or $summary.Records -ge 100000 -or !$huntState.OutputBytes -or (Test-Expired)) { $summary.Skipped++; break }
+                    if ($file.Name -notmatch '\.(?:csv|jsonl?|ndjson|txt|log|w3c)(?:\.gz)?$|\.gz$') { $summary.Skipped++; continue }
+                    try { Read-HuntFile $file.FullName }
+                    catch { $summary.Skipped++ }
+                }
+            } catch { $summary.Skipped++ }
+        }
+        if ($roots.Count -and !$summary.Records) { $summary.Limited=$true; Add-Gap Hunt '回溯窗口内没有可解析记录，无法验证覆盖' }
+        Complete-HuntIndex
+    } finally {
+        $huntState.Hash.Dispose()
+        $huntState.Events.Clear()
+        $huntState.Seen.Clear()
+        $huntState.Archive.Clear()
+    }
+}
+
 function Get-RequestTarget([string]$Path) {
     # A route name is a hint, not proof of an ACL. Never open the configuration or the response.
     # 路径名仅提示需核实授权，不读取配置内容或响应。
@@ -7576,6 +8533,9 @@ function Get-RequestColumns([string]$Header) {
     $useStem=$idx.ContainsKey('cs-uri-stem') -and ($idx.ContainsKey('cs-uri-query') -or !$idx.ContainsKey('cs-uri'))
     return @{
         Width=$names.Length; Date=$idx['date']; Time=$idx['time']
+        Client=$idx['c-ip']; HostName=$idx['cs-host']; SiteName=$idx['s-sitename']; Protocol=$idx['cs-version']
+        Range=$idx['cs(Range)']; ContentRange=$idx['sc(Content-Range)']; RequestId=$idx['requestId']
+        ViewLength=$idx['ViewStateLength']; ViewError=$idx['ViewStateError']
         Uri=if ($useStem) { $idx['cs-uri-stem'] } else { $idx['cs-uri'] }
         Query=$idx['cs-uri-query']; Status=$idx['sc-status']; SubStatus=$idx['sc-substatus']
         Method=$idx['cs-method']; User=$idx['cs-username']
@@ -7612,6 +8572,7 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
         $buf = [byte[]]::new(65536)
         $layout = $null
         $isHttpErr=($Row.Type -eq 'HTTPERR')
+        if (!$isHttpErr -and $huntState) { $huntState.Summary.Files++ }
         $site=if (!$isHttpErr -and $path -match '[\\/]W3SVC([0-9]{1,10})[\\/][^\\/]+\z') { $Matches[1] -as [uint32] }
         $httpLegacy=@{Date=0;Time=1;Uri=7;Status=8}
         $httpCurrent=@{Date=0;Time=1;Uri=8;Status=9}
@@ -7691,11 +8652,42 @@ function Read-RequestLog($File, $Row, $Budget, $Dates) {
                 if (!$Row.LastUtc -or $utc -gt $Row.LastUtc) { $Row.LastUtc=$utc }
                 if (!$isHttpErr -and $idx.MissingQuery) { $Row.MissingQueryField++ }
                 $query=if ($null -ne $idx.Query) { $fields[$idx.Query] } else { '' }
-                if ($uri -notmatch '%|"|/[(]|\\|\.\.|[^\x00-\x7F]' -and
-                    !($uri -match '[/\\]webresource\.axd(?:[/\\?]|\z)' -and $query -match '%|/[(]|\\|\.\.')) { continue }
+                $check=$uri -match '%|"|/[(]|\\|\.\.|[^\x00-\x7F]' -or
+                    ($uri -match '[/\\]webresource\.axd(?:[/\\?]|\z)' -and $query -match '%|/[(]|\\|\.\.')
+                $collectHunt=$huntState -and !$isHttpErr
+                if ($collectHunt -and $huntState.Summary.Records -ge $huntState.NativeLimit) {
+                    $huntState.Summary.Skipped++
+                    $collectHunt=$false
+                }
+                if (!$check -and !$collectHunt) { continue }
                 if ($uri -match '[^\x00-\x7F]') { $uri=[Text.Encoding]::UTF8.GetString([Text.Encoding]::GetEncoding(28591).GetBytes($uri)) }
                 if ($query -match '[^\x00-\x7F]') { $query=[Text.Encoding]::UTF8.GetString([Text.Encoding]::GetEncoding(28591).GetBytes($query)) }
-                $hit=Get-RequestSignal $uri -LogRecord -AsRecord -Query $query
+                $hit=if ($check) { Get-RequestSignal $uri -LogRecord -AsRecord -Query $query }
+                if ($collectHunt) {
+                    try {
+                        $client=if ($null -ne $idx.Client) { $fields[$idx.Client] }
+                        $domain=if ($null -ne $idx.HostName -and $fields[$idx.HostName] -ne '-') { $fields[$idx.HostName] }
+                        $name=if ($null -ne $idx.SiteName -and $fields[$idx.SiteName] -ne '-') { $fields[$idx.SiteName] }
+                        if (!$name -and !$domain -and $site) { $name="w3svc$site" }
+                        $scope=if ($domain -or $name) { "$name|$domain" }
+                        $method=if ($null -ne $idx.Method) { $fields[$idx.Method] }
+                        $protocol=if ($null -ne $idx.Protocol) { $fields[$idx.Protocol] }
+                        $range=if ($null -ne $idx.Range) { $fields[$idx.Range] }
+                        $content=if ($null -ne $idx.ContentRange) { $fields[$idx.ContentRange] }
+                        $requestId=if ($null -ne $idx.RequestId) { $fields[$idx.RequestId] }
+                        $user=if ($null -ne $idx.User) { $fields[$idx.User] }
+                        $rawSubStatus=if ($null -ne $idx.SubStatus) { $fields[$idx.SubStatus] }
+                        $view=$method -eq 'POST' -and $uri -match '\.aspx(?:[?#]|$)' -and
+                            (($null -ne $idx.ViewLength -and ($fields[$idx.ViewLength] -as [long]) -ge 65536 -and $status -in '400','500') -or
+                            ($null -ne $idx.ViewError -and $fields[$idx.ViewError] -in 'true','1'))
+                        $at=ConvertTo-HuntTime "$day ${clock}Z"
+                        if (!$at) { $huntState.Summary.Skipped++ }
+                        elseif (Add-HuntRecord $at $client $scope $method $uri $query $status $protocol $range $content $hit '' $false $view $true $requestId $line $user $rawSubStatus) {
+                            # 原始弱特征按文件行数统计，可疑请求和跨来源时间线才去重。
+                            if ($hit.Rule) { continue }
+                        }
+                    } catch { $huntState.Summary.Skipped++ }
+                }
                 if (!$hit) { continue }
                 if (!$hit.Rule) {
                     if ($hit.Signal -eq 'WeakIIS') { $Row.WeakIIS++ }
@@ -7759,7 +8751,15 @@ function Get-LogEvidence {
         $r.Logs.Add($row)
         foreach ($f in $logs) {
             if (Test-Expired) { break }
-            if ($f.Extension -notin '.log','.txt') { Add-Gap $type '压缩日志未展开'; continue }
+            if ($f.Extension -notin '.log','.txt') {
+                if ($huntState -and $type -eq 'IISLog' -and $f.Extension -eq '.gz') {
+                    if ($huntState.Archive.Count -lt 128) { $huntState.Archive.Add($f.FullName) }
+                    else { $huntState.Summary.Skipped++ }
+                    Add-Gap $type 'GZ 仅用于补充分析，不计入 W3C 连续覆盖'
+                    continue
+                }
+                Add-Gap $type '压缩日志未展开'; continue
+            }
             if ($b.Bytes -le 0) { Add-Gap $type '已达到日志字节上限'; break }
             try { Read-RequestLog $f $row $b $dates }
             catch { Add-Gap $type '读取日志失败' }
@@ -7932,12 +8932,23 @@ function Get-FileEvidence($File, $Area, $Budget) {
             }
         }
     }
-    if ($kind -eq 'Inventory' -and !$recent) { return }
+    $custom=$digest -and $kind -ne 'MaliciousFile' -and $r.IocSummary.Hashes -and $script:NemesLocalIocs.Hashes.Contains($digest)
+    if ($custom) { Add-LocalIocHit }
+    if ($kind -eq 'Inventory' -and !$recent -and !$custom) { return }
     $meta=[pscustomobject]@{ Area=$Area; Size=$File.Length; CreatedUtc=$File.CreationTimeUtc.ToString('o')
         WrittenUtc=$File.LastWriteTimeUtc.ToString('o'); SHA256=$digest; EmbeddedSigner=$signer }
     if ($kind -eq 'File' -and $compiled) {
         Add-Member -InputObject $meta -NotePropertyName Signal -NotePropertyValue Compiled
         Add-Member -InputObject $meta -NotePropertyName CVE -NotePropertyValue 'CVE-2026-142748'
+    }
+    if ($custom) {
+        Add-Member -InputObject $meta -NotePropertyName IocSource -NotePropertyValue 'ioc-sha256.txt'
+        if ($kind -eq 'Inventory') {
+            $kind='File'; $rule='文件 SHA-256 命中本地情报，请复核文件来源'
+            Add-Member -InputObject $meta -NotePropertyName Signal -NotePropertyValue CustomIOC
+        }
+    } elseif ($kind -eq 'MaliciousFile') {
+        Add-Member -InputObject $meta -NotePropertyName IocSource -NotePropertyValue Microsoft
     }
     if ($signalLine) { Add-Member -InputObject $meta -NotePropertyName SignalLine -NotePropertyValue $signalLine }
     Add-Finding $kind $rule $path $meta.WrittenUtc $meta
@@ -7996,6 +9007,7 @@ function Get-GapGuide($Data) {
             '^(Worker|Sysmon7)$' { '核对工作进程启动后的 Sysmon 事件 7 或终端模块加载记录。磁盘版本无法证明加载时的版本。' }
             '^IIS$' { '分别核对 Windows 的 IIS 角色、W3SVC 服务及站点配置。权限不足时请用管理员身份复查。' }
             '^Modules$' { '核对站点、应用、模块清单和共享配置。对照已批准的部署记录。' }
+            '^(Hunt|HttpSysScope)$' { '请补充缺失时段的日志，检查字段和读取上限，再复核来源和时间线。' }
             '^(IISLog|HTTPERR|QueryScope)$' { '检查日志目录、留存天数与归档。可用 -LogPath 补充本机 W3C 日志目录，并对照防火墙记录。' }
             '^(Security|Security4688|Sysmon1|Account)$' { '核对安全审计设置和留存时间，向集中日志平台查询同一时间段的记录。' }
             '^DefenderScope$' { '如使用其他防护产品，请核对其历史告警或集中日志。无需启动 Defender。' }
@@ -8010,7 +9022,7 @@ function Get-GapGuide($Data) {
 function New-Summary($Data) {
     $gapAreas=@($Data.Gaps.Keys | ForEach-Object { ($_ -split ' \| ',2)[0] })
     $limit=$gapAreas -contains 'Limit'
-    $logGap=$limit -or ($gapAreas -match '^(IIS|IISLog|HTTPERR|ASPNET1309|QueryScope)$').Count
+    $logGap=$limit -or $Data.Hunt.Limited -or ($gapAreas -match '^(IIS|IISLog|HTTPERR|ASPNET1309|QueryScope|HttpSysScope|Hunt)$').Count
     $procGap=$limit -or ($gapAreas -match '^(Worker|Security4688|Sysmon1|Sysmon7|Security)$').Count
     $fileGap=$limit -or ($gapAreas -match '^(Web|IIS|Temp|ProgramData|Public|File|HashScope)$').Count
     $auditGap=$logGap -or $procGap -or ($gapAreas -match '^(Defender|DefenderScope|Account|NetworkScope|CrashScope|AuthScope|TraceScope)$').Count
@@ -8095,9 +9107,11 @@ $EvidenceNames = [ordered]@{
 }
 
 # Keep .NET legacy columns unchanged. Each new block identifies the CVE explicitly.
-# 保留既有 .NET 列。新增分组明确区分两个漏洞的补丁、重启和证据。
-$CveChecks=[ordered]@{框架='Framework';IIS='IIS'}
-$PrerequisiteNames=[ordered]@{框架前置条件='FrameworkPrerequisites';IIS前置条件='IISPrerequisites'}
+# 保留既有 .NET 列。新增分组明确区分每个漏洞的补丁、重启和证据。
+$CveChecks=[ordered]@{框架='Framework';IIS='IIS';'HTTP.sys'='HttpSys'}
+$CveIds=@{Framework='CVE-2026-142748';IIS='CVE-2026-105519';HttpSys='CVE-2026-145705'}
+$CveComponents=@{Framework='.NET Framework';IIS='Windows IIS';HttpSys='Windows HTTP.sys'}
+$PrerequisiteNames=[ordered]@{框架前置条件='FrameworkPrerequisites';IIS前置条件='IISPrerequisites';'HTTP.sys前置条件'='HttpSysPrerequisites'}
 $InstallationNames=[ordered]@{安装顺序与重启='InstallationOrder'}
 
 function Get-NemesPrerequisiteText($Data,$Check,[switch]$English) {
@@ -8169,6 +9183,100 @@ $IncidentNames=& {
     $names
 }
 
+# 新增字段统一追加，避免改变原 CSV 的列位置。 / Keep earlier CSV positions.
+$HuntFields=[ordered]@{
+    分析文件数='HuntFiles|Hunt|Files';分析记录数='HuntRecords|Hunt|Records';重复记录数='HuntDuplicates|Hunt|Duplicates'
+    跳过记录数='HuntSkipped|Hunt|Skipped';分析受限='HuntLimited|Hunt|Limited'
+    'HTTP.sys响应覆盖'='HuntHttpSysCoverage|Hunt|HttpSysCoverage';ViewState异常数='HuntViewState|Hunt|ViewState'
+    通用线索数='SharedHuntAttempts|Shared|Attempts';仅通用线索数='SharedHuntStandalone|Shared|Standalone'
+    上下文缺失数='HuntMissingContext|Hunt|MissingContext'
+    表单身份验证='FormsAuth|Exposure|FormsAuth';URL授权='UrlAuthorization|Exposure|UrlAuthorization'
+    MachineKey配置='MachineKeyState|Exposure|MachineKey';配置数='ExposureConfigs|Exposure|Configs';配置缺口数='ExposureGaps|Exposure|Gaps'
+    情报IP数='IocIPs|IocSummary|IPs';情报域名数='IocDomains|IocSummary|Domains';情报哈希数='IocHashes|IocSummary|Hashes'
+    情报命中数='IocHits|IocSummary|Hits';拒绝情报数='IocRejected|IocSummary|Rejected'
+}
+$ResponseFields=[ordered]@{拦截数='Blocked';复核数='Review';应急建议='Response'}
+$HuntSideFields=[ordered]@{分析可疑数='Attempts';分析拦截数='Blocked';分析复核数='Review';安装前='Before';安装后='After';时序未知='UnknownTime'}
+$HuntNames=& {
+    $names=[ordered]@{}
+    foreach ($group in $CveNames,$IncidentNames,$PrerequisiteNames) {
+        foreach ($key in $group.Keys) { if ($key.StartsWith('HTTP.sys')) { $names[$key]=$group[$key] } }
+    }
+    $names['HTTP.sys推荐KB']='HttpSysTargetKB'
+    foreach ($zh in $CveChecks.Keys) {
+        foreach ($field in $ResponseFields.Keys) { $names[$zh+$field]=$CveChecks[$zh]+$ResponseFields[$field] }
+        foreach ($field in $HuntSideFields.Keys) { $names[$zh+$field]=$CveChecks[$zh]+'Hunt'+$HuntSideFields[$field] }
+    }
+    foreach ($zh in $HuntFields.Keys) { $names[$zh]=$HuntFields[$zh].Split('|')[0] }
+    $names
+}
+# 两项结论独立显示。旧版等级和退出码仅供既有汇总程序使用。
+$VerdictFields=[ordered]@{修复结论='RemediationVerdict';入侵结论='IntrusionVerdict'}
+$VerdictNames=& {
+    $names=[ordered]@{}
+    foreach ($prefix in @('')+@($CveChecks.Keys)) {
+        $en=if ($prefix) { $CveChecks[$prefix] } else { '' }
+        foreach ($label in $VerdictFields.Keys) {
+            $names[$prefix+$label+'代码']=$en+$VerdictFields[$label]+'State'
+            $names[$prefix+$label]=$en+$VerdictFields[$label]
+        }
+    }
+    $names
+}
+function Get-ReportVerdict($Decision,[string]$Field) {
+    $v=$Decision.$Field
+    if ($v.State -cin 'PASS','FAIL','REVIEW' -and $v.Zh -and $v.En) { return $v }
+    if ($Field -eq 'RemediationVerdict') { return New-CheckVerdict REVIEW '漏洞修复待确认' 'Remediation needs review' }
+    New-CheckVerdict REVIEW '入侵线索待确认' 'Intrusion indicators need review'
+}
+function Add-VerdictSummary($Data,$OutputFields,[switch]$English) {
+    foreach ($prefix in @('')+@($CveChecks.Keys)) {
+        $scope=if ($prefix) { $Data.Decision.($CveChecks[$prefix]) } else { $Data.Decision }
+        foreach ($label in $VerdictFields.Keys) {
+            $verdict=Get-ReportVerdict $scope $VerdictFields[$label]
+            if ($English) {
+                $OutputFields[$VerdictNames[$prefix+$label+'代码']]=$verdict.State
+                $OutputFields[$VerdictNames[$prefix+$label]]=$verdict.En
+            } else {
+                $OutputFields[$prefix+$label+'代码']=$verdict.State
+                $OutputFields[$prefix+$label]=$verdict.Zh
+            }
+        }
+    }
+}
+function Write-VerdictLine($Verdict,[string]$Line) {
+    if ([Console]::IsOutputRedirected -or $null -ne $env:NO_COLOR -or $env:TERM -eq 'dumb') {
+        Write-Host $Line
+        return
+    }
+    $color=switch ($Verdict.State) { 'PASS' { 'Green' } 'FAIL' { 'Red' } default { 'Yellow' } }
+    Write-Host $Line -ForegroundColor $color
+}
+
+function Add-HuntSummary($Data,$OutputFields,[switch]$English) {
+    $name=if ($English) { 'HttpSysTargetKB' } else { 'HTTP.sys推荐KB' }
+    $OutputFields[$name]=$Data.Decision.HttpSys.TargetKB
+    foreach ($zh in $CveChecks.Keys) {
+        $scope=$CveChecks[$zh]
+        foreach ($field in $ResponseFields.Keys) {
+            $name=if ($English) { $HuntNames[$zh+$field] } else { $zh+$field }
+            $prop=$ResponseFields[$field]
+            if ($prop -eq 'Response') { $prop=if ($English) { 'ResponseEn' } else { 'ResponseZh' } }
+            $OutputFields[$name]=$Data.Decision.$scope.$prop
+        }
+        foreach ($field in $HuntSideFields.Keys) {
+            $name=if ($English) { $HuntNames[$zh+$field] } else { $zh+$field }
+            $OutputFields[$name]=$Data.Hunt.$scope.($HuntSideFields[$field])
+        }
+    }
+    foreach ($zh in $HuntFields.Keys) {
+        $en,$section,$prop=$HuntFields[$zh].Split('|')
+        $name=if ($English) { $en } else { $zh }
+        if ($section -eq 'Shared') { $OutputFields[$name]=$Data.Hunt.Shared.$prop }
+        else { $OutputFields[$name]=$Data.$section.$prop }
+    }
+}
+
 function Format-NemesServerMessage([string]$ServerMessage,[switch]$English) {
     if ($ServerMessage) {
         if ($English) { return "Server response    $ServerMessage" }
@@ -8200,7 +9308,7 @@ function Get-NemesManualSteps([switch]$English) {
         '3. CAB precheck · Use DISM /Get-PackageInfo. Use /Add-Package only after a successful check with Applicable set to Yes and no installed or pending state. If uncertain, obtain a full MSU.'
         '4. MSU · Double-click the verified standalone package or use Windows Update Standalone Installer (WUSA). Choose one format per update.'
         '5. EXE · Confirm the KB and target first. Run the verified installer interactively and follow its prompts.'
-        '6. Stop on failure or a pending reboot. Schedule a full manual reboot after patching and rescan both vulnerabilities.'
+        '6. Stop on failure or a pending reboot. Schedule a full manual reboot after patching and rescan all three vulnerabilities.'
     } else {
         '手动安装 · 脚本不会安装补丁或重启主机。'
         '1. 缺少文件或核验未通过时，先重试下载，或按 KB 从微软更新目录获取完整补丁包。切勿安装残缺或核验失败的文件。'
@@ -8208,7 +9316,7 @@ function Get-NemesManualSteps([switch]$English) {
         '3. CAB 预检 · 使用 DISM /Get-PackageInfo。仅在预检成功、Applicable 为 Yes、尚未安装且无挂起状态时使用 /Add-Package。无法核实时请获取完整 MSU。'
         '4. MSU · 双击核验通过的独立安装包，或使用 Windows 更新独立安装程序（WUSA）。同一更新只选一种格式。'
         '5. EXE · 核对 KB 和目标系统后，手动运行已验证的安装程序并按向导操作。'
-        '6. 出错或需要重启时停止。补丁安装后请安排手动重启整机，再复扫两个漏洞。'
+        '6. 出错或需要重启时停止。补丁安装后请安排手动重启整机，再复扫三个漏洞。'
     }
 }
 
@@ -8405,7 +9513,7 @@ function Add-CveSummary($Data, $OutputFields, [switch]$English) {
             $name=if ($English) { $CveNames[$zh+$field] } else { $zh+$field }
             $prop=$CveFields[$field]
             $OutputFields[$name]=switch ($prop) {
-                'CVE' { if ($key -eq 'IIS') { 'CVE-2026-105519' } else { 'CVE-2026-142748' } }
+                'CVE' { $CveIds[$key] }
                 'PatchDescription' { if ($English) { $check.PatchStateEn } else { $check.PatchStateZh } }
                 'RestartDescription' { if ($English) { $check.RestartEn } else { $check.RestartZh } }
                 'ObservedVersion' { $check.Version }
@@ -8454,6 +9562,8 @@ function Add-CveSummary($Data, $OutputFields, [switch]$English) {
     }
     $name=if ($English) { 'InstallationOrder' } else { '安装顺序与重启' }
     $OutputFields[$name]=Format-NemesInstallationOrder $Data.InstallationPlan -English:$English
+    Add-HuntSummary $Data $OutputFields -English:$English
+    Add-VerdictSummary $Data $OutputFields -English:$English
 }
 
 function Add-ReportLanguages($Data) {
@@ -8469,7 +9579,7 @@ function Add-ReportLanguages($Data) {
     }
     $en=[ordered]@{}
     foreach ($field in $Data.Summary.PSObject.Properties) {
-        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name) -or $DownloadNames.Contains($field.Name) -or $IncidentNames.Contains($field.Name) -or $PrerequisiteNames.Contains($field.Name) -or $InstallationNames.Contains($field.Name)) { continue }
+        if ($CveNames.Contains($field.Name) -or $ActionNames.Contains($field.Name) -or $DownloadNames.Contains($field.Name) -or $IncidentNames.Contains($field.Name) -or $PrerequisiteNames.Contains($field.Name) -or $InstallationNames.Contains($field.Name) -or $HuntNames.Contains($field.Name) -or $VerdictNames.Contains($field.Name)) { continue }
         $val=$field.Value
         if ($val -is [string] -and $field.Name -notin '主机','操作系统') { $val=Get-CheckEnglish $val }
         $key=if ($EvidenceNames.Contains($field.Name)) { $EvidenceNames[$field.Name] } else { $SummaryNames[$field.Name] }
@@ -8509,11 +9619,12 @@ function ConvertTo-SafeCsv($Row,$English) {
     $safe=[ordered]@{}
     # Append each pair of new language blocks after all existing columns.
     # 原有中英文列位置不变，新增列全部追加到末尾。
-    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames,$DownloadNames,$IncidentNames,$PrerequisiteNames,$InstallationNames) {
+    foreach ($names in $SummaryNames,$EvidenceNames,$CveNames,$ActionNames,$DownloadNames,$IncidentNames,$PrerequisiteNames,$InstallationNames,$HuntNames,$VerdictNames) {
         foreach ($record in $Row,$English) {
             if (!$record) { continue }
             $prefix=if ($record -eq $English) { 'EN_' } else { '' }
             foreach ($key in $names.Keys) {
+                if ($names -ne $HuntNames -and $HuntNames.Contains($key)) { continue }
                 $name=if ($prefix) { $names[$key] } else { $key }
                 $value=([string]$record.$name) -replace '\p{Cc}',' '
                 if ($value -match '^[\s﻿]*[=+@＝＋＠－-]') { $value="'$value" }
@@ -8565,6 +9676,26 @@ function Format-CheckDetails($Value) {
     $lines -join ''
 }
 
+function Format-HuntField([string]$Field,$Raw) {
+    if ($Field -eq 'Side' -and $Raw -and $CveIds.ContainsKey($Raw)) { return $CveIds[$Raw] }
+    switch ($Raw) {
+        'Shared' { Format-Pair '通用线索' 'Shared indicator' }
+        'Request' { Format-Pair '可疑请求' 'Suspicious request' }
+        'WAF' { Format-Pair 'WAF 规则命中' 'WAF rule match' }
+        'RangeAnomaly' { Format-Pair '响应范围异常' 'Inconsistent response range' }
+        'ProbeSequence' { Format-Pair '探测后出现范围响应' 'Range response after a probe' }
+        'DeniedThenAllowed' { Format-Pair '拒绝后返回成功' 'Success after denial' }
+        'NewPage' { Format-Pair '窗口内首次访问动态页面，需核对发布' 'First page access in scope. Check deployments.' }
+        'ViewState' { Format-Pair 'ViewState 异常' 'ViewState anomaly' }
+        'CustomIP' { Format-Pair '自定义 IP 命中' 'Custom IP match' }
+        'ATTEMPT' { Format-Pair '尝试' 'Attempt' }
+        'BLOCKED' { Format-Pair '已拦截' 'Blocked' }
+        'REVIEW' { Format-Pair '待复核' 'Needs review' }
+        'Unknown' { Format-Pair '未知' 'Unknown' }
+        default { Format-Pair $Raw '' }
+    }
+}
+
 function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
     [void]$Builder.Append("<h2>$(ConvertTo-SafeText $Title)</h2>")
     if (!$Rows.Count) {
@@ -8582,6 +9713,7 @@ function Add-Table($Builder, $Title, $Rows, $Columns, $Labels=@{}) {
         foreach ($col in $Columns.Keys) {
             $val=$row.$col
             $cell=if ($col -eq 'Details') { Format-CheckDetails $val }
+                elseif ($Labels[$col] -eq 'Hunt') { Format-HuntField $col $val }
                 elseif ($col -in 'Path','Directory' -or ($col -eq 'Module' -and $val -ne '未核实') -or ($col -eq 'Name' -and !$Labels[$col])) { ConvertTo-SafeText $val }
                 elseif ($col -in 'StatusZh','MetricZh','ReasonZh','MappingZh','AdviceZh','StateZh','ActionZh','RebootZh') { Format-Pair $val $row.($col.Substring(0,$col.Length-2)+'En') }
                 elseif ($col -eq 'InstalledUtc' -and $row.Precision -ne 'Event19') { '—' }
@@ -8605,13 +9737,99 @@ function Format-DefenderStatus($Data, [string]$Field, [switch]$Html) {
     "$zh / $en"
 }
 
+function Get-HuntMeasure($Row,[string]$Field) {
+    $number=[string]$Row.$Field
+    if ($number -match '^[0-9]+$') { return $number }
+    '—'
+}
+
+function Get-HuntSummaryLines($Data) {
+    $log=$Data.Hunt
+    $files,$records,$duplicates,$skipped,$missing=foreach ($field in 'Files','Records','Duplicates','Skipped','MissingContext') {
+        Get-HuntMeasure $log $field
+    }
+    $zh,$en=if ($log.Limited -eq $true) { '分析受限','Limited analysis' }
+        elseif (!$log.Records) { '没有可分析的记录','No usable records' }
+        elseif ($log.Limited -eq $false) { '范围内分析完成','Analyzed in scope' }
+        else { '覆盖待核实','Coverage unverified' }
+    [pscustomobject]@{
+        Zh="$zh · 文件 $files · 去重后记录 $records · 重复 $duplicates · 跳过文件或记录 $skipped · 缺少来源、站点或状态 $missing"
+        En="$en · Files $files · Unique records $records · Duplicates $duplicates · Skipped files or records $skipped · Missing client, site or status $missing"
+    }
+    $view=Get-HuntMeasure $log ViewState
+    $shared=Get-HuntMeasure $log.Shared Attempts
+    $standalone=Get-HuntMeasure $log.Shared Standalone
+    $range,$rangeEn=if ($log.HttpSysCoverage -eq $true) { '已见','Observed' }
+        elseif ($log.HttpSysCoverage -eq $false) { '不足','Insufficient' }
+        else { '未核实','Unverified' }
+    [pscustomobject]@{
+        Zh="HTTP/2 范围响应字段 $range · ViewState 异常 $view · 通用线索 $shared（其中仅通用线索 $standalone）"
+        En="HTTP/2 range response fields $rangeEn · ViewState anomalies $view · Shared indicators $shared ($standalone without a CVE signal)"
+    }
+    $config=$Data.Exposure
+    $states=@{
+        ENABLED='已启用','Enabled'; DISABLED='已关闭','Disabled'; SHARED='跨配置复用','Reused across configurations'
+        EXPLICIT='显式配置','Explicit'; AUTO='自动生成','Automatic'; UNKNOWN='未核实','Unverified'
+    }
+    $auth,$url,$key=foreach ($field in 'FormsAuth','UrlAuthorization','MachineKey') {
+        $value=[string]$config.$field
+        if ($states.ContainsKey($value)) { ,$states[$value] } else { ,$states.UNKNOWN }
+    }
+    $configs=Get-HuntMeasure $config Configs
+    $gaps=Get-HuntMeasure $config Gaps
+    [pscustomobject]@{
+        Zh="本机配置 $configs · 缺口 $gaps · 表单身份验证 $($auth[0]) · URL 授权 $($url[0]) · MachineKey $($key[0])"
+        En="Local configurations $configs · Gaps $gaps · Forms authentication $($auth[1]) · URL authorization $($url[1]) · MachineKey $($key[1])"
+    }
+    [pscustomobject]@{
+        Zh='仅反映本机 applicationHost.config 和根目录 web.config 的显式设置。请核对有效配置，密钥复用不能证明泄露。'
+        En='Only explicit settings in local applicationHost.config and root web.config files are shown. Verify effective settings. Key reuse alone cannot establish disclosure.'
+    }
+    $ips,$domains,$hashes,$hits,$rejected=foreach ($field in 'IPs','Domains','Hashes','Hits','Rejected') {
+        Get-HuntMeasure $Data.IocSummary $field
+    }
+    [pscustomobject]@{
+        Zh="自定义情报 · IP $ips · 域名 $domains · SHA-256 $hashes · 命中 $hits · 拒绝 $rejected"
+        En="Custom indicators · IP $ips · Domains $domains · SHA-256 $hashes · Hits $hits · Rejected $rejected"
+    }
+}
+
+function Add-HuntHtml($Builder,$Data) {
+    [void]$Builder.Append("<h2>多来源日志分析 / Multi-source log analysis</h2><div class='note'>")
+    foreach ($line in Get-HuntSummaryLines $Data) { [void]$Builder.Append("<p>$(Format-Pair $line.Zh $line.En)</p>") }
+    [void]$Builder.Append('<p>可疑总数包含已拦截和需复核的记录，各漏洞可能共享证据。按可核实的补丁安装时间比较，安装后出现请求不能证明绕过补丁。来源和站点代号仅在本次扫描中有效。<span lang="en">Suspicious totals include blocks and records for review. Evidence can overlap across CVEs. Timing uses verified update installation times. Later activity alone does not establish bypass. Client and site aliases apply to this scan only.</span></p></div>')
+    $log=$Data.Hunt
+    $rows=foreach ($side in $CveChecks.Values) {
+        $row=[ordered]@{CVE=$CveIds[$side]}
+        foreach ($field in $HuntSideFields.Values) { $row[$field]=Get-HuntMeasure $log.$side $field }
+        [pscustomobject]$row
+    }
+    Add-Table $Builder '各漏洞的请求记录 / Requests by CVE' $rows ([ordered]@{
+        CVE='CVE|CVE';Attempts='可疑总数|Suspicious';Blocked='已拦截|Blocked';Review='需复核|Review'
+        Before='补丁安装前|Before update';After='补丁安装后|After update';UnknownTime='时序未知|Timing unknown'
+    })
+    if ($log.Sources.Count) {
+        Add-Table $Builder '来源汇总 / Source summary' $log.Sources ([ordered]@{
+            Client='来源|Client';Site='站点|Site';Count='数量|Count'
+        }) @{Client='Hunt';Site='Hunt'}
+    }
+    if ($log.Timeline.Count) {
+        Add-Table $Builder '请求时间线 / Request timeline' $log.Timeline ([ordered]@{
+            Utc='时间|UTC';Client='来源|Client';Site='站点|Site';Side='分类|Scope';Signal='线索|Signal';Outcome='结果|Outcome';Status='状态码|Status'
+        }) @{Client='Hunt';Site='Hunt';Side='Hunt';Signal='Hunt';Outcome='Hunt'}
+    }
+}
+
 function Format-CveIndicators($Check,[switch]$Html) {
+    $blocked=if ([string]$Check.Blocked -match '^[0-9]+$') { $Check.Blocked } else { '—' }
+    $review=if ([string]$Check.Review -match '^[0-9]+$') { $Check.Review } else { '—' }
     $requests=if ([string]$Check.RequestCount -match '^[0-9]+$') { $Check.RequestCount } else { '—' }
     $correlations=if ([string]$Check.CorrelationCount -match '^[0-9]+$') { $Check.CorrelationCount } else { '—' }
     if ($Html) {
         return @"
-<div class="incident" data-state="$(ConvertTo-SafeText $Check.IncidentState)"><small>利用线索 / Exploitation indicators</small><strong>$(Format-Pair $Check.IncidentStateZh $Check.IncidentStateEn)</strong>
+<div class="incident" data-state="$(ConvertTo-SafeText $Check.IncidentState)" data-verdict="$((Get-ReportVerdict $Check IntrusionVerdict).State)"><small>利用线索 / Exploitation indicators</small><strong>$(Format-Pair $Check.IncidentStateZh $Check.IncidentStateEn)</strong>
 <span>可疑请求 / Requests <b>$requests</b>　关联 / Correlations <b>$correlations</b></span>
+<span>已拦截 / Blocked <b>$blocked</b>　需复核 / Review <b>$review</b></span>
 <span class="audit" data-state="$(ConvertTo-SafeText $Check.CoverageState)">审计 / Audit　$(Format-Pair $Check.CoverageStateZh $Check.CoverageStateEn)</span></div>
 "@
     }
@@ -8680,7 +9898,7 @@ function Get-NemesInstallationPlan($Data,[object[]]$Items) {
     $plan=$Data.Decision.Plan
     $missing=@(Split-NemesKBs $plan.MissingKBs)
     $unverified=@(Split-NemesKBs $plan.UnverifiedKBs)
-    $pending=$Data.Decision.Framework.Restart -eq 'PENDING' -or $Data.Decision.IIS.Restart -eq 'PENDING' -or
+    $pending=$Data.Decision.Framework.Restart -eq 'PENDING' -or $Data.Decision.IIS.Restart -eq 'PENDING' -or $Data.Decision.HttpSys.Restart -eq 'PENDING' -or
         ($missing.Count -and ('CBS' -in $Data.Pending -or 'WU' -in $Data.Pending))
     $seen=@{}
     $installed=@{}
@@ -8826,18 +10044,26 @@ function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
             if ($Data.Net4Installed -and ($net.Count -lt 2 -or $kb -in 'KB5137295','KB5137297')) { $parts+='.NET 4.x' }
         }
         if ($kb -in ($Data.Decision.IIS.ApplicableKBs -split ',\s*')) { $parts+='Windows IIS' }
+        $http=$kb -eq $Data.Decision.HttpSys.TargetKB
+        if ($http) { $parts+='Windows HTTP.sys' }
         $state,$zh,$en=if ($kb -in ($plan.MissingKBs -split ',\s*')) { 'MISSING','需补装','Missing' }
             elseif ($kb -in ($plan.UnverifiedKBs -split ',\s*')) { 'REVIEW','待核实','Review' }
             else { 'REGISTERED','已登记，另核对生效状态','Registered. Check activation separately' }
-        $guidance=if ($kb -in 'KB5143581','KB5143582','KB5143584') { $Data.Decision.IIS }
+        $guidance=if ($http -and !$Data.Decision.IIS.InstallReadiness) { $Data.Decision.HttpSys }
+            elseif ($kb -in 'KB5143581','KB5143582','KB5143584') { $Data.Decision.IIS }
             elseif ($kb -eq 'KB5134786') { $Data.Decision.Framework }
         if ($guidance.InstallReadiness) {
             $zh+="。$(Get-NemesPrerequisiteText $Data $guidance)$($guidance.Advice)"
             $en+=". $(Get-NemesPrerequisiteText $Data $guidance -English) $($guidance.AdviceEn)"
         }
-        $row=@($Data.Updates)+@($Data.IISUpdates) | Where-Object { $_.Found -and $_.KB -eq $kb } | Select-Object -First 1
+        $includes=if ($merged) { 'KB5134786' }
+            elseif ($http -and $kb -ne $Data.Decision.HttpSys.ApplicableKBs) { $Data.Decision.HttpSys.ApplicableKBs }
+            else { '' }
+        $row=@($Data.Updates)+@($Data.IISUpdates)+@($Data.HttpSysUpdates) | Where-Object {
+            $_.Found -and ($_.KB -eq $kb -or ($http -and $_.KB -eq $includes -and $kb -ne $Data.Decision.IIS.ApplicableKBs))
+        } | Select-Object -First 1
         [ordered]@{ KB=$kb; Components=$parts -join ' + '; State=$state; StatusZh=$zh; StatusEn=$en
-            EvidenceKB=$row.EvidenceKB; Includes=if ($merged) { 'KB5134786' } else { '' }
+            EvidenceKB=$row.EvidenceKB; Includes=$includes
             Prerequisite=$false; Recommended=$false }
     }
 }
@@ -8856,10 +10082,11 @@ function Compare-NemesResult($Data,$Prior) {
     }
     if (!$Prior.StartUtc -or "$($Prior.StartUtc)" -notmatch '^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d\d:\d\d)$' -or
         [datetimeoffset]$Prior.StartUtc -ge [datetimeoffset]$Data.StartUtc) { throw '请选择较早的报告 / Select an earlier report' }
-    foreach ($key in 'Framework','IIS') {
+    foreach ($key in 'Framework','IIS','HttpSys') {
         $d=$Prior.Decision.$key
+        if ($key -eq 'HttpSys' -and $null -eq $d) { continue }
         if ($d.CVE -isnot [string] -or $d.CVE -cne $Data.Decision.$key.CVE -or $d.PatchState -isnot [string]) {
-            throw '请选择双漏洞自查报告 / Select a dual-CVE assessment'
+            throw '请选择兼容的自查报告 / Select a compatible assessment'
         }
     }
     $metrics=[ordered]@{
@@ -8868,6 +10095,8 @@ function Compare-NemesResult($Data,$Prior) {
         'Decision.Framework.PatchState'='142748 补丁|142748 patch'; 'Decision.Framework.Restart'='142748 重启|142748 reboot'
         'Decision.Framework.IncidentState'='142748 线索|142748 indicators'; 'Decision.IIS.PatchState'='105519 补丁|105519 patch'
         'Decision.IIS.Restart'='105519 重启|105519 reboot'; 'Decision.IIS.IncidentState'='105519 线索|105519 indicators'
+        'Decision.HttpSys.PatchState'='145705 补丁|145705 patch'; 'Decision.HttpSys.Restart'='145705 重启|145705 reboot'
+        'Decision.HttpSys.IncidentState'='145705 线索|145705 indicators'
         'Decision.Plan.MissingCount'='缺失补丁数|Missing packages'; 'Decision.Plan.MissingKBs'='缺失补丁|Missing KBs'
         'Decision.Plan.UnverifiedKBs'='待核实补丁|Unverified KBs'; 'Counts.Request'='可疑请求|Requests'
         'Counts.WebShell'='可疑脚本|Web shells'; 'Counts.Process'='异常进程|Processes'; 'Decision.CoverageState'='审计覆盖|Coverage'
@@ -8929,7 +10158,8 @@ function New-ReportHtml($Data) {
     $s=$Data.Summary
     $en=$Data.SummaryEn
     $hostName=ConvertTo-SafeText $Data.Host
-    $color=if ($Data.Decision.ExitCode -eq 0) { '#006f6d' } elseif ($Data.Decision.ExitCode -in 1,3,5) { '#a52c36' } else { '#955500' }
+    $fix=Get-ReportVerdict $Data.Decision RemediationVerdict
+    $audit=Get-ReportVerdict $Data.Decision IntrusionVerdict
     $service=Format-ReportValue $s.W3SVC W3SVC
     $plan=Get-PackageLines $en
     $packageLines=@(Get-DownloadLines $Data | ForEach-Object { ConvertTo-SafeText $_ }) -join '<br>'
@@ -8941,7 +10171,7 @@ function New-ReportHtml($Data) {
     [void]$h.Append(@"
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>$hostName · NemesIIS 本机自查 / Local security check</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>$(ConvertTo-SafeText $fix.Zh) · $hostName · NemesIIS</title>
 <style>
 *{box-sizing:border-box}
 body{--line:#dbe4ea;--ink:#193047;--muted:#526b7f;--teal:#006f6d;--navy:#142d43;--red:#a52c36;--ochre:#955500;
@@ -8953,35 +10183,40 @@ small,dt,.muted{font-size:13px;color:var(--muted)}span[lang=en]{display:block;fo
 .overview{box-shadow:0 3px 12px #1932480a}.bar{padding:10px 20px;background:var(--navy);color:white}
 .bar strong{font-size:17px}.bar time{color:#d8e9f4;font-variant-numeric:tabular-nums}
 .results,.checks,dl{display:grid;gap:1px;background:var(--line)}
-.results{grid-template-columns:1.25fr 1.65fr 1.65fr .9fr}
+.verdicts{display:grid;grid-template-columns:minmax(0,1fr);gap:1px;background:var(--line);border-bottom:1px solid var(--line)}
+[data-verdict=PASS]{--tone:#146034;--wash:#e9f8ee}
+[data-verdict=REVIEW]{--tone:#794c02;--wash:#fff4cc}
+[data-verdict=FAIL]{--tone:#a42031;--wash:#ffedef}
+.verdicts>div{border-left:6px solid var(--tone);padding:13px 18px;background:var(--wash);color:var(--tone)}
+.verdicts small,.verdicts span[lang=en]{color:inherit;font-weight:600}
+.verdicts strong{display:block;margin-top:4px;font-size:22px;line-height:1.3;text-wrap:balance}
+.verdicts span[lang=en]{font-size:15px}
+@media(min-width:701px){
+  .verdicts>div{display:grid;grid-template-columns:220px minmax(0,1fr);align-items:center;padding:10px 18px}
+  .verdicts strong{margin:0}.verdicts>div:first-child strong{font-size:24px}
+}
+.results{grid-template-columns:repeat(3,minmax(0,1fr)) .65fr}
 .results .counts{display:grid;gap:1px;padding:0;background:var(--line)}
 .counts a{padding:10px 12px;background:white}
 .results .cve{font-weight:500;color:var(--ink)}
 .cve>small{color:var(--ink);font-weight:700}
 .cve>strong,.cve>strong span[lang=en]{color:var(--tone,var(--muted))}
-.cve[data-state=PATCHED]{--tone:var(--teal)}
-.cve[data-state=VULNERABLE_UNPATCHED],.cve[data-state=PATCHED_STALE_WORKER]{--tone:var(--red)}
-.cve[data-state=UNKNOWN],.cve[data-state=PATCHED_PENDING_RESTART]{--tone:var(--ochre)}
 .cve>div{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:13px}
 .cve>div small{display:block;margin-bottom:2px}
-.cve .incident{--alert:var(--ochre)}
-.cve .incident[data-state=CORRELATED]{--alert:var(--red)}
-.cve .incident[data-state=NO_INDICATORS]{--alert:var(--teal)}
+.cve .incident{--alert:var(--tone)}
 .cve .incident strong,.cve .incident strong span[lang=en]{color:var(--alert);margin:0 0 3px}
 .incident>span{display:block;line-height:1.4;font-variant-numeric:tabular-nums}
 .incident .audit,.incident .audit span[lang=en]{color:var(--muted)}
 .incident .audit[data-state=LIMITED],.incident .audit[data-state=LIMITED] span[lang=en]{color:var(--ochre)}
 .incident .audit span[lang=en]{display:inline;margin-left:5px}
-.incident-grid{table-layout:fixed;min-width:580px}
-.incident-grid th:first-child{width:30%}
+.incident-grid{table-layout:fixed;min-width:750px}
+.incident-grid th:first-child{width:22%}
 .incident-grid th[scope=row]{color:var(--muted);background:#f5f9fc;border-top:1px solid var(--line);font-weight:500}
 .incident-grid td{font-variant-numeric:tabular-nums}
 .incident-grid+dl{margin-top:14px}
 .comparison>div:last-child{grid-column:1/-1}
 .results>*,.checks>div,dl>div{min-width:0;background:white;padding:13px 18px}
 .results strong,.checks strong{display:block;margin-top:5px;font-size:16px;line-height:1.35}
-.results .grade{border-left:5px solid var(--risk);padding-left:15px}
-.grade strong{color:var(--risk);font-size:24px;text-wrap:balance}.grade span[lang=en]{font-size:16px;color:inherit;margin-top:5px;font-weight:600;text-wrap:balance}
 code{font-family:Consolas,monospace;font-size:12px;color:#426071;display:block;margin-top:4px}
 .results .metric{font-size:28px;font-variant-numeric:tabular-nums;color:var(--teal)}
 .results a{text-decoration:none}.results a:hover,.results a:focus-visible{background:#edf8f7;text-decoration:underline}
@@ -8998,7 +10233,7 @@ code{font-family:Consolas,monospace;font-size:12px;color:#426071;display:block;m
 .checks small,.checks code{display:block}
 .checks [data-state=VERIFIED],.checks [data-state=FIXED],.checks [data-state=COMPLETE],.checks [data-state=NO_INDICATORS]{--tone:var(--teal)}
 .checks [data-state=UNKNOWN],.checks [data-state=LIMITED],.checks [data-state=INCOMPLETE],.checks [data-state=PENDING],
-.checks [data-state=REVIEW],.checks [data-state=ATTEMPT]{--tone:var(--ochre)}
+.checks [data-state=BLOCKED],.checks [data-state=REVIEW],.checks [data-state=ATTEMPT]{--tone:var(--ochre)}
 .checks [data-state=OLD],.checks [data-state=CORRELATED],.checks [data-state=MALICIOUS_FILE]{--tone:var(--red)}
 nav{justify-content:flex-start;gap:6px;margin:12px 0}a{color:var(--teal);text-underline-offset:3px;font-weight:600}
 nav a{padding:6px 11px;border-radius:6px;background:white;border:1px solid var(--line);text-decoration:none}
@@ -9011,45 +10246,54 @@ td:has(.detail){min-width:230px}.detail+.detail{border-top:1px dashed #d4dfe3;ma
 dl{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}dl>div{padding:10px 14px}dd{margin-top:4px;font-weight:600}
 @media(min-width:960px){#signals dl{grid-template-columns:repeat(4,1fr)}#host dl{grid-template-columns:repeat(3,1fr)}}
 .note,.empty,details{padding:12px 16px}.note p+p{margin-top:10px}.note{margin-top:12px}details{margin-top:16px}summary{cursor:pointer;font-weight:600}
+@media(max-width:1070px){
+  .results{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .results .counts{grid-column:1/-1;grid-template-columns:1fr 1fr}.results .counts a{padding:8px}
+}
 @media(max-width:920px){
   .plan{grid-template-columns:repeat(2,minmax(0,1fr))}.plan>div{padding:7px 10px}.plan>div:first-child{padding-left:6px}
-  body{padding:12px}.results>*,.results .grade{padding:10px}.grade strong,.results .metric{font-size:22px}
+  body{padding:12px}.results>*{padding:10px}.results .metric{font-size:22px}
   .checks>div{padding:10px 12px 10px 24px}.checks>div:before{left:10px;top:15px;width:8px;height:8px}
 }
 @media(max-width:700px){
   body{padding:8px;font-size:13px}header{margin-bottom:8px;gap:2px}h1{font-size:15px}h1 b{font-size:18px;margin-right:8px}
   small,dt,.bar,.action b{font-size:12px}.bar,.action{padding:8px 10px}.action{font-size:14px}
-  .bar strong{font-size:15px}.results,.checks{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .results strong,.checks strong{font-size:14px;margin-top:2px}.grade strong{font-size:20px}.grade span[lang=en]{font-size:14px}
-  .results>*,.results .grade,.checks>div{padding:7px 9px}.checks>div:before{display:none}
-  .grade,.results .counts{grid-column:1/-1}.results .counts{grid-template-columns:1fr 1fr}.counts a{padding:6px 8px}
-  .grade strong,.grade code{display:inline;margin-left:8px}
+  .bar strong{font-size:15px}.results{grid-template-columns:1fr}.checks{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .results strong,.checks strong{font-size:14px;margin-top:2px}.verdicts{grid-template-columns:1fr}.verdicts strong{font-size:19px}.verdicts>div{padding:9px 11px}.verdicts span[lang=en]{font-size:14px}
+  .results>*,.checks>div{padding:7px 9px}.checks>div:before{display:none}
+  .results .counts{grid-column:1/-1}.results .counts{grid-row:auto;grid-template-columns:1fr 1fr}.counts a{padding:6px 8px}
   .results .metric{font-size:19px;margin-left:5px;display:inline}nav a{padding:5px 8px}
   code{font-size:11px}dl{grid-template-columns:1fr 1fr}.cve>div{font-size:12px}
 }
 @media(max-width:410px){
   .bar,.action,.plan>div{padding:6px 8px;line-height:1.3}.bar{gap:3px}.action{font-size:13px}
   .results strong,.checks strong{font-size:13px;margin-top:1px;line-height:1.28}
-  .results>*,.results .grade,.checks>div{padding:5px 7px}
-  .overview span[lang=en]{line-height:1.25}.grade strong,.results .metric{font-size:18px}
+  .results>*,.checks>div{padding:5px 7px}
+  .overview span[lang=en]{line-height:1.25}.results .metric{font-size:18px}
 }
 @media print{
-  body{padding:0;background:white;font-size:10pt}.table{overflow:visible}td,th{font-size:8pt;padding:3px;min-width:0}
-  .bar,.bar time{color:var(--ink)}tr,.overview{break-inside:avoid}nav{display:none}h2{break-after:avoid}
+  body{padding:0;background:white;font-size:10pt}.table{overflow:visible}.incident-grid{min-width:0}td,th{font-size:8pt;padding:3px;min-width:0}
+  .verdicts{print-color-adjust:exact}.bar,.bar time{color:var(--ink)}tr,.overview{break-inside:avoid}nav{display:none}h2{break-after:avoid}
 }
 </style></head>
-<body style="--risk:$color">
-<header><h1><b>NemesIIS</b>本机自查 / Local security check</h1><small>内部资料 / Internal use</small></header>
+<body>
+<header><h1><b>NemesIIS</b>漏洞修复与入侵排查 / Remediation and intrusion checks</h1><small>内部资料 / Internal use</small></header>
 <section class="overview" id="result" aria-label="检查结果 / Results">
 <div class="bar"><strong>$hostName</strong><time>$when UTC　·　回溯 / Lookback　$(ConvertTo-SafeText $Data.Days) 天 / days</time></div>
+<div class="verdicts">
+<div data-verdict="$($fix.State)"><small>漏洞修复 / Remediation</small><strong>$(Format-Pair $fix.Zh $fix.En)</strong></div>
+<div data-verdict="$($audit.State)"><small>入侵线索 / Intrusion indicators</small><strong>$(Format-Pair $audit.Zh $audit.En)</strong></div>
+</div>
 <div class="results">
-<div class="grade"><small>综合等级 / Overall risk</small><strong>$(Format-Pair $s.等级 $en.Risk)</strong><code>退出码 / Exit $(ConvertTo-SafeText $s.退出码)</code></div>
-<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.补丁状态)"><small>CVE-2026-142748 · .NET Framework</small><strong>$(Format-Pair $s.补丁状态说明 $en.PatchDescription)</strong><code>$(ConvertTo-SafeText $s.补丁状态)</code>
+<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.补丁状态)" data-verdict="$( (Get-ReportVerdict $Data.Decision.Framework RemediationVerdict).State )"><small>CVE-2026-142748 · .NET Framework</small><strong>$(Format-Pair $s.补丁状态说明 $en.PatchDescription)</strong><code>$(ConvertTo-SafeText $s.补丁状态)</code>
 $(Format-CveIndicators $Data.Decision.Framework -Html)
 <div data-state="$(ConvertTo-SafeText $s.重启验证)"><small>整机重启 / Server reboot</small>$(Format-Pair $s.重启验证说明 $en.RestartDescription)<code>$(ConvertTo-SafeText $s.重启验证)</code></div></a>
-<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.IIS补丁状态)"><small>CVE-2026-105519 · Windows IIS</small><strong>$(Format-Pair $s.IIS补丁状态说明 $en.IISPatchDescription)</strong><code>$(ConvertTo-SafeText $s.IIS补丁状态)</code>
+<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.IIS补丁状态)" data-verdict="$( (Get-ReportVerdict $Data.Decision.IIS RemediationVerdict).State )"><small>CVE-2026-105519 · Windows IIS</small><strong>$(Format-Pair $s.IIS补丁状态说明 $en.IISPatchDescription)</strong><code>$(ConvertTo-SafeText $s.IIS补丁状态)</code>
 $(Format-CveIndicators $Data.Decision.IIS -Html)
 <div data-state="$(ConvertTo-SafeText $s.IIS重启验证)"><small>整机重启 / Server reboot</small>$(Format-Pair $s.IIS重启验证说明 $en.IISRestartDescription)<code>$(ConvertTo-SafeText $s.IIS重启验证)</code></div></a>
+<a class="cve" href="#patch" data-state="$(ConvertTo-SafeText $s.'HTTP.sys补丁状态')" data-verdict="$( (Get-ReportVerdict $Data.Decision.HttpSys RemediationVerdict).State )"><small>CVE-2026-145705 · Windows HTTP.sys</small><strong>$(Format-Pair $s.'HTTP.sys补丁状态说明' $en.HttpSysPatchDescription)</strong><code>$(ConvertTo-SafeText $s.'HTTP.sys补丁状态')</code>
+$(Format-CveIndicators $Data.Decision.HttpSys -Html)
+<div data-state="$(ConvertTo-SafeText $s.'HTTP.sys重启验证')"><small>整机重启 / Server reboot</small>$(Format-Pair $s.'HTTP.sys重启验证说明' $en.HttpSysRestartDescription)<code>$(ConvertTo-SafeText $s.'HTTP.sys重启验证')</code></div></a>
 <div class="counts">
 <a href="#signals"><small>需复核线索 / Findings</small><strong class="metric">$(ConvertTo-SafeText $s.需复核线索数)</strong></a>
 <a href="#gaps"><small>采集缺口 / Coverage gaps</small><strong class="metric">$(ConvertTo-SafeText $s.缺口种类)</strong></a></div>
@@ -9066,12 +10310,12 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 <div data-state="$(ConvertTo-SafeText $s.采集覆盖状态)"><small>采集覆盖 / Coverage</small><strong>$(Format-Pair $s.采集覆盖状态说明 $en.CoverageDescription)</strong></div>
 </div>
 </section>
-<nav aria-label="报告目录 / Report sections"><a href="#signals">线索 / Findings</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#remediation">修复方案 / Remediation</a><a href="#guide">说明 / Guide</a></nav>
+<nav aria-label="报告目录 / Report sections"><a href="#signals">线索 / Findings</a><a href="#hunt">日志分析 / Log analysis</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#remediation">修复方案 / Remediation</a><a href="#guide">说明 / Guide</a></nav>
 "@)
 
     [void]$h.Append('<section id="signals"><h2>检查结果 / Check results</h2>')
     [void]$h.Append('<p class="note">可疑请求或 HTTP 200 单独出现时，无法确认利用成功。各列可能共享证据，计数不可相加。请结合审计覆盖和原始记录复核。<span lang="en">A request or HTTP 200 alone cannot establish successful exploitation. Evidence can overlap across columns. Check coverage and the original records before drawing conclusions.</span></p>')
-    [void]$h.Append("<div class='table'><table class='incident-grid'><thead><tr><th scope='col'>利用线索 / Exploitation indicators</th><th scope='col'>CVE-2026-142748</th><th scope='col'>CVE-2026-105519</th></tr></thead><tbody>")
+    [void]$h.Append("<div class='table'><table class='incident-grid'><thead><tr><th scope='col'>利用线索 / Exploitation indicators</th><th scope='col'>CVE-2026-142748</th><th scope='col'>CVE-2026-105519</th><th scope='col'>CVE-2026-145705</th></tr></thead><tbody>")
     $indicatorLabels=[ordered]@{
         入侵线索状态说明='利用线索 / Exploitation indicators'
         入口关联说明='入口关联 / Entry point attribution'
@@ -9088,12 +10332,16 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
         弱线索数='低置信度线索 / Low-confidence signals'
         证据索引='证据索引 / Evidence references'
         排查建议='排查建议 / Investigation steps'
+        拦截数='已拦截 / Blocked'
+        复核数='需复核 / Needs review'
+        应急建议='应急建议 / Incident response'
     }
     foreach ($suffix in $indicatorLabels.Keys) {
         [void]$h.Append("<tr><th scope='row'>$($indicatorLabels[$suffix])</th>")
         foreach ($zh in $CveChecks.Keys) {
             $field=$zh+$suffix
-            $value=Format-Pair $s.$field $en.($IncidentNames[$field])
+            $name=if ($IncidentNames.Contains($field)) { $IncidentNames[$field] } else { $HuntNames[$field] }
+            $value=Format-Pair $s.$field $en.$name
             [void]$h.Append("<td>$value</td>")
         }
         [void]$h.Append('</tr>')
@@ -9128,6 +10376,8 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
         Add-Table $h '文件、进程与配置变更记录 / File, process and configuration records' $inventory $cols @{Kind='Kind'}
         [void]$h.Append('</details>')
     }
+    [void]$h.Append('</section><section id="hunt">')
+    Add-HuntHtml $h $Data
     [void]$h.Append('</section><section id="gaps">')
     [void]$h.Append('<h2>文件与日志采集统计 / File and log coverage</h2><dl>')
     $coverageFields=[ordered]@{
@@ -9179,13 +10429,16 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
         实际版本='实际版本 / Observed version'; 建议='处置建议 / Next steps'
     }
     foreach ($zh in $CveChecks.Keys) {
-        $component=if ($zh -eq 'IIS') { 'Windows IIS' } else { '.NET Framework' }
+        $component=$CveComponents[$CveChecks[$zh]]
         $id=ConvertTo-SafeText $s.($zh+'漏洞编号')
         [void]$h.Append("<h2>$id · $component</h2><dl class='comparison'>")
         foreach ($suffix in $labels.Keys) {
             $field=$zh+$suffix
             $value=Format-Pair $s.$field $en.($CveNames[$field])
             [void]$h.Append("<div><dt>$($labels[$suffix])</dt><dd>$value</dd></div>")
+        }
+        if ($zh -eq 'HTTP.sys' -and $en.HttpSysTargetKB) {
+            [void]$h.Append("<div><dt>推荐 KB / Target KB</dt><dd>$(ConvertTo-SafeText $en.HttpSysTargetKB)</dd></div>")
         }
         $field=$zh+'前置条件'
         if ($s.$field) {
@@ -9206,10 +10459,10 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
         Event19='事件 19 记录号|Event 19 record ID';InstalledUtc='事件 19 时间|Event 19 time (UTC)'
         QfeDate='QFE 日期（本地）|QFE date (local)';CbsDate='CBS 日期（本地）|CBS date (local)'
     }
-    foreach ($updateKey in 'Updates','IISUpdates') {
-        $scope=if ($updateKey -eq 'IISUpdates') { 'IIS' } else { 'Framework' }
-        if (!$Data.$updateKey.Count -and $Data.Decision.$scope.PatchState -eq 'NOT_APPLICABLE') { continue }
-        $component=if ($scope -eq 'IIS') { 'Windows IIS' } else { '.NET Framework' }
+    foreach ($scope in $CveChecks.Values) {
+        $updateKey=if ($scope -eq 'Framework') { 'Updates' } else { $scope+'Updates' }
+        if (!$Data.$updateKey.Count -and (!$Data.Decision.$scope -or $Data.Decision.$scope.PatchState -eq 'NOT_APPLICABLE')) { continue }
+        $component=$CveComponents[$scope]
         Add-Table $h "$component · 更新与重启依据 / Update and reboot evidence" $Data.$updateKey $updateColumns @{CurrentState='CurrentState';Precision='Precision';BootRelation='BootRelation'}
         if ($Data.$updateKey.Count) {
             Add-Table $h '更新事件与本机日期 / Update events and local dates' $Data.$updateKey $eventColumns
@@ -9242,23 +10495,23 @@ $(Format-CveIndicators $Data.Decision.IIS -Html)
 <h2>手动修复方案 / Manual remediation</h2>
 <div class="note">
 <p>先保全可疑主机证据，优先处理公网服务、Exchange 和 SharePoint。备份应用和数据，按系统版本与每个 .NET 分支核对上方 KB，再通过 Windows Update 或微软离线安装包安装缺失更新。同步更新部署镜像和模板。<span lang="en">Preserve evidence on suspicious hosts first. Prioritize internet-facing services, Exchange and SharePoint. Back up applications and data. Match KBs to the OS and each .NET branch, install missing updates through Windows Update or Microsoft offline packages, and refresh deployment images and templates.</span></p>
-<p>按已安装的 .NET Framework 分支核对 12 月 8 日更新。仅在安装 IIS Web 服务时核对 12 月 10 日 Windows 带外更新。已确认的替代更新可计入覆盖范围。同一更新可修复两项时，补装清单只列一次。<span lang="en">Check the December 8 update for each installed .NET Framework branch. Check the December 10 Windows out-of-band update for IIS only when the IIS web service is installed. Verified replacements count toward coverage. A single update that fixes both issues appears only once in the missing list.</span></p>
-<p>“需补装”列出缺失的基线更新。请先按各项建议核实前置条件和适用性，按顺序安装。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看两项检查的版本和重启结论。<span lang="en">Missing KBs lists baseline gaps. Check the prerequisites and applicability for each update and install in the required order. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for both checks.</span></p>
+<p>按已安装的 .NET Framework 分支核对安全更新。IIS Web 服务和 Windows HTTP.sys 分别判断适用性。若推荐 KB 已覆盖多个漏洞，缺项中只列一次，请按安装顺序操作。<span lang="en">Check each installed .NET Framework branch. Assess IIS and Windows HTTP.sys separately. A recommended KB that covers multiple fixes appears once in the missing list. Follow the installation order.</span></p>
+<p>“需补装”列出修复目标。请先核对前置条件、替代更新和本机适用性。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看三项检查的版本和重启结论。<span lang="en">Missing KBs lists remediation targets. Check prerequisites, replacements and local applicability first. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for all three checks.</span></p>
 <p>按更新要求整机重启。如需先安装前置包，请重启后复查，再确认目标补丁是否适用。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Reboot as required. If prerequisites are needed, reboot and rescan after installing them, then reassess applicability. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
 </div>
 <h2>临时缓解措施（无法立即升级时） / Temporary mitigations · CVE-2026-142748</h2>
 <div class="note">
 <p>核对各站点的应用池、CLR、位数和处理程序映射。映射只反映可读配置，不能证明外部可访问。工作进程可能按需启动或由多个应用共用。即使没有活动进程，也应核对服务、计划任务和其他应用的 .NET 3.5 依赖。<span lang="en">Review each site's pool, CLR, bitness and handler mappings. Readable configuration cannot prove external reachability. Workers can start on demand or serve several applications. Check services, scheduled tasks and other applications for .NET 3.5 dependencies even when no worker is active.</span></p>
 <p>临时配置缓解仅适用于兼容的 CLR 4 应用，不能保护 CLR 2 应用。变更前备份原配置及权限，记录站点和应用池设置，在隔离环境验证登录、授权、重定向及核心业务。核对 IIS、WAF 和应用错误日志。若功能异常，先限制入口访问，再恢复备份的配置及权限并复测。<span lang="en">This temporary configuration change is for compatible CLR 4 apps only. It does not protect CLR 2 apps. Back up the configuration and permissions, record site and pool settings and test sign-in, authorization, redirects and critical workflows in isolation. Review IIS, WAF and application errors. If functionality regresses, restrict access, restore the saved configuration and permissions, then repeat the tests.</span></p>
-<p>安装更新并按要求重启后，复扫两个漏洞并验证业务。经审批撤销临时措施时逐项复测，保留变更记录。本工具不会修改 IIS、禁用 .NET 或自动回滚。<span lang="en">After applying updates and any required reboot, rescan both vulnerabilities and verify service health. Retest each approved removal of a temporary protection and retain change records. This tool does not modify IIS, disable .NET or perform automatic rollback.</span></p>
+<p>安装更新并按要求重启后，复扫三个漏洞并验证业务。经审批撤销临时措施时逐项复测，保留变更记录。本工具不会修改 IIS、禁用 .NET 或自动回滚。<span lang="en">After applying updates and any required reboot, rescan all three vulnerabilities and verify service health. Retest each approved removal of a temporary protection and retain change records. This tool does not modify IIS, disable .NET or perform automatic rollback.</span></p>
 <p>以下措施仅降低部分 ASP.NET 风险，无法替代补丁。先在测试环境验证 URL 处理和请求校验的兼容性，再考虑在 web.config 中显式设置 httpRuntime 的 targetFramework 为 4.6.2 或以上，以关闭旧版路径处理。<span lang="en">These measures reduce some ASP.NET risks. Updates are still required. Test URL handling and request validation for compatibility before setting httpRuntime targetFramework to 4.6.2 or later in web.config to disable legacy path handling.</span></p>
 <p>为公网资产开启云防火墙互联网边界防护，在 IPS 虚拟补丁中核实规则 41000616。WAF 防护模板应覆盖所有对外站点及默认站点，按规则名称检索虚拟补丁，确认已启用拦截。<span lang="en">Enable internet firewall protection for public assets. Verify virtual patch rule 41000616 under Cloud Firewall IPS. Apply the WAF template to every public site including the default site. Search by rule name and verify that blocking is enabled.</span></p>
 <p>在入口过滤异常路径穿越、编码引号和行分隔符，启用并保留 IIS 访问日志，核对 WAF 拦截记录。<span lang="en">Filter path traversal, encoded quotes and line separators at the edge. Enable and retain IIS access logs and review WAF blocks.</span></p>
 </div>
 </section><section id="guide"><h2>判读说明 / Interpretation guide</h2>
 <div class="note">
-<p>CVE-2026-105519 按 Windows IIS 适用性和系统更新基线判定。本机检查不测试表单身份验证、URL 授权或实际可利用性。CVE-2026-142748 的临时缓解措施不能证明 IIS 漏洞已修复。<span lang="en">CVE-2026-105519 is assessed against Windows IIS applicability and the OS update baseline. The check does not test Forms Authentication, URL Authorization or exploitability. Temporary mitigations for CVE-2026-142748 cannot establish whether the IIS fix is in place.</span></p>
-<p>综合等级考虑组件、采集缺口和入侵线索。PATCHED 表示补丁证据达标，不能排除历史入侵。请求命中或单项异常需要结合变更记录、终端和防火墙日志复核。<span lang="en">The overall rating considers component versions, coverage gaps and indicators of compromise. PATCHED confirms patch evidence only. Review request matches and individual findings against change records, endpoint telemetry and firewall logs.</span></p>
+<p>表单身份验证和 URL 授权配置帮助评估 CVE-2026-105519 的暴露风险。未启用这些功能也要为适用的 IIS 安装更新。CVE-2026-145705 涉及 Windows HTTP.sys，未安装 IIS 时仍需核对系统更新。单独的 HTTP 206 响应不能证明数据泄露。<span lang="en">Forms authentication and URL authorization settings help assess exposure to CVE-2026-105519. Applicable IIS updates are required even when these features are disabled. CVE-2026-145705 affects Windows HTTP.sys. Check Windows updates even without IIS. An HTTP 206 response alone cannot establish disclosure.</span></p>
+<p>漏洞修复和入侵线索分别判断。PATCHED 表示补丁证据达标，不能排除历史入侵。请结合采集覆盖、变更记录和终端日志复核可疑活动。<span lang="en">Remediation and intrusion indicators are assessed separately. PATCHED verifies the update only. Review coverage, change records and endpoint logs for evidence of earlier compromise.</span></p>
 <p>PATCHED_STALE_WORKER 表示磁盘文件达到修复基线，但发现工作进程加载了旧版本。请核对进程号、模块路径和加载记录。<span lang="en">PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker loaded an older version. Verify the process ID, module path and load records.</span></p>
 <p>W3SVC 是 IIS 万维网发布服务，W3C 是日志格式。已安装 IIS Web 服务时，无论是否启用 W3C、有没有生成日志，都要核对并安装缺失的适用安全更新。缺少日志会影响入侵排查，不能证明漏洞不涉及。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Check and install missing security updates for an installed IIS web server even when W3C is disabled or no logs exist. Missing logs limit incident analysis and do not establish that a vulnerability is inapplicable.</span></p>
 <p>普通清单只供核对。嵌入证书主体不能证明签名有效，本工具不验证目录签名。除标明的本地安装日期外，时间均为 UTC。破折号表示未记录或不适用。<span lang="en">Inventory entries are informational. The embedded certificate subject does not establish signature validity. Catalog signatures are not verified. Times are in UTC except where a local installation date is indicated. A dash indicates missing or inapplicable data.</span></p>
@@ -9305,6 +10558,7 @@ function Invoke-NemesIISCheck {
     $ErrorActionPreference='Stop'
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $r=New-Check
+    $r.HttpSysScope='UNKNOWN'
     $r._TraceIndex=New-TraceIndex
     $since=[datetimeoffset]::Parse($r.SinceUtc).UtcDateTime
     $until=[datetimeoffset]::Parse($r.StartUtc).UtcDateTime
@@ -9335,6 +10589,8 @@ function Invoke-NemesIISCheck {
 
     Write-Host "[2/4] Checking workers, applicable updates and $Days day(s) of audit history / 正在检查工作进程、适用补丁和近 $Days 天的审计事件"
     $sysmon='Microsoft-Windows-Sysmon/Operational'
+    Invoke-Collection File { Load-LocalIocs }
+    Invoke-Collection IIS { Get-ExposureEvidence }
     Invoke-Collection Sysmon1 { Get-AuditChannel Sysmon1 $sysmon @(1) }
     Invoke-Collection Sysmon7 { Get-AuditChannel Sysmon7 $sysmon @(7) }
     Invoke-Collection Worker { Get-LiveProcesses }
@@ -9352,7 +10608,13 @@ function Invoke-NemesIISCheck {
     Invoke-Collection NetworkScope { Get-AuditChannel Security5156 Security @(5156) }
     Invoke-Collection Tasks { Get-OtherEvidence }
     Write-Host "[3/4] Checking request logs, site folders and recent file changes / 正在检查请求日志、网站目录和近期文件变更"
+    $huntState=New-HuntIndex
     Invoke-Collection IISLog { Get-LogEvidence }
+    Invoke-Collection Hunt { Get-HuntLogEvidence }
+    $r.Counts.Request+=[int]$r.Hunt.NewAttempts+[int]$r.Hunt.Shared.Standalone
+    if ($r.HttpSysScope -eq 'APPLICABLE' -and !$r.Hunt.HttpSysCoverage) {
+        Add-Gap HttpSysScope '缺少可核对的 HTTP/2 范围请求和响应字段。请补充同一时段的代理或网关日志。'
+    }
     Invoke-Collection File { Get-FileScan }
     if ($r.FileCoverage.MissingQueryField -gt 0) { Add-Gap QueryScope 'W3C 未记录查询字段，部分请求特征无法核实' }
     if ($r.FileCoverage.ExcludedBySize -gt 0) { Add-Gap HashScope '部分近期程序超过 8 MiB，未核对其哈希' }
@@ -9375,13 +10637,27 @@ function Invoke-NemesIISCheck {
     $folder=Write-ReportFiles $r $outputRoot
     $zh=$r.Summary
     $en=$r.SummaryEn
-    Write-Host "主机 / Host  $($r.Host)    综合等级 / Overall risk  $($zh.等级) / $($en.Risk)    退出码 / Exit code  $($en.ExitCode)"
-    Write-Host "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  $($en.PatchState)  $($zh.补丁状态说明) / $($en.PatchDescription)"
+    $fix=Get-ReportVerdict $r.Decision RemediationVerdict
+    $audit=Get-ReportVerdict $r.Decision IntrusionVerdict
+    Write-VerdictLine $fix "漏洞修复 / Remediation  $($fix.Zh) / $($fix.En)"
+    Write-VerdictLine $audit "入侵线索 / Intrusion indicators  $($audit.Zh) / $($audit.En)"
+    Write-Host "主机 / Host  $($r.Host)"
+    Write-VerdictLine $r.Decision.Framework.RemediationVerdict "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  $($en.PatchState)  $($zh.补丁状态说明) / $($en.PatchDescription)"
     Write-Host "  整机重启 / Server reboot  $($en.Restart)  $($zh.重启验证说明) / $($en.RestartDescription)"
-    Write-Host (Format-CveIndicators $r.Decision.Framework)
-    Write-Host "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  $($en.IISPatchState)  $($zh.IIS补丁状态说明) / $($en.IISPatchDescription)"
+    Write-VerdictLine $r.Decision.Framework.IntrusionVerdict (Format-CveIndicators $r.Decision.Framework)
+    Write-VerdictLine $r.Decision.IIS.RemediationVerdict "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  $($en.IISPatchState)  $($zh.IIS补丁状态说明) / $($en.IISPatchDescription)"
     Write-Host "  整机重启 / Server reboot  $($en.IISRestart)  $($zh.IIS重启验证说明) / $($en.IISRestartDescription)"
-    Write-Host (Format-CveIndicators $r.Decision.IIS)
+    Write-VerdictLine $r.Decision.IIS.IntrusionVerdict (Format-CveIndicators $r.Decision.IIS)
+    Write-VerdictLine $r.Decision.HttpSys.RemediationVerdict "CVE-2026-145705 · Windows HTTP.sys  补丁状态 / Patch status  $($en.HttpSysPatchState)  $($zh.'HTTP.sys补丁状态说明') / $($en.HttpSysPatchDescription)"
+    Write-Host "  整机重启 / Server reboot  $($en.HttpSysRestart)  $($zh.'HTTP.sys重启验证说明') / $($en.HttpSysRestartDescription)"
+    Write-VerdictLine $r.Decision.HttpSys.IntrusionVerdict (Format-CveIndicators $r.Decision.HttpSys)
+    foreach ($side in $CveChecks.Values) {
+        $total,$blocked,$review,$before,$after,$unknown=foreach ($field in $HuntSideFields.Values) { Get-HuntMeasure $r.Hunt.$side $field }
+        Write-Host "$($CveIds[$side]) · 可疑 / Suspicious $total · 已拦截 / Blocked $blocked · 需复核 / Review $review · 安装前 / Before $before · 安装后 / After $after · 时序未知 / Unknown $unknown"
+        $check=$r.Decision.$side
+        if ($check.ResponseZh) { Write-Host "$($check.ResponseZh) / $($check.ResponseEn)" }
+    }
+    Get-HuntSummaryLines $r | ForEach-Object { Write-Host "$($_.Zh) / $($_.En)" }
     if ($zh.主机关联) {
         Write-Host "主机行为时间线 / Host activity timeline"
         Write-Host $zh.主机关联

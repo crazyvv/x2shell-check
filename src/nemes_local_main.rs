@@ -264,7 +264,7 @@ fn start_offline(
     Ok(receiver)
 }
 
-fn start_check(days: u32) -> Receiver<Update> {
+fn start_check(days: u32, hunt_logs: Vec<std::path::PathBuf>) -> Receiver<Update> {
     let (sender, receiver) = mpsc::channel();
     let worker = sender.clone();
     let started = std::thread::Builder::new()
@@ -274,6 +274,7 @@ fn start_check(days: u32) -> Receiver<Update> {
                 nemes_local::assess(
                     Options {
                         days,
+                        hunt_logs,
                         ..Options::default()
                     },
                     |step| {

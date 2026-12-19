@@ -1,6 +1,6 @@
 [package]
 name = "nemes-local"
-version = "2.8.10"
+version = "2.9.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -21,6 +21,7 @@ anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 csv = "1"
 encoding_rs = "0.8"
+flate2 = "1"
 hex = "0.4"
 rand = "0.8"
 regex = "1"
@@ -42,7 +43,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
 ] }
 windows-sys = { version = "0.61", features = [
-    "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
+    "Win32_Foundation", "Win32_System_Console", "Win32_Security", "Win32_Security_Cryptography",
     "Win32_Networking_WinHttp", "Win32_Security_WinTrust",
     "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip",
     "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp",

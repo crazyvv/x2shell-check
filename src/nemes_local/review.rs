@@ -64,6 +64,10 @@ pub(super) fn add_remediation(data: &mut Value) {
         if words(&d["IIS"]["ApplicableKBs"]).any(|k| k == kb) {
             parts.push("Windows IIS");
         }
+        let http = d["HttpSys"]["TargetKB"] == kb;
+        if http {
+            parts.push("Windows HTTP.sys");
+        }
         let (state, zh, en) = if words(&p["MissingKBs"]).any(|k| k == kb) {
             ("MISSING", "需补装", "Missing")
         } else if words(&p["UnverifiedKBs"]).any(|k| k == kb) {
@@ -78,6 +82,7 @@ pub(super) fn add_remediation(data: &mut Value) {
         // The legacy Framework fix can be standalone or folded into the IIS
         // rollup. Do not apply its Windows prerequisites to the separate 4.8 KB.
         let guidance = match kb {
+            _ if http && !d["IIS"]["InstallReadiness"].is_string() => &d["HttpSys"],
             "KB5143581" | "KB5143582" | "KB5143584" => &d["IIS"],
             "KB5134786" => &d["Framework"],
             _ => &Value::Null,
@@ -94,12 +99,23 @@ pub(super) fn add_remediation(data: &mut Value) {
         } else {
             (zh.to_owned(), en.to_owned())
         };
-        let evidence = ["Updates", "IISUpdates"]
+        let includes = if merged {
+            "KB5134786"
+        } else if http && d["HttpSys"]["ApplicableKBs"] != kb {
+            d["HttpSys"]["ApplicableKBs"].as_str().unwrap_or_default()
+        } else {
+            ""
+        };
+        let evidence = ["Updates", "IISUpdates", "HttpSysUpdates"]
             .iter()
             .flat_map(|k| data[*k].as_array().into_iter().flatten())
-            .find(|u| u["KB"] == kb && u["Found"] == true)
+            .find(|u| {
+                u["Found"] == true
+                    && (u["KB"] == kb
+                        || (http && u["KB"] == includes && d["IIS"]["ApplicableKBs"] != kb))
+            })
             .and_then(|u| u["EvidenceKB"].as_str());
-        lines.push(json!({"KB":kb,"Prerequisite":false,"Recommended":false,"Components":parts.join(" + "),"State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":if merged {"KB5134786"} else {""}}));
+        lines.push(json!({"KB":kb,"Prerequisite":false,"Recommended":false,"Components":parts.join(" + "),"State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":includes}));
     }
     data["Remediation"] = json!(lines);
 }
@@ -216,13 +232,16 @@ fn diff(data: &Value, prior: &Value) -> Result<Value> {
         time < stamp(data)?,
         "请选择较早的报告 / Select an earlier report"
     );
-    for key in ["IIS", "Framework"] {
+    for key in ["IIS", "Framework", "HttpSys"] {
         let d = &prior["Decision"][key];
+        if key == "HttpSys" && d.is_null() {
+            continue; // v2.8.x has no HTTP.sys verdict. Show UNKNOWN for it.
+        }
         ensure!(
             d["CVE"] == data["Decision"][key]["CVE"]
                 && d["CVE"].is_string()
                 && d["PatchState"].is_string(),
-            "请选择双漏洞自查报告 / Select a dual-CVE assessment"
+            "请选择兼容的自查报告 / Select a compatible assessment"
         );
     }
     // Allow-list scalar data. Never copy server URLs, paths, advice or command text.
@@ -256,6 +275,17 @@ fn diff(data: &Value, prior: &Value) -> Result<Value> {
             "105519 线索",
             "105519 indicators",
             "/Decision/IIS/IncidentState",
+        ),
+        (
+            "145705 补丁",
+            "145705 patch",
+            "/Decision/HttpSys/PatchState",
+        ),
+        ("145705 重启", "145705 reboot", "/Decision/HttpSys/Restart"),
+        (
+            "145705 线索",
+            "145705 indicators",
+            "/Decision/HttpSys/IncidentState",
         ),
         (
             "缺失补丁数",

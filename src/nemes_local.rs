@@ -5,8 +5,10 @@ pub(crate) use downloads::verify_offline;
 #[cfg(feature = "desktop")]
 pub(super) mod elevation;
 mod events;
+mod exposure;
 mod files;
 mod host;
+mod hunt;
 mod iis;
 mod installation;
 mod locale;
@@ -35,7 +37,7 @@ pub(super) use registration::{RegistrationDraft, RegistrationField};
 
 #[cfg(feature = "desktop")]
 pub(super) use report::{
-    download_lines, oss_item_message, package_lines, package_precheck, server_response,
+    download_lines, hunt_lines, oss_item_message, package_lines, package_precheck, server_response,
     summarize_downloads, transfer_lines,
 };
 
@@ -121,6 +123,9 @@ pub(super) struct Options {
     /// 附加 W3C 日志目录，可重复 / Extra W3C log directory (repeatable)
     #[cfg_attr(not(feature = "desktop"), arg(long, value_parser = local_path))]
     pub(super) log_path: Vec<PathBuf>,
+    /// 可选的本机 WAF、代理等日志文件或目录，可重复 / Additional local logs or folders (repeatable)
+    #[cfg_attr(not(feature = "desktop"), arg(long, value_parser = local_path))]
+    pub(super) hunt_logs: Vec<PathBuf>,
     /// 每类日志读取上限 / Read limit per log type in MiB (1–8192)
     #[cfg_attr(not(feature = "desktop"), arg(long, default_value_t = Options::default().max_log_mb, value_parser = clap::value_parser!(u32).range(1..=8192)))]
     pub(super) max_log_mb: u32,
@@ -160,6 +165,7 @@ impl Default for Options {
             output_directory: None,
             web_root: Vec::new(),
             log_path: Vec::new(),
+            hunt_logs: Vec::new(),
             max_log_mb: 256,
             max_files: 50_000,
             max_events: 20_000,
@@ -626,6 +632,8 @@ struct Scan {
     other_roots: Vec<(PathBuf, String)>,
     inventory_slots: Vec<usize>,
     traces: decision::Evidence,
+    hunt: hunt::Hunt,
+    iocs: exposure::Iocs,
     data: Value,
 }
 
@@ -634,7 +642,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.8.10","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-16",
+            "ToolVersion":"2.9.0","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-18",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -645,12 +653,14 @@ impl Scan {
             "Limits":{"LogMBPerType":options.max_log_mb,"DirectoryEntries":options.max_files,"EventsPerChannel":options.max_events,"Findings":options.max_findings,"Seconds":options.time_limit_seconds,"FileReadMB":128}
         });
         data["CheckMode"] = json!("DEEP");
-        data["CVEs"] = json!(["CVE-2026-142748", "CVE-2026-105519"]);
+        data["CVEs"] = json!(["CVE-2026-142748", "CVE-2026-105519", "CVE-2026-145705"]);
         data["W3CState"] = json!("UNKNOWN");
         data["W3CEnabled"] = Value::Null;
         data["WebServerFeatureInstalled"] = Value::Null;
         data["UBR"] = Value::Null;
         data["IISBaseline"] = Value::Null;
+        data["HttpSysBaseline"] = Value::Null;
+        data["HttpSysRestart"] = json!("UNKNOWN");
         data["IISRestart"] = json!("UNKNOWN");
         data["DefenderService"] = json!("UNKNOWN");
         data["DefenderLive"] = json!("SKIPPED");
@@ -661,6 +671,7 @@ impl Scan {
             "Modules",
             "Updates",
             "IISUpdates",
+            "HttpSysUpdates",
             "Pending",
             "Disk",
             "Workers",
@@ -690,6 +701,8 @@ impl Scan {
             other_roots: vec![],
             inventory_slots: vec![],
             traces: decision::Evidence::default(),
+            hunt: Default::default(),
+            iocs: Default::default(),
             data,
         }
     }
@@ -857,6 +870,7 @@ impl Scan {
     fn collect(&mut self, progress: &mut impl FnMut(u8)) {
         progress(1);
         self.data["DefenderService"] = json!(persistence::defender_service());
+        exposure::load_iocs(self);
         let events = events::collect(self);
         let host = host::inventory(self);
         progress(2);
@@ -872,7 +886,21 @@ impl Scan {
         }
         progress(3);
         self.prepare_roots();
+        exposure::collect(self);
         files::collect(self);
+        hunt::collect(self);
+        let hunt = &self.data["Hunt"];
+        let extra = hunt["NewAttempts"].as_u64().unwrap_or_default()
+            + hunt["Shared"]["Standalone"].as_u64().unwrap_or_default();
+        self.data["Counts"]["Request"] =
+            json!(self.data["Counts"]["Request"].as_u64().unwrap_or_default() + extra);
+        if self.data["HttpSysScope"] == "APPLICABLE" && self.data["Hunt"]["HttpSysCoverage"] != true
+        {
+            self.gap(
+                "HttpSysScope",
+                "缺少可核对的 HTTP/2 范围请求和响应字段。请补充同一时段的代理或网关日志。",
+            );
+        }
         if self.data["FileCoverage"]["MissingQueryField"]
             .as_u64()
             .unwrap_or(0)
@@ -1214,6 +1242,20 @@ mod tests {
                 "BootRelation":"BEFORE_BOOT","Precision":"Event19"});
         }
         data["Restart"] = json!("VERIFIED");
+        let http = &data["HttpSysBaseline"];
+        let revision = http["Minimum"]
+            .as_str()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse::<u32>()
+            .unwrap();
+        data["HttpSysUpdates"] = json!([{"KB":http["KBs"][0],"EvidenceKB":http["KBs"][0],
+            "CurrentState":"INSTALLED","Found":true,"Incomplete":false,"EvidenceConflict":false,
+            "Hotpatch":false,"BootRelation":"BEFORE_BOOT","InstalledUtc":boot - chrono::Duration::days(1)}]);
+        data["UBR"] = json!(revision);
+        data["HttpSysRestart"] = json!("VERIFIED");
         data["GapGuide"]
             .as_array_mut()
             .unwrap()
@@ -1226,18 +1268,53 @@ mod tests {
         data["Decision"] = decision::decide(&data);
         assert_eq!(data["Decision"]["PatchState"], "PATCHED");
         assert_eq!(data["Decision"]["IIS"]["PatchState"], "NOT_APPLICABLE");
+        assert_eq!(data["Decision"]["HttpSys"]["PatchState"], "PATCHED");
         assert_eq!(data["Decision"]["Plan"]["MissingCount"], 0);
         assert_eq!(data["Decision"]["ExitCode"], 0);
         let folder = tempfile::tempdir().unwrap();
         report::add_summary(&mut data);
         report::write(&data, folder.path()).unwrap();
-        assert_eq!(data["Summary"]["等级"], "通过");
-        assert_eq!(data["SummaryEn"]["Risk"], "Pass");
+        let (zh, en) = if data["Decision"]["IncidentState"] == "INCOMPLETE"
+            && data["GapGuide"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["Area"] != "Worker")
+        {
+            (
+                "补丁修复完成，入侵线索待核实",
+                "Patching complete, intrusion indicators need review",
+            )
+        } else {
+            ("通过", "Pass")
+        };
+        assert_eq!(data["Summary"]["等级"], zh);
+        assert_eq!(data["SummaryEn"]["Risk"], en);
         let html = fs::read_to_string(folder.path().join("report.html")).unwrap();
         let overview = html.split("</section>").next().unwrap();
-        assert!(overview.contains("通过") && overview.contains("Pass"));
+        let (fix, audit) = overview
+            .split_once("入侵线索 / Intrusion indicators")
+            .expect("independent intrusion verdict");
+        assert!(fix.contains("漏洞修复 / Remediation"));
+        assert_eq!(data["Decision"]["RemediationVerdict"]["State"], "PASS");
+        let audit_state = match data["Decision"]["IncidentState"].as_str() {
+            Some("INCOMPLETE") => "REVIEW",
+            Some("NO_INDICATORS") => "PASS",
+            other => panic!("unexpected incident state with zero alerts: {other:?}"),
+        };
+        assert_eq!(data["Decision"]["IntrusionVerdict"]["State"], audit_state);
         let csv = fs::read_to_string(folder.path().join("summary.csv")).unwrap();
-        assert!(csv.contains("\"通过\"") && csv.contains("\"Pass\""));
+        for (key, banner) in [("RemediationVerdict", fix), ("IntrusionVerdict", audit)] {
+            for lang in ["Zh", "En"] {
+                let label = data["Decision"][key][lang].as_str().unwrap();
+                assert!(
+                    banner.contains(label) && csv.contains(label),
+                    "{key} {lang}"
+                );
+            }
+        }
+        // The combined risk label is retained for machine-readable exports only.
+        assert!(csv.contains(zh) && csv.contains(en));
     }
 
     #[cfg(feature = "desktop")]

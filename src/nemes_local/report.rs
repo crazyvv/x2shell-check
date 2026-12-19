@@ -68,12 +68,113 @@ const EVIDENCE_FIELDS: &[(&str, &str)] = &[
     ("已知恶意文件数", "MaliciousFileCount"),
 ];
 
-// Keep legacy fields scoped to Framework. Append two explicitly scoped sets
+// Keep legacy fields scoped to Framework. Append explicitly scoped sets
 // so CSV consumers never have to infer which reboot or KB a rating describes.
 const CHECKS: &[(&str, &str, &str)] = &[
     ("框架", "Framework", "CVE-2026-142748"),
     ("IIS", "IIS", "CVE-2026-105519"),
+    ("HTTP.sys", "HttpSys", "CVE-2026-145705"),
 ];
+
+// Preserve both pre-2.9 language blocks, appending the third check and the
+// cross-source analysis only after the legacy installation-order fields.
+const LEGACY_CHECK_COUNT: usize = 2;
+const RESPONSE_FIELDS: &[(&str, &str, &str)] = &[
+    ("拦截数", "Blocked", "已拦截 / Blocked"),
+    ("复核数", "Review", "需复核 / Needs review"),
+    ("应急建议", "Response", "应急建议 / Incident response"),
+];
+const HUNT_SIDE_FIELDS: &[(&str, &str, &str)] = &[
+    ("分析可疑数", "Attempts", "可疑总数 / Suspicious"),
+    ("分析拦截数", "Blocked", "已拦截 / Blocked"),
+    ("分析复核数", "Review", "需复核 / Review"),
+    ("安装前", "Before", "补丁安装前 / Before update"),
+    ("安装后", "After", "补丁安装后 / After update"),
+    ("时序未知", "UnknownTime", "时序未知 / Timing unknown"),
+];
+const HUNT_FIELDS: &[(&str, &str, &str, &str)] = &[
+    ("分析文件数", "HuntFiles", "Hunt", "Files"),
+    ("分析记录数", "HuntRecords", "Hunt", "Records"),
+    ("重复记录数", "HuntDuplicates", "Hunt", "Duplicates"),
+    ("跳过记录数", "HuntSkipped", "Hunt", "Skipped"),
+    ("分析受限", "HuntLimited", "Hunt", "Limited"),
+    (
+        "HTTP.sys响应覆盖",
+        "HuntHttpSysCoverage",
+        "Hunt",
+        "HttpSysCoverage",
+    ),
+    ("ViewState异常数", "HuntViewState", "Hunt", "ViewState"),
+    ("通用线索数", "SharedHuntAttempts", "Shared", "Attempts"),
+    (
+        "仅通用线索数",
+        "SharedHuntStandalone",
+        "Shared",
+        "Standalone",
+    ),
+    (
+        "上下文缺失数",
+        "HuntMissingContext",
+        "Hunt",
+        "MissingContext",
+    ),
+    ("表单身份验证", "FormsAuth", "Exposure", "FormsAuth"),
+    (
+        "URL授权",
+        "UrlAuthorization",
+        "Exposure",
+        "UrlAuthorization",
+    ),
+    (
+        "MachineKey配置",
+        "MachineKeyState",
+        "Exposure",
+        "MachineKey",
+    ),
+    ("配置数", "ExposureConfigs", "Exposure", "Configs"),
+    ("配置缺口数", "ExposureGaps", "Exposure", "Gaps"),
+    ("情报IP数", "IocIPs", "IocSummary", "IPs"),
+    ("情报域名数", "IocDomains", "IocSummary", "Domains"),
+    ("情报哈希数", "IocHashes", "IocSummary", "Hashes"),
+    ("情报命中数", "IocHits", "IocSummary", "Hits"),
+    ("拒绝情报数", "IocRejected", "IocSummary", "Rejected"),
+];
+
+// New verdict columns are appended in both languages. The first pair covers
+// the host, followed by independently assessed CVEs in display order.
+const VERDICTS: &[(&str, &str)] = &[
+    ("修复结论", "RemediationVerdict"),
+    ("入侵结论", "IntrusionVerdict"),
+];
+
+fn verdict_scopes() -> impl Iterator<Item = (&'static str, &'static str)> {
+    std::iter::once(("", "")).chain(CHECKS.iter().map(|&(zh, key, _)| (zh, key)))
+}
+
+// Reports may also be rendered from incomplete snapshots. A missing or
+// invalid verdict must never be inferred from the legacy mixed exit code.
+fn verdict<'a>(decision: &'a Value, field: &str) -> (&'a str, &'a str, &'a str) {
+    let entry = &decision[field];
+    match (
+        entry["State"].as_str(),
+        entry["Zh"].as_str(),
+        entry["En"].as_str(),
+    ) {
+        (Some(code @ ("PASS" | "FAIL" | "REVIEW")), Some(zh), Some(en))
+            if !zh.is_empty() && !en.is_empty() =>
+        {
+            (code, zh, en)
+        }
+        _ if field == "RemediationVerdict" => {
+            ("REVIEW", "漏洞修复待确认", "Remediation needs review")
+        }
+        _ => (
+            "REVIEW",
+            "入侵线索待确认",
+            "Intrusion indicators need review",
+        ),
+    }
+}
 
 // Chinese and English summary suffixes followed by the two decision keys.
 const CHECK_FIELDS: &[(&str, &str, &str, &str)] = &[
@@ -172,6 +273,7 @@ fn incident_properties(field: &str) -> (&str, &str) {
         "CoverageDescription" => ("CoverageStateZh", "CoverageStateEn"),
         "AttributionDescription" => ("AttributionZh", "AttributionEn"),
         "IncidentAdvice" => ("IncidentAdvice", "IncidentAdviceEn"),
+        "Response" => ("ResponseZh", "ResponseEn"),
         _ => (field, field),
     }
 }
@@ -754,7 +856,7 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
         }
     }
     for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
-        for &(zh, key, _) in CHECKS {
+        for &(zh, key, _) in &CHECKS[..LEGACY_CHECK_COUNT] {
             for &(zh_suffix, en_suffix, _, _) in CHECK_FIELDS {
                 let name = if prefix.is_empty() {
                     format!("{zh}{zh_suffix}")
@@ -787,7 +889,7 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
     }
     // Append per-CVE fields in release order so prior fleet column offsets stay stable.
     for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
-        for &(zh, key, _) in CHECKS {
+        for &(zh, key, _) in &CHECKS[..LEGACY_CHECK_COUNT] {
             for &(zh_suffix, en_suffix, _) in INCIDENT_FIELDS {
                 let name = if prefix.is_empty() {
                     format!("{zh}{zh_suffix}")
@@ -807,7 +909,7 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
         values.push(csv_cell(&data[language][name]));
     }
     for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
-        for &(zh, key, _) in CHECKS {
+        for &(zh, key, _) in &CHECKS[..LEGACY_CHECK_COUNT] {
             let name = if prefix.is_empty() {
                 format!("{zh}前置条件")
             } else {
@@ -823,6 +925,49 @@ fn write_csv(data: &Value, mut file: impl Write) -> Result<()> {
     ]);
     values.push(csv_cell(&data["Summary"]["安装顺序与重启"]));
     values.push(csv_cell(&data["SummaryEn"]["InstallationOrder"]));
+    for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
+        let mut append = |zh: String, en: String| {
+            let name = if prefix.is_empty() { zh } else { en };
+            headers.push(format!("{prefix}{name}"));
+            values.push(csv_cell(&data[language][name]));
+        };
+        for &(zh, key, _) in &CHECKS[LEGACY_CHECK_COUNT..] {
+            for &(a, b, _, _) in CHECK_FIELDS {
+                append(format!("{zh}{a}"), format!("{key}{b}"));
+            }
+            for &(a, b, _) in INCIDENT_FIELDS {
+                append(format!("{zh}{a}"), format!("{key}{b}"));
+            }
+            append(format!("{zh}前置条件"), format!("{key}Prerequisites"));
+        }
+        append("HTTP.sys推荐KB".into(), "HttpSysTargetKB".into());
+        for &(zh, key, _) in CHECKS {
+            for &(a, b, _) in RESPONSE_FIELDS {
+                append(format!("{zh}{a}"), format!("{key}{b}"));
+            }
+            for &(a, b, _) in HUNT_SIDE_FIELDS {
+                append(format!("{zh}{a}"), format!("{key}Hunt{b}"));
+            }
+        }
+        for &(a, b, _, _) in HUNT_FIELDS {
+            append(a.into(), b.into());
+        }
+    }
+    for (language, prefix) in [("Summary", ""), ("SummaryEn", "EN_")] {
+        for (zh, key) in verdict_scopes() {
+            for &(label, field) in VERDICTS {
+                for (z, e) in [("代码", "State"), ("", "")] {
+                    let name = if prefix.is_empty() {
+                        format!("{zh}{label}{z}")
+                    } else {
+                        format!("{key}{field}{e}")
+                    };
+                    headers.push(format!("{prefix}{name}"));
+                    values.push(csv_cell(&data[language][name]));
+                }
+            }
+        }
+    }
     csv.write_record(headers)?;
     csv.write_record(values)?;
     csv.flush()?;
@@ -898,7 +1043,17 @@ pub(super) fn add_summary(data: &mut Value) {
             .any(|g| areas.contains(&g["Area"].as_str().unwrap_or_default()))
     };
     let limit = gap(&["Limit"]);
-    let logs = limit || gap(&["IIS", "IISLog", "HTTPERR", "ASPNET1309", "QueryScope"]);
+    let logs = limit
+        || data["Hunt"]["Limited"] == true
+        || gap(&[
+            "IIS",
+            "IISLog",
+            "HTTPERR",
+            "ASPNET1309",
+            "QueryScope",
+            "HttpSysScope",
+            "Hunt",
+        ]);
     let processes = limit || gap(&["Worker", "Security4688", "Sysmon1", "Sysmon7", "Security"]);
     let files = limit
         || gap(&[
@@ -1099,7 +1254,11 @@ pub(super) fn add_summary(data: &mut Value) {
         let [current, current_en] = super::review::readiness_summary(data, check);
         summary[format!("{zh}前置条件")] = json!(current);
         english[format!("{key}Prerequisites")] = json!(current_en);
-        for &(zh_suffix, en_suffix, _) in INCIDENT_FIELDS {
+        for &(a, b, _) in HUNT_SIDE_FIELDS {
+            summary[format!("{zh}{a}")] = data["Hunt"][key][b].clone();
+            english[format!("{key}Hunt{b}")] = data["Hunt"][key][b].clone();
+        }
+        for &(zh_suffix, en_suffix, _) in INCIDENT_FIELDS.iter().chain(RESPONSE_FIELDS) {
             let (zh_field, en_field) = incident_properties(en_suffix);
             summary[format!("{zh}{zh_suffix}")] = check[zh_field].clone();
             english[format!("{key}{en_suffix}")] = check[en_field].clone();
@@ -1115,6 +1274,31 @@ pub(super) fn add_summary(data: &mut Value) {
             summary[format!("{zh}{zh_suffix}")] = value(zh_field);
             english[format!("{key}{en_suffix}")] = value(en_field);
         }
+    }
+    for (zh, key) in verdict_scopes() {
+        let scope = if key.is_empty() {
+            decision
+        } else {
+            &decision[key]
+        };
+        for &(label, field) in VERDICTS {
+            let (state, local, translated) = verdict(scope, field);
+            summary[format!("{zh}{label}代码")] = json!(state);
+            summary[format!("{zh}{label}")] = json!(local);
+            english[format!("{key}{field}State")] = json!(state);
+            english[format!("{key}{field}")] = json!(translated);
+        }
+    }
+    summary["HTTP.sys推荐KB"] = decision["HttpSys"]["TargetKB"].clone();
+    english["HttpSysTargetKB"] = summary["HTTP.sys推荐KB"].clone();
+    for &(zh, en, section, field) in HUNT_FIELDS {
+        let source = if section == "Shared" {
+            &data["Hunt"]["Shared"]
+        } else {
+            &data[section]
+        };
+        summary[zh] = source[field].clone();
+        english[en] = summary[zh].clone();
     }
     for &(zh, en, key) in PLAN_FIELDS.iter().chain(ACTION_FIELDS) {
         summary[zh] = decision["Plan"][key].clone();
@@ -1217,6 +1401,38 @@ fn details(data: &Value, value: &Value) -> String {
     html
 }
 
+// Names in JSON are stable codes. In the investigation view, clarify that
+// the first observed page may be a deployment and a review is inconclusive.
+fn timeline_value(field: &str, raw: &str) -> (String, String) {
+    let (zh, en) = match (field, raw) {
+        ("Side", "Shared") => ("通用线索", "Shared indicator"),
+        ("Side", name) => {
+            if let Some(&(_, _, cve)) = CHECKS.iter().find(|&&(_, key, _)| key == name) {
+                (cve, cve)
+            } else {
+                (raw, raw)
+            }
+        }
+        ("Signal", "Request") => ("可疑请求", "Suspicious request"),
+        ("Signal", "WAF") => ("WAF 规则命中", "WAF rule match"),
+        ("Signal", "RangeAnomaly") => ("响应范围异常", "Inconsistent response range"),
+        ("Signal", "ProbeSequence") => ("探测后出现范围响应", "Range response after a probe"),
+        ("Signal", "DeniedThenAllowed") => ("拒绝后返回成功", "Success after denial"),
+        ("Signal", "NewPage") => (
+            "窗口内首次访问动态页面，需核对发布",
+            "First page access in scope. Check deployments.",
+        ),
+        ("Signal", "ViewState") => ("ViewState 异常", "ViewState anomaly"),
+        ("Signal", "CustomIP") => ("自定义 IP 命中", "Custom IP match"),
+        ("Outcome", "ATTEMPT") => ("尝试", "Attempt"),
+        ("Outcome", "BLOCKED") => ("已拦截", "Blocked"),
+        ("Outcome", "REVIEW") => ("待复核", "Needs review"),
+        (_, "Unknown") => ("未知", "Unknown"),
+        _ => (raw, raw),
+    };
+    (zh.to_owned(), en.to_owned())
+}
+
 fn cell(data: &Value, table: &str, row: &Value, key: &str) -> String {
     let value = &row[key];
     if key == "Details" {
@@ -1227,6 +1443,10 @@ fn cell(data: &Value, table: &str, row: &Value, key: &str) -> String {
         return labeled(data, "Boolean", &raw);
     }
     match (table, key) {
+        ("Timeline" | "Sources", _) => {
+            let (zh, en) = timeline_value(key, &raw);
+            pair(&zh, &en)
+        }
         ("HostLinks", "From" | "To") => labeled(data, "Signal", &raw),
         (_, "EmbeddedSigner") => signer(&raw),
         (_, "InstalledUtc") if row["Precision"] != "Event19" => "—".into(),
@@ -1496,12 +1716,15 @@ const MODULES: Columns = &[
 // Keep both update timelines in their own tables, even for a shared package.
 fn update_tables(data: &Value, key: &str, title: &str) -> String {
     let entries = rows(&data[key]);
-    let scope = if key == "IISUpdates" {
-        "IIS"
-    } else {
-        "Framework"
+    let scope = match key {
+        "IISUpdates" => "IIS",
+        "HttpSysUpdates" => "HttpSys",
+        _ => "Framework",
     };
-    if entries.is_empty() && data["Decision"][scope]["PatchState"] == "NOT_APPLICABLE" {
+    if entries.is_empty()
+        && (data["Decision"][scope].is_null()
+            || data["Decision"][scope]["PatchState"] == "NOT_APPLICABLE")
+    {
         return String::new();
     }
     let mut out = table(data, key, title, entries, UPDATES);
@@ -1530,16 +1753,213 @@ fn incident_card(check: &Value) -> String {
         )
     };
     format!(
-        r#"<div class="incident" data-state="{}"><small>利用线索 / Exploitation indicators</small><strong>{}</strong>
+        r#"<div class="incident" data-state="{}" data-verdict="{}"><small>利用线索 / Exploitation indicators</small><strong>{}</strong>
         <span>可疑请求 / Requests <b>{}</b>　关联 / Correlations <b>{}</b></span>
+        <span>已拦截 / Blocked <b>{}</b>　需复核 / Review <b>{}</b></span>
         <span class="audit" data-state="{}">审计 / Audit　{}</span></div>"#,
         escape(&text(&check["IncidentState"])),
+        verdict(check, "IntrusionVerdict").0,
         status("IncidentState"),
         count("RequestCount"),
         count("CorrelationCount"),
+        count("Blocked"),
+        count("Review"),
         escape(&text(&check["CoverageState"])),
         status("CoverageState")
     )
+}
+
+fn measured(row: &Value, field: &str) -> String {
+    row[field]
+        .as_u64()
+        .map_or_else(|| "—".to_owned(), |n| n.to_string())
+}
+
+// Only these normalized observations enter the summary. Configuration contents
+// and original request fields are neither needed nor rendered.
+fn exposure_state(value: &Value) -> (&'static str, &'static str) {
+    match value.as_str() {
+        Some("ENABLED") => ("已启用", "Enabled"),
+        Some("DISABLED") => ("已关闭", "Disabled"),
+        Some("SHARED") => ("跨配置复用", "Reused across configurations"),
+        Some("EXPLICIT") => ("显式配置", "Explicit"),
+        Some("AUTO") => ("自动生成", "Automatic"),
+        _ => ("未核实", "Unverified"),
+    }
+}
+
+fn hunt_summary(data: &Value) -> Vec<(String, String)> {
+    let hunt = &data["Hunt"];
+    let exposure = &data["Exposure"];
+    let iocs = &data["IocSummary"];
+    let mut lines = Vec::new();
+    let [files, records, duplicates, skipped, missing] = [
+        "Files",
+        "Records",
+        "Duplicates",
+        "Skipped",
+        "MissingContext",
+    ]
+    .map(|k| measured(hunt, k));
+    let (zh, en) = match (hunt["Records"].as_u64(), hunt["Limited"].as_bool()) {
+        (_, Some(true)) => ("分析受限", "Limited analysis"),
+        (None | Some(0), _) => ("没有可分析的记录", "No usable records"),
+        (Some(_), Some(false)) => ("范围内分析完成", "Analyzed in scope"),
+        _ => ("覆盖待核实", "Coverage unverified"),
+    };
+    lines.push((format!("{zh} · 文件 {files} · 去重后记录 {records} · 重复 {duplicates} · 跳过文件或记录 {skipped} · 缺少来源、站点或状态 {missing}"),
+        format!("{en} · Files {files} · Unique records {records} · Duplicates {duplicates} · Skipped files or records {skipped} · Missing client, site or status {missing}")));
+    let view = measured(hunt, "ViewState");
+    let shared = measured(&hunt["Shared"], "Attempts");
+    let standalone = measured(&hunt["Shared"], "Standalone");
+    let (range, range_en) = match hunt["HttpSysCoverage"].as_bool() {
+        Some(true) => ("已见", "Observed"),
+        Some(false) => ("不足", "Insufficient"),
+        None => ("未核实", "Unverified"),
+    };
+    lines.push((format!("HTTP/2 范围响应字段 {range} · ViewState 异常 {view} · 通用线索 {shared}（其中仅通用线索 {standalone}）"),
+        format!("HTTP/2 range response fields {range_en} · ViewState anomalies {view} · Shared indicators {shared} ({standalone} without a CVE signal)")));
+    let [(auth, auth_en), (url, url_en), (key, key_en)] =
+        ["FormsAuth", "UrlAuthorization", "MachineKey"].map(|k| exposure_state(&exposure[k]));
+    let [configs, gaps] = ["Configs", "Gaps"].map(|k| measured(exposure, k));
+    lines.push((format!("本机配置 {configs} · 缺口 {gaps} · 表单身份验证 {auth} · URL 授权 {url} · MachineKey {key}"),
+        format!("Local configurations {configs} · Gaps {gaps} · Forms authentication {auth_en} · URL authorization {url_en} · MachineKey {key_en}")));
+    lines.push(("仅反映本机 applicationHost.config 和根目录 web.config 的显式设置。请核对有效配置，密钥复用不能证明泄露。".into(),
+        "Only explicit settings in local applicationHost.config and root web.config files are shown. Verify effective settings. Key reuse alone cannot establish disclosure.".into()));
+    let [ips, domains, hashes, hits, rejected] =
+        ["IPs", "Domains", "Hashes", "Hits", "Rejected"].map(|k| measured(iocs, k));
+    lines.push((format!("自定义情报 · IP {ips} · 域名 {domains} · SHA-256 {hashes} · 命中 {hits} · 拒绝 {rejected}"),
+        format!("Custom indicators · IP {ips} · Domains {domains} · SHA-256 {hashes} · Hits {hits} · Rejected {rejected}")));
+    lines
+}
+
+const HUNT_NOTE: [&str; 2] = [
+    "可疑总数包含已拦截和需复核的记录，各漏洞可能共享证据。按可核实的补丁安装时间比较，安装后出现请求不能证明绕过补丁。来源和站点代号仅在本次扫描中有效。",
+    "Suspicious totals include blocks and records for review. Evidence can overlap across CVEs. Timing uses verified update installation times. Later activity alone does not establish bypass. Client and site aliases apply to this scan only.",
+];
+
+#[cfg(feature = "desktop")]
+pub(crate) fn hunt_lines(data: &Value) -> Vec<(String, String)> {
+    let mut lines = hunt_summary(data);
+    let hunt = &data["Hunt"];
+    lines.push((HUNT_NOTE[0].into(), HUNT_NOTE[1].into()));
+    for &(_, side, cve) in CHECKS {
+        let count = |k| measured(&hunt[side], k);
+        let [total, blocked, review, before, after, unknown] = [
+            "Attempts",
+            "Blocked",
+            "Review",
+            "Before",
+            "After",
+            "UnknownTime",
+        ]
+        .map(count);
+        lines.push((format!("{cve} · 可疑 {total} · 已拦截 {blocked} · 需复核 {review} · 安装前 {before} · 安装后 {after} · 时序未知 {unknown}"),
+            format!("{cve} · Suspicious {total} · Blocked {blocked} · Review {review} · Before update {before} · After {after} · Unknown {unknown}")));
+        let check = &data["Decision"][side];
+        if check["ResponseZh"].is_string() {
+            lines.push((text(&check["ResponseZh"]), text(&check["ResponseEn"])));
+        }
+    }
+    for (group, zh, en, fields) in [
+        (
+            "Sources",
+            "来源 · 站点 · 数量",
+            "Client · Site · Count",
+            &["Client", "Site", "Count"][..],
+        ),
+        (
+            "Timeline",
+            "时间 (UTC) · 来源 · 站点 · 分类 · 线索 · 结果 · 状态码",
+            "UTC · Client · Site · Scope · Signal · Outcome · Status",
+            &[
+                "Utc", "Client", "Site", "Side", "Signal", "Outcome", "Status",
+            ][..],
+        ),
+    ] {
+        let entries = rows(&hunt[group]);
+        if entries.is_empty() {
+            continue;
+        }
+        lines.push((zh.into(), en.into()));
+        for row in entries.iter().take(40) {
+            let (zh, en): (Vec<_>, Vec<_>) = fields
+                .iter()
+                .map(|&field| {
+                    let raw = text(&row[field]);
+                    timeline_value(field, if raw.is_empty() { "—" } else { &raw })
+                })
+                .unzip();
+            lines.push((zh.join(" · "), en.join(" · ")));
+        }
+        if entries.len() > 40 {
+            lines.push((
+                "仅显示前 40 条。请生成报告查看其余已保留的记录。".into(),
+                "Showing 40 entries. Generate the report for the remaining retained records."
+                    .into(),
+            ));
+        }
+    }
+    lines
+}
+
+fn hunt_html(data: &Value) -> String {
+    let hunt = &data["Hunt"];
+    let mut out =
+        String::from("<h2>多来源日志分析 / Multi-source log analysis</h2><div class='note'>");
+    for (zh, en) in hunt_summary(data) {
+        out.push_str(&format!("<p>{}</p>", pair(&zh, &en)));
+    }
+    out.push_str(&format!(
+        "<p>{}</p></div>",
+        pair(HUNT_NOTE[0], HUNT_NOTE[1])
+    ));
+    out.push_str("<h2>各漏洞的请求记录 / Requests by CVE</h2><div class='table'><table><thead><tr><th scope='col'>CVE</th>");
+    for &(_, _, title) in HUNT_SIDE_FIELDS {
+        out.push_str(&format!("<th scope='col'>{title}</th>"));
+    }
+    out.push_str("</tr></thead><tbody>");
+    for &(_, side, cve) in CHECKS {
+        out.push_str(&format!("<tr><th scope='row'>{cve}</th>"));
+        for &(_, field, _) in HUNT_SIDE_FIELDS {
+            out.push_str(&format!("<td>{}</td>", measured(&hunt[side], field)));
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table></div>");
+    let sources = rows(&hunt["Sources"]);
+    let timeline = rows(&hunt["Timeline"]);
+    if !sources.is_empty() {
+        out.push_str(&table(
+            data,
+            "Sources",
+            "来源汇总 / Source summary",
+            sources,
+            &[
+                ("Client", "来源", "Client"),
+                ("Site", "站点", "Site"),
+                ("Count", "数量", "Count"),
+            ],
+        ));
+    }
+    if !timeline.is_empty() {
+        out.push_str(&table(
+            data,
+            "Timeline",
+            "请求时间线 / Request timeline",
+            timeline,
+            &[
+                ("Utc", "时间", "UTC"),
+                ("Client", "来源", "Client"),
+                ("Site", "站点", "Site"),
+                ("Side", "分类", "Scope"),
+                ("Signal", "线索", "Signal"),
+                ("Outcome", "结果", "Outcome"),
+                ("Status", "状态码", "Status"),
+            ],
+        ));
+    }
+    out
 }
 
 fn incident_comparison(data: &Value) -> String {
@@ -1550,7 +1970,7 @@ fn incident_comparison(data: &Value) -> String {
         out.push_str(&format!("<th scope='col'>{cve}</th>"));
     }
     out.push_str("</tr></thead><tbody>");
-    for &(_, field, label) in INCIDENT_FIELDS {
+    for &(_, field, label) in INCIDENT_FIELDS.iter().chain(RESPONSE_FIELDS) {
         let (zh_field, en_field) = incident_properties(field);
         if label.is_empty() {
             continue;
@@ -1593,10 +2013,10 @@ fn check_details(data: &Value) -> String {
             );
             format!("<div><dt>{title}</dt><dd>{value}</dd></div>")
         };
-        let component = if key == "IIS" {
-            "Windows IIS"
-        } else {
-            ".NET Framework"
+        let component = match key {
+            "IIS" => "Windows IIS",
+            "HttpSys" => "Windows HTTP.sys",
+            _ => ".NET Framework",
         };
         out.push_str(&format!(
             "<h2>{cve} · {component}</h2><dl class='comparison'>"
@@ -1615,6 +2035,13 @@ fn check_details(data: &Value) -> String {
                 "前置条件",
                 "Prerequisites",
             ));
+        }
+        if key == "HttpSys"
+            && data["Decision"][key]["TargetKB"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        {
+            out.push_str(&cell("推荐 KB / Target KB", "推荐KB", "TargetKB"));
         }
         out.push_str(&cell("处置建议 / Next steps", "建议", "Advice"));
         out.push_str("</dl>");
@@ -1700,12 +2127,9 @@ fn review_html(data: &Value) -> String {
 
 fn html(data: &Value) -> String {
     let summary = &data["SummaryEn"];
-    let exit = summary["ExitCode"].as_u64().unwrap_or(3);
-    let color = match exit {
-        0 => "#006f6d",
-        1 | 3 | 5 => "#a52c36",
-        _ => "#955500",
-    };
+    let decision = &data["Decision"];
+    let (fix_code, fix_zh, fix_en) = verdict(decision, "RemediationVerdict");
+    let (audit_code, audit_zh, audit_en) = verdict(decision, "IntrusionVerdict");
     let (mut findings, inventory): (Vec<_>, Vec<_>) = rows(&data["Findings"])
         .iter()
         .partition(|row| row["Kind"] != "Inventory");
@@ -1745,7 +2169,14 @@ fn html(data: &Value) -> String {
     format!(
         include_str!("report.html"),
         css = include_str!("report.css"),
-        color = color,
+        fix_title = escape(fix_zh),
+        fix_code = fix_code,
+        fix = pair(fix_zh, fix_en),
+        audit_code = audit_code,
+        audit = pair(audit_zh, audit_en),
+        framework_verdict = verdict(&decision["Framework"], "RemediationVerdict").0,
+        iis_verdict = verdict(&decision["IIS"], "RemediationVerdict").0,
+        http_verdict = verdict(&decision["HttpSys"], "RemediationVerdict").0,
         host = escape(&text(&summary["Host"])),
         iis_patch = pair(
             &text(&data["Summary"]["IIS补丁状态说明"]),
@@ -1757,14 +2188,29 @@ fn html(data: &Value) -> String {
             &text(&summary["IISRestartDescription"])
         ),
         iis_restart_code = escape(&text(&summary["IISRestart"])),
+        http_patch = pair(
+            &text(&data["Summary"]["HTTP.sys补丁状态说明"]),
+            &text(&summary["HttpSysPatchDescription"])
+        ),
+        http_patch_code = escape(&text(&summary["HttpSysPatchState"])),
+        http_restart = pair(
+            &text(&data["Summary"]["HTTP.sys重启验证说明"]),
+            &text(&summary["HttpSysRestartDescription"])
+        ),
+        http_restart_code = escape(&text(&summary["HttpSysRestart"])),
+        http_indicators = incident_card(&data["Decision"]["HttpSys"]),
+        hunt = hunt_html(data),
+        http_updates = update_tables(
+            data,
+            "HttpSysUpdates",
+            "Windows HTTP.sys · 更新与重启依据 / Update and reboot evidence"
+        ),
         os_version = match (data["Build"].as_u64(), data["UBR"].as_u64()) {
             (Some(build), Some(ubr)) if build != 0 => format!("10.0.{build}.{ubr}"),
             _ => pair(&text(&summary["IISObservedVersion"]), ""),
         },
         time = escape(&time),
         days = escape(&text(&summary["LookbackDays"])),
-        risk = summary_pair(data, "Risk"),
-        exit = exit,
         patch = summary_pair(data, "PatchDescription"),
         patch_code = escape(&text(&summary["PatchState"])),
         restart = summary_pair(data, "RestartDescription"),
@@ -1854,7 +2300,52 @@ fn html(data: &Value) -> String {
 }
 
 #[cfg(any(not(feature = "desktop"), test))]
+fn terminal_color() -> bool {
+    use std::io::IsTerminal;
+    let out = std::io::stdout();
+    if !out.is_terminal()
+        || std::env::var_os("NO_COLOR").is_some()
+        || std::env::var("TERM").is_ok_and(|s| s == "dumb")
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::{
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
+        };
+        let mut mode = 0;
+        // SAFETY: stdout owns the borrowed handle, and mode is writable. Query
+        // the current VT setting without changing a caller's console mode.
+        let ok = unsafe { GetConsoleMode(out.as_raw_handle(), &mut mode) };
+        ok != 0 && mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+#[cfg(any(not(feature = "desktop"), test))]
+fn verdict_line(scope: &Value, field: &str, line: String, color: bool) -> String {
+    if !color {
+        return line;
+    }
+    let code = match verdict(scope, field).0 {
+        "PASS" => 92,
+        "FAIL" => 91,
+        _ => 93,
+    };
+    format!("\x1b[{code}m{line}\x1b[0m")
+}
+
+#[cfg(any(not(feature = "desktop"), test))]
 pub(super) fn console(data: &Value) -> String {
+    let color = terminal_color();
+    let decision = &data["Decision"];
+    let headline = |label: &str, field: &str| {
+        let (_, zh, en) = verdict(decision, field);
+        verdict_line(decision, field, format!("{label}  {zh} / {en}"), color)
+    };
     let zh = &data["Summary"];
     let en = &data["SummaryEn"];
     let defender = |key| {
@@ -1896,34 +2387,72 @@ pub(super) fn console(data: &Value) -> String {
         )
     };
     let lines = [
-        format!(
-            "主机 / Host  {}    综合等级 / Overall risk  {}    退出码 / Exit code  {}",
-            text(&en["Host"]),
-            value("等级", "Risk"),
-            text(&en["ExitCode"])
-        ),
-        format!(
-            "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  {}  {}",
-            text(&en["PatchState"]),
-            value("补丁状态说明", "PatchDescription")
+        headline("漏洞修复 / Remediation", "RemediationVerdict"),
+        headline("入侵线索 / Intrusion indicators", "IntrusionVerdict"),
+        format!("主机 / Host  {}", text(&en["Host"])),
+        verdict_line(
+            &decision["Framework"],
+            "RemediationVerdict",
+            format!(
+                "CVE-2026-142748 · .NET Framework  补丁状态 / Patch status  {}  {}",
+                text(&en["PatchState"]),
+                value("补丁状态说明", "PatchDescription")
+            ),
+            color,
         ),
         format!(
             "  整机重启 / Server reboot  {}  {}",
             text(&en["Restart"]),
             value("重启验证说明", "RestartDescription")
         ),
-        indicators("Framework"),
-        format!(
-            "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  {}  {}",
-            text(&en["IISPatchState"]),
-            value("IIS补丁状态说明", "IISPatchDescription")
+        verdict_line(
+            &decision["Framework"],
+            "IntrusionVerdict",
+            indicators("Framework"),
+            color,
+        ),
+        verdict_line(
+            &decision["IIS"],
+            "RemediationVerdict",
+            format!(
+                "CVE-2026-105519 · Windows IIS  补丁状态 / Patch status  {}  {}",
+                text(&en["IISPatchState"]),
+                value("IIS补丁状态说明", "IISPatchDescription")
+            ),
+            color,
         ),
         format!(
             "  整机重启 / Server reboot  {}  {}",
             text(&en["IISRestart"]),
             value("IIS重启验证说明", "IISRestartDescription")
         ),
-        indicators("IIS"),
+        verdict_line(
+            &decision["IIS"],
+            "IntrusionVerdict",
+            indicators("IIS"),
+            color,
+        ),
+        verdict_line(
+            &decision["HttpSys"],
+            "RemediationVerdict",
+            format!(
+                "CVE-2026-145705 · Windows HTTP.sys  补丁状态 / Patch status  {}  {}",
+                text(&en["HttpSysPatchState"]),
+                value("HTTP.sys补丁状态说明", "HttpSysPatchDescription")
+            ),
+            color,
+        ),
+        format!(
+            "  整机重启 / Server reboot  {}  {}",
+            text(&en["HttpSysRestart"]),
+            value("HTTP.sys重启验证说明", "HttpSysRestartDescription")
+        ),
+        verdict_line(
+            &decision["HttpSys"],
+            "IntrusionVerdict",
+            indicators("HttpSys"),
+            color,
+        ),
         format!(
             "需复核线索 / Findings  {}    采集缺口 / Coverage gaps  {}",
             text(&en["FindingCount"]),
@@ -1972,6 +2501,30 @@ pub(super) fn console(data: &Value) -> String {
         "Defender 历史日志单独检查。 / Defender event history is checked separately.".to_owned(),
     ];
     let mut output = lines.join("\n");
+    for &(_, side, cve) in CHECKS {
+        let row = &data["Hunt"][side];
+        let [total, blocked, review, before, after, unknown] = [
+            "Attempts",
+            "Blocked",
+            "Review",
+            "Before",
+            "After",
+            "UnknownTime",
+        ]
+        .map(|k| measured(row, k));
+        output.push_str(&format!("\n{cve} · 可疑 / Suspicious {total} · 已拦截 / Blocked {blocked} · 需复核 / Review {review} · 安装前 / Before {before} · 安装后 / After {after} · 时序未知 / Unknown {unknown}"));
+        let check = &data["Decision"][side];
+        if check["ResponseZh"].is_string() {
+            output.push_str(&format!(
+                "\n{} / {}",
+                text(&check["ResponseZh"]),
+                text(&check["ResponseEn"])
+            ));
+        }
+    }
+    for (zh, en) in hunt_summary(data) {
+        output.push_str(&format!("\n{zh} / {en}"));
+    }
     let steps = rows(&data["InstallationPlan"]["Steps"]);
     if !steps.is_empty() {
         output.push_str(&format!(
@@ -2809,7 +3362,11 @@ mod tests {
         write_csv(&data, &mut bytes)?;
         let mut reader = csv::Reader::from_reader(bytes.as_slice());
         let headers = reader.headers()?;
-        let offset = headers.len() - 3;
+        let offset = headers
+            .iter()
+            .position(|h| h == "EN_IISPrerequisites")
+            .unwrap();
+        assert_eq!(headers.get(offset + 3), Some("HTTP.sys漏洞编号"));
         assert_eq!(headers.get(offset), Some("EN_IISPrerequisites"));
         assert_eq!(headers.get(offset + 1), Some("安装顺序与重启"));
         assert_eq!(headers.get(offset + 2), Some("EN_InstallationOrder"));
@@ -2945,7 +3502,8 @@ mod tests {
         let first = page.split("</section>").next().unwrap();
         let terminal = console(&data);
         for value in [
-            "Elevated",
+            "Remediation needs review",
+            "Intrusion indicators need review",
             "CVE-2026-142748",
             "CVE-2026-105519",
             "VERIFIED",
@@ -3009,6 +3567,144 @@ mod tests {
         let lines = package_lines(&data["SummaryEn"]);
         assert_eq!(lines[3].1, "KB5137282");
         assert!(lines[1].1.contains("KB5137282"));
+        Ok(())
+    }
+
+    #[test]
+    fn independent_verdicts_lead_outputs_and_keep_legacy_columns() -> Result<()> {
+        let mut data = json!({"Decision":{
+            "Risk":"旧版等级","RiskEn":"Legacy rating","ExitCode":5,
+            "RemediationVerdict":{"State":"PASS","Zh":"漏洞修复完成","En":"Vulnerability remediation complete"},
+            "IntrusionVerdict":{"State":"FAIL","Zh":"检测到入侵线索，需要联系安全人员","En":"Intrusion indicators detected. Contact security."},
+            "Framework":{"IntrusionVerdict":{"State":"REVIEW","Zh":"入侵线索待确认","En":"Intrusion indicators need review"}}
+        }});
+        add_summary(&mut data);
+        let page = html(&data);
+        let cli = console(&data);
+        let first = page
+            .split_once("id=\"result\"")
+            .unwrap()
+            .1
+            .split_once("class=\"results\"")
+            .unwrap()
+            .0;
+        for output in [first, cli.as_str()] {
+            assert!(!output.contains("Legacy rating") && !output.contains("Overall risk"));
+            assert!(output.find("漏洞修复完成").unwrap() < output.find("检测到入侵线索").unwrap());
+        }
+        assert!(first.contains("data-verdict=\"PASS\"") && first.contains("data-verdict=\"FAIL\""));
+        let d = &data["Decision"];
+        for (scope, field, code) in [
+            (d, "RemediationVerdict", 92),
+            (d, "IntrusionVerdict", 91),
+            (&d["Framework"], "IntrusionVerdict", 93),
+        ] {
+            assert_eq!(
+                verdict_line(scope, field, "demo".into(), true),
+                format!("\x1b[{code}mdemo\x1b[0m")
+            );
+            assert_eq!(verdict_line(scope, field, "demo".into(), false), "demo");
+        }
+        let mut bytes = Vec::new();
+        write_csv(&data, &mut bytes)?;
+        let row: std::collections::HashMap<String, String> =
+            csv::Reader::from_reader(bytes.as_slice())
+                .deserialize()
+                .next()
+                .unwrap()?;
+        assert_eq!(row["EN_Risk"], "Legacy rating");
+        assert_eq!(row["EN_ExitCode"], "5");
+        assert_eq!(row["修复结论"], "漏洞修复完成");
+        assert_eq!(row["EN_RemediationVerdictState"], "PASS");
+        assert_eq!(row["EN_IntrusionVerdictState"], "FAIL");
+        assert_eq!(row["EN_FrameworkIntrusionVerdictState"], "REVIEW");
+        Ok(())
+    }
+
+    #[test]
+    fn hunt_reports_keep_reboot_evidence_and_cross_source_signals_separate() -> Result<()> {
+        let mut data = json!({
+            "Decision":{
+                "Framework":{"IncidentState":"BLOCKED","IncidentStateZh":"仅见拦截","IncidentStateEn":"Blocked only","Blocked":1,"Review":0},
+                "HttpSys":{"PatchState":"PATCHED","PatchStateZh":"更新完毕","PatchStateEn":"Update verified",
+                    "IncidentState":"REVIEW","IncidentStateZh":"待复核","IncidentStateEn":"Review response",
+                    "Restart":"VERIFIED","RestartZh":"已重启","RestartEn":"Reboot verified",
+                    "TargetKB":"KB5143582","ApplicableKBs":"KB5134640","EvidenceKBs":"KB5143582",
+                    "ResponseZh":"复核源站记录","ResponseEn":"Check origin logs","Blocked":0,"Review":1}
+            },
+            "HttpSysUpdates":[{"KB":"KB5134640","BootRelation":"BEFORE_BOOT","EvidenceKB":"KB5143582"}],
+            "Hunt":{"Records":4,"Duplicates":1,"Skipped":0,"Limited":false,"MissingContext":1,
+                "HttpSysCoverage":true,"ViewState":1,
+                "Framework":{"Attempts":1,"Blocked":1,"Review":0,"Before":1,"After":0,"UnknownTime":0},
+                "HttpSys":{"Attempts":1,"Blocked":0,"Review":1,"Before":0,"After":1,"UnknownTime":0},
+                "Shared":{"Attempts":1,"Standalone":1},
+                "Timeline":[{"Utc":"2026-12-10T18:00:00Z","Client":"Client-1","Site":"Site-1","Signal":"RangeAnomaly","Side":"HttpSys","Outcome":"REVIEW","Status":206}],
+                "Sources":[{"Client":"Client-1","Site":"<test-site>","Count":1}]},
+            "Exposure":{"FormsAuth":"ENABLED","UrlAuthorization":"UNKNOWN","MachineKey":"SHARED","Configs":2,"Gaps":0},
+            "IocSummary":{"IPs":2,"Domains":4,"Hashes":1,"Hits":1,"Rejected":0}
+        });
+        add_summary(&mut data);
+        let page = html(&data);
+        let first = page.split_once("</section>").unwrap().0;
+        let card = first
+            .split_once("CVE-2026-145705")
+            .unwrap()
+            .1
+            .split_once("</a>")
+            .unwrap()
+            .0;
+        assert!(
+            card.contains("Review response")
+                && card.contains("Reboot verified")
+                && !card.contains("Blocked only")
+        );
+        for phrase in [
+            "Reused across configurations",
+            "Check origin logs",
+            "CVE-2026-145705",
+            "Windows HTTP.sys",
+        ] {
+            assert!(
+                page.contains(phrase) && console(&data).contains(phrase),
+                "{phrase}"
+            );
+        }
+        assert!(page.contains("&lt;test-site&gt;") && !page.contains("<test-site>"));
+        assert!(
+            page.contains("Inconsistent response range")
+                && page.contains("Client-1")
+                && page.contains("BEFORE_BOOT")
+        );
+        #[cfg(feature = "desktop")]
+        assert!(
+            hunt_lines(&data)
+                .iter()
+                .any(|(_, en)| en.contains("Inconsistent response range"))
+        );
+        let mut bytes = Vec::new();
+        write_csv(&data, &mut bytes)?;
+        let row: std::collections::HashMap<String, String> =
+            csv::Reader::from_reader(bytes.as_slice())
+                .deserialize()
+                .next()
+                .unwrap()?;
+        for (field, value) in [
+            ("EN_HttpSysCVE", "CVE-2026-145705"),
+            ("EN_HttpSysTargetKB", "KB5143582"),
+            ("EN_HttpSysApplicableKBs", "KB5134640"),
+            ("EN_HttpSysEvidenceKBs", "KB5143582"),
+            ("EN_HttpSysHuntBefore", "0"),
+            ("EN_HttpSysHuntAfter", "1"),
+            ("EN_HttpSysResponse", "Check origin logs"),
+            ("EN_FrameworkHuntBlocked", "1"),
+            ("EN_HuntDuplicates", "1"),
+            ("EN_HuntViewState", "1"),
+            ("EN_SharedHuntStandalone", "1"),
+            ("EN_MachineKeyState", "SHARED"),
+            ("EN_IocRejected", "0"),
+        ] {
+            assert_eq!(row[field], value, "{field}");
+        }
         Ok(())
     }
 
@@ -3082,7 +3778,9 @@ mod tests {
         let first = html.split("</section>").next().unwrap();
         assert!(first.contains("id=\"result\""));
         assert!(!first.contains("<h2"));
-        assert!(first.contains("待核实") && first.contains("Needs review"));
+        assert!(
+            first.contains("漏洞修复待确认") && first.contains("Intrusion indicators need review")
+        );
         assert!(first.contains("Review &quot;A&quot;, B &amp; C"));
         assert!(first.contains("Findings</small><strong class=\"metric\">0</strong>"));
 
@@ -3108,7 +3806,11 @@ mod tests {
                 + CHECKS.len() * INCIDENT_FIELDS.len()
                 + 1
                 + CHECKS.len()
-                + 1)
+                + 1
+                + 1
+                + HUNT_FIELDS.len()
+                + verdict_scopes().count() * VERDICTS.len() * 2
+                + CHECKS.len() * (RESPONSE_FIELDS.len() + HUNT_SIDE_FIELDS.len()))
         );
         assert_eq!(row["主机"], "' =1+1");
         assert_eq!(row["EN_Host"], row["主机"]);

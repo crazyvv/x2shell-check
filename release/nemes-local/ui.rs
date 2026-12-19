@@ -24,13 +24,13 @@ const IMPORT_HELP: &str = "选择本地 CAB、MSU、EXE 或文件夹，检查文
 pub(super) fn scan_help(lang: Lang) -> &'static str {
     tr(
         lang,
-        "深度扫描核对 IIS、.NET 和补丁，并排查请求、进程和文件。需要管理员权限，全程离线，按需导出。\n\
-        A deep scan checks IIS, .NET, updates, requests, processes and files. Administrator access is required. Scans stay offline. Export on demand.",
+        "深度扫描核对 IIS、.NET、HTTP.sys 和补丁，并排查请求、进程和文件。需要管理员权限，全程离线，按需导出。\n\
+        A deep scan checks IIS, .NET, HTTP.sys, updates, requests, processes and files. Administrator access is required. Scans stay offline. Export on demand.",
     )
 }
 const STAGING_HELP: &str = "无需扫描即可备包。通过「下载配置」设置 OSS、WSUS 或选择本地文件。\n\
     Stage packages without a scan. Use Downloads for OSS, WSUS or local files.";
-const ATTRIBUTION_NOTE: &str = "两项可能共享证据。可疑请求本身无法确认利用成功。\n\
+const ATTRIBUTION_NOTE: &str = "不同漏洞可能共享证据。可疑请求本身无法确认利用成功。\n\
     Evidence may overlap. A suspicious request alone cannot establish exploitation.";
 const FINDING_LIMIT: &str = "优先展示紧急线索，最多 20 条。 / Up to 20 findings, urgent items first. See the full report for details.";
 const UNKNOWN_SCOPE: &str = "适用范围尚未核实。请先检查环境证据。\n\
@@ -80,15 +80,17 @@ pub(super) enum Tab {
     Updates,
     Downloads,
     Reports,
+    Hunt,
 }
 
-pub(super) const TABS: [(Tab, &str, &str); 6] = [
+pub(super) const TABS: [(Tab, &str, &str); 7] = [
     (Tab::Overview, "综合概览", "Overview"),
     (Tab::Host, "环境检测", "Environment"),
     (Tab::Findings, "入侵排查", "Investigation"),
     (Tab::Updates, "修复方案", "Remediation"),
     (Tab::Downloads, "下载配置", "Downloads"),
     (Tab::Reports, "复验报告", "Verification"),
+    (Tab::Hunt, "日志分析", "Log analysis"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +125,8 @@ enum Action {
     CopyPackage(CopyKind),
     OpenPackages,
     Scan,
+    LogPicker(bool),
+    ClearLogs,
     Compare,
     Open(bool),
     SaveAs,
@@ -396,6 +400,7 @@ pub(super) struct Dashboard {
     elevated: bool,
     job: Job,
     days: u32,
+    logs: desk::LogSelection,
     wsus_url: String,
     wsus_options: WsusOptions,
     in_dialog: bool,
@@ -529,7 +534,7 @@ pub(super) struct CveView<'a> {
     updates: &'a Value,
 }
 
-pub(super) fn cve_views(data: &Value) -> [CveView<'_>; 2] {
+pub(super) fn cve_views(data: &Value) -> [CveView<'_>; 3] {
     [
         CveView {
             lang: Lang::Both,
@@ -542,6 +547,12 @@ pub(super) fn cve_views(data: &Value) -> [CveView<'_>; 2] {
             title: "CVE-2026-105519   ·   Windows IIS",
             assessment: &data["Decision"]["IIS"],
             updates: &data["IISUpdates"],
+        },
+        CveView {
+            lang: Lang::Both,
+            title: "CVE-2026-145705   ·   HTTP.sys",
+            assessment: &data["Decision"]["HttpSys"],
+            updates: &data["HttpSysUpdates"],
         },
     ]
 }
@@ -569,11 +580,22 @@ impl CveView<'_> {
     }
 
     pub fn applicable(&self) -> String {
-        format!(
+        let mut baseline = format!(
             "{}    {}",
             tr(self.lang, "基线 KB / Baseline"),
             text(&self.assessment["ApplicableKBs"])
-        )
+        );
+        if self.assessment["PatchState"] == "VULNERABLE_UNPATCHED"
+            && let Some(kb) = self.assessment["TargetKB"].as_str()
+            && !kb.is_empty()
+            && self.assessment["ApplicableKBs"] != kb
+        {
+            baseline.push_str(&format!(
+                "   ·   {}    {kb}",
+                tr(self.lang, "包含该修复的累积包 / Rollup with this fix")
+            ));
+        }
+        baseline
     }
 
     pub fn evidence(&self) -> String {
@@ -620,11 +642,15 @@ impl CveView<'_> {
 
     pub fn requests(&self) -> String {
         format!(
-            "{}  {}    {}  {}",
+            "{}  {}    {}  {}\n{}  {}    {}  {}",
             tr(self.lang, "可疑请求 / Requests"),
             text(&self.assessment["RequestCount"]),
             tr(self.lang, "关联 / Correlations"),
-            text(&self.assessment["CorrelationCount"])
+            text(&self.assessment["CorrelationCount"]),
+            tr(self.lang, "已拦截 / Blocked"),
+            text(&self.assessment["Blocked"]),
+            tr(self.lang, "需复核 / Review"),
+            text(&self.assessment["Review"])
         )
     }
 
@@ -650,15 +676,11 @@ impl CveView<'_> {
     }
 
     pub fn investigation(&self) -> String {
-        pair(
-            self.lang,
-            &self.assessment["IncidentAdvice"],
-            &self.assessment["IncidentAdviceEn"],
-        )
+        desk::investigation(self.assessment, self.lang)
     }
 
     fn column(&self) -> Div {
-        let tone = status_tone(&self.assessment["PatchState"]);
+        let [patch, intrusion] = desk::verdicts(self.assessment);
         col()
             .flex_1()
             .min_w_0()
@@ -667,29 +689,8 @@ impl CveView<'_> {
             .border_l_1()
             .border_color(rgb(LINE))
             .child(bold(self.title, 13., INK))
-            .child(label(
-                tr(self.lang, "利用线索 / Exploitation indicators"),
-                12.,
-                MUTED,
-            ))
-            .child(bold(
-                self.incident(),
-                15.,
-                status_tone(&self.assessment["IncidentState"]),
-            ))
-            .child(label(self.requests(), 13., INK))
-            .child(label(
-                format!("{}    {}", tr(self.lang, "审计 / Audit"), self.coverage()),
-                13.,
-                status_tone(&self.assessment["CoverageState"]),
-            ))
-            .child(
-                label(tr(self.lang, "补丁状态 / Patch status"), 12., MUTED)
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .pt_1(),
-            )
-            .child(bold(self.patch(), 14., tone))
+            .child(label(tr(self.lang, "补丁状态 / Patch status"), 12., MUTED))
+            .child(bold(self.patch(), 15., patch.tone.colors().0))
             .child(label(
                 format!("{}    {}", tr(self.lang, "重启 / Reboot"), self.reboot()),
                 13.,
@@ -697,6 +698,23 @@ impl CveView<'_> {
             ))
             .child(label(self.applicable(), 13., MUTED))
             .child(label(self.evidence(), 13., INK))
+            .child(
+                label(
+                    tr(self.lang, "利用线索 / Exploitation indicators"),
+                    12.,
+                    MUTED,
+                )
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .pt_1(),
+            )
+            .child(bold(self.incident(), 14., intrusion.tone.colors().0))
+            .child(label(self.requests(), 13., INK))
+            .child(label(
+                format!("{}    {}", tr(self.lang, "审计 / Audit"), self.coverage()),
+                13.,
+                status_tone(&self.assessment["CoverageState"]),
+            ))
     }
 }
 
@@ -763,9 +781,19 @@ pub(super) const GUIDE_EN: &str = "Press F8 to export and view the report. Save 
 
 fn status_tone(code: &Value) -> u32 {
     match code.as_str() {
-        Some("MALICIOUS_FILE" | "CORRELATED" | "OLD" | "VULNERABLE_UNPATCHED") => RED,
-        Some("FIXED" | "VERIFIED" | "NO_INDICATORS" | "COMPLETE" | "PATCHED") => TEAL,
-        Some("NO_WORKER" | "NOT_APPLICABLE" | "NOT_REQUIRED") | None => INK,
+        Some(
+            "MALICIOUS_FILE"
+            | "CORRELATED"
+            | "OLD"
+            | "VULNERABLE_UNPATCHED"
+            | "PATCHED_PENDING_RESTART"
+            | "PATCHED_STALE_WORKER",
+        ) => RED,
+        Some(
+            "FIXED" | "VERIFIED" | "NO_INDICATORS" | "COMPLETE" | "PATCHED" | "NOT_APPLICABLE"
+            | "NOT_REQUIRED",
+        ) => desk::Tone::Pass.colors().0,
+        Some("NO_WORKER") | None => INK,
         _ => OCHRE,
     }
 }
@@ -839,12 +867,36 @@ fn localized_packages(lang: Lang, value: String) -> String {
     value
 }
 
-fn color(code: i32) -> u32 {
-    match code {
-        0 => TEAL,
-        1 | 3 | 5 => RED,
-        _ => OCHRE,
-    }
+fn overview_verdicts(data: &Value, lang: Lang) -> Div {
+    let [fix, intrusion] = desk::verdicts(&data["Decision"]);
+    let banner = |v: desk::Verdict<'_>, title_size: f32| {
+        let (ink, paper) = v.tone.colors();
+        row()
+            .flex_wrap()
+            .gap_x_3()
+            .px_4()
+            .py_2()
+            .w_full()
+            .rounded_md()
+            .bg(rgb(paper))
+            .border_l_4()
+            .border_color(rgb(ink))
+            .when(lang != Lang::En, |line| {
+                line.child(bold(v.zh, title_size, ink))
+            })
+            .when(lang != Lang::Zh, |line| {
+                line.child(bold(
+                    v.en,
+                    if lang == Lang::Both { 15. } else { title_size },
+                    ink,
+                ))
+            })
+    };
+    col()
+        .gap_1()
+        .flex_shrink_0()
+        .child(banner(fix, 23.))
+        .child(banner(intrusion, 17.))
 }
 
 impl Dashboard {
@@ -872,6 +924,7 @@ impl Dashboard {
             elevated: desk::elevated(),
             job: Job::Download,
             days: Options::default().days,
+            logs: desk::LogSelection::default(),
             wsus_url,
             wsus_options,
             in_dialog: false,
@@ -883,11 +936,18 @@ impl Dashboard {
             focus,
             scroll: ScrollHandle::new(),
         };
-        if view.elevated
-            && let Some(days) = desk::requested_deep_days()
-        {
+        if let Some((mode, days)) = desk::requested_launch() {
             view.days = days;
-            view.begin(window, cx);
+            if mode == desk::Launch::Scan {
+                view.begin(window, cx);
+            } else {
+                view.tab = Tab::Hunt;
+                view.act(
+                    Action::LogPicker(mode == desk::Launch::LogFolder),
+                    window,
+                    cx,
+                );
+            }
         }
         view
     }
@@ -903,7 +963,7 @@ impl Dashboard {
         self.notice.clear();
         EXIT.store(3, Ordering::Relaxed);
         window.set_window_title(&self.phase.title());
-        let updates = start_check(self.days);
+        let updates = start_check(self.days, self.logs.scan_inputs());
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1206,11 +1266,42 @@ impl Dashboard {
                 .detach();
             }
             Action::Scan if self.elevated => self.begin(window, cx),
-            Action::Scan => {
+            Action::ClearLogs => {
+                self.logs.clear();
+                self.scroll.set_offset(Default::default());
+            }
+            Action::LogPicker(folder) if self.elevated => {
+                self.in_dialog = true;
+                window.focus(&self.focus, cx);
+                cx.spawn(async move |this, cx| {
+                    let choice = desk::select_log(folder);
+                    let _ = this.update(cx, |view, cx| {
+                        view.in_dialog = false;
+                        match choice {
+                            Ok(None) => {}
+                            Ok(Some(path)) => {
+                                if let Err(err) = view.logs.add(path) {
+                                    view.notice = format!("{err:#}");
+                                }
+                                view.scroll.set_offset(Default::default());
+                            }
+                            Err(err) => view.notice = format!("{err:#}"),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Action::Scan | Action::LogPicker(_) => {
                 self.in_dialog = true;
                 let days = self.days;
+                let mode = match action {
+                    Action::LogPicker(true) => desk::Launch::LogFolder,
+                    Action::LogPicker(false) => desk::Launch::LogFile,
+                    _ => desk::Launch::Scan,
+                };
                 cx.spawn(async move |this, cx| {
-                    let result = desk::deep_scan(days);
+                    let result = desk::elevate(mode, days);
                     let _ = this.update(cx, |view, cx| {
                         view.in_dialog = false;
                         match result {
@@ -1419,6 +1510,9 @@ impl Dashboard {
             Action::View(tab) => ("nav", tab as u32).into(),
             Action::Language => "language".into(),
             Action::Scan => "scan".into(),
+            Action::LogPicker(false) => "log-file".into(),
+            Action::LogPicker(true) => "log-folder".into(),
+            Action::ClearLogs => "clear-logs".into(),
             Action::Compare => "compare".into(),
             Action::Pause => "pause".into(),
             Action::Cancel => "cancel".into(),
@@ -1883,7 +1977,6 @@ impl Dashboard {
         let lang = self.lang;
         let metric = |title: &str, value: String, tone| metric(tr(lang, title), value, tone);
         let decision = &data["Decision"];
-        let tone = color(check.code);
         let [(missing, required), _, _, (review, uncertain)] = package_lines(&data["SummaryEn"]);
         let missing_color = match decision["Plan"]["MissingCount"].as_u64() {
             Some(0) => INK,
@@ -1892,26 +1985,6 @@ impl Dashboard {
         };
         panel()
             .overflow_hidden()
-            .child(
-                row()
-                    .gap_3()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(label(tr(lang, "综合结论 / Overall"), 13., MUTED).flex_shrink_0())
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .when(lang != Lang::En, |v| {
-                                v.child(bold(text(&decision["Risk"]), 22., tone))
-                            })
-                            .when(lang != Lang::Zh, |v| {
-                                v.child(bold(text(&decision["RiskEn"]), 16., tone))
-                            }),
-                    ),
-            )
             .child(
                 row()
                     .items_stretch()
@@ -2718,7 +2791,8 @@ impl Dashboard {
                         13.,
                         MUTED,
                     ));
-                body.child(header)
+                body.child(overview_verdicts(data, lang))
+                    .child(header)
                     .child(self.overview(check))
                     .child(self.package_buttons(cx))
                     .child(self.timeline_card(data))
@@ -2751,6 +2825,7 @@ impl Dashboard {
                 page.child(self.evidence(data))
             }
             Tab::Reports => self.reports(check, cx),
+            Tab::Hunt => unreachable!("log selection is available before scanning"),
             Tab::Downloads => unreachable!("downloads are available before scanning"),
         }
     }
@@ -2778,7 +2853,7 @@ impl Render for Dashboard {
             .child(bold("NemesIIS Local", 18., PAPER))
             .when(!compact, |v| {
                 v.child(label(
-                    "CVE-2026-142748   ·   CVE-2026-105519",
+                    "CVE-2026-142748   ·   CVE-2026-105519   ·   CVE-2026-145705",
                     13.,
                     0xb6cbd9,
                 ))
@@ -2844,6 +2919,53 @@ impl Render for Dashboard {
             content = content.child(self.progress(*stage));
         } else if self.tab == Tab::Downloads {
             content = content.child(self.task_results(cx));
+        } else if self.tab == Tab::Hunt {
+            content = content.child(
+                panel()
+                    .p_4()
+                    .gap_3()
+                    .child(bold(
+                        lang.pair("多来源日志分析", "Multi-source log analysis"),
+                        17.,
+                        INK,
+                    ))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.button(
+                                lang.pair("添加日志文件", "Add log file"),
+                                Action::LogPicker(false),
+                                cx,
+                            ))
+                            .child(self.button(
+                                lang.pair("添加日志目录", "Add log folder"),
+                                Action::LogPicker(true),
+                                cx,
+                            ))
+                            .child(self.button(
+                                lang.pair("清空选择", "Clear selection"),
+                                Action::ClearLogs,
+                                cx,
+                            )),
+                    )
+                    .child(label(self.logs.inputs(lang, self.elevated), 14., INK)),
+            );
+            if let Phase::Complete(check) = &self.phase {
+                let mut rows = self.logs.results(lang, &check.data).into_iter();
+                content = content.child(
+                    panel()
+                        .p_4()
+                        .gap_2()
+                        .child(bold(rows.next().unwrap_or_default(), 17., INK))
+                        .children(rows.map(|line| {
+                            label(line, 14., INK)
+                                .border_t_1()
+                                .border_color(rgb(LINE))
+                                .pt_2()
+                        })),
+                );
+            }
         } else if let Phase::Complete(check) = &self.phase {
             content = content.child(self.page(check, cx));
         } else if let Phase::Failed(error) = &self.phase {
@@ -2976,6 +3098,7 @@ mod tests {
                 Tab::Updates,
                 Tab::Downloads,
                 Tab::Reports,
+                Tab::Hunt,
             ]
         );
         for (i, (tab, zh, en)) in TABS.iter().enumerate() {
@@ -3046,9 +3169,18 @@ mod tests {
             "Framework":{"IncidentStateZh":"疑似入侵","IncidentStateEn":"Likely compromise","RequestCount":7,"FollowOnCount":1,
                 "CorrelationCount":2,"CoverageStateZh":"完整","CoverageStateEn":"Complete","EvidenceRefs":"Sysmon #7"},
             "IIS":{"IncidentStateZh":"仅见请求","IncidentStateEn":"Requests only","RequestCount":0,
-                "CorrelationCount":0,"AuthCount":1,"IncidentAdvice":"核对访问","IncidentAdviceEn":"Review access"}
+                "CorrelationCount":0,"AuthCount":1,"IncidentAdvice":"核对访问","IncidentAdviceEn":"Review access"},
+            "HttpSys":{"IncidentStateZh":"已拦截","IncidentStateEn":"Blocked","RequestCount":3,"Blocked":3,
+                "PatchState":"VULNERABLE_UNPATCHED","ApplicableKBs":"KB5134640","TargetKB":"KB5143582",
+                "Review":0,"ResponseZh":"核对日志","ResponseEn":"Check logs","EvidenceRefs":"WAF #9"}
         }});
-        let [framework, iis] = cve_views(&data);
+        let [framework, iis, http] = cve_views(&data);
+        assert_eq!(http.incident(), "已拦截 / Blocked");
+        assert!(http.requests().contains("Blocked  3"));
+        assert!(http.requests().contains("Review  0"));
+        assert!(http.applicable().contains("KB5134640") && http.applicable().contains("KB5143582"));
+        assert!(http.investigation().contains("Check logs"));
+        assert_eq!(http.refs(), "WAF #9");
         assert_eq!(framework.incident(), "疑似入侵 / Likely compromise");
         assert_eq!(framework.refs(), "Sysmon #7");
         assert_eq!(framework.coverage(), "完整 / Complete");
@@ -3240,6 +3372,8 @@ mod tests {
         assert!(view.contains("同一天 / Same day") && view.contains("2026-12-16"));
         assert!(!view.contains("Success UTC"));
         assert_eq!(status_tone(&json!("MALICIOUS_FILE")), RED);
+        assert_eq!(status_tone(&json!("PATCHED_PENDING_RESTART")), RED);
+        assert_eq!(status_tone(&json!("BLOCKED")), OCHRE);
         assert_ne!(status_tone(&json!("UNKNOWN")), TEAL);
     }
     #[test]
@@ -3251,7 +3385,10 @@ mod tests {
             summary(Lang::Both, &data, "Web服务安装", "WebServiceInstalled"),
             "未安装 / Absent"
         );
-        assert_ne!(color(2), color(0));
-        assert_ne!(color(6), color(1));
+        assert_eq!(status_tone(&json!("PATCHED")), desk::Tone::Pass.colors().0);
+        assert_ne!(
+            status_tone(&json!("UNKNOWN")),
+            status_tone(&json!("PATCHED"))
+        );
     }
 }

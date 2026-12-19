@@ -306,7 +306,7 @@ impl Evidence {
         let weak = self.n(&format!("Weak{side}"));
         let limited = self.limited
             || gaps.iter().any(|g| match g["Area"].as_str() {
-                Some("Update" | "Boot" | "DLL") => false,
+                Some("Update" | "Boot" | "DLL" | "HttpSysScope") => false,
                 Some("CrashScope") => !framework,
                 Some("ASPNET1309" | "Sysmon7") => framework,
                 _ => true,
@@ -423,9 +423,135 @@ impl Evidence {
     }
 }
 
+// Imported logs are observations, not proof that the request ran on this host.
+// Only the site/worker chains above can return CORRELATED. Never transfer a
+// generic IOC or a Defender IIS alert to the kernel HTTP service.
+pub(super) fn with_logs(data: &Value, side: &str, mut trace: Value) -> Value {
+    let hunt = &data["Hunt"];
+    let row = &hunt[side];
+    let http = side == "HttpSys";
+    let limited = hunt["Limited"] == true
+        || if http {
+            hunt["HttpSysCoverage"] != true
+        } else {
+            trace["CoverageState"] == "LIMITED"
+        };
+    if http {
+        trace = json!({"Attribution":"NONE","AttributionZh":"未建立漏洞利用关联。",
+            "AttributionEn":"No exploit correlation established.","EvidenceRefs":"","Links":[],
+            "RequestCount":0,"DefenderCount":0,"WeakCount":0,"CrashCount":0,"AuthCount":0,
+            "KeyExposureCount":0,"NetworkCount":0,"ProcessCount":0,"FollowOnCount":0,"CorrelationCount":0});
+    }
+    let added = number(&row["Attempts"]).saturating_sub(number(&row["Existing"]));
+    let total = trace["RequestCount"].as_u64().unwrap_or_default() + u64::from(added);
+    let blocked = u64::from(number(&row["Blocked"])).min(total);
+    let review = number(&row["Review"]);
+    let state = match trace["IncidentState"].as_str() {
+        Some("CORRELATED") => "CORRELATED",
+        Some("REVIEW") => "REVIEW",
+        _ if review > 0 => "REVIEW",
+        _ if blocked > 0 && blocked == total => "BLOCKED",
+        _ if total > 0 => "ATTEMPT",
+        _ if limited => "INCOMPLETE",
+        _ => "NO_INDICATORS",
+    };
+    let changed = http || trace["IncidentState"] != state;
+    let response = match state {
+        "CORRELATED" => "多项主机证据相关。立即保全日志、进程与文件，核实入侵路径及密钥影响。",
+        "BLOCKED" => "仅见明确的拦截记录。核对同一时段的源站和其他入口，拦截一条请求不能排除其他尝试。",
+        "REVIEW" if http => "疑似异常的 HTTP.sys 响应。保全代理和源站日志，核对请求范围、响应边界与返回内容，评估敏感数据是否外泄。",
+        "REVIEW" if trace["KeyExposureCount"] != 0 || trace["Attribution"] == "HOST_ONLY" => trace["IncidentAdvice"].as_str().unwrap_or_default(),
+        "REVIEW" | "ATTEMPT" if side == "IIS" => "核实同一资源的身份、授权策略与源站响应，排除正常登录和重定向。",
+        "REVIEW" | "ATTEMPT" if side == "Framework" => "核对请求与源站响应，结合编译、页面变更和工作进程活动复查。",
+        "INCOMPLETE" if http => "缺少可核对的 HTTP/2 范围请求和响应字段。请补充同一时段的代理或网关日志。",
+        _ if http => "核对 HTTP.sys 使用情况和代理、源站响应记录。仅凭访问日志无法确认内存泄露。",
+        _ => trace["IncidentAdvice"].as_str().unwrap_or_default(),
+    }.to_owned();
+    let mut advice = vec![response.as_str()];
+    if side == "Framework" && data["Exposure"]["MachineKey"] == "SHARED" {
+        advice.push(
+            "复核共享 MachineKey 的应用边界和访问权限。如确认泄露，协调轮换密钥并使旧票据失效。",
+        );
+    }
+    if side == "Framework" && number(&hunt["ViewState"]) > 0 {
+        advice.push(
+            "复核 ViewState 异常与发布记录、请求校验失败和会话活动。如确认密钥泄露，协调轮换。",
+        );
+    }
+    if changed {
+        trace["IncidentAdvice"] = json!(response);
+        trace["IncidentAdviceEn"] = json!(en(&response));
+    }
+    if added > 0 {
+        if trace["Attribution"] == "NONE" {
+            trace["Attribution"] = json!("UNVERIFIED");
+            let reason = "仅见日志线索，不能据此认定利用成功。";
+            trace["AttributionZh"] = json!(reason);
+            trace["AttributionEn"] = json!(en(reason));
+        }
+        let refs = trace["EvidenceRefs"].as_str().unwrap_or_default();
+        trace["EvidenceRefs"] = json!(format!("Hunt.{side} ({added}) {refs}").trim());
+    }
+    trace["ResponseZh"] = json!(advice.join(" "));
+    trace["ResponseEn"] = json!(advice.into_iter().map(en).collect::<Vec<_>>().join(" "));
+    trace["RequestCount"] = json!(total);
+    trace["Blocked"] = json!(blocked);
+    trace["Review"] = json!(review);
+    let coverage = if limited { "LIMITED" } else { "COMPLETE" };
+    for (key, value) in [("IncidentState", state), ("CoverageState", coverage)] {
+        let zh = labels()[key][value].as_str().unwrap();
+        trace[key] = json!(value);
+        trace[format!("{key}Zh")] = json!(zh);
+        trace[format!("{key}En")] = json!(en(zh));
+    }
+    trace
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_incidents_across_three_cves() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/nemes-response.json")).unwrap();
+        for case in cases {
+            let mut evidence = Evidence::default();
+            let mut data = json!({"Counts":{"Request":case["requests"]},"GapGuide":[],"Hunt":case["hunt"],"Exposure":{"MachineKey":"SHARED"}});
+            if case["local"] == true {
+                evidence.observe("Request", &json!({"Signal":"RequestFramework"}), None);
+            }
+            if case["alert"] == true {
+                evidence.observe("Defender", &json!({"Signal":"DefenderIIS"}), None);
+                data["Counts"]["Defender"] = json!(1);
+            }
+            let d = super::super::evaluate(&data, &evidence);
+            let states = json!([
+                d["Framework"]["IncidentState"],
+                d["IIS"]["IncidentState"],
+                d["HttpSys"]["IncidentState"],
+                d["IncidentState"]
+            ]);
+            assert_eq!(states, case["expected"], "{}", case["name"]);
+            assert!(
+                d["Framework"]["ResponseZh"]
+                    .as_str()
+                    .unwrap()
+                    .contains("MachineKey")
+            );
+            if case["hunt"]["ViewState"] == 1 {
+                assert!(
+                    d["Framework"]["ResponseEn"]
+                        .as_str()
+                        .unwrap()
+                        .contains("ViewState")
+                );
+            }
+            if case["local"] == true {
+                assert_eq!(d["Framework"]["RequestCount"], 1);
+            }
+        }
+    }
 
     #[test]
     fn shared_trace_decisions() {
