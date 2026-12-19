@@ -29,7 +29,7 @@ function Get-QfeInventory {
 }
 function Get-CbsInventory($Inventory,$StackRevision,$StackBuild) {
     $reads.CBS++
-    Assert-OsUpdate ($StackBuild -eq $r.Build -and ($null -ne $StackRevision) -eq ($r.Build -in 17763,20348 -and !$NoIis)) 'only query the applicable CBS stack'
+    Assert-OsUpdate ($StackBuild -eq $r.Build -and ($null -ne $StackRevision) -eq ($r.Build -in 17763,20348)) 'only query the applicable CBS stack'
     if ($null -ne $StackRevision) { $StackRevision.Value=$testStack }
     if ($failCbs) { throw 'synthetic CBS access denial' }
 }
@@ -70,7 +70,7 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     $r.FrameworkInstalled=$r.Net35 -or $r.Net4Installed
     $r.Baseline=Get-Baseline $build $product $r.Net4 $r.Net35
     Get-UpdateEvidence
-    $expectedReads=[int](!$NoIis -or $ComponentsOnly -or $null -ne $r.Baseline)
+    $expectedReads=[int](!$NoIis -or $ComponentsOnly -or $null -ne $r.Baseline -or $null -ne $r.HttpSysBaseline)
     Assert-OsUpdate ($reads.QFE -eq $expectedReads -and $reads.CBS -eq $expectedReads -and $reads.WU -eq $expectedReads) 'only read inventory once when updates apply'
     Assert-OsUpdate ($reads.SSU -eq [int]($build -eq 14393 -and (!$NoIis -or 'KB5134786' -in $r.Baseline.KBs))) 'read native Winners only for a 14393 OS package'
     Assert-OsUpdate ($r.IISUpdates.Count -eq [int](!$NoIis)) 'select a Windows update only with IIS'
@@ -300,8 +300,10 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     Add-ReportLanguages $registered
     $html=New-ReportHtml $registered
     $csv=ConvertTo-SafeCsv $registered.Summary $registered.SummaryEn | ConvertFrom-Csv
-    $tail=($csv.PSObject.Properties.Name | Select-Object -Last 7) -join ','
-    Assert-OsUpdate ($tail -ceq 'EN_HostLinks,框架前置条件,IIS前置条件,EN_FrameworkPrerequisites,EN_IISPrerequisites,安装顺序与重启,EN_InstallationOrder' -and
+    $headers=$csv.PSObject.Properties.Name
+    $start=[array]::IndexOf($headers,'EN_HostLinks')
+    $tail=$headers[$start..($start+7)] -join ','
+    Assert-OsUpdate ($tail -ceq 'EN_HostLinks,框架前置条件,IIS前置条件,EN_FrameworkPrerequisites,EN_IISPrerequisites,安装顺序与重启,EN_InstallationOrder,HTTP.sys漏洞编号' -and
         $html.Contains('安装前置条件 / Installation prerequisites') -and $html.Contains($csv.IIS前置条件) -and
         $html.Contains($csv.EN_IISPrerequisites)) 'bilingual HTML and append-only CSV headers'
     $bridge=$registered.Remediation[0]
@@ -318,7 +320,7 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     $registered.IISUpdates[0].EvidenceConflict=$true
     Assert-OsUpdate (!(Get-IisDecision $registered).InstallReadiness) 'unresolved KB5143584 evidence is not a missing update'
     $absent=Read-TestUpdates @() 3932 20348 3 -NoIis -ComponentsOnly -NoFramework
-    Assert-OsUpdate (!$absent.ServicingStackRevision -and !(Get-IisDecision $absent).InstallReadiness) 'no stack query for advisory-only 20348'
+    Assert-OsUpdate ($absent.ServicingStackRevision -eq $testStack -and !(Get-IisDecision $absent).InstallReadiness -and (Get-Decision $absent).HttpSys.InstallReadiness -eq 'PREREQS_MET') 'HTTP.sys still checks the 20348 servicing stack without IIS'
     $testStack=7557
     $lt=Read-TestUpdates @() 7558 17763 1 -NoFramework
     Assert-OsUpdate ((Get-IisDecision $lt).InstallReadiness -eq 'PREREQS_MET') 'Windows 10 LTSC uses the same 17763 floors'
@@ -326,14 +328,15 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     $verified=Get-IisDecision $registered
     Assert-OsUpdate ($verified.PatchState -eq 'PATCHED' -and !$verified.InstallReadiness) 'no prerequisite advice after verified install'
     $absent=Read-TestUpdates @() 7557 17763 3 -NoIis -ComponentsOnly -NoFramework
-    Assert-OsUpdate (!$absent.ServicingStackRevision -and !(Get-IisDecision $absent).InstallReadiness) 'no stack query for advisory-only IIS'
+    Assert-OsUpdate ($absent.ServicingStackRevision -eq $testStack -and !(Get-IisDecision $absent).InstallReadiness -and (Get-Decision $absent).HttpSys.InstallReadiness -eq 'NEEDS_LCU') 'HTTP.sys still checks the 17763 bridge without IIS'
 }
 $components=Read-TestUpdates @() 10200 -NoIis -ComponentsOnly -NoFramework
 $advisory=Get-Decision $components
 Assert-OsUpdate ($components.IISMaintenance.BelowBaseline -and !$components.IISBaseline -and
-    $advisory.ExitCode -eq 0 -and $advisory.IIS.PatchState -eq 'NOT_APPLICABLE' -and
+    $advisory.ExitCode -eq 1 -and $advisory.IIS.PatchState -eq 'NOT_APPLICABLE' -and
     $advisory.IIS.PatchStateZh -eq '不涉及，建议升级补丁' -and $advisory.IIS.AdviceEn -match 'recommended' -and
-    $advisory.IIS.Restart -eq 'NOT_APPLICABLE' -and !$advisory.Plan.KBs -and !$advisory.Plan.MissingKBs) 'optional maintenance never enters the required plan'
+    $advisory.IIS.Restart -eq 'NOT_APPLICABLE' -and $advisory.HttpSys.PatchState -eq 'VULNERABLE_UNPATCHED' -and
+    $advisory.Plan.KBs -eq 'KB5143579' -and $advisory.Plan.MissingKBs -eq 'KB5143579') 'independent HTTP.sys fix only, advisory IIS remains inapplicable'
 foreach ($kb in 'KB5143579','KB5143899','KB5144098') {
     $registered=Read-TestUpdates $kb 10191 -qfeDay '2026-12-15' -NoIis -ComponentsOnly -NoFramework
     $a=Get-IisDecision $registered
@@ -418,7 +421,7 @@ foreach ($case in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nemes-dual
     if ($case.incident) { $r.Counts.Incident=1 }
     $d=Get-Decision $r
     Assert-OsUpdate ($d.Framework.PatchState -eq $case.netStatus -and $d.IIS.PatchState -eq $case.iisStatus -and
-        $d.ExitCode -eq $case.exit) "$($case.name) got $($d.Framework.PatchState) $($d.IIS.PatchState) $($d.ExitCode)"
+        $d.HttpSys.PatchState -eq $case.httpStatus -and $d.ExitCode -eq $case.exit) "$($case.name) got $($d.Framework.PatchState) $($d.IIS.PatchState) $($d.HttpSys.PatchState) $($d.ExitCode)"
     foreach ($key in 'KBs','Count','CoveredKBs','MissingKBs','MissingCount','UnverifiedKBs') {
         $expected=$case.plan.$key
         $actual=$d.Plan.$key
@@ -427,12 +430,41 @@ foreach ($case in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nemes-dual
     if ($case.noIis) { Assert-OsUpdate (!$d.IIS.ApplicableKBs -and !$d.IIS.EvidenceKBs) "$($case.name) no IIS KB" }
     if ($case.noFramework) { Assert-OsUpdate (!$d.Framework.ApplicableKBs -and !$d.Framework.EvidenceKBs) "$($case.name) no Framework KB" }
     if ($case.restart) { Assert-OsUpdate ($d.IIS.Restart -eq $case.restart) "$($case.name) reboot" }
-    foreach ($check in $d.Framework,$d.IIS) {
+    foreach ($check in $d.Framework,$d.IIS,$d.HttpSys) {
         Assert-OsUpdate ($check.AdviceEn -cmatch '^[ -~]+$' -and $check.PatchStateEn -cmatch '^[ -~]+$' -and
             $check.Advice -match '[\u4e00-\u9fff]') "$($case.name) bilingual result"
     }
 }
-Write-Host 'PASS  Dual-CVE decisions and combined KBs / 双漏洞结论及合并补丁清单通过'
+& {
+    $testStack=2100
+    function Get-PackageStates($Keys,$StackRevision,$Build) {
+        $StackRevision.Value=$testStack
+        $lookup=@{}
+        foreach ($id in $Keys) { $lookup[$id]=if ($id -eq 'KB5134640') { $baseState } else { 'ABSENT' } }
+        $lookup
+    }
+    $machine=Read-TestUpdates @() 107 17763 3 -NoIis -NoFramework
+    $machine.Decision=Get-Decision $machine
+    $row=Get-NemesRemediation $machine
+    Assert-OsUpdate ($row.Components -ceq 'Windows HTTP.sys' -and $row.KB -eq 'KB5143582' -and
+        $row.Includes -eq 'KB5134640' -and $row.StatusZh.Contains('KB5005112')) 'HTTP.sys-only rollup and prerequisite guidance'
+    foreach ($baseState in 'PENDING','INSTALLED','REVIEW','ABSENT') {
+        $ctx=Get-NemesDownloadPlan $machine @('KB5143582') @() @()
+        if ($baseState -eq 'ABSENT') {
+            Assert-OsUpdate (($ctx.Steps.Keys -join ',') -eq 'KB5005112,KB5062557,KB5143582') 'HTTP.sys-only prerequisites staged in order'
+        } else {
+            Assert-OsUpdate (!$ctx.Needs.Count -and $ctx.Steps.Count -eq 1 -and
+                $ctx.Steps.KB5143582.Item.State -eq 'REVIEW') 'hold HTTP.sys-only work on changed registration'
+        }
+    }
+    foreach ($test in @(@(26100,3,33919,'KB5143439'),@(26100,3,33923,'KB5143994'),@(26300,1,10191,'KB5144098'))) {
+        $sample=Read-TestUpdates $test[3] $test[2] $test[0] $test[1] -NoIis -NoFramework -qfeDay '2026-12-15'
+        $decision=Get-Decision $sample
+        Assert-OsUpdate ($decision.HttpSys.Restart -eq 'NOT_REQUIRED' -and $decision.HttpSys.PatchState -eq 'PATCHED' -and
+            $decision.HttpSys.EvidenceKBs -eq $test[3]) "active HTTP.sys hotpatch $($test[3])"
+    }
+}
+Write-Host 'PASS  Three-CVE decisions and combined KBs / 三项漏洞结论及合并补丁清单通过'
 
 & (Join-Path $PSScriptRoot 'nemes-host-manifests.ps1')
 
@@ -482,4 +514,31 @@ foreach ($case in @(@(3,33923,'KB5143994'),@(1,10191,'KB5144098'))) {
 }
 Assert-OsUpdate ($only35.PatchTimeline[0].Source -eq 'SUPERSEDING' -and
     $only35.PatchTimeline[0].ReasonZh -match 'KB5134786.*KB5143581.*本地.*启动') 'merged KB timeline'
+& {
+    $r=New-Check
+    $r.Hunt=@{
+        Files=2; Records=4; Duplicates=1; Skipped=0; Limited=$false; MissingContext=1; HttpSysCoverage=$true; ViewState=1
+        Framework=@{Attempts=1;Blocked=1;Review=0;Before=1;After=0;UnknownTime=0}
+        HttpSys=@{Attempts=1;Blocked=0;Review=1;Before=0;After=1;UnknownTime=0}
+        Shared=@{Attempts=1;Standalone=1}
+        Timeline=@([pscustomobject]@{Utc='2026-12-10T18:00:00Z';Client='Client-1';Site='Site-1';Signal='RangeAnomaly';Side='HttpSys';Outcome='REVIEW';Status=206})
+        Sources=@([pscustomobject]@{Client='Client-1';Site='<test-site>';Count=1})
+    }
+    $r.Exposure=@{FormsAuth='ENABLED';UrlAuthorization='UNKNOWN';MachineKey='SHARED';Configs=2;Gaps=0}
+    $r.IocSummary=@{IPs=2;Domains=4;Hashes=1;Hits=1;Rejected=0}
+    $r.Decision=Get-Decision $r
+    $r.Decision.HttpSys.TargetKB='KB5143582'
+    $r.Summary=New-Summary $r
+    Add-ReportLanguages $r
+    $html=New-ReportHtml $r
+    $csv=ConvertTo-SafeCsv $r.Summary $r.SummaryEn | ConvertFrom-Csv
+    Assert-OsUpdate ($csv.EN_HttpSysCVE -ceq 'CVE-2026-145705' -and $csv.EN_HttpSysTargetKB -ceq 'KB5143582' -and
+        $csv.EN_HttpSysHuntAfter -ceq '1' -and $csv.EN_HttpSysHuntBefore -ceq '0' -and $csv.EN_FrameworkHuntBlocked -ceq '1' -and
+        $csv.EN_HttpSysReview -ceq '1' -and $csv.EN_HttpSysResponse -ceq $r.Decision.HttpSys.ResponseEn -and
+        $csv.EN_HuntDuplicates -ceq '1' -and $csv.EN_MachineKeyState -ceq 'SHARED' -and $csv.EN_IocRejected -ceq '0' -and
+        $csv.EN_SharedHuntStandalone -ceq '1' -and $csv.EN_HuntViewState -ceq '1') 'independent hunt fields in CSV'
+    Assert-OsUpdate ($html.Contains('Windows HTTP.sys') -and $html.Contains('Client-1') -and $html.Contains('Inconsistent response range') -and
+        $html.Contains('Reused across configurations') -and $html.Contains('Source summary') -and
+        $html.Contains('&lt;test-site&gt;') -and !$html.Contains('<test-site>')) 'safe log timeline and configuration observations'
+}
 Write-Host 'PASS  Host profiles and reboot timeline / 系统版本和启动时间线通过'

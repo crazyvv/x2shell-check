@@ -70,7 +70,7 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
             )
     };
     let n = |key: &str| check.data["Counts"][key].as_u64().unwrap_or(0);
-    let [framework, iis] = cve_views(&check.data);
+    let [framework, iis, http] = cve_views(&check.data);
     let downloads = if include_downloads {
         download_lines(&check.data).replace('\n', "\r\n")
     } else {
@@ -95,7 +95,7 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
             "{}\r\n利用线索 / Exploitation indicators    {}\r\n{}    审计 / Audit    {}\r\n补丁 / Patch    {}\r\n{}     {}\r\n重启 / Reboot    {}",
             view.title,
             view.incident(),
-            view.requests(),
+            windows_lines(&view.requests()),
             view.coverage(),
             view.patch(),
             view.applicable(),
@@ -120,7 +120,7 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
     format!(
         "综合结论 / Overall    {}      退出码 / Exit code    {}\r\n\
          {outcome}主机 / Host    {}      IIS Web 服务 / Web service    {}\r\n\r\n\
-         {}\r\n\r\n{}\r\n\r\n\
+         {}\r\n\r\n{}\r\n\r\n{}\r\n\r\n\
          {packages}\r\n{details}\r\n\r\n\
          建议 / Advice\r\n{}\r\n{}\r\n\r\n\
          {GUIDE_ZH}\r\n{GUIDE_EN}\r\n\r\n\
@@ -130,7 +130,8 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
          .NET 磁盘组件 / On-disk components    {}\r\n\
          .NET 加载版本 / Loaded version    {}\r\n\r\n\
          {}\r\n{}\r\n{}\r\n{}\r\n\r\n\
-         两项可能共享证据。可疑请求本身无法确认利用成功。\r\n\
+         {}\r\n{}\r\n{}\r\n{}\r\n\r\n\
+         不同漏洞可能共享证据。可疑请求本身无法确认利用成功。\r\n\
          Evidence may overlap. A suspicious request alone cannot establish exploitation.\r\n\r\n\
          {host}回溯天数 / Days    {}      W3C 日志 / W3C logging    {}\r\n\
          线索 / Indicators    请求 / Requests {}    进程 / Processes {}    WebShell {}    文件 / Files {}\r\n\
@@ -146,6 +147,7 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         pair("Web服务安装", "WebServiceInstalled"),
         brief(&framework),
         brief(&iis),
+        brief(&http),
         zh["建议"].as_str().unwrap_or("—"),
         en["Advice"].as_str().unwrap_or("—"),
         state("IncidentState"),
@@ -160,6 +162,10 @@ fn summary(check: &Assessment, include_downloads: bool) -> String {
         iis.versions(),
         iis.advice(),
         investigation(&iis),
+        http.title,
+        http.versions(),
+        http.advice(),
+        investigation(&http),
         en["LookbackDays"],
         pair("W3C日志配置", "W3CLogging"),
         n("Request"),
@@ -213,6 +219,7 @@ struct State {
     lang: Lang,
     page: Tab,
     patch_page: usize,
+    logs: desk::LogSelection,
     latest: String,
     settings: crate::nemes_local::WsusOptions,
     scan: Option<Result<Assessment>>,
@@ -289,6 +296,14 @@ fn save_as_notice(
 impl State {
     fn page_text(&self, days: u32, url: &str) -> String {
         let l = self.lang;
+        if self.page == Tab::Hunt {
+            let mut body = self.logs.inputs(l, desk::elevated());
+            if let Some(check) = self.assessment() {
+                body.push_str("\n\n");
+                body.push_str(&self.logs.results(l, &check.data).join("\n"));
+            }
+            return body;
+        }
         if self.page == Tab::Downloads {
             let help=l.pair("在下方选择下载配置，或校验本地文件或目录。补丁仅供手动安装。","Choose Download settings below, or verify a local file or folder. Installation is manual.");
             return format!(
@@ -300,7 +315,7 @@ impl State {
         }
         let Some(check) = self.assessment() else {
             return format!(
-                "IIS-check   v{}   ·   CVE-2026-142748   ·   CVE-2026-105519\n\n{}   {days}\n\n{}\n\n{}",
+                "IIS-check   v{}   ·   CVE-2026-142748   ·   CVE-2026-105519   ·   CVE-2026-145705\n\n{}   {days}\n\n{}\n\n{}",
                 env!("CARGO_PKG_VERSION"),
                 l.pair("回溯天数", "Lookback days"),
                 crate::ui::scan_help(l),
@@ -367,6 +382,7 @@ impl State {
             }
             Tab::Reports => desk::comparison(&d["Comparison"], l),
             Tab::Overview => desk::overview(d, l),
+            Tab::Hunt => unreachable!("log selection is available before scanning"),
             Tab::Downloads => unreachable!("downloads are available before scanning"),
         }
     }
@@ -651,6 +667,7 @@ pub(super) fn launch() -> Result<i32> {
                     (w!("BUTTON"), 0, WS_TABSTOP | BS_MULTILINE as u32, 6, 44)
                 }
                 32 => (w!("BUTTON"), 0, WS_TABSTOP, 6, 44),
+                41..=43 => (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, BODY_TOP, 32),
                 PATCH_PREV | PATCH_NEXT => {
                     (w!("BUTTON"), 0, WS_TABSTOP | WS_DISABLED, PATCH_PAGER_Y, 32)
                 }
@@ -760,6 +777,9 @@ pub(super) fn launch() -> Result<i32> {
         let commands = control(22, install_actions::COMMANDS, 200, 200)?;
         let links = control(23, install_actions::LINKS, 405, 199)?;
         let save_as = control(40, SAVE_AS_BUTTON, 609, 199)?;
+        let log_file = control(41, "", 16, 258)?;
+        let log_dir = control(42, "", 280, 258)?;
+        let log_clear = control(43, "", 544, 264)?;
         let lang_x = 725;
         let lang_button = control(32, "", lang_x, 83)?;
         let tab_pitch = (lang_x - 16) / TABS.len() as i32;
@@ -781,8 +801,26 @@ pub(super) fn launch() -> Result<i32> {
         let refresh_download = |state: &State, url: &str| {
             let rows = state.patch_rows();
             let (height, first_row) = patch_layout(rows.len());
-            MoveWindow(body, px(16), px(BODY_TOP), px(792), px(height), 1);
+            let show_logs = state.page == Tab::Hunt && state.worker.is_none();
+            let inset = if show_logs { 36 } else { 0 };
+            MoveWindow(
+                body,
+                px(16),
+                px(BODY_TOP + inset),
+                px(792),
+                px(height - inset),
+                1,
+            );
             let l = state.lang;
+            for (button, zh, en) in [
+                (log_file, "添加日志文件", "Add log file"),
+                (log_dir, "添加日志目录", "Add log folder"),
+                (log_clear, "清空选择", "Clear selection"),
+            ] {
+                set_text(button, &l.pair(zh, en));
+                EnableWindow(button, show_logs as i32);
+                ShowWindow(button, if show_logs { SW_SHOWNA } else { SW_HIDE });
+            }
             let range = state.patch_range();
             let paged = rows.len() > PATCH_PAGE_SIZE;
             if paged {
@@ -885,6 +923,9 @@ pub(super) fn launch() -> Result<i32> {
             }
             for button in [
                 lang_button,
+                log_file,
+                log_dir,
+                log_clear,
                 previous,
                 next,
                 local_dir,
@@ -1010,9 +1051,12 @@ pub(super) fn launch() -> Result<i32> {
             settings,
             ..Default::default()
         };
-        let deep_request = desk::requested_deep_days();
-        if let Some(n) = deep_request {
+        let deep_request = desk::requested_launch();
+        if let Some((mode, n)) = deep_request {
             days = n;
+            if mode != desk::Launch::Scan {
+                state.page = Tab::Hunt;
+            }
         }
         let message = if notice.is_empty() {
             notice
@@ -1022,8 +1066,13 @@ pub(super) fn launch() -> Result<i32> {
         show_result(&state, &wsus_url, days, message);
         ShowWindow(hwnd, SW_SHOW);
         SetFocus(scan);
-        if deep_request.is_some() {
-            PostMessageW(hwnd, ACTION, 0, scan as LPARAM);
+        if let Some((mode, _)) = deep_request {
+            let target = match mode {
+                desk::Launch::Scan => scan,
+                desk::Launch::LogFile => log_file,
+                desk::Launch::LogFolder => log_dir,
+            };
+            PostMessageW(hwnd, ACTION, 0, target as LPARAM);
         }
         let mut msg = MSG::default();
         loop {
@@ -1288,8 +1337,36 @@ pub(super) fn launch() -> Result<i32> {
                             show_result(&state, &wsus_url, days, notice);
                         }
                     }
+                } else if state.page == Tab::Hunt && source == log_clear {
+                    state.logs.clear();
+                    show_result(&state, &wsus_url, days, String::new());
+                } else if state.page == Tab::Hunt && [log_file, log_dir].contains(&source) {
+                    let folder = source == log_dir;
+                    let result = if desk::elevated() {
+                        desk::select_log(folder).and_then(|selection| {
+                            if let Some(path) = selection {
+                                state.logs.add(path)?;
+                            }
+                            Ok(())
+                        })
+                    } else {
+                        let mode = if folder {
+                            desk::Launch::LogFolder
+                        } else {
+                            desk::Launch::LogFile
+                        };
+                        match desk::elevate(mode, days) {
+                            Ok(()) => return Ok(crate::exit_code()),
+                            Err(err) => Err(err),
+                        }
+                    };
+                    let notice = result
+                        .err()
+                        .map(|e| format!("{e:#}\n\n"))
+                        .unwrap_or_default();
+                    show_result(&state, &wsus_url, days, notice);
                 } else if source == scan && !desk::elevated() {
-                    match desk::deep_scan(days) {
+                    match desk::elevate(desk::Launch::Scan, days) {
                         // Drop the original window only after Windows starts the elevated scan.
                         Ok(()) => return Ok(crate::exit_code()),
                         Err(e) => set_text(source_note, &format!("{e:#}")),
@@ -1306,7 +1383,10 @@ pub(super) fn launch() -> Result<i32> {
                     }
                     state.scan = None;
                     state.actions = Actions::default();
-                    state.worker = Some(Worker::Scanning(start_check(days)));
+                    state.worker = Some(Worker::Scanning(start_check(
+                        days,
+                        state.logs.scan_inputs(),
+                    )));
                     refresh_download(&state, &wsus_url);
                 } else if source == save_as
                     && let Some(Ok(check)) = &mut state.scan
@@ -1761,7 +1841,7 @@ mod tests {
     }
 
     #[test]
-    fn both_verdicts_precede_advice_and_keep_separate_evidence() {
+    fn three_verdicts_precede_advice_and_keep_separate_evidence() {
         let report = Assessment {
             code: 4,
             folder: None,
@@ -1783,6 +1863,11 @@ mod tests {
                         "IncidentStateZh":"仅见可疑请求","IncidentStateEn":"Requests only","RequestCount":4,
                         "CoverageStateZh":"有缺口","CoverageStateEn":"Partial coverage","CorrelationCount":0,
                         "ApplicableKBs":"KB5143579","EvidenceKBs":"KB5143899"
+                    },
+                    "HttpSys":{
+                        "PatchStateZh":"已核实","PatchStateEn":"Verified fix",
+                        "IncidentStateZh":"已拦截","IncidentStateEn":"Blocked","RequestCount":9,
+                        "ApplicableKBs":"KB5135566","EvidenceKBs":"KB5143899"
                     }
                 }
             }),
@@ -1794,6 +1879,10 @@ mod tests {
         let overview = display.split_once("需补装 / Missing KBs").unwrap().0;
         assert!(overview.starts_with("综合结论 / Overall    较高 / Elevated"));
         let (framework, iis) = overview.split_once("CVE-2026-105519").unwrap();
+        let (iis, http) = iis.split_once("CVE-2026-145705").unwrap();
+        assert!(http.contains("已拦截 / Blocked") && http.contains("Requests  9"));
+        assert!(http.contains("KB5135566") && http.contains("KB5143899"));
+        assert!(!iis.contains("KB5135566") && !http.contains("Pending reboot"));
         assert!(framework.contains("CVE-2026-142748") && framework.contains("已修复 / Patched"));
         assert!(framework.contains("KB5137299") && framework.contains("已验证 / Verified"));
         assert!(

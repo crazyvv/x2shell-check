@@ -175,7 +175,8 @@ impl CatalogGroup {
                     _ if p.minimum_ssu.is_some() || p.minimum_ubr.is_some() => {
                         "前置包 / Prerequisite"
                     }
-                    _ => "Windows / IIS",
+                    _ if p.build == 14393 => "Windows / IIS",
+                    _ => "Windows / IIS + HTTP.sys",
                 };
                 let replaces = p
                     .supersedes
@@ -1153,6 +1154,17 @@ fn stage_session(
     outcome
 }
 
+fn check_http_refresh(http: &Value, alternatives: &[&str], inventory: &mut Inventory) {
+    if let Some(target) = http["Target"].as_str()
+        && inventory.get(target) == Some(&"ABSENT")
+        && alternatives
+            .iter()
+            .any(|kb| inventory.get(*kb) != Some(&"ABSENT"))
+    {
+        inventory.insert(target.into(), "REVIEW");
+    }
+}
+
 // Only read local inventory here. The desktop scan has no WSUS origin or transport.
 // When the operator clicks Download, refresh registrations before contacting WSUS.
 fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
@@ -1191,12 +1203,29 @@ fn inventory(data: &Value) -> Result<Plan<'_>, &'static str> {
         .filter(|p| p.build == data["Build"].as_u64().unwrap_or_default())
         .map(|p| p.kb.clone())
         .collect();
+    // An HTTP.sys-only target can become unnecessary if the original
+    // fix or its hotpatch was registered after the scan. Recheck these
+    // before resolving any prerequisites, without crediting them to IIS.
+    let http = &decision["HttpSysOnly"];
+    let alternatives = http["Original"]
+        .as_str()
+        .into_iter()
+        .chain(
+            http["HotpatchKBs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .collect::<Vec<_>>();
+    keys.extend(alternatives.iter().map(|kb| (*kb).to_owned()));
     keys.extend(missing.into_iter().map(str::to_owned));
     let package_inventory::Inventory {
         states: mut inventory,
         stack: ssu,
     } = package_inventory::states(&keys, data["Build"].as_u64().unwrap_or_default())
         .map_err(|_| "REVIEW")?;
+    check_http_refresh(http, &alternatives, &mut inventory);
     for kb in list(&decision["CoveredKBs"]) {
         if inventory.get(kb) == Some(&"ABSENT") {
             inventory.insert(kb.into(), "INSTALLED");
@@ -1568,6 +1597,26 @@ mod tests {
             items: vec![],
             needs: vec![],
         }
+    }
+
+    #[test]
+    fn a_new_http_only_registration_stops_the_entire_prerequisite_chain() {
+        let data = server(Some(2100));
+        let http = json!({"Target":"KB5143584"});
+        for state in ["INSTALLED", "PENDING", "REVIEW"] {
+            let mut plan = plan(&data);
+            plan.inventory.insert("KB5133464".into(), state);
+            check_http_refresh(&http, &["KB5133464"], &mut plan.inventory);
+            plan.prepare(|_| {});
+            assert!(plan.needs.is_empty());
+            assert_eq!(plan.items.len(), 1);
+            assert_eq!(plan.items[0]["State"], "REVIEW");
+        }
+        let mut combined = plan(&data);
+        combined.inventory.insert("KB5133464".into(), "INSTALLED");
+        check_http_refresh(&Value::Null, &[], &mut combined.inventory);
+        combined.prepare(|_| {});
+        assert_eq!(combined.items.last().unwrap()["State"], "PLANNED");
     }
 
     #[cfg(feature = "desktop")]

@@ -69,7 +69,34 @@ pub fn elevated() -> bool {
     nemes_local::is_admin()
 }
 
-pub fn deep_scan(days: u32) -> Result<()> {
+// The picker runs after elevation. No path from a lower-integrity process is
+// accepted as a privileged log source, or exposed in the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    Scan,
+    LogFile,
+    LogFolder,
+}
+impl Launch {
+    fn arg(self) -> &'static str {
+        match self {
+            Self::Scan => "--desktop-deep",
+            Self::LogFile => "--desktop-log-file",
+            Self::LogFolder => "--desktop-log-folder",
+        }
+    }
+
+    fn parse(arg: &str) -> Option<(Self, u32)> {
+        let (mode, days) = arg.split_once('=')?;
+        let request = [Self::Scan, Self::LogFile, Self::LogFolder]
+            .into_iter()
+            .find(|candidate| mode == candidate.arg())?;
+        let days = days.parse().ok()?;
+        matches!(days, 7 | 14 | 30 | 90).then_some((request, days))
+    }
+}
+
+pub fn elevate(request: Launch, days: u32) -> Result<()> {
     ensure!(matches!(days, 7 | 14 | 30 | 90), "Invalid lookback");
     let image = nemes_local::elevation::current_image().context(
         "请将程序移至本地非同步的普通目录后重试。 / Move the app to a regular, unsynced local folder and retry.",
@@ -80,8 +107,7 @@ pub fn deep_scan(days: u32) -> Result<()> {
         .encode_wide()
         .chain([0])
         .collect::<Vec<_>>();
-    // Only a fixed numeric lookback is carried across the privilege boundary.
-    let args = format!("--desktop-deep={days}")
+    let args = format!("{}={days}", request.arg())
         .encode_utf16()
         .chain([0])
         .collect::<Vec<_>>();
@@ -112,18 +138,30 @@ fn elevation_result(launched: bool, error: impl FnOnce() -> std::io::Error) -> R
     }
     Err(e).context("未启动管理员检查 / Administrator scan did not start")
 }
-pub fn requested_deep_days() -> Option<u32> {
+pub fn requested_launch() -> Option<(Launch, u32)> {
     let mut args = std::env::args_os().skip(1);
-    let n = args
-        .next()?
-        .to_str()?
-        .strip_prefix("--desktop-deep=")?
-        .parse()
-        .ok()?;
-    (matches!(n, 7 | 14 | 30 | 90) && args.next().is_none() && elevated()).then_some(n)
+    let request = Launch::parse(args.next()?.to_str()?)?;
+    (args.next().is_none() && elevated()).then_some(request)
 }
 
 pub fn browse(report: bool, folder: bool) -> Result<Option<PathBuf>> {
+    pick(
+        if report {
+            Picker::Report
+        } else {
+            Picker::Package
+        },
+        folder,
+    )
+}
+
+enum Picker {
+    Report,
+    Package,
+    Logs,
+}
+
+fn pick(purpose: Picker, folder: bool) -> Result<Option<PathBuf>> {
     let mut buf = vec![0u16; 32768];
     // SAFETY: picker output buffers and static titles/filters outlive the modal dialogs.
     unsafe {
@@ -133,12 +171,12 @@ pub fn browse(report: bool, folder: bool) -> Result<Option<PathBuf>> {
             let options = BROWSEINFOW {
                 hwndOwner: owner,
                 pszDisplayName: name.as_mut_ptr(),
-                lpszTitle: if report {
-                    w!(
+                lpszTitle: match purpose {
+                    Picker::Report => w!(
                         "报告另存为，请选择可写的本机目录 / Save report as. Select a writable local folder."
-                    )
-                } else {
-                    w!("选择本地补丁目录 / Choose local package folder")
+                    ),
+                    Picker::Package => w!("选择本地补丁目录 / Choose local package folder"),
+                    Picker::Logs => w!("选择本机相关的日志目录 / Choose local logs for this host"),
                 },
                 ulFlags: BIF_RETURNONLYFSDIRS | BIF_NONEWFOLDERBUTTON,
                 ..Default::default()
@@ -154,16 +192,20 @@ pub fn browse(report: bool, folder: bool) -> Result<Option<PathBuf>> {
             let mut dlg = OPENFILENAMEW {
                 lStructSize: size_of::<OPENFILENAMEW>() as u32,
                 hwndOwner: owner,
-                lpstrFilter: if report {
-                    w!("JSON\0*.json\0")
-                } else {
-                    w!("CAB / MSU / EXE\0*.cab;*.msu;*.exe\0")
+                lpstrFilter: match purpose {
+                    Picker::Report => w!("JSON\0*.json\0"),
+                    Picker::Package => w!("CAB / MSU / EXE\0*.cab;*.msu;*.exe\0"),
+                    Picker::Logs => {
+                        w!("日志 / Logs\0*.log;*.txt;*.w3c;*.csv;*.json;*.jsonl;*.ndjson;*.gz\0")
+                    }
                 },
                 nFilterIndex: 1,
-                lpstrTitle: if report {
-                    w!("选择本机的旧报告 / Select an earlier report from this host")
-                } else {
-                    w!("校验本地包 / Verify local package")
+                lpstrTitle: match purpose {
+                    Picker::Report => {
+                        w!("选择本机的旧报告 / Select an earlier report from this host")
+                    }
+                    Picker::Package => w!("校验本地包 / Verify local package"),
+                    Picker::Logs => w!("选择本机相关的日志文件 / Choose a local log for this host"),
                 },
                 lpstrFile: buf.as_mut_ptr(),
                 nMaxFile: buf.len() as u32,
@@ -189,6 +231,97 @@ pub fn browse(report: bool, folder: bool) -> Result<Option<PathBuf>> {
     let p = PathBuf::from(OsString::from_wide(&buf[..n]));
     Ok(Some(nemes_local::safe_path(&p, false)?))
 }
+
+pub fn select_log(folder: bool) -> Result<Option<PathBuf>> {
+    ensure!(elevated(), "需要管理员权限 / Administrator access required");
+    let Some(path) = pick(Picker::Logs, folder)? else {
+        return Ok(None);
+    };
+    ensure!(
+        path.file_name().is_some(),
+        "请选择具体目录 / Select a folder below the drive root"
+    );
+    ensure!(
+        if folder {
+            path.is_dir()
+        } else {
+            path.is_file()
+        },
+        "无效日志路径 / Invalid log path"
+    );
+    Ok(Some(path))
+}
+
+#[derive(Default)]
+pub struct LogSelection {
+    paths: Vec<PathBuf>,
+    pending: bool,
+}
+
+impl LogSelection {
+    pub fn add(&mut self, path: PathBuf) -> Result<()> {
+        if !self.paths.contains(&path) {
+            ensure!(
+                self.paths.len() < 16,
+                "最多选择 16 项 / Select up to 16 sources"
+            );
+            self.paths.push(path);
+            self.pending = true;
+        }
+        Ok(())
+    }
+
+    pub fn clear(&mut self) {
+        if !self.paths.is_empty() {
+            self.paths.clear();
+            self.pending = true;
+        }
+    }
+
+    pub fn scan_inputs(&mut self) -> Vec<PathBuf> {
+        self.pending = false;
+        self.paths.clone()
+    }
+
+    pub fn inputs(&self, l: Lang, admin: bool) -> String {
+        let mut lines = vec![
+            l.pair("可选。仅添加与本机相关的 WAF、代理或 W3C 日志。点击扫描后离线分析，选择仅在本次运行有效。",
+                "Optional. Add only WAF, proxy or W3C logs for this host. Start a scan to analyze them offline. Selections last for this session."),
+            l.pair("支持 LOG、TXT、W3C、CSV、JSON、JSONL、NDJSON 和 GZ。清空选择不会删除文件。",
+                "Supports LOG, TXT, W3C, CSV, JSON, JSONL, NDJSON and GZ. Clearing selections keeps files intact."),
+        ];
+        if !admin {
+            lines.push(l.pair(
+                "添加日志时将先请求管理员权限，再打开选择窗口。",
+                "Adding logs prompts for administrator access before opening the picker.",
+            ));
+        }
+        lines.push(format!(
+            "{}   {} / 16",
+            l.pair("下次扫描附加日志源", "Additional sources for next scan"),
+            self.paths.len()
+        ));
+        lines.extend(self.paths.iter().map(|p| format!("• {}", p.display())));
+        lines.join("\n")
+    }
+
+    pub fn results(&self, l: Lang, data: &Value) -> Vec<String> {
+        let mut lines = vec![l.pair("上次扫描结果", "Last scan results")];
+        if self.pending {
+            lines.push(l.pair(
+                "选择已变更。下方结果和导出报告仍为上次扫描，请重新扫描。",
+                "Selections changed. Rescan to refresh the previous results and reports.",
+            ));
+        }
+        lines.extend(
+            nemes_local::hunt_lines(data)
+                .into_iter()
+                .map(|(zh, en)| l.pair(&zh, &en)),
+        );
+        lines
+    }
+}
+
 pub fn compare(data: &Value) -> Result<Option<Value>> {
     browse(true, false)?
         .map(|p| nemes_local::compare_report(data, &p))
@@ -221,7 +354,7 @@ pub fn overview(data: &Value, l: Lang) -> String {
         l.pair(&val(&d["Risk"]), &val(&d["RiskEn"])),
         val(&data["Host"])
     )];
-    for k in ["Framework", "IIS"] {
+    for k in ["Framework", "IIS", "HttpSys"] {
         let c = &d[k];
         s.push(format!(
             "{}   {}   ·   {}   ·   {}",
@@ -434,7 +567,7 @@ pub fn finish_patch_copy(
     )
 }
 
-fn windows_targets(data: &Value) -> [(&'static str, &Value); 2] {
+fn windows_targets(data: &Value) -> [(&str, &Value); 3] {
     let win = match data["Build"].as_u64() {
         Some(14393) => "KB5143581",
         Some(20348) => "KB5143584",
@@ -442,6 +575,10 @@ fn windows_targets(data: &Value) -> [(&'static str, &Value); 2] {
     };
     [
         (win, &data["Decision"]["IIS"]),
+        (
+            data["HttpSysBaseline"]["TargetKB"].as_str().unwrap_or(win),
+            &data["Decision"]["HttpSys"],
+        ),
         ("KB5134786", &data["Decision"]["Framework"]),
     ]
 }
@@ -449,7 +586,7 @@ fn windows_targets(data: &Value) -> [(&'static str, &Value); 2] {
 pub fn readiness_for<'a>(data: &'a Value, kb: &Value) -> Option<&'a str> {
     windows_targets(data)
         .into_iter()
-        .find(|(target, _)| kb == *target)?
+        .find(|(target, v)| kb == *target && v["InstallReadiness"].is_string())?
         .1["InstallReadiness"]
         .as_str()
 }
@@ -465,7 +602,12 @@ pub fn windows_prerequisites(data: &Value, l: Lang) -> Option<String> {
         .map(|rev| format!("{build}.{rev}"))
         .unwrap_or_else(|| l.pair("未核实", "Unverified"));
     let version = data["UBR"].as_u64().map_or_else(
-        || val(&data["Decision"]["IIS"]["Version"]),
+        || {
+            data["Decision"]["IIS"]["Version"].as_str().map_or_else(
+                || val(&data["Decision"]["HttpSys"]["Version"]),
+                str::to_owned,
+            )
+        },
         |ubr| format!("10.0.{build}.{ubr}"),
     );
     let minimum = guidance["MinimumUBR"]
@@ -600,6 +742,14 @@ pub fn remediation(data: &Value, l: Lang) -> String {
         windows_prerequisites(data, l)
             .unwrap_or_else(|| l.pair(&val(&iis["Advice"]), &val(&iis["AdviceEn"]))),
     );
+    let http = &data["Decision"]["HttpSys"];
+    s.push(format!(
+        "HTTP.sys     {} → {}    {}\n{}",
+        val(&http["Version"]),
+        val(&http["Minimum"]),
+        l.field(http, "PatchState"),
+        l.pair(&val(&http["Advice"]), &val(&http["AdviceEn"]))
+    ));
     s.push(format!(
         "{}   {}",
         l.pair("最近启动 UTC", "Last boot UTC"),
@@ -609,16 +759,36 @@ pub fn remediation(data: &Value, l: Lang) -> String {
     s.push(l.pair("先核实前置包和适用性。手动安装缺失更新，按要求重启并复扫。不要仅因时间证据缺失而再次重启。","Check prerequisites and applicability. Manually install missing updates, reboot as required and rescan. Missing timestamps alone do not justify another reboot."));
     s.join("\n")
 }
+// A tailored response may repeat or extend the original investigation advice.
+// Merge by language so the same guidance appears only once in bilingual mode.
+pub fn investigation(c: &Value, l: Lang) -> String {
+    let combine = |advice: &str, response: &str| {
+        let first = c[advice].as_str().unwrap_or_default();
+        let second = c[response].as_str().unwrap_or_default();
+        if second.is_empty() || first.starts_with(second) {
+            first.to_owned()
+        } else if second.starts_with(first) {
+            second.to_owned()
+        } else {
+            format!("{first}\n{second}")
+        }
+    };
+    l.pair(
+        &combine("IncidentAdvice", "ResponseZh"),
+        &combine("IncidentAdviceEn", "ResponseEn"),
+    )
+}
+
 pub fn attribution(data: &Value, l: Lang) -> String {
     let mut s = vec![];
-    for k in ["Framework", "IIS"] {
+    for k in ["Framework", "IIS", "HttpSys"] {
         let c = &data["Decision"][k];
         s.push(format!(
             "{}   {}\n{}\n{}",
             val(&c["CVE"]),
             l.field(c, "IncidentState"),
             l.field(c, "Attribution"),
-            l.pair(&val(&c["IncidentAdvice"]), &val(&c["IncidentAdviceEn"]))
+            investigation(c, l)
         ));
     }
     s.join("\n")
@@ -627,6 +797,65 @@ pub fn attribution(data: &Value, l: Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launch_accepts_only_the_fixed_action_and_lookback() {
+        for mode in [Launch::Scan, Launch::LogFile, Launch::LogFolder] {
+            let arg = format!("{}=30", mode.arg());
+            assert_eq!(Launch::parse(&arg), Some((mode, 30)));
+            assert_eq!(Launch::parse(&format!("{arg} C:\\Logs")), None);
+        }
+        assert_eq!(Launch::parse("--desktop-log-folder=1"), None);
+        assert_eq!(Launch::parse("--desktop-log=C:\\Logs"), None);
+    }
+
+    #[test]
+    fn log_selection_is_session_only_and_never_rewrites_previous_inputs() {
+        let mut selected = LogSelection::default();
+        for i in 0..16 {
+            selected.add(format!("C:\\Logs\\{i}.csv").into()).unwrap();
+        }
+        selected.add(r"C:\Logs\0.csv".into()).unwrap();
+        assert!(selected.add(r"C:\Logs\extra.csv".into()).is_err());
+        assert!(selected.pending);
+        let first = selected.scan_inputs();
+        assert!(!selected.pending);
+        assert_eq!(first, selected.scan_inputs());
+        selected.clear();
+        assert!(selected.pending);
+        let old = serde_json::json!({"Hunt":{"Records":2, "Limited":false}});
+        let result = selected.results(Lang::En, &old).join("\n");
+        assert!(result.contains("Selections changed") && result.contains("CVE-2026-145705"));
+        assert!(selected.scan_inputs().is_empty());
+        assert_eq!(first.len(), 16);
+        assert!(LogSelection::default().paths.is_empty());
+    }
+
+    #[test]
+    fn tailored_response_extends_advice_without_repeating_it() {
+        let case = serde_json::json!({"IncidentAdvice":"复核。","IncidentAdviceEn":"Review.",
+            "ResponseZh":"复核。轮换密钥。","ResponseEn":"Review. Rotate keys."});
+        assert_eq!(
+            investigation(&case, Lang::Both),
+            "复核。轮换密钥。 / Review. Rotate keys."
+        );
+    }
+
+    #[test]
+    fn http_sys_prerequisites_apply_even_on_a_non_iis_host() {
+        let data = serde_json::json!({"Build":20348, "UBR":3932,
+            "HttpSysBaseline":{"TargetKB":"KB5143584"},
+            "Decision":{"IIS":{"PatchState":"NOT_APPLICABLE"}, "HttpSys":{"InstallReadiness":"NEEDS_SSU"}}});
+        assert_eq!(
+            readiness_for(&data, &Value::from("KB5143584")),
+            Some("NEEDS_SSU")
+        );
+        assert!(
+            windows_prerequisites(&data, Lang::Both)
+                .unwrap()
+                .contains("KB5143584")
+        );
+    }
+
     #[test]
     fn installation_steps_follow_engine_order_and_language_without_reordering_packages() {
         let data = serde_json::json!({

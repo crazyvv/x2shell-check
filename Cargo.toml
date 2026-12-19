@@ -38,6 +38,7 @@ url = "2"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+flate2 = "1"
 httparse = "1.10"
 schannel = "0.1.30"
 roxmltree = "0.21"

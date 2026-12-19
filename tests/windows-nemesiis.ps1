@@ -700,13 +700,41 @@ public static class NemesWindow {
             title.Contains(components) && (!hasEvidence || title.Contains(evidence)) &&
             button != IntPtr.Zero && ReadText(button, 128) == expected;
     }
+    // Navigate only. Do not select private logs, start a scan or write a report.
+    public static bool CheckLogTab(IntPtr hwnd, uint pid, bool scanned) {
+        IntPtr body = GetDlgItem(hwnd, 10);
+        if (!OwnedBy(body, pid) || !Click(hwnd, pid, 39)) return false;
+        for (int i=0; i<60; i++) {
+            System.Threading.Thread.Sleep(50);
+            if (Button(hwnd, pid, 39, false) == IntPtr.Zero ||
+                Button(hwnd, pid, 41, true) == IntPtr.Zero ||
+                Button(hwnd, pid, 42, true) == IntPtr.Zero ||
+                Button(hwnd, pid, 43, true) == IntPtr.Zero) continue;
+            string value = ReadText(body, 8192);
+            if (!value.Contains("Additional sources for next scan") ||
+                value.Contains("Last scan results") != scanned || !Click(hwnd, pid, 33)) return false;
+            for (int j=0; j<60; j++) {
+                System.Threading.Thread.Sleep(50);
+                if (Button(hwnd, pid, 33, false) == IntPtr.Zero) continue;
+                bool hidden = true;
+                for (int id=41; id<=43; id++) {
+                    IntPtr child = GetDlgItem(hwnd, id);
+                    if (!OwnedBy(child, pid) || IsWindowVisible(child) || IsWindowEnabled(child)) hidden = false;
+                }
+                if (hidden && (!scanned || HasTripleResult(hwnd, pid))) return true;
+            }
+            return false;
+        }
+        return false;
+    }
     // Check the launched app's summary without copying host details into the CI log.
-    public static bool HasDualResult(IntPtr hwnd, uint expectedPid) {
+    public static bool HasTripleResult(IntPtr hwnd, uint expectedPid) {
         IntPtr body = GetDlgItem(hwnd, 10);
         if (body == IntPtr.Zero || !OwnedBy(body, expectedPid) || !IsWindowVisible(body)) return false;
         string value = ReadText(body, 8192);
         return value.Contains("综合结论") && value.Contains("Overall") &&
                value.Contains("CVE-2026-142748") && value.Contains("CVE-2026-105519") &&
+               value.Contains("CVE-2026-145705") &&
                value.Contains("本机适用 / Applicable KBs") && value.Contains("已安装 / Installed KBs") &&
                value.Contains("需补装 / Missing KBs") && value.Contains("待核实 / Unverified KBs");
     }
@@ -849,7 +877,7 @@ function Test-GuiReport([Diagnostics.Process]$App, [IntPtr]$Window, [bool]$Compa
         Assert-Test ([NemesWindow]::SetWsus($Window,$App.Id,$false)) 'Win32 can repeat the local registration check and reapply the address after scanning'
         Write-Host 'PASS  WSUS registration defaults on after Clear, honors opt-out and resets on edits to an applied address / 清空后重新录入默认勾选登记，可取消。变更已应用地址时撤销，未联网'
         Assert-Test ([NemesWindow]::CheckDownloadButton($Window,$App.Id,$true)) 'the download button stays enabled after address changes'
-        Assert-Test ([NemesWindow]::HasDualResult($Window,$App.Id)) 'canceling selection and editing the address preserve scan results'
+        Assert-Test ([NemesWindow]::HasTripleResult($Window,$App.Id)) 'canceling selection and editing the address preserve scan results'
         Assert-Test (((Get-UpdatePolicySnapshot) -join '|') -ceq $updatePolicy) 'address edits after scanning preserve update policy'
         Assert-NoGuiExport $Prior
     }
@@ -986,6 +1014,7 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                             $click=$true
                         }
                         Write-Host 'PASS  Win32 Days button / 兼容窗口回溯按钮 30 -> 90 -> 7 -> 14 -> 30'
+                        Assert-Test ([NemesWindow]::CheckLogTab($window,$App.Id,$false)) 'Win32 offers log selection without starting a scan'
                     }
                     # Previous scenarios leave their own report folders beside this same EXE.
                     # 保留前序场景报告。等待两秒，确认界面保持待命且未生成新文件或目录。
@@ -1015,8 +1044,9 @@ function Wait-GuiResult([Diagnostics.Process]$App, [string[]]$Prior, [long]$Befo
                     $code=[int]$Matches[1]
                     Assert-Test ($requestedUtc -and $App.MainWindowHandle -eq $window) 'same GUI window displays a result after Start scan'
                     if ($compat) {
-                        Assert-Test ([NemesWindow]::HasDualResult($window,$App.Id)) 'Win32 result shows both CVEs, the overall decision and the host KB plan'
-                        Write-Host 'PASS  Win32 dual results and overall verdict / 兼容窗口展示两个漏洞及综合结论'
+                        Assert-Test ([NemesWindow]::HasTripleResult($window,$App.Id)) 'Win32 result shows all three CVEs, the overall decision and the host KB plan'
+                        Assert-Test ([NemesWindow]::CheckLogTab($window,$App.Id,$true)) 'Win32 log analysis and return to unchanged scan results'
+                        Write-Host 'PASS  Win32 log analysis, three CVEs and overall verdict / 兼容窗口展示日志分析、三个漏洞及综合结论'
                     }
                     Test-GuiReport $App $window $compat $Prior $Before
                     Assert-Test ($App.CloseMainWindow()) 'GUI accepted a normal close request'
@@ -1075,10 +1105,12 @@ function Test-HostPlan($Report, $Csv, [string]$Overview) {
     foreach ($list in $plan.KBs,$plan.CoveredKBs,$plan.MissingKBs,$plan.UnverifiedKBs) {
         if ($list) { Assert-Test ($Overview.Contains($list)) 'first screen lists actual package IDs for this host' }
     }
-    # Both runner images have .NET 4.x. The IIS update joins the plan only for an installed Web service.
-    # 两种实机镜像均有 .NET 4.x。仅当 Web 服务已安装时，才将 IIS 更新列入本机补丁清单。
+    # Both CI images need HTTP.sys assessment regardless of IIS. A single
+    # cumulative OS package covers both OS advisories when IIS applies.
     $expected=@($Report.Baseline.KBs)
-    if ($Report.WebServiceInstalled -eq $true) { $expected+=$Report.IISBaseline.KBs }
+    $osCheck=if ($Report.IISBaseline) { $Report.Decision.IIS } else { $Report.Decision.HttpSys }
+    $windowsTarget=if ($Report.IISBaseline) { $Report.IISBaseline.KBs[0] } else { $osCheck.TargetKB }
+    $expected+=$windowsTarget
     Assert-Test ($plan.KBs -ceq ($expected -join ', ')) 'the plan includes only applicable server updates'
     if ($null -ne $plan.Count) {
         Assert-Test ($plan.Count -eq $expected.Count) 'applicable KB count matches the host'
@@ -1092,27 +1124,29 @@ function Test-HostPlan($Report, $Csv, [string]$Overview) {
     $covered=@($plan.CoveredKBs -split ', ' | Where-Object { $_ })
     $unverified=@($plan.UnverifiedKBs -split ', ' | Where-Object { $_ })
     Assert-Test (($covered.Count + $missing.Count + $unverified.Count) -eq $expected.Count) 'each applicable server package has a single outcome'
-    foreach ($row in @($Report.Updates)+@($Report.IISUpdates)) {
+    $osRows=if ($Report.IISBaseline) { $Report.IISUpdates } else { $Report.HttpSysUpdates }
+    foreach ($row in @($Report.Updates)+@($osRows)) {
         $reliable=(!$row.Incomplete -and !$row.EvidenceConflict)
-        $old=if ($row.KB -in $Report.IISBaseline.KBs) { $Report.Decision.IIS.PatchState -eq 'VULNERABLE_UNPATCHED' }
+        $target=if ($row.KB -in $Report.Baseline.KBs) { $row.KB } else { $windowsTarget }
+        $old=if ($target -eq $windowsTarget) { $osCheck.PatchState -eq 'VULNERABLE_UNPATCHED' }
             else { $Report.Disk.State -contains 'OLD' }
         if ($reliable -and $row.Found -and $row.CurrentState -eq 'INSTALLED' -and
-            (!$row.Hotpatch -or $Report.Decision.IIS.Restart -eq 'NOT_REQUIRED')) {
-            Assert-Test ($row.EvidenceKB -cin $covered -and $row.KB -cnotin $missing) 'installed package identity retained without a duplicate missing KB'
+            (!$row.Hotpatch -or $osCheck.Restart -eq 'NOT_REQUIRED')) {
+            Assert-Test ($row.EvidenceKB -cin $covered -and $target -cnotin $missing) 'installed package identity retained without a duplicate missing KB'
         } elseif ($reliable -and $row.Found -eq $false -and $old) {
-            Assert-Test ($row.KB -cin $missing) 'missing update requires outdated components and conclusive inventory evidence'
+            Assert-Test ($target -cin $missing) 'missing update requires outdated components and conclusive inventory evidence'
         } else {
-            Assert-Test ($row.KB -cin $unverified) 'unconfirmed update remains visible for review'
+            Assert-Test ($target -cin $unverified) 'unconfirmed update remains visible for review'
         }
     }
 }
 
 function Test-CveResults($Report, $Csv, [string]$Overview) {
     # Check each column against its own evidence. A missing W3C log cannot change IIS applicability.
-    # 分别核对两个漏洞的证据与显示结果，不能根据日志是否存在推断 IIS 适用性。
+    # 分别核对三个漏洞的证据与显示结果，不能根据日志是否存在推断 IIS 适用性。
     $d=$Report.Decision
-    $checks=[ordered]@{Framework='CVE-2026-142748'; IIS='CVE-2026-105519'}
-    Assert-Test ($Report.CVEs.Count -eq 2 -and $Report.CVE -ceq $checks.Framework) 'both CVEs and original .NET identifier'
+    $checks=[ordered]@{Framework='CVE-2026-142748'; IIS='CVE-2026-105519'; HttpSys='CVE-2026-145705'}
+    Assert-Test ($Report.CVEs.Count -eq 3 -and $Report.CVE -ceq $checks.Framework) 'three CVEs and original .NET identifier'
     foreach ($key in $checks.Keys) {
         $id=$checks[$key]
         $check=$d.$key
@@ -1132,6 +1166,8 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
         }
         Assert-Test ($check.Advice -match '[\u3400-\u9fff]') "$id Chinese advice"
         Assert-English $check.AdviceEn "$id advice"
+        Assert-English $check.ResponseEn "$id next step"
+        Assert-Test ($check.ResponseZh -match '[\u3400-\u9fff]' -and $check.Blocked -le $check.RequestCount) "$id advice and bounded blocks"
         Assert-English $check.IncidentAdviceEn "$id investigation advice"
         Assert-Test ($check.IncidentAdvice -match '[\u3400-\u9fff]') "$id Chinese investigation advice"
         $fields=@{CVE=$id; PatchState=$check.PatchState; Restart=$check.Restart; Advice=$check.AdviceEn
@@ -1147,6 +1183,18 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
     Assert-Test ($d.Framework.PatchState -ceq $d.PatchState -and $d.Framework.Restart -ceq $Report.Restart) 'original patch/reboot fields stay scoped to .NET'
     Assert-Test ($Report.UBR -eq $osRevision) 'UBR matches the live server registry'
     $kb=if ($os.BuildNumber -eq '20348') { 'KB5143584' } else { 'KB5143580' }
+    $httpKB=if ($os.BuildNumber -eq '20348') { 'KB5133464' } else { 'KB5134635' }
+    Assert-Test ($Report.HttpSysScope -ceq 'APPLICABLE' -and $Report.HttpSysBaseline.KBs[0] -ceq $httpKB -and
+        $d.HttpSys.ApplicableKBs -ceq $httpKB -and $Report.HttpSysUpdates.Count -eq 1 -and
+        $Report.HttpSysUpdates[0].KB -ceq $httpKB -and $Report.HttpSysBaseline.TargetKB -ceq $kb -and
+        $d.HttpSys.TargetKB -in $kb,$httpKB) 'HTTP.sys original baseline and approved OOB are independent of W3SVC'
+    if ($d.HttpSys.PatchState -eq 'PATCHED') {
+        $httpRow=$Report.HttpSysUpdates[0]
+        Assert-Test ($httpRow.Found -and !$httpRow.Incomplete -and !$httpRow.EvidenceConflict -and
+            (($httpRow.Hotpatch -and $d.HttpSys.Restart -eq 'NOT_REQUIRED' -and $d.HttpSys.Version -eq $d.HttpSys.Minimum) -or
+             (!$httpRow.Hotpatch -and $d.HttpSys.Restart -eq 'VERIFIED' -and $httpRow.BootRelation -eq 'BEFORE_BOOT' -and
+             [version]$d.HttpSys.Version -ge [version]$d.HttpSys.Minimum))) 'HTTP.sys activation, installation and running version agree'
+    }
     Test-HostPlan $Report $Csv $Overview
     if (Test-VerifiedWebAbsence $Report) {
         Write-Host "Web Server absent. WebServerFeatureInstalled=$($Report.WebServerFeatureInstalled) W3CState=$($Report.W3CState) IISRestart=$($Report.IISRestart)"
@@ -1154,8 +1202,8 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
             $Report.IISUpdates -is [array] -and $Report.IISUpdates.Count -eq 0) 'no IIS baseline or IIS update lookup without the Web service'
         Assert-Test ($d.IIS.PatchState -ceq 'NOT_APPLICABLE' -and $d.IIS.Restart -ceq 'NOT_APPLICABLE' -and
             $Report.IISRestart -ceq 'NOT_APPLICABLE') 'absent Web Server requires no IIS-specific reboot'
-        Assert-Test ($d.IIS.ApplicableKBs -ceq '' -and $d.IIS.EvidenceKBs -ceq '' -and !$Overview.Contains($kb)) 'absent IIS cannot recommend the Windows package'
-        Assert-Test ($d.Plan.Count -eq 1 -and $d.Plan.KBs -ceq $Report.Baseline.KBs[0]) 'only the .NET package applies without IIS'
+        Assert-Test ($d.IIS.ApplicableKBs -ceq '' -and $d.IIS.EvidenceKBs -ceq '') 'absent IIS contributes no baseline'
+        Assert-Test ($d.Plan.Count -eq 2 -and $d.Plan.KBs -ceq "$($Report.Baseline.KBs[0]), $($d.HttpSys.TargetKB)") 'one Framework and one HTTP.sys package without IIS'
     } elseif ($Report.WebServiceInstalled -eq $true) {
         Assert-Test ($d.IIS.Version -ceq "10.0.$($os.BuildNumber).$osRevision") 'IIS check uses the actual OS build and UBR'
         if ($os.BuildNumber -eq '20348') {
@@ -1198,7 +1246,7 @@ function Test-CveResults($Report, $Csv, [string]$Overview) {
             Assert-Test ($d.Framework.PatchState -ceq 'PATCHED' -and $d.IIS.PatchState -ceq 'PATCHED') 'one patch alone cannot close both CVEs'
         }
     }
-    Write-Host "PASS  .NET=$($d.Framework.PatchState)  IIS=$($d.IIS.PatchState)  overall=$($d.ExitCode) / 双漏洞与综合结论"
+    Write-Host "PASS  .NET=$($d.Framework.PatchState)  IIS=$($d.IIS.PatchState)  HTTP.sys=$($d.HttpSys.PatchState)  overall=$($d.ExitCode) / 三项漏洞与综合结论"
 }
 
 function Test-ReportedStates($Report, $Csv, [string]$Overview) {
@@ -1207,7 +1255,7 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
     $allowed=@{
         Component=@('FIXED','OLD','UNKNOWN','NOT_APPLICABLE')
         Runtime=@('FIXED','OLD','UNKNOWN','NO_WORKER','NOT_APPLICABLE')
-        Incident=@('CORRELATED','MALICIOUS_FILE','REVIEW','ATTEMPT','INCOMPLETE','NO_INDICATORS')
+        Incident=@('CORRELATED','MALICIOUS_FILE','REVIEW','ATTEMPT','BLOCKED','INCOMPLETE','NO_INDICATORS')
         Coverage=@('LIMITED','COMPLETE')
     }
     $d=$Report.Decision
@@ -1262,8 +1310,10 @@ function Test-ReportedStates($Report, $Csv, [string]$Overview) {
         Write-Host "Review counts / 复核计数  $($summary -join ' ')  privilegedGroupAdds=$groupAdds  logClears=$clears"
     }
     if ($findings -gt 0 -and !$Report.Counts.Incident -and !$Report.Counts.MaliciousFile -and !$correlated) {
-        $review='REVIEW' -in $d.Framework.IncidentState,$d.IIS.IncidentState
-        $expected=if ($findings -eq $Report.Counts.Request -and !$review) { 'ATTEMPT' } else { 'REVIEW' }
+        $traceStates=@($d.Framework.IncidentState,$d.IIS.IncidentState,$d.HttpSys.IncidentState)
+        $expected=if ($findings -ne $Report.Counts.Request -or 'REVIEW' -in $traceStates -or $Report.Hunt.Shared.Attempts) { 'REVIEW' }
+            elseif ('BLOCKED' -in $traceStates -and 'ATTEMPT' -notin $traceStates -and $findings -eq $Report.Hunt.NewBlocked) { 'BLOCKED' }
+            else { 'ATTEMPT' }
         Assert-Test ($d.IncidentState -ceq $expected) 'request-only and host findings are distinct'
     }
     Write-Host "Update status / 更新状态  patch=$($d.PatchState)  reboot=$($Report.Restart)"
@@ -1368,9 +1418,11 @@ function Assert-PatchedPass($Decision, [string]$RiskEn) {
     Assert-Test ($Decision.Framework.PatchState -ceq 'PATCHED' -and $Decision.Framework.Restart -ceq 'VERIFIED' -and
         $Decision.IIS.PatchState -ceq 'NOT_APPLICABLE') 'verified .NET remediation and IIS inapplicability are distinct'
     Assert-Test ($Decision.Plan.MissingCount -eq 0 -and !$Decision.Plan.UnverifiedKBs -and
-        $Decision.Plan.CoveredKBs -ceq $Decision.Framework.EvidenceKBs) 'all applicable .NET packages are covered and no IIS packages are required'
+        $Decision.HttpSys.PatchState -eq 'PATCHED' -and
+        $Decision.Plan.CoveredKBs -ceq "$($Decision.Framework.EvidenceKBs), $($Decision.HttpSys.EvidenceKBs)") 'both Framework and HTTP.sys covered'
+    $review=$Decision.Risk -ceq '补丁修复完成，入侵线索待核实' -and $RiskEn -ceq 'Patching complete, intrusion indicators need review'
     Assert-Test ($Decision.PatchState -eq 'PATCHED' -and $Decision.ExitCode -eq 0 -and
-        $Decision.Risk -ceq '通过' -and $RiskEn -ceq 'Pass') 'patched host with verified IIS absence and no alerts must pass'
+        (($Decision.Risk -ceq '通过' -and $RiskEn -ceq 'Pass') -or ($review -and $Decision.IncidentState -eq 'INCOMPLETE'))) 'verified patch and separate historical audit status'
 }
 
 function Test-PatchedReplay([string]$JsonPath) {
@@ -1404,6 +1456,11 @@ function Test-PatchedReplay([string]$JsonPath) {
             Incomplete=$false; EvidenceConflict=$false; InstalledUtc=$beforeBoot; Precision='Event19'}
     })
     $sample.Restart=Get-RestartState $sample.Updates $sample.BootUtc $sample.Pending
+    $httpKB=$sample.HttpSysBaseline.KBs[0]
+    $sample.UBR=[int]$sample.HttpSysBaseline.Minimum.Split('.')[-1]
+    $sample.HttpSysUpdates=@([pscustomobject]@{KB=$httpKB; EvidenceKB=$httpKB; CurrentState='INSTALLED'; Found=$true
+        Hotpatch=$false; Incomplete=$false; EvidenceConflict=$false; InstalledUtc=$beforeBoot; Precision='Event19'})
+    $sample.HttpSysRestart=Get-RestartState $sample.HttpSysUpdates $sample.BootUtc $sample.Pending
     foreach ($dll in $sample.Disk) {
         $dll.Version=$sample.Baseline.("CLR" + $dll.CLR)
         $dll.State=(Get-VersionResult $dll.Version $sample.Baseline).State
@@ -1587,7 +1644,7 @@ function Invoke-HostCheck([string]$Scenario, [string]$Entry) {
     Assert-Test ($report.ToolVersion -and $report.ToolVersion -ceq $report.SummaryEn.ToolVersion) 'report and summary tool versions agree'
     if (!$gui) {
         $console=[IO.File]::ReadAllText("$log.out")
-        foreach ($id in 'CVE-2026-142748','CVE-2026-105519') {
+        foreach ($id in 'CVE-2026-142748','CVE-2026-105519','CVE-2026-145705') {
             Assert-Test ($console.Contains($id)) "$Entry console displays $id"
         }
     }
@@ -1672,7 +1729,7 @@ function Invoke-HostChecks([string]$Scenario) {
     foreach ($key in 'ExitCode','Risk','PatchState') {
         Assert-Test ($direct.Decision.$key -ceq $native.Decision.$key) "PS1 and EXE agree on $key"
     }
-    foreach ($check in 'Framework','IIS') {
+    foreach ($check in 'Framework','IIS','HttpSys') {
         foreach ($key in 'PatchState','Restart','ApplicableKBs','EvidenceKBs') {
             Assert-Test ($direct.Decision.$check.$key -ceq $native.Decision.$check.$key) "PS1 and EXE agree on $check $key"
         }
@@ -1706,13 +1763,14 @@ foreach ($without in (Invoke-HostChecks 'absent')) {
     Assert-Test ($without.WebServiceInstalled -eq $false) 'absent W3SVC must be recognized'
     Assert-Test ($null -ne $without.PSObject.Properties['WebRoleInstalled']) 'web role evidence reported separately'
     Assert-Test ($without.Workers.Count -eq 0 -and $without.Decision.RuntimeState -eq 'NO_WORKER') 'no worker on host without W3SVC'
-    Assert-Test ($without.Decision.ExitCode -notin 1,4) 'no high or elevated IIS risk from the component version alone'
-    if ($without.Decision.PatchState -eq 'VULNERABLE_UNPATCHED') {
+    if ($without.Decision.HttpSys.PatchState -eq 'VULNERABLE_UNPATCHED') {
+        Assert-Test ($without.Decision.ExitCode -in 1,5) 'HTTP.sys still requires servicing on the server without IIS'
+    } elseif ($without.Decision.PatchState -eq 'VULNERABLE_UNPATCHED') {
         Assert-Test ($without.Decision.ExitCode -eq 6) 'old component without IIS must be a warning'
     } elseif ($without.Decision.PatchState -eq 'PATCHED') {
         $alerts=@($without.Counts.PSObject.Properties | Where-Object { $_.Name -ne 'Inventory' -and $_.Value -ne 0 })
         $findings=@($without.Findings | Where-Object Kind -ne 'Inventory')
-        if ((Test-VerifiedWebAbsence $without) -and !$alerts.Count -and !$findings.Count) {
+        if ((Test-VerifiedWebAbsence $without) -and !$alerts.Count -and !$findings.Count -and $without.Decision.HttpSys.PatchState -eq 'PATCHED') {
             Assert-PatchedPass $without.Decision $without.Decision.RiskEn
             Write-Host 'PASS  Live patched host without IIS or alerts / 实机已修复、无 IIS 且无告警，判定通过'
         } else {

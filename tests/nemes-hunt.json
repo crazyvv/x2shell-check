@@ -1,0 +1,86 @@
+[
+  {"Name": "ordinary partial, non-standard status, rule without source",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:00Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/photo","status":206,"protocol":"HTTP/2","headers":{"Range":"bytes=0-9","Content-Range":"bytes 0-9/10"}},
+      {"timestamp":"2026-12-16T08:00:01Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/health","status":888},
+      {"timestamp":"2026-12-16T08:00:02Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/search","status":200,"ruleId":"99001022"},
+      {"timestamp":"2026-12-16T08:00:03Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/article","status":200,"headers":{"ruleId":"99001023","action":"block"}}
+   ],
+   "Expected": {"Framework": {"Attempts": 0}, "IIS": {"Attempts": 0}, "HttpSys": {"Attempts": 0}}, "Signals": []},
+  {"Name": "explicit block, deduplicated, cannot seed new page",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:10Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/auth","status":403,"category":"FrontDoorWebApplicationFirewallLog","ruleId":"99001022","action":"Block"},
+      {"timestamp":"2026-12-16T08:00:10Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/auth","status":403,"category":"FrontDoorWebApplicationFirewallLog","ruleId":"99001022","action":"Block"},
+      {"timestamp":"2026-12-16T08:00:12Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/report.aspx","status":200}
+   ],
+   "Expected": {"Records": 2, "Duplicates": 1, "Framework": {"Attempts": 1, "Blocked": 1, "Review": 0, "Before": 1, "After": 0}}, "Signals": ["WAF"]},
+  {"Name": "second rule in front door properties",
+   "Rows": [
+      {"time":"2026-12-16T08:00:30Z","category":"FrontDoorWebApplicationFirewallLog","properties":{"ruleName":"Microsoft_DefaultRuleSet-2.1-MS-99001023","action":"Block","requestUri":"/home","clientIp":"192.0.2.7","host":"example.test"}}
+   ],
+   "Expected": {"IIS": {"Attempts": 1, "Blocked": 1, "UnknownTime": 1}}, "Signals": ["WAF"]},
+  {"Name": "inconsistent bounds require h2 and partial response",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:00Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/image","status":200,"protocol":"HTTP/2","requestHeaders":{"Range":"bytes=0-9"},"responseHeaders":{"Content-Range":"bytes 0-9/8"}},
+      {"timestamp":"2026-12-16T08:00:05Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/image","status":206,"protocol":"HTTP/1.1","requestHeaders":{"Range":"bytes=0-9"},"responseHeaders":{"Content-Range":"bytes 0-9/8"}},
+      {"timestamp":"2026-12-16T08:00:42Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/image","status":206,"protocol":"HTTP/2","requestHeaders":{"Range":"bytes=0-9"},"responseHeaders":{"Content-Range":"bytes 0-9/8"}}
+   ],
+   "Expected": {"HttpSys": {"Attempts": 1, "Review": 1, "After": 1}}, "Signals": ["RangeAnomaly"]},
+  {"Name": "chronological same scope denial before matching rule",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:45Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/protected","status":200,"category":"FrontDoorWebApplicationFirewallLog","ruleId":"99001023"},
+      {"timestamp":"2026-12-16T08:00:20Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/protected","status":403}
+   ],
+   "Expected": {"IIS": {"Attempts": 1, "Review": 1, "After": 1}}, "Signals": ["DeniedThenAllowed"]},
+  {"Name": "denial cannot follow granted access",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:10Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/protected","status":200,"category":"FrontDoorWebApplicationFirewallLog","ruleId":"99001023"},
+      {"timestamp":"2026-12-16T08:00:20Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/protected","status":401}
+   ],
+   "Expected": {"IIS": {"Attempts": 1, "Review": 0, "Before": 1}}, "Signals": ["WAF"]},
+  {"Name": "different site, source or expired denial",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:00Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/protected","status":401},
+      {"timestamp":"2026-12-16T08:05:30Z","clientIp":"192.0.2.51","host":"site-b.example","method":"GET","requestUri":"/protected","status":403},
+      {"timestamp":"2026-12-16T08:05:35Z","clientIp":"192.0.2.52","host":"site-a.example","method":"GET","requestUri":"/protected","status":401},
+      {"timestamp":"2026-12-16T08:05:40Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/protected","status":200,"category":"FrontDoorWebApplicationFirewallLog","ruleId":"99001023"}
+   ],
+   "Expected": {"IIS": {"Attempts": 1, "Review": 0}}, "Signals": ["WAF"]},
+  {"Name": "first dynamic page after a specific accepted request",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:59Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/news.aspx","status":200},
+      {"timestamp":"2026-12-16T08:00:20Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/home","status":200,"category":"FrontDoorWebApplicationFirewallLog","ruleId":"99001022"},
+      {"timestamp":"2026-12-16T08:01:05Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/news.aspx","status":200}
+   ],
+   "Expected": {"Framework": {"Attempts": 2, "Review": 1, "Before": 1, "After": 1}}, "Signals": ["WAF", "NewPage"]},
+  {"Name": "ordinary page previously observed, other site or source",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:00Z","clientIp":"192.0.2.99","host":"site-a.example","method":"GET","requestUri":"/news.aspx","status":200},
+      {"timestamp":"2026-12-16T08:00:20Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/home","status":200,"category":"FrontDoorWebApplicationFirewallLog","ruleId":"99001022"},
+      {"timestamp":"2026-12-16T08:00:59Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/news.aspx","status":200},
+      {"timestamp":"2026-12-16T08:01:05Z","clientIp":"192.0.2.51","host":"site-b.example","method":"GET","requestUri":"/new.aspx","status":200},
+      {"timestamp":"2026-12-16T08:01:10Z","clientIp":"192.0.2.55","host":"site-a.example","method":"GET","requestUri":"/report.aspx","status":200}
+   ],
+   "Expected": {"Framework": {"Attempts": 1, "Review": 0}}, "Signals": ["WAF"]},
+  {"Name": "shared ViewState activity stays unattributed",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:00Z","clientIp":"192.0.2.51","host":"site-a.example","method":"POST","requestUri":"/report.aspx","status":200,"ViewStateLength":70000},
+      {"timestamp":"2026-12-16T08:00:02Z","clientIp":"192.0.2.51","host":"site-a.example","method":"POST","requestUri":"/report.aspx","status":500,"ViewStateLength":70000},
+      {"timestamp":"2026-12-16T08:00:03Z","clientIp":"192.0.2.51","host":"site-a.example","method":"POST","requestUri":"/search","status":400,"ViewStateError":true}
+   ],
+   "Expected": {"Shared": {"Attempts": 1, "Review": 1}, "Framework": {"Attempts": 0}, "IIS": {"Attempts": 0}, "HttpSys": {"Attempts": 0}}, "Signals": ["ViewState"]},
+  {"Name": "same scope and file class required for probe sequence",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:00Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/test/name~1.con","status":404},
+      {"timestamp":"2026-12-16T08:00:02Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/photo","status":206,"protocol":"HTTP/2","headers":{"Range":"bytes=0-9","Content-Range":"bytes 0-9/10"}},
+      {"timestamp":"2026-12-16T08:00:04Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/test/web.config","status":206,"protocol":"HTTP/2","headers":{"Range":"bytes=0-9","Content-Range":"bytes 0-9/10"}}
+   ],
+   "Expected": {"HttpSys": {"Attempts": 1}}, "Signals": ["ProbeSequence"]},
+  {"Name": "short-name denial unrelated to other scope",
+   "Rows": [
+      {"timestamp":"2026-12-16T08:00:00Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/test/name~1.con","status":404},
+      {"timestamp":"2026-12-16T08:00:03Z","clientIp":"192.0.2.51","host":"site-a.example","method":"GET","requestUri":"/other/web.config","status":206,"protocol":"HTTP/2","headers":{"Range":"bytes=0-9","Content-Range":"bytes 0-9/10"}},
+      {"timestamp":"2026-12-16T08:00:05Z","clientIp":"192.0.2.155","host":"site-a.example","method":"GET","requestUri":"/test/web.config","status":206,"protocol":"HTTP/2","headers":{"Range":"bytes=0-9","Content-Range":"bytes 0-9/10"}}
+   ],
+   "Expected": {"HttpSys": {"Attempts": 0}}, "Signals": []}
+]

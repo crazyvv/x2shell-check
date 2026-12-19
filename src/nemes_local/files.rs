@@ -31,7 +31,7 @@ fn pattern(source: &str) -> Regex {
 
 // Decode a maximum of two levels after separating fields. Query data must
 // never turn into a path indicator even if it contains encoded separators.
-fn decoded(part: &str) -> Cow<'_, str> {
+pub(super) fn decoded(part: &str) -> Cow<'_, str> {
     let mut text = Cow::Borrowed(part);
     for _ in 0..2 {
         if !text.contains('%') {
@@ -205,6 +205,10 @@ fn classify_request(uri: &str, query: &str, log_record: bool) -> RequestMatch {
     hit
 }
 
+pub(super) fn hunt_signal(uri: &str, query: &str) -> &'static str {
+    classify_request(uri, query, true).signal
+}
+
 fn inspect_request(uri: &str, query: &str, log_record: bool) -> Option<&'static str> {
     classify_request(uri, query, log_record).rule
 }
@@ -347,7 +351,7 @@ fn script_signal(text: &str, extension: &str) -> Option<(&'static str, usize)> {
     None
 }
 
-fn open_local(path: &Path) -> anyhow::Result<File> {
+pub(super) fn open_local(path: &Path) -> anyhow::Result<File> {
     let file = File::options()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -595,6 +599,22 @@ fn inspect_file(
                     signal_line = Some(line);
                 }
             }
+            if kind != "MaliciousFile" && s.iocs.has_hash(&hash) {
+                super::exposure::hit(s);
+                if kind == "Inventory" {
+                    let details = json!({"Signal":"CustomIOC","IocSource":"ioc-sha256.txt",
+                        "Area":area,"Size":md.len(),"WrittenUtc":written,"CreatedUtc":created,"SHA256":hash});
+                    s.finding_en(
+                        "File",
+                        "文件 SHA-256 命中本地情报，请复核文件来源",
+                        "The file SHA-256 matched a local indicator. Review its origin.",
+                        &path_text,
+                        Some(written),
+                        details,
+                    );
+                    return Ok(());
+                }
+            }
             if kind != "Inventory" || recent {
                 digest = Some(hash);
                 if program && content.starts_with(b"MZ") && kind != "Inventory" {
@@ -610,6 +630,11 @@ fn inspect_file(
             "Area":area,"Size":md.len(),"CreatedUtc":created,"WrittenUtc":written,
             "SHA256":digest,"EmbeddedSigner":signer
         });
+        if kind == "MaliciousFile" {
+            details["IocSource"] = json!("Microsoft");
+        } else if digest.as_deref().is_some_and(|hash| s.iocs.has_hash(hash)) {
+            details["IocSource"] = json!("ioc-sha256.txt");
+        }
         if kind == "File" && compiled {
             details["Signal"] = json!("Compiled");
             details["CVE"] = json!(FRAMEWORK);
@@ -788,6 +813,7 @@ fn read_log(
     let len = file.metadata()?.len();
     let tail = len > *remaining;
     let mut columns = None;
+    let mut schema = super::hunt::Schema::default();
     let mut n = (*remaining).min(len);
     *remaining -= n;
     stats.bytes += n;
@@ -802,6 +828,7 @@ fn read_log(
             .filter(|line| line.ends_with('\n'))
         {
             if let Some(names) = header_fields(line) {
+                schema.header(names);
                 columns = Columns::header(names)
             }
         }
@@ -824,6 +851,9 @@ fn read_log(
                 .ok()
         })
         .filter(|&n| !http && n > 0);
+    if !http {
+        s.hunt.local_file();
+    }
     let (since, until) = (s.since.naive_utc(), s.until.naive_utc());
     while !s.expired() {
         line.clear();
@@ -861,6 +891,7 @@ fn read_log(
         }
         if line.starts_with('#') {
             if let Some(names) = header_fields(line) {
+                schema.header(names);
                 columns = Columns::header(names);
                 if columns.is_none() {
                     stats.malformed += 1
@@ -883,6 +914,9 @@ fn read_log(
         stats.first = Some(stats.first.map_or(row.utc, |v| v.min(row.utc)));
         stats.last = Some(stats.last.map_or(row.utc, |v| v.max(row.utc)));
         let hit = classify_request(row.uri, row.query, true);
+        if !http && schema.duplicate(s, line, row.utc.and_utc(), site, hit.signal) {
+            continue;
+        }
         if let Some(rule) = hit.rule {
             let mut details = json!({"Status":row.status,"SubStatus":row.substatus,"Source":area,"Signal":hit.signal});
             if let Some(site_id) = site {
@@ -1044,6 +1078,15 @@ fn logs(s: &mut Scan, area: &str, mut roots: Vec<PathBuf>) {
             }
             if matches!(ext.as_str(), "log" | "txt") {
                 logs.push((modified, path))
+            } else if area == "IISLog" && ext == "gz" {
+                // Read as supplemental evidence. Never count compressed files
+                // as part of the primary W3C retention/continuity check.
+                s.hunt.archive(path);
+                s.gap_en(
+                    area,
+                    "GZ 仅用于补充分析，不计入 W3C 连续覆盖",
+                    "GZ logs are supplemental and do not establish continuous W3C coverage.",
+                );
             } else {
                 s.gap(area, "压缩日志未展开")
             }
@@ -1267,6 +1310,34 @@ mod tests {
             assert_eq!(scan.data["Findings"][0]["Details"]["SubStatus"], "3");
             assert!(!scan.data["Findings"].to_string().contains("redact-me"));
         }
+    }
+
+    #[test]
+    fn custom_hash_is_an_unattributed_review_item_only() {
+        let mut scan = Scan::new(Default::default(), PathBuf::from(r"C:\Windows"));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("safe.bin");
+        let content = b"Known benign data for test";
+        fs::write(&path, content).unwrap();
+        scan.iocs
+            .read("sha256", &hex::encode(Sha256::digest(content)));
+        let mut left = MIB;
+        inspect_file(
+            &mut scan,
+            "Temp",
+            &path,
+            &fs::metadata(&path).unwrap(),
+            &mut left,
+            &mut HashSet::new(),
+        )
+        .unwrap();
+        let details = &scan.data["Findings"][0]["Details"];
+        assert_eq!(details["Signal"], "CustomIOC");
+        assert_eq!(details["IocSource"], "ioc-sha256.txt");
+        assert!(details["CVE"].is_null());
+        assert_eq!(scan.data["IocSummary"]["Hits"], 1);
+        assert_eq!(scan.data["Counts"]["File"], 1);
+        assert_eq!(scan.data["Counts"]["MaliciousFile"], 0);
     }
 
     #[test]

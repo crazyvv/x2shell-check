@@ -1,6 +1,6 @@
 [package]
 name = "nemes-local"
-version = "2.8.10"
+version = "2.9.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -21,6 +21,7 @@ anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 csv = "1"
 encoding_rs = "0.8"
+flate2 = "1"
 hex = "0.4"
 rand = "0.8"
 regex = "1"

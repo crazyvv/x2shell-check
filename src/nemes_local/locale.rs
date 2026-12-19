@@ -128,6 +128,7 @@ pub(super) fn next_step(area: &str) -> &'static str {
         }
         "Modules" => "核对站点、应用、模块清单和共享配置。对照已批准的部署记录。",
         "ASPNET1309" => "核对应用程序日志的 ASP.NET 事件和留存时间，并与站点请求记录交叉验证。",
+        "Hunt" | "HttpSysScope" => "请补充缺失时段的日志，检查字段和读取上限，再复核来源和时间线。",
         "QueryScope" | "IISLog" | "HTTPERR" => {
             "核对 W3C 日志目录、留存天数和归档，并对照防火墙记录复查缺失时段。"
         }

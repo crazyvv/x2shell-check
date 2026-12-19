@@ -20,6 +20,9 @@ fn patch_result(
     updates: &[Value],
 ) -> Value {
     let meaning = match (cve, state) {
+        ("CVE-2026-145705", "PATCHED") => "HTTP.sys 更新和 Windows 版本已核实",
+        ("CVE-2026-145705", "VULNERABLE_UNPATCHED") => "Windows 版本低于 HTTP.sys 修复基线",
+        ("CVE-2026-145705", "UNKNOWN") => "HTTP.sys 补丁状态待核实",
         ("CVE-2026-105519", "PATCHED") => "IIS 更新和 Windows 版本已核实",
         ("CVE-2026-105519", "VULNERABLE_UNPATCHED") => "Windows 版本低于 IIS 修复基线",
         ("CVE-2026-105519", "UNKNOWN") => "IIS 补丁状态待核实",
@@ -313,9 +316,57 @@ fn iis_result(data: &Value) -> Value {
         result["Version"] = json!("");
         return result;
     }
-    let base = &data["IISBaseline"];
-    let updates = rows(&data["IISUpdates"]);
-    let row = &data["IISUpdates"][0];
+    windows_result(data, false)
+}
+
+fn http_result(data: &Value, iis: &Value) -> Value {
+    if data["HttpSysScope"] == "NOT_APPLICABLE" {
+        let mut result = patch_result(
+            "CVE-2026-145705",
+            "NOT_APPLICABLE",
+            "NOT_APPLICABLE",
+            "微软受影响产品列表未列出 Windows 版本 14393，本项不涉及。",
+            &Value::Null,
+            &[],
+        );
+        result["Minimum"] = json!("");
+        result["Version"] = json!("");
+        result["TargetKB"] = json!("");
+        return result;
+    }
+    let mut result = windows_result(data, true);
+    // Use the pinned cumulative OOB for staging. An HTTP.sys-only host on
+    // an earlier fix must not be shown as having installed the later OOB.
+    let original = &result["ApplicableKBs"];
+    let row = &data["HttpSysUpdates"][0];
+    let target = if iis["ApplicableKBs"] == ""
+        && (row["EvidenceKB"] == *original || row["Hotpatch"] == true)
+    {
+        original
+    } else {
+        &data["HttpSysBaseline"]["TargetKB"]
+    };
+    result["TargetKB"] = json!(target.as_str().unwrap_or_default());
+    result
+}
+
+fn windows_result(data: &Value, http: bool) -> Value {
+    let (cve, base, updates, activation) = if http {
+        (
+            "CVE-2026-145705",
+            &data["HttpSysBaseline"],
+            rows(&data["HttpSysUpdates"]),
+            &data["HttpSysRestart"],
+        )
+    } else {
+        (
+            "CVE-2026-105519",
+            &data["IISBaseline"],
+            rows(&data["IISUpdates"]),
+            &data["IISRestart"],
+        )
+    };
+    let row = updates.first().unwrap_or(&Value::Null);
     let kb = base["KBs"][0].as_str().unwrap_or_default();
     let installed = row["EvidenceKB"].as_str().filter(|s| !s.is_empty());
     let hot = installed.is_some() && installed == base["HotpatchKB"].as_str();
@@ -352,11 +403,7 @@ fn iis_result(data: &Value) -> Value {
     let restart = if !valid || data["Elevated"] != true {
         "UNKNOWN"
     } else {
-        match (
-            hot,
-            data["IISRestart"].as_str(),
-            row["BootRelation"].as_str(),
-        ) {
+        match (hot, activation.as_str(), row["BootRelation"].as_str()) {
             (true, Some("NOT_REQUIRED"), _) if ubr.is_some() && ubr == floor => "NOT_REQUIRED",
             (false, Some("VERIFIED"), Some("BEFORE_BOOT")) => "VERIFIED",
             (false, Some("PENDING"), Some("AFTER_BOOT")) => "PENDING",
@@ -399,17 +446,32 @@ fn iis_result(data: &Value) -> Value {
             "核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。",
         )
     };
+    let advice = if http {
+        match (state, restart) {
+            ("PATCHED", "NOT_REQUIRED") => "已核实 HTTP.sys 热补丁和对应系统版本，本项无需重启。",
+            ("PATCHED", _) => advice,
+            ("PATCHED_PENDING_RESTART", _) => {
+                "HTTP.sys 更新安装晚于本次启动，请安排整机重启并复查。"
+            }
+            ("VULNERABLE_UNPATCHED", _) => {
+                "Windows 版本低于 HTTP.sys 修复基线。即使未安装 IIS，也请安装适用的 Windows 累积更新并整机重启。"
+            }
+            _ => "核对 HTTP.sys 所在 Windows 版本、适用更新和重启记录。未安装 IIS 也需独立核实。",
+        }
+    } else {
+        advice
+    };
     let readiness = if data["Elevated"] == true
         && missing
         && row["KB"] == kb
         && (state == "VULNERABLE_UNPATCHED" || ubr.is_none())
     {
-        prerequisites(data, kb)
+        prerequisites(data, base["TargetKB"].as_str().unwrap_or(kb))
     } else {
         None
     };
     let advice = readiness.as_ref().map_or(advice, |ready| ready.advice);
-    let mut result = patch_result("CVE-2026-105519", state, restart, advice, base, updates);
+    let mut result = patch_result(cve, state, restart, advice, base, updates);
     if let Some(ready) = readiness {
         ready.add_to(&mut result);
     }
@@ -433,14 +495,29 @@ fn old_branch(data: &Value, kb: &str) -> bool {
     })
 }
 
-fn package_plan(data: &Value, patch: &str, iis: &Value) -> Value {
+fn package_plan(data: &Value, patch: &str, iis: &Value, http: &Value) -> Value {
     let net = rows(&data["Baseline"]["KBs"]);
-    let os = iis["ApplicableKBs"].as_str().unwrap_or_default();
+    let iis_kb = iis["ApplicableKBs"].as_str().unwrap_or_default();
+    let http_kb = http["TargetKB"].as_str().unwrap_or_default();
+    let http_only = iis_kb.is_empty() && !http_kb.is_empty();
+    let (os, check, source, original) = if http_only {
+        (
+            http_kb,
+            http,
+            "HttpSysUpdates",
+            http["ApplicableKBs"].as_str().unwrap_or_default(),
+        )
+    } else {
+        (iis_kb, iis, "IISUpdates", iis_kb)
+    };
     let scope_known = (patch == "NOT_APPLICABLE"
         || (!net.is_empty()
             && data["Net35Known"] != false
             && (data["Net35Known"] != true || data["Net4Installed"].is_boolean())))
-        && (iis["PatchState"] == "NOT_APPLICABLE" || !os.is_empty());
+        && (iis["PatchState"] == "NOT_APPLICABLE" || !iis_kb.is_empty())
+        && (data["HttpSysScope"].is_null()
+            || http["PatchState"] == "NOT_APPLICABLE"
+            || !http_kb.is_empty());
     let mut packages = Vec::new();
     let mut covered = Vec::new();
     let mut missing = Vec::new();
@@ -454,10 +531,14 @@ fn package_plan(data: &Value, patch: &str, iis: &Value) -> Value {
         if !merged && !packages.contains(&kb) {
             packages.push(kb);
         }
-        let source = if windows { "IISUpdates" } else { "Updates" };
-        let row = rows(&data[source])
+        let (key, wanted) = if windows {
+            (source, original)
+        } else {
+            ("Updates", kb)
+        };
+        let row = rows(&data[key])
             .iter()
-            .find(|u| u["KB"] == kb)
+            .find(|u| u["KB"] == wanted)
             .unwrap_or(&Value::Null);
         let reliable = data["Elevated"] == true
             && row["Incomplete"] == false
@@ -466,14 +547,14 @@ fn package_plan(data: &Value, patch: &str, iis: &Value) -> Value {
             && row["Found"] == true
             && row["CurrentState"] == "INSTALLED"
             && let Some(actual) = row["EvidenceKB"].as_str().filter(|s| !s.is_empty())
-            && (row["Hotpatch"] != true || iis["Restart"] == "NOT_REQUIRED")
+            && (row["Hotpatch"] != true || check["Restart"] == "NOT_REQUIRED")
         {
             if !covered.contains(&actual) {
                 covered.push(actual);
             }
         } else if !merged {
             let outdated = if windows {
-                iis["PatchState"] == "VULNERABLE_UNPATCHED"
+                check["PatchState"] == "VULNERABLE_UNPATCHED"
             } else {
                 old_branch(data, kb)
             };
@@ -484,12 +565,16 @@ fn package_plan(data: &Value, patch: &str, iis: &Value) -> Value {
             }
         }
     }
-    json!({
+    let mut plan = json!({
         "KBs":packages.join(", "), "Count":scope_known.then_some(packages.len()),
         "CoveredKBs":covered.join(", "), "MissingKBs":missing.join(", "),
         "MissingCount":(scope_known && unverified.is_empty()).then_some(missing.len()),
         "UnverifiedKBs":unverified.join(", ")
-    })
+    });
+    if http_only && missing.contains(&os) {
+        plan["HttpSysOnly"] = json!({"Target":os,"Original":original,"HotpatchKBs":data["HttpSysBaseline"]["HotpatchKBs"]});
+    }
+    plan
 }
 
 #[cfg(test)]
@@ -573,10 +658,14 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
         .sum();
     let web = data["WebServiceInstalled"].as_bool();
     let count = |kind: &str| counts[kind].as_u64().unwrap_or_default();
-    let framework_trace = traces.assess(true, gaps);
-    let iis_trace = traces.assess(false, gaps);
+    let hunt = &data["Hunt"];
+    let framework_trace = incident::with_logs(data, "Framework", traces.assess(true, gaps));
+    let iis_trace = incident::with_logs(data, "IIS", traces.assess(false, gaps));
+    let http_trace = incident::with_logs(data, "HttpSys", Value::Null);
     let involves = |state: &str| {
-        framework_trace["IncidentState"] == state || iis_trace["IncidentState"] == state
+        framework_trace["IncidentState"] == state
+            || iis_trace["IncidentState"] == state
+            || http_trace["IncidentState"] == state
     };
     let incident = if count("Incident") > 0
         || involves("CORRELATED")
@@ -585,8 +674,16 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
         "CORRELATED"
     } else if count("MaliciousFile") > 0 {
         "MALICIOUS_FILE"
-    } else if signals > count("Request") || involves("REVIEW") {
+    } else if signals > count("Request")
+        || involves("REVIEW")
+        || hunt["Shared"]["Attempts"].as_u64().unwrap_or_default() > 0
+    {
         "REVIEW"
+    } else if involves("BLOCKED")
+        && !involves("ATTEMPT")
+        && signals == hunt["NewBlocked"].as_u64().unwrap_or_default()
+    {
+        "BLOCKED"
     } else if signals > 0 {
         "ATTEMPT"
     } else if gaps
@@ -603,6 +700,7 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
         "LIMITED"
     };
     let iis = iis_result(data);
+    let http = http_result(data, &iis);
     let os = iis["PatchState"].as_str().unwrap_or("UNKNOWN");
     let os_advice = iis["Advice"].as_str().unwrap();
     let audit_gap = gaps.iter().any(|g| {
@@ -799,20 +897,46 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
         ),
         _ => (rank, code, advice),
     };
-    // Code 2 still calls for follow-up. Only describe remediation as complete
-    // when at least one fix applies and both CVEs have conclusive evidence.
-    let patched = match web {
-        Some(true) => {
-            os == "PATCHED"
-                && (no_framework || patch == "PATCHED")
-                && data["WebServerFeatureInstalled"] != false
-        }
-        Some(false) => patch == "PATCHED" && os == "NOT_APPLICABLE",
-        None => false,
+    // HTTP.sys is independent of W3SVC. Keep previous two-CVE snapshots
+    // comparable when replayed, but never pass a live, unknown OS profile.
+    let http_state = if data["HttpSysScope"].is_null() && data["HttpSysBaseline"].is_null() {
+        "NOT_APPLICABLE"
+    } else {
+        http["PatchState"].as_str().unwrap_or("UNKNOWN")
     };
-    let incident_review = matches!(incident, "REVIEW" | "ATTEMPT")
+    let http_advice = http["Advice"].as_str().unwrap_or_default();
+    let (rank, code, advice) = match (code, http_state) {
+        (5 | 1, _) => (rank, code, advice),
+        (_, "VULNERABLE_UNPATCHED") => ("高危", 1, http_advice),
+        (6 | 4, _) => (rank, code, advice),
+        (_, "PATCHED_PENDING_RESTART") => ("较高", 4, http_advice),
+        (0, "PATCHED") => (
+            rank,
+            code,
+            "全部适用更新和重启要求均已核实。请保留报告并复核历史审计覆盖。",
+        ),
+        (_, "UNKNOWN") => ("待核实", 2, http_advice),
+        _ => (rank, code, advice),
+    };
+    let patched = matches!(http_state, "PATCHED" | "NOT_APPLICABLE")
+        && match web {
+            Some(true) => {
+                os == "PATCHED"
+                    && (no_framework || patch == "PATCHED")
+                    && data["WebServerFeatureInstalled"] != false
+            }
+            Some(false) => {
+                (patch == "PATCHED" || (no_framework && http_state == "PATCHED"))
+                    && os == "NOT_APPLICABLE"
+            }
+            None => false,
+        };
+    let incident_review = matches!(incident, "REVIEW" | "ATTEMPT" | "BLOCKED")
         || (incident == "INCOMPLETE" && gaps.iter().any(|g| g["Area"] != "Worker"));
-    let (rank, advice) = if code == 2 && patched && incident_review {
+    let (rank, advice) = if (code == 2 || (code == 0 && data["HttpSysScope"] == "APPLICABLE"))
+        && patched
+        && incident_review
+    {
         let follow_up = if runtime == "UNKNOWN" {
             "适用补丁和重启要求均已核实。工作进程加载版本仍待确认，请核对模块加载记录，保全日志并复核入侵线索。"
         } else if incident == "INCOMPLETE" {
@@ -822,13 +946,21 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
         } else {
             "适用补丁和重启要求均已核实。请保全日志和主机证据，逐项复核可疑线索。"
         };
-        ("补丁修复完成，入侵线索待核实", follow_up)
+        let title = match incident {
+            "BLOCKED" => "补丁修复完成，仅见被拦截的请求",
+            "ATTEMPT" if hunt["NewAttempts"].as_u64().unwrap_or_default() > 0 => {
+                "补丁修复完成，存在攻击尝试，入侵线索待核实"
+            }
+            _ => "补丁修复完成，入侵线索待核实",
+        };
+        (title, follow_up)
     } else {
         (rank, advice)
     };
     let action = if signals > 0
         && code != 5
         && ((!no_framework && patch != "PATCHED")
+            || !matches!(http_state, "PATCHED" | "NOT_APPLICABLE")
             || web.is_none()
             || (web == Some(true) && os != "PATCHED"))
     {
@@ -837,10 +969,15 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
         advice.to_owned()
     };
     let mut result = json!({"Risk":rank,"RiskEn":en(rank),"ExitCode":code,"Advice":action,"AdviceEn":en(&action)});
-    result["Plan"] = package_plan(data, patch, &iis);
+    result["Plan"] = package_plan(data, patch, &iis, &http);
+    result["HttpSys"] = http;
     result["Framework"] = framework_result(data, patch, reboot);
     result["IIS"] = iis;
-    for (component, trace) in [("Framework", framework_trace), ("IIS", iis_trace)] {
+    for (component, trace) in [
+        ("Framework", framework_trace),
+        ("IIS", iis_trace),
+        ("HttpSys", http_trace),
+    ] {
         if let Value::Object(fields) = trace {
             result[component].as_object_mut().unwrap().extend(fields);
         }

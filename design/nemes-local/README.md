@@ -2,9 +2,9 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.8.10 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）和 CVE-2026-105519（Windows IIS）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.9.0 的首屏同时显示综合结论，以及 CVE-2026-142748（.NET Framework）、CVE-2026-105519（Windows IIS）、CVE-2026-145705（HTTP.sys）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.8.10 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.9.0 shows the overall verdict alongside remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版增加了第二项漏洞判定，以及“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -14,7 +14,26 @@ The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LA
 
 The 2.8.8 standalone build removes static Windows ICU imports. Startup and downloads still require verification on an actual Server 2016 host.
 
-### 2.8.10 本机复验 / Verify remediation
+### 2.9.0 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
+
+即使没有 IIS，仍独立检查 HTTP.sys。下表列出标准服务器分支，热补丁按独立证据核对。右列累积更新已生效时无需重复安装中间列，.NET Framework 仍按已安装的分支核对。
+
+HTTP.sys can be present without IIS. A verified Windows rollup in the last column also covers the HTTP.sys baseline. Evaluate hotpatches and .NET branches separately.
+
+| Server | CVE-2026-145705 · HTTP.sys | CVE-2026-105519 · IIS |
+| --- | --- | --- |
+| 2016 | 14393 未列入本项受影响产品 / Not listed | KB5143581 |
+| 2019 | KB5134640 | KB5143582 |
+| 2022 | KB5133464 | KB5143584 |
+| 2025 | KB5134635 | KB5143580 |
+
+在 **日志分析** 中选择仅属于本机的 WAF 或代理日志，再扫描。命令行可用 `--hunt-logs` 或 PowerShell 的 `-HuntLogs`。文件使用 UTF-8，可读取 W3C、CSV、JSON、JSONL 和单流 GZ。查看 `Hunt.Timeline`、`Hunt.Sources` 和每项的 `ResponseZh`。来源及站点代号仅在当前报告内有效。拦截、孤立的 206、ViewState 异常和自定义情报命中均不能单独证明利用成功。
+
+Use **Log analysis** to select authorized exports scoped to the host. Rescan before exporting. Supply local logs through `--hunt-logs` or `-HuntLogs` in PowerShell. Review `Hunt.Timeline`, `Hunt.Sources` and `ResponseEn`. Aliases apply to one run only. A blocked request, partial response, ViewState anomaly or indicator match alone cannot establish compromise.
+
+[MSRC](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705) · [Front Door WAF](https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-drs)
+
+### 2.9.0 本机复验 / Verify remediation
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -30,7 +49,7 @@ The app opens with your current permissions. Select Start scan or press Enter in
 
 **点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start**
 
-从目录联接启动独立版时，2.8.10 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
+从目录联接启动独立版时，2.9.0 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
 
 When launched through a directory junction, the standalone app first tries to verify the actual local image path of the running `IIS-check.exe` and uses the verified path to request UAC elevation. If verification fails, extract the release again into a regular, unsynced folder on a fixed local drive with no junctions or symbolic links in the path, then retry. This change applies only to elevation. Existing path checks for scanning, configuration files, packages and reports remain in place.
 
@@ -54,7 +73,8 @@ If the IIS web service is absent, .NET is verified or inapplicable and there are
 - **入侵排查 / Investigation**　分别查看主机风险与漏洞归因。Verify the affected host and the suspected entry point separately.
 - **修复方案 / Remediation**　每个 KB 只列一次。核对实际版本、目标版本、替代更新和重启时间。Check the deduplicated KBs, version floors, supersedence and reboot timeline.
 - **下载配置 / Downloads**　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU、EXE 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU, EXE or folder. Only verified packages needed by this machine can be imported.
-- **复验报告 / Verification**　选择同名主机较早的双漏洞 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
+- **日志分析 / Log analysis**　添加本机日志文件或目录，复扫后按来源和时间线复核。Add local logs or folders, rescan and review sources and the timeline.
+- **复验报告 / Verification**　选择同名主机较早的 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 **下载全部缺项会带上前置包吗？ / Does Download missing include prerequisites?**
 
@@ -113,14 +133,14 @@ The main window supports Chinese, English and bilingual views. Reports stay bili
 .\x2shell-check.exe nemes-local --local-package-path 'C:\Audit\incoming'
 ```
 
-以下截图来自早期双语版本，操作位置以当前六个标签为准。
-The screenshots below show an earlier bilingual layout. Use the six tabs in this release.
+以下截图来自早期双语版本，操作位置以当前七个标签为准。
+The screenshots below show an earlier bilingual layout. Use the seven tabs in this release.
 
 ## 开始扫描 / Start scan
 
-解压 `nemes-local-v2.8.10-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
+解压 `nemes-local-v2.9.0-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
 
-Extract `nemes-local-v2.8.10-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
+Extract `nemes-local-v2.9.0-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
 
 窗口以当前权限打开，等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
 
@@ -385,7 +405,7 @@ For OSS, choose **Review CSV** to check mappings and sources for the target syst
 
 **If Server 2019 reports that KB5143582 is inapplicable**, open **Remediation**. For example, on `17763.107`, check for KB5005112 or a superseding servicing stack update (at least `17763.2111`), then install KB5062557 or a later applicable cumulative update if needed. Reboot and rescan. Verify that Windows is at least `17763.7558` and the installed servicing stack is at least `17763.7557`. Have Windows reassess KB5143582 or a verified replacement. A WSUS download cannot establish applicability. If Windows rejects the update, do not force it or mark the fix complete.
 
-在“修复方案”和两项 CVE 的报告中分别核对本机 Windows、SSU 与最低要求。未核实的版本请先查证。安装前置条件满足后，仍须核实适用性，安装后按要求重启再扫描。
+在“修复方案”和三项 CVE 的报告中分别核对本机 Windows、SSU 与最低要求。未核实的版本请先查证。安装前置条件满足后，仍须核实适用性，安装后按要求重启再扫描。
 
 In **Remediation** and each CVE report, compare local Windows and SSU versions with the minimums. Resolve unverified versions first. Once prerequisites are met, check applicability, install applicable updates, reboot as required and rescan.
 
@@ -540,9 +560,9 @@ If you need the KB5137299 MSU and WSUS does not provide it, use an approved inte
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.8.10 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
+2.9.0 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。两项均不适用时，适用与缺失数量均为 0。
 
-Version 2.8.10 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
+Version 2.9.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when neither CVE applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 
@@ -555,7 +575,7 @@ In the exported `result.json`, `Decision.Plan.KBs` gives the applicable package 
 | 线索 / Findings | 普通清单单列，预览最多 20 条留存线索。Inventory is separate. Preview up to 20 retained findings. |
 | 缺口 / Gaps | 查看采集不全的原因及补证方法。Review missing evidence and how to obtain it. |
 
-### 双漏洞利用迹象 / Exploitation indicators by CVE
+### 三项漏洞的利用迹象 / Exploitation indicators by CVE
 
 在首屏分别看 `Framework` 与 `IIS` 两项。`PATCHED` 可以与 `REVIEW` 或 `CORRELATED` 同时出现。先保全紧急线索，再核对时间、发布记录、授权和实际执行情况。单独的可疑请求、成功响应、进程故障或 DNS 查询不能证明入侵。
 

@@ -116,6 +116,8 @@
     "MaliciousFile": "已知恶意文件哈希命中"
   },
   "Area": {
+    "Hunt": "多来源日志",
+    "HttpSysScope": "HTTP.sys 响应证据",
     "Host": "系统与权限",
     "Update": "补丁与重启",
     "DLL": "磁盘组件版本",
@@ -153,6 +155,7 @@
     "TraceScope": "时序关联范围"
   },
   "Details": {
+    "IocSource": "情报来源",
     "Status": "HTTP 状态码",
     "Source": "日志来源",
     "Area": "检查范围",
@@ -199,6 +202,7 @@
     "NO_WORKER": "无运行中的工作进程"
   },
   "IncidentState": {
+    "BLOCKED": "仅见明确拦截的请求",
     "CORRELATED": "高度疑似入侵，需应急复核",
     "MALICIOUS_FILE": "命中已知恶意文件哈希",
     "REVIEW": "主机线索待复核",
@@ -216,6 +220,7 @@
     "CONFLICT": "更新证据冲突"
   },
   "Signal": {
+    "CustomIOC": "自定义情报命中",
     "RequestFramework": "运行时编译相关请求",
     "RequestIIS": "IIS 路径异常请求",
     "RequestBoth": "同时命中两项请求规则",

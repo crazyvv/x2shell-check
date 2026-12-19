@@ -15,6 +15,9 @@
 <a class="cve" href="#patch" data-state="{iis_patch_code}"><small>CVE-2026-105519 · Windows IIS</small><strong>{iis_patch}</strong><code>{iis_patch_code}</code>
 {iis_indicators}
 <div data-state="{iis_restart_code}"><small>整机重启 / Server reboot</small>{iis_restart}<code>{iis_restart_code}</code></div></a>
+<a class="cve" href="#patch" data-state="{http_patch_code}"><small>CVE-2026-145705 · Windows HTTP.sys</small><strong>{http_patch}</strong><code>{http_patch_code}</code>
+{http_indicators}
+<div data-state="{http_restart_code}"><small>整机重启 / Server reboot</small>{http_restart}<code>{http_restart_code}</code></div></a>
 <div class="counts">
 <a href="#signals"><small>需复核线索 / Findings</small><strong class="metric">{count}</strong></a>
 <a href="#gaps"><small>采集缺口 / Coverage gaps</small><strong class="metric">{gaps}</strong></a></div>
@@ -31,7 +34,7 @@
 <div data-state="{coverage_code}"><small>采集覆盖 / Coverage</small><strong>{coverage}</strong></div>
 </div>
 </section>
-<nav aria-label="报告目录 / Report sections"><a href="#signals">线索 / Findings</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#remediation">修复方案 / Remediation</a><a href="#guide">说明 / Guide</a></nav>
+<nav aria-label="报告目录 / Report sections"><a href="#signals">线索 / Findings</a><a href="#hunt">日志分析 / Log analysis</a><a href="#gaps">缺口 / Gaps</a><a href="#host">主机 / Host</a><a href="#patch">补丁 / Updates</a><a href="#logs">日志 / Logs</a><a href="#sites">站点 / Sites</a><a href="#remediation">修复方案 / Remediation</a><a href="#guide">说明 / Guide</a></nav>
 <section id="signals"><h2>检查结果 / Check results</h2>
 <p class="note">可疑请求或 HTTP 200 单独出现时，无法确认利用成功。各列可能共享证据，计数不可相加。请结合审计覆盖和原始记录复核。<span lang="en">A request or HTTP 200 alone cannot establish successful exploitation. Evidence can overlap across columns. Check coverage and the original records before drawing conclusions.</span></p>
 {incident_comparison}
@@ -39,6 +42,7 @@
 {findings}
 {inventory}
 </section>
+<section id="hunt">{hunt}</section>
 <section id="gaps">
 <h2>文件与日志采集统计 / File and log coverage</h2>
 <dl>{file_coverage}</dl>
@@ -57,6 +61,7 @@
 {check_details}
 {updates}
 {iis_updates}
+{http_updates}
 <div class="note"><p><b>上次整机启动 / Last boot (UTC)　{boot}</b></p><p>按基线 KB 核对本机安装记录和更新事件。捆绑更新的事件 KB 可能与检出的 KB 不同。事件记录号可用于定位本机 Windows 更新日志。<span lang="en">Compare each baseline KB with the local installation and update events. A bundled update may use a different KB in the event log. Use record IDs to locate the original Windows Update events.</span></p><p>系统标志 CBS 和 WU 也可能由其他更新触发，仅供参考。仅有本地安装日期时，同日重启的先后顺序无法确认。<span lang="en">CBS and WU are system-wide flags and may relate to other updates. A local installation date alone cannot establish the order of events on the same day.</span></p><p>已确认当前安装但 QFE 日期缺失时，可用本次启动前同一 KB、更新标识和修订号的配对事件 43 和 19 核实安装顺序。更新成功事件可能在启动时补记。若事件 19 晚于开机，需核对同一更新的安装开始事件 43。<span lang="en">If the current QFE registration has no usable date, matching events 43 and 19 for the same KB, update ID and revision before boot can verify the order. Windows may log installation success during startup. If event 19 follows boot, check the matching installation start event 43.</span></p></div>
 {disk}
 <p class="note">.NET Framework 3.5 使用 CLR 2，4.x 使用 CLR 4。仅凭 IIS 应用池的 v4.0 或目录名 v4.0.30319 无法确定具体的 4.x 版本。<span lang="en">.NET Framework 3.5 uses CLR 2 and 4.x uses CLR 4. Neither the IIS pool setting v4.0 nor the v4.0.30319 folder identifies the exact 4.x release.</span></p>
@@ -80,22 +85,22 @@
 <h2>手动修复方案 / Manual remediation</h2>
 <div class="note">
 <p>先保全可疑主机证据，优先处理公网服务、Exchange 和 SharePoint。备份应用和数据，按系统版本与每个 .NET 分支核对上方 KB，再通过 Windows Update 或微软离线安装包安装缺失更新。同步更新部署镜像和模板。<span lang="en">Preserve evidence on suspicious hosts first. Prioritize internet-facing services, Exchange and SharePoint. Back up applications and data. Match KBs to the OS and each .NET branch, install missing updates through Windows Update or Microsoft offline packages, and refresh deployment images and templates.</span></p>
-<p>按已安装的 .NET Framework 分支核对 12 月 8 日更新。仅在安装 IIS Web 服务时核对 12 月 10 日 Windows 带外更新。已确认的替代更新可计入覆盖范围。同一更新可修复两项时，补装清单只列一次。<span lang="en">Check the December 8 update for each installed .NET Framework branch. Check the December 10 Windows out-of-band update for IIS only when the IIS web service is installed. Verified replacements count toward coverage. A single update that fixes both issues appears only once in the missing list.</span></p>
-<p>“需补装”列出修复目标。请先核对前置条件、替代更新和本机适用性。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看两项检查的版本和重启结论。<span lang="en">Missing KBs lists remediation targets. Check prerequisites, replacements and local applicability first. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for both checks.</span></p>
+<p>按已安装的 .NET Framework 分支核对安全更新。IIS Web 服务和 Windows HTTP.sys 分别判断适用性。若推荐 KB 已覆盖多个漏洞，缺项中只列一次，请按安装顺序操作。<span lang="en">Check each installed .NET Framework branch. Assess IIS and Windows HTTP.sys separately. A recommended KB that covers multiple fixes appears once in the missing list. Follow the installation order.</span></p>
+<p>“需补装”列出修复目标。请先核对前置条件、替代更新和本机适用性。“已安装”显示实际检出的 KB，可能包含替代更新或适用热补丁。数量待核实时，请核对组件状态和更新记录。缺项为零时，仍需查看三项检查的版本和重启结论。<span lang="en">Missing KBs lists remediation targets. Check prerequisites, replacements and local applicability first. Installed KBs shows the actual packages found, including verified replacements or eligible hotpatches. If the count is unverified, check component and update records. Even with zero missing KBs, review version and reboot results for all three checks.</span></p>
 <p>按前置顺序分阶段更新，按要求整机重启并复查。仅重启 IIS 或回收应用池无法完成验证。复扫并核对安装记录、系统版本、System.Web.dll 和启动顺序。Visual Studio 与 IIS Express 需单独检查。<span lang="en">Install updates in prerequisite order. Reboot and rescan after each stage as required. Restarting IIS or recycling application pools is insufficient. Rescan and check update records, Windows build, System.Web.dll and boot order. Check Visual Studio and IIS Express separately.</span></p>
 </div>
 <h2>临时缓解措施（无法立即升级时） / Temporary mitigations · CVE-2026-142748</h2>
 <div class="note">
 <p>核对各站点的应用池、CLR、位数和处理程序映射。映射只反映可读配置，不能证明外部可访问。工作进程可能按需启动或由多个应用共用。即使没有活动进程，也应核对服务、计划任务和其他应用的 .NET 3.5 依赖。<span lang="en">Review each site's pool, CLR, bitness and handler mappings. Readable configuration cannot prove external reachability. Workers can start on demand or serve several applications. Check services, scheduled tasks and other applications for .NET 3.5 dependencies even when no worker is active.</span></p>
 <p>临时配置缓解仅适用于兼容的 CLR 4 应用，不能保护 CLR 2 应用。变更前备份原配置及权限，记录站点和应用池设置，在隔离环境验证登录、授权、重定向及核心业务。核对 IIS、WAF 和应用错误日志。若功能异常，先限制入口访问，再恢复备份的配置及权限并复测。<span lang="en">This temporary configuration change is for compatible CLR 4 apps only. It does not protect CLR 2 apps. Back up the configuration and permissions, record site and pool settings and test sign-in, authorization, redirects and critical workflows in isolation. Review IIS, WAF and application errors. If functionality regresses, restrict access, restore the saved configuration and permissions, then repeat the tests.</span></p>
-<p>安装更新并按要求重启后，复扫两个漏洞并验证业务。经审批撤销临时措施时逐项复测，保留变更记录。本工具不会修改 IIS、禁用 .NET 或自动回滚。<span lang="en">After applying updates and any required reboot, rescan both vulnerabilities and verify service health. Retest each approved removal of a temporary protection and retain change records. This tool does not modify IIS, disable .NET or perform automatic rollback.</span></p>
+<p>安装更新并按要求重启后，复扫三个漏洞并验证业务。经审批撤销临时措施时逐项复测，保留变更记录。本工具不会修改 IIS、禁用 .NET 或自动回滚。<span lang="en">After applying updates and any required reboot, rescan all three vulnerabilities and verify service health. Retest each approved removal of a temporary protection and retain change records. This tool does not modify IIS, disable .NET or perform automatic rollback.</span></p>
 <p>以下措施仅降低部分 ASP.NET 风险，无法替代补丁。先在测试环境验证 URL 处理和请求校验的兼容性，再考虑在 web.config 中显式设置 httpRuntime 的 targetFramework 为 4.6.2 或以上，以关闭旧版路径处理。<span lang="en">These measures reduce some ASP.NET risks. Updates are still required. Test URL handling and request validation for compatibility before setting httpRuntime targetFramework to 4.6.2 or later in web.config to disable legacy path handling.</span></p>
 <p>为公网资产开启云防火墙互联网边界防护，在 IPS 虚拟补丁中核实规则 41000616。WAF 防护模板应覆盖所有对外站点及默认站点，按规则名称检索虚拟补丁，确认已启用拦截。<span lang="en">Enable internet firewall protection for public assets. Verify virtual patch rule 41000616 under Cloud Firewall IPS. Apply the WAF template to every public site including the default site. Search by rule name and verify that blocking is enabled.</span></p>
 <p>在入口过滤异常路径穿越、编码引号和行分隔符，启用并保留 IIS 访问日志，核对 WAF 拦截记录。<span lang="en">Filter path traversal, encoded quotes and line separators at the edge. Enable and retain IIS access logs and review WAF blocks.</span></p>
 </div>
 </section><section id="guide"><h2>判读说明 / Interpretation guide</h2>
 <div class="note">
-<p>CVE-2026-105519 按 Windows IIS 适用性和系统更新基线判定。本机检查不测试表单身份验证、URL 授权或实际可利用性。CVE-2026-142748 的临时缓解措施不能证明 IIS 漏洞已修复。<span lang="en">CVE-2026-105519 is assessed against Windows IIS applicability and the OS update baseline. The check does not test Forms Authentication, URL Authorization or exploitability. Temporary mitigations for CVE-2026-142748 cannot establish whether the IIS fix is in place.</span></p>
+<p>表单身份验证和 URL 授权配置帮助评估 CVE-2026-105519 的暴露风险。未启用这些功能也要为适用的 IIS 安装更新。CVE-2026-145705 涉及 Windows HTTP.sys，未安装 IIS 时仍需核对系统更新。单独的 HTTP 206 响应不能证明数据泄露。<span lang="en">Forms authentication and URL authorization settings help assess exposure to CVE-2026-105519. Applicable IIS updates are required even when these features are disabled. CVE-2026-145705 affects Windows HTTP.sys. Check Windows updates even without IIS. An HTTP 206 response alone cannot establish disclosure.</span></p>
 <p>综合等级考虑组件、采集缺口和入侵线索。PATCHED 表示补丁证据达标，不能排除历史入侵。请求命中或单项异常需要结合变更记录、终端和防火墙日志复核。<span lang="en">The overall rating considers component versions, coverage gaps and indicators of compromise. PATCHED confirms patch evidence only. Review request matches and individual findings against change records, endpoint telemetry and firewall logs.</span></p>
 <p>PATCHED_STALE_WORKER 表示磁盘文件达到修复基线，但发现工作进程加载了旧版本。请核对进程号、模块路径和加载记录。<span lang="en">PATCHED_STALE_WORKER means the files on disk meet the baseline and a worker loaded an older version. Verify the process ID, module path and load records.</span></p>
 <p>W3SVC 是 IIS 万维网发布服务，W3C 是日志格式。已安装 IIS Web 服务时，无论是否启用 W3C、有没有生成日志，都要核对并安装缺失的适用安全更新。缺少日志会影响入侵排查，不能证明漏洞不涉及。<span lang="en">W3SVC is the IIS web service. W3C is a logging format. Check and install missing security updates for an installed IIS web server even when W3C is disabled or no logs exist. Missing logs limit incident analysis and do not establish that a vulnerability is inapplicable.</span></p>

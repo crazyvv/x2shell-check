@@ -905,11 +905,16 @@ try {
         }
         $now=[datetime]::UtcNow.AddMinutes(-1)
         $day=$now.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+        $HuntLogs=@((Join-Path $fixture 'proxy.jsonl'))
+        $proxy=[ordered]@{timestamp=$now.ToString('o');clientIp='192.0.2.51';host='site-a.example';method='GET'
+            requestUri='/photo';status=206;protocol='HTTP/2';requestHeaders=@{Range='bytes=0-9'};responseHeaders=@{'Content-Range'='bytes 0-9/10'}}
+        [IO.File]::WriteAllText($HuntLogs[0],($proxy | ConvertTo-Json -Compress))
         [IO.File]::WriteAllText((Join-Path $fixture 'IISLog/site.log'),"#Fields: date time cs-uri-stem cs-uri-query sc-status`n$day /ok - 200`n")
         [IO.File]::WriteAllText((Join-Path $fixture 'HTTPERR/err.log'),"$day 192.0.2.1 1000 192.0.2.2 443 HTTP/1.1 GET /test 400 1 reason -")
         $app=Join-Path $fixture 'applicationHost.config'
         [IO.File]::WriteAllText($app,'<configuration><system.applicationHost><sites><site id="1" name="Demo"><application path="/"><virtualDirectory physicalPath="C:\www"/></application></site><siteDefaults><logFile directory="C:\Logs"/></siteDefaults></sites></system.applicationHost><system.webServer><handlers><add type="System.Web.Demo"/></handlers></system.webServer></configuration>')
         function Resolve-LocalPath([string]$Path,[switch]$AllowMissing) {
+            if ($Path -like '*ioc-*.txt') { return (Join-Path $fixture 'absent') }
             if ($Path -like '*applicationHost.config') { return $app }
             if ($Path -like '*redirection.config') { return (Join-Path $fixture 'absent') }
             if ($Path -like '*\W3SVC1') { return (Join-Path $fixture 'IISLog') }
@@ -968,6 +973,10 @@ try {
         $obj=([IO.File]::ReadAllText((Join-Path $report.FullName 'result.json')) | ConvertFrom-Json)
         if ($status -ne 0) { $obj.Gaps | Format-List | Out-String | Write-Output }
         Assert-Result $status 0 'complete mock run'
+        Assert-Result $obj.Decision.HttpSys.PatchState PATCHED 'HTTP.sys covered by the newer Windows update'
+        Assert-Result $obj.Decision.HttpSys.IncidentState NO_INDICATORS 'valid HTTP/2 range has no alert'
+        Assert-Result $obj.Hunt.HttpSysCoverage $true 'proxy response context was available'
+        Assert-Result $obj.Decision.Plan.Count 2 'one shared Windows update and one .NET update'
         Assert-Result $obj.Sites[0].Name 'Demo' 'IIS mapping'
         Assert-Result $obj.Summary.W3C日志配置 '1 / 1 个站点配置 W3C' 'summary separates log mode'
         Assert-Result $obj.Summary.Web服务安装 '已安装' 'summary includes service presence'
@@ -1106,7 +1115,10 @@ try {
         $client.WebServiceInstalled=$false; $client.WebRoleInstalled=$false; $client.IISInstalled=$false
         $client.Elevated=$true
         $client.Disk.Add((Get-VersionResult '4.8.10011.0' $client.Baseline))
-        Assert-Result (Get-Decision $client).ExitCode 0 '26300, no IIS, KB5137299 and a verified reboot'
+        $check=Get-Decision $client
+        Assert-Result $check.Framework.PatchState PATCHED '26300, no IIS, KB5137299 and a verified reboot'
+        Assert-Result $check.HttpSys.PatchState UNKNOWN 'no HTTP.sys evidence from KB5137299'
+        Assert-Result $check.ExitCode 2 'unverified HTTP.sys patch is independent of the .NET update'
     }
     $projected.CimInstanceProperties.InstalledOn.Value='12/10/2026'
     Assert-Result (Test-Registration $projected $null @() 26300 $false '4.8.1' 1).Updates[0].BootRelation SAME_DAY 'resolving month does not establish time'
@@ -1146,7 +1158,9 @@ try {
         $r.Disk.Add((Get-VersionResult '4.8.10011.0' $r.Baseline))
         $r.Counts.Inventory=3
         Add-Gap Sysmon7 '未见模块加载事件'
-        $mockQfe=[pscustomobject]@{HotFixID='KB5137299'; InstalledOn=$null}
+        $r.UBR=10248
+        $mockQfe=@([pscustomobject]@{HotFixID='KB5137299'; InstalledOn=$null},
+            [pscustomobject]@{HotFixID='KB5135566'; InstalledOn=$fixtureBoot.Date.AddDays(-1)})
         $fixtureRecords=@((New-UpdateEvent 19 -10 -KB 'KB5137299'),(New-UpdateEvent 43 -11 -KB 'KB5137299'))
         Get-UpdateEvidence
         $d=Get-Decision $r
@@ -1154,8 +1168,9 @@ try {
         Assert-Result $r.Updates[0].BootRelation BEFORE_BOOT 'paired direct KB events verify ordering'
         Assert-Result $r.Restart VERIFIED 'undated current QFE with matched events'
         Assert-Result $d.PatchState PATCHED 'KB5137299 installed before boot'
-        Assert-Result $d.ExitCode 0 'no web server after verified update'
-        Assert-Result $d.Risk '通过' 'no web server passes with historical gaps'
+        Assert-Result $d.HttpSys.PatchState PATCHED 'verified HTTP.sys update without IIS'
+        Assert-Result $d.ExitCode 0 'no web server after verified updates'
+        Assert-Result $d.Risk '补丁修复完成，入侵线索待核实' 'patched without web server and historical audit gaps'
         Assert-Result $d.CoverageState LIMITED 'historical coverage gaps remain visible'
         Assert-Result $d.IncidentState INCOMPLETE 'no assurance beyond collection coverage'
     }
@@ -1262,6 +1277,7 @@ try {
 }
 & (Join-Path $PSScriptRoot 'nemes-iis-updates.ps1')
 & (Join-Path $PSScriptRoot 'nemes-applications.ps1')
+& (Join-Path $PSScriptRoot 'nemes-exposure.ps1')
 & (Join-Path $PSScriptRoot 'nemes-downloads.ps1')
 & (Join-Path $PSScriptRoot 'nemes-oss.ps1')
 & (Join-Path $PSScriptRoot 'nemes-offline.ps1')
@@ -1269,6 +1285,8 @@ try {
 & (Join-Path $PSScriptRoot 'nemes-wsus.ps1')
 & (Join-Path $PSScriptRoot 'nemes-events.ps1')
 & (Join-Path $PSScriptRoot 'nemes-traces.ps1')
+& (Join-Path $PSScriptRoot 'nemes-hunt.ps1')
+& (Join-Path $PSScriptRoot 'nemes-response.ps1')
 & (Join-Path $PSScriptRoot 'nemes-files.ps1')
 Write-Output "NemesIIS offline tests passed / 离线测试通过（$script:checks 项断言）。"
 & (Join-Path $PSScriptRoot 'nemes-wsus-plan.ps1')

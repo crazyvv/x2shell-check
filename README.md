@@ -289,7 +289,7 @@ x2shell-check collect > host-report.json
 
 默认读取可见进程名称、可执行文件路径和 PHP 包信息，**不执行 PHP 命令**，不自动上传。通过 Web 界面关联业务 URL 并导入报告。采集与命令查询有数量、时间和输出上限；权限不足时保留未知。报告按网页上传限制控制体积，过大时优先省略原始命令输出等条目，在 `report_limits` 记录省略数量，页面提示结果不完整。
 
-### Windows 本机自查 NemesIIS（CVE-2026-142748 与 CVE-2026-105519）
+### Windows 本机自查 NemesIIS（CVE-2026-142748、CVE-2026-105519、CVE-2026-145705）
 
 **Windows x64 纯图形独立版 / Standalone desktop app**  ·  [界面预览 / Screenshots](design/nemes-local/README.md)
 
@@ -305,19 +305,38 @@ If Defender detects a threat, stop execution and distribution. Preserve quaranti
 
 Download the Windows x64 ZIP from [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local). Extract it to a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe`**, choose 7, 14, 30 or 90 days (default 30), then select **Start scan** or press Enter. The standalone GUI scans offline without PowerShell.
 
+### 2.9.0 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
+
+即使没有 IIS，仍独立检查 HTTP.sys。下表列出标准服务器分支，热补丁按独立证据核对。右列累积更新已生效时无需重复安装中间列，.NET Framework 仍按已安装的分支核对。
+
+HTTP.sys can be present without IIS. A verified Windows rollup in the last column also covers the HTTP.sys baseline. Evaluate hotpatches and .NET branches separately.
+
+| Server | CVE-2026-145705 · HTTP.sys | CVE-2026-105519 · IIS |
+| --- | --- | --- |
+| 2016 | 14393 未列入本项受影响产品 / Not listed | KB5143581 |
+| 2019 | KB5134640 | KB5143582 |
+| 2022 | KB5133464 | KB5143584 |
+| 2025 | KB5134635 | KB5143580 |
+
+在 **日志分析** 中选择仅属于本机的 WAF 或代理日志，再扫描。命令行可用 `--hunt-logs` 或 PowerShell 的 `-HuntLogs`。文件使用 UTF-8，可读取 W3C、CSV、JSON、JSONL 和单流 GZ。查看 `Hunt.Timeline`、`Hunt.Sources` 和每项的 `ResponseZh`。来源及站点代号仅在当前报告内有效。拦截、孤立的 206、ViewState 异常和自定义情报命中均不能单独证明利用成功。
+
+Use **Log analysis** to select authorized exports scoped to the host. Rescan before exporting. Supply local logs through `--hunt-logs` or `-HuntLogs` in PowerShell. Review `Hunt.Timeline`, `Hunt.Sources` and `ResponseEn`. Aliases apply to one run only. A blocked request, partial response, ViewState anomaly or indicator match alone cannot establish compromise.
+
+[MSRC](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705) · [Front Door WAF](https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-drs)
+
 ### 系统要求与补丁范围 / System requirements and patch coverage
 
 **Windows Server 2008、2008 R2、2012 和 2012 R2 无法运行此桌面程序。** 程序在选择显示模式前就需要较新的 Windows API，无 GPU 时使用的 Win32 窗口也受此限制。2.8.8 独立版移除了对 Windows ICU 的静态导入。仍需在实际 Server 2016 主机上验证启动和下载。
 
 **The desktop app cannot run on Windows Server 2008, 2008 R2, 2012 or 2012 R2.** It requires newer Windows APIs before selecting a display mode. This limitation also applies to the Win32 window used without a GPU. The 2.8.8 standalone build removes static Windows ICU imports. Startup and downloads still require verification on an actual Server 2016 host.
 
-对这四个旧系统，两项 CVE 均无已核实的适用 KB 或修复版本基线。**缺少基线不能证明系统安全。** 即使能通过其他工具读取组件版本，也不能套用较新系统的 KB 或版本号判定已修复。请限制对外暴露，核实应用依赖并安排迁移。
+对这四个旧系统，三项 CVE 均无已核实的适用 KB 或修复版本基线。**缺少基线不能证明系统安全。** 即使能通过其他工具读取组件版本，也不能套用较新系统的 KB 或版本号判定已修复。请限制对外暴露，核实应用依赖并安排迁移。
 
-For both CVEs, these four releases lack verified applicable KBs and fixed-version baselines. **A missing baseline does not establish safety.** Even if another tool can collect component versions, KBs and version thresholds for newer systems cannot verify remediation. Limit exposure, review application dependencies and plan migration.
+For all three CVEs, these four releases lack verified applicable KBs and fixed-version baselines. **A missing baseline does not establish safety.** Even if another tool can collect component versions, KBs and version thresholds for newer systems cannot verify remediation. Limit exposure, review application dependencies and plan migration.
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.8.10 本机复验 / Verify remediation
+### 2.9.0 本机复验 / Verify remediation
 
 程序以当前权限打开，等待操作。点击“开始扫描”或在就绪窗口按 Enter 运行深度扫描。需要提权时，Windows 会请求确认。取消授权或管理员进程启动失败时，原窗口保留。管理员进程启动成功后，原窗口自动退出，管理员窗口按所选回溯天数继续扫描。
 
@@ -325,7 +344,7 @@ The app opens with your current permissions. Select Start scan or press Enter in
 
 **点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start**
 
-从目录联接启动独立版时，2.8.10 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
+从目录联接启动独立版时，2.9.0 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
 
 When launched through a directory junction, the standalone app first tries to verify the actual local image path of the running `IIS-check.exe` and uses the verified path to request UAC elevation. If verification fails, extract the release again into a regular, unsynced folder on a fixed local drive with no junctions or symbolic links in the path, then retry. This change applies only to elevation. Existing path checks for scanning, configuration files, packages and reports remain in place.
 
@@ -337,16 +356,17 @@ Only the lookback period carries over. The elevated process repeats the OSS conf
 
 The GUI, CLI and PowerShell script all run a deep scan. They check Windows, IIS, .NET and applicable updates and inspect application mappings, processes, logs, persistence and recent files. Run the CLI or script as administrator.
 
-主窗口有六个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
+主窗口有七个标签。修改“回溯”天数后，新的时间范围会在下次检查时生效。
 
-The main window has six tabs. Changes to **Days** take effect on the next scan.
+The main window has seven tabs. Changes to **Days** take effect on the next scan.
 
 - **综合概览 / Overview**　首屏显示综合结论和处置建议，分别列出两个 CVE 的修复状态和利用迹象。Read the overall verdict and next steps first, then review remediation and signs of exploitation for each CVE.
 - **环境检测 / Environment**　核对系统识别依据、两个注册表视图、站点与应用池依赖。Check how the app identified Windows, compare both registry views and review site and application pool dependencies.
 - **入侵排查 / Investigation**　分别核对主机异常和可能的入侵途径。Review host findings and the suspected entry point separately.
 - **修复方案 / Remediation**　每个 KB 只列一次。核对当前版本、目标版本、替代更新和重启时间。Review each KB once, including current and required versions, superseding updates and reboot timing.
 - **下载配置 / Downloads**　可使用 OSS 清单或 WSUS，也可校验本地 CAB、MSU、EXE 或目录。仅已验证且本机缺失的离线包可以导入。Use an OSS mapping or WSUS, or verify a local CAB, MSU, EXE or folder. Only verified packages needed by this machine can be imported.
-- **复验报告 / Verification**　选择同名主机较早的双漏洞 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier dual-CVE report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
+- **日志分析 / Log analysis**　添加本机日志文件或目录，复扫后按来源和时间线复核。Add local logs or folders, rescan and review sources and the timeline.
+- **复验报告 / Verification**　选择同名主机较早的 `result.json`，最大 16 MiB。请核实主机是否重名、基线和时间范围是否一致。历史内容不会改变当前结论。Select an earlier report from the same host name, up to 16 MiB. Check for reused names and different baselines or time windows. History cannot change the verdict.
 
 **下载全部缺项会带上前置包吗？ / Does Download missing include prerequisites?**
 
@@ -904,9 +924,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.8.10 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.9.0 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.8.10 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.9.0 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -928,7 +948,9 @@ KB lists are comma-and-space separated strings, empty (`""`) when there are no e
 
 For example, Windows 11 26H2 with only .NET Framework 4.8.1 and no IIS requires **KB5137299** alone. A confirmed installation gives one applicable package and zero missing. An IIS host on the same OS with no applicable .NET Framework needs only **KB5143579** or a verified equivalent.
 
-#### 两个漏洞最少需要安装哪些补丁 / Minimum updates for both CVEs
+#### .NET 与 IIS 的最少补丁 / Minimum .NET and IIS updates
+
+HTTP.sys 的独立基线和合并方式见上面的 2.9.0 对照表。See the HTTP.sys table above for cumulative coverage.
 
 **下表假设两项漏洞均适用且尚未安装相关更新。** .NET Framework 更新修复 CVE-2026-142748，Windows 带外更新修复 IIS 的 CVE-2026-105519。按产品、Build 和已安装分支选行。仅安装 3.5 时选 3.5 行。3.5 与 4.x 共存时优先选组合行，没有组合行则选对应的 4.x 行。表中已合并重复项与已验证的替代关系。已安装有效替代包或热补丁时无需重复安装。
 
@@ -1028,14 +1050,15 @@ Apply a WAF template to every exposed site, including the default site. Search f
 
 **Patching complete, intrusion indicators need review** (exit code `2`) means all applicable updates and required reboots are verified. Suspicious activity or gaps in audit evidence still need investigation. Preserve logs and host evidence first. This alone does not require reinstalling patches or rebooting again. Correlated indicators or a known malicious file hash still take priority as **Critical** (exit code `5`).
 
-2.8.10 的 Rust 与 PowerShell 首屏分别展示两项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.9.0 的 Rust 与 PowerShell 首屏分别展示三项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.8.10 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.9.0 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
 | `Risk` / `RiskEn` / `ExitCode` | 综合结论与退出码，包含两项补丁、入侵线索和采集覆盖。Overall assessment across both patches, incident findings and coverage. |
 | `Framework` | CVE-2026-142748。核对所有适用的 .NET 包、System.Web.dll 与重启顺序。Check all applicable .NET packages, System.Web.dll versions and reboot order. |
+| `HttpSys` | CVE-2026-145705。单独检查 HTTP.sys 和累积更新覆盖。Independent Windows HTTP.sys and supersedence checks. |
 | `IIS` | CVE-2026-105519。按 Windows 产品、Build 和 UBR 核对系统更新、重启或热补丁。Verify Windows product, build, UBR, update and reboot or hotpatch evidence. |
 | `Plan` | 本机适用、已安装、缺失及待核实的 KB。Applicable, installed, missing and unverified KBs for this host. |
 | `ComponentState` | `FIXED`、`OLD`、`UNKNOWN` 分别表示适用文件达标、发现旧文件、证据不足。File versions meet the baseline, an old file was found, or evidence is missing. |
