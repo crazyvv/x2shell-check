@@ -1172,6 +1172,9 @@ fn title_has(event: &Event, kb: &str) -> bool {
 struct Timeline<'a> {
     start: Option<&'a Event>,
     success: Option<&'a Event>,
+    latest: Option<&'a Event>,
+    boot_record: Option<&'a Event>,
+    earlier_boot: bool,
     conflict: bool,
 }
 
@@ -1186,13 +1189,6 @@ fn update_events<'a>(
         .iter()
         .filter(|e| e.channel == "Boot" && e.id == 12)
         .max_by_key(|e| e.record);
-    let crosses_boot = |e: &Event| {
-        boot.zip(boot_record).is_some_and(|(t, b)| {
-            // If the two boot sources disagree about an update's ordering,
-            // neither endpoint alone is enough to close the case.
-            e.record == b.record || (e.record < b.record) != (e.at < t)
-        })
-    };
     let mut relevant: Vec<_> = events
         .iter()
         .filter(|e| {
@@ -1206,11 +1202,12 @@ fn update_events<'a>(
     let Some(&last) = relevant.last() else {
         return result;
     };
+    result.latest = Some(last);
+    result.boot_record = boot_record;
     // A new retry or failed installation supersedes the older success as
     // evidence of the latest operation. Do not reuse an earlier attempt's start.
     if last.id != 19
         || last.record == 0
-        || crosses_boot(last)
         || relevant.iter().any(|e| e.at > last.at)
         || (!title_has(last, kb) && day != Some(last.at.with_timezone(&Local).date_naive()))
     {
@@ -1218,6 +1215,28 @@ fn update_events<'a>(
         return result;
     }
     result.success = Some(last);
+    // Event 12 may be missing for the current boot. Never combine a previous
+    // session's record ID with WMI's timestamp. Require a dated direct success
+    // on an earlier day, with a five-minute guard around midnight/boot skew.
+    result.earlier_boot = boot.zip(boot_record).is_some_and(|(t, b)| {
+        let end_day = last.at.with_timezone(&Local).date_naive();
+        b.record > 0
+            && b.at < last.at
+            && t - last.at > chrono::Duration::minutes(5)
+            && end_day < t.with_timezone(&Local).date_naive()
+            && day.is_some_and(|d| d <= end_day)
+            && title_has(last, kb)
+    });
+    let crosses_boot = |e: &Event| {
+        boot.zip(boot_record).is_some_and(|(t, b)| {
+            let boundary = if result.earlier_boot { b.at } else { t };
+            e.record == b.record || (e.record < b.record) != (e.at < boundary)
+        })
+    };
+    if crosses_boot(last) {
+        result.conflict = true;
+        return result;
+    }
     let guid = last.get("updateGuid").trim();
     let revision = last.get("updateRevisionNumber").trim();
     // A placeholder shared by two events cannot identify an installation.
@@ -1422,13 +1441,24 @@ fn update_row(
     };
     // A historical 19 does not establish current registration. A date-only
     // inventory must never be serialized as an exact midnight installation.
-    json!({
+    let mut row = json!({
         "KB":kb, "EvidenceKB":found.then_some(actual),"CurrentState":current,
         "EvidenceConflict":conflict || timeline.conflict || invalid_time,"Incomplete":!complete,
         "EventKB":event_kb,"Found":found,"QFE":qfe,"QfeDate":qfe_day,"CBS":cbs,"CbsDate":cbs_day,
         "CbsInstalledUtc":cbs_at,"StartedUtc":started,"InstalledUtc":ended.or(corroborated),"Precision":precision,"BootRelation":relation,
         "Event19":timeline.success.map(|e| e.record),"Event43":timeline.start.map(|e| e.record),
-    })
+    });
+    if timeline.conflict || timeline.earlier_boot {
+        row["EventOrder"] = json!({
+            "LatestId":timeline.latest.map(|e| e.id),
+            "LatestRecord":timeline.latest.map(|e| e.record),
+            "LatestUtc":timeline.latest.map(|e| e.at),
+            "BootRecord":timeline.boot_record.map(|e| e.record),
+            "BootEventUtc":timeline.boot_record.map(|e| e.at),
+            "EarlierBoot":timeline.earlier_boot,
+        });
+    }
+    row
 }
 
 // Verify every applicable KB. One confirmed post-boot installation takes
@@ -1791,6 +1821,25 @@ fn patch_timeline(data: &Value) -> Value {
             } else {
                 format!("{kb} ← {evidence}")
             };
+            let order = &row["EventOrder"];
+            let (mut zh, mut en) = (zh.to_owned(), en);
+            if let (Some(id), Some(record)) =
+                (order["LatestId"].as_u64(), order["LatestRecord"].as_u64())
+            {
+                zh.push_str(&format!(" · 更新事件 {id} #{record}"));
+                en.push_str(&format!(" · Update event {id} #{record}"));
+                if let (Some(number), Some(at)) =
+                    (order["BootRecord"].as_u64(), order["BootEventUtc"].as_str())
+                {
+                    let (cn, us) = if order["EarlierBoot"] == true {
+                        ("较早启动", "Earlier boot")
+                    } else {
+                        ("启动", "Boot")
+                    };
+                    zh.push_str(&format!(" · {cn}事件 12 #{number} {at}"));
+                    en.push_str(&format!(" · {us} event 12 #{number} {at}"));
+                }
+            }
             timeline.push(json!({"CVE":cve,"KB":kb,"EvidenceKB":row["EvidenceKB"],"Source":step,
                 "BootRelation":reason,"InstalledUtc":row["InstalledUtc"], "BootUtc":data["BootUtc"],
                 "ReasonZh":format!("{key} · 安装记录 {} · 启动 {boot} · {zh}",date.replace("(local)","(本地)")),
@@ -2267,6 +2316,108 @@ mod tests {
         for (build, product) in [(14393, 3), (14393, 1), (20348, 1), (26300, 3), (17763, 0)] {
             assert!(http_baseline(build, product).is_none());
         }
+    }
+
+    #[test]
+    fn earlier_kernel_start_is_not_the_wmi_boot_for_a_superseding_rollup() {
+        let boot = dmtf_time("20261217070000.000000+000").unwrap();
+        let now = boot + Duration::days(2);
+        let event = |id, record, time| Event {
+            channel: if id == 12 { "Boot" } else { "Update" }.into(),
+            id,
+            record,
+            at: dmtf_time(time).unwrap(),
+            fields: HashMap::from([
+                ("updateTitle".into(), "Windows (KB5143579)".into()),
+                (
+                    "updateGuid".into(),
+                    "e3c4ad5d-9483-4047-bf60-7241ca82a751".into(),
+                ),
+                ("updateRevisionNumber".into(), "3".into()),
+            ]),
+        };
+        let mut events = vec![
+            event(19, 300, "20261216020034.000000+480"),
+            event(12, 200, "20261216020000.000000+480"),
+            event(12, 150, "20261215180000.000000+480"),
+            event(43, 100, "20261211120000.000000+480"),
+        ];
+        let mut reg = Registration::default();
+        reg.add_qfe("KB5143579", "2026-12-15", now);
+        let inventory = HashMap::from([("KB5143579".to_owned(), reg)]);
+        let http = http_baseline(26300, 1).unwrap();
+        let read = |events: &[Event]| {
+            http.evidence(Some(10251), &inventory, |kb| {
+                update_row(kb, 26300, &inventory, events, Some(boot), now, true)
+            })
+        };
+        let (selected, row) = read(&events);
+        assert_eq!(row["BootRelation"], "BEFORE_BOOT");
+        assert_eq!(row["EvidenceConflict"], false);
+        assert_eq!(row["Event19"], 300);
+        assert_eq!(row["Event43"], 100);
+        assert_eq!(row["EventOrder"]["EarlierBoot"], true);
+        assert_eq!(row["EventOrder"]["BootRecord"], 200);
+        assert_eq!(row["KB"], "KB5135566");
+        assert_eq!(row["EvidenceKB"], "KB5143579");
+        assert_eq!(selected.restart(&row, Some(10251)), "VERIFIED");
+        let mut data = json!({
+            "Elevated":true, "Build":26300, "ProductType":1, "UBR":10251,
+            "WebServiceInstalled":false,"WebRoleInstalled":false,"IISInstalled":false,
+            "Net35":false,"Net35Known":true,"Net4Installed":true,"FrameworkInstalled":true,"Net4":"4.8.1",
+            "Baseline":{"KBs":["KB5137299"],"CLR4":"4.8.10011.0"},
+            "Updates":[{"KB":"KB5137299","EvidenceKB":"KB5137299","CurrentState":"INSTALLED",
+                "Found":true,"EvidenceConflict":false,"Incomplete":false,"BootRelation":"BEFORE_BOOT"}],
+            "Disk":[{"CLR":"4","Version":"4.8.10011.0","State":"FIXED"}],
+            "Restart":"VERIFIED", "IISRestart":"NOT_APPLICABLE","Pending":[],
+            "HttpSysScope":"APPLICABLE","HttpSysBaseline":http.report(26300,selected),
+            "HttpSysUpdates":[row], "HttpSysRestart":"VERIFIED", "BootUtc":boot,
+            "Counts":{"Defender":2},"GapGuide":[{"Area":"NetworkScope"}]
+        });
+        let timeline = patch_timeline(&data);
+        assert!(
+            timeline[1]["ReasonZh"]
+                .as_str()
+                .unwrap()
+                .contains("较早启动事件 12 #200")
+        );
+        assert!(
+            timeline[1]["ReasonEn"]
+                .as_str()
+                .unwrap()
+                .contains("Update event 19 #300")
+        );
+        let decision = super::super::decision::decide(&data);
+        assert_eq!(decision["Framework"]["PatchState"], "PATCHED");
+        assert_eq!(decision["IIS"]["PatchState"], "NOT_APPLICABLE");
+        assert_eq!(decision["HttpSys"]["PatchState"], "PATCHED");
+        assert_eq!(decision["RemediationVerdict"]["State"], "PASS");
+        assert_eq!(decision["IntrusionVerdict"]["State"], "REVIEW");
+        assert_eq!(decision["Plan"]["CoveredKBs"], "KB5137299, KB5143579");
+        assert_eq!(decision["Plan"]["MissingCount"], 0);
+        assert_eq!(decision["Plan"]["UnverifiedKBs"], "");
+        data["UBR"] = json!(10248);
+        assert_ne!(
+            super::super::decision::decide(&data)["HttpSys"]["PatchState"],
+            "PATCHED"
+        );
+
+        // Latest failed or unfinished attempts and genuine boot order conflicts still block a pass.
+        for id in [20, 43] {
+            events.push(event(id, 301, "20261216020500.000000+480"));
+            let blocked = read(&events).1;
+            assert_eq!(blocked["BootRelation"], "CONFLICT");
+            assert_eq!(blocked["EventOrder"]["LatestId"], id);
+            assert!(blocked["Event19"].is_null());
+            events.pop();
+        }
+        events[1].record = 400;
+        assert_eq!(read(&events).1["BootRelation"], "CONFLICT");
+        events[1].record = 200;
+        events[1].at = boot;
+        assert_eq!(read(&events).1["BootRelation"], "CONFLICT");
+        events[1].record = 400;
+        assert_eq!(read(&events).1["BootRelation"], "BEFORE_BOOT");
     }
 
     #[test]

@@ -747,6 +747,15 @@ pub fn installation_order(data: &Value, l: Lang) -> Option<InstallationOrder> {
     })
 }
 
+pub fn installation_guide(data: &Value, l: Lang) -> Option<String> {
+    list(&data["Remediation"])
+        .any(|r| matches!(patch_action(r), PatchAction::Download | PatchAction::Downloaded))
+        .then(|| l.pair(
+            "先核实前置包和适用性。手动安装缺失更新，按要求重启并复扫。不要仅因时间证据缺失而再次重启。",
+            "Check prerequisites and applicability. Manually install missing updates, reboot as required and rescan. Missing timestamps alone do not justify another reboot.",
+        ))
+}
+
 pub fn remediation(data: &Value, l: Lang) -> String {
     let mut s = Vec::new();
     if let Some(order) = installation_order(data, l) {
@@ -820,7 +829,7 @@ pub fn remediation(data: &Value, l: Lang) -> String {
         val(&data["BootUtc"])
     ));
     s.extend(list(&data["PatchTimeline"]).map(|row| l.field(row, "Reason")));
-    s.push(l.pair("先核实前置包和适用性。手动安装缺失更新，按要求重启并复扫。不要仅因时间证据缺失而再次重启。","Check prerequisites and applicability. Manually install missing updates, reboot as required and rescan. Missing timestamps alone do not justify another reboot."));
+    s.extend(installation_guide(data, l));
     s.join("\n")
 }
 // A tailored response may repeat or extend the original investigation advice.
@@ -1102,6 +1111,11 @@ mod tests {
         ] {
             let row = json!({"KB":"KB5143582","State":state,"EvidenceKB":evidence});
             assert_eq!(patch_action(&row), expected);
+            let data = json!({"Remediation":[row]});
+            assert_eq!(
+                installation_guide(&data, Lang::Both).is_some(),
+                expected == Download
+            );
         }
         assert_eq!(Installed.caption(Lang::Both), "已安装 / Installed");
         let mut row = json!({"State":"MISSING","CachedPackage":{"State":"CACHED"}});

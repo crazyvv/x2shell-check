@@ -54,11 +54,12 @@ function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
     }
 }
 function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='2026-12-12',$line='4.8.1',$eventKB='',
-                          [switch]$failCbs,[switch]$NoIis,[switch]$ComponentsOnly,[switch]$NoNet35,[switch]$NoFramework) {
+                          [switch]$failCbs,[switch]$NoIis,[switch]$ComponentsOnly,[switch]$NoNet35,[switch]$NoFramework,
+                          $bootUtc='2026-12-14T13:00:00Z',$startUtc='2026-12-15T12:00:00Z') {
     $reads=@{QFE=0; CBS=0; WU=0; SSU=0}
     $r=New-Check
-    $r.BootUtc='2026-12-14T13:00:00Z'
-    $r.StartUtc='2026-12-15T12:00:00Z'
+    $r.BootUtc=$bootUtc
+    $r.StartUtc=$startUtc
     $r.Build=$build; $r.ProductType=$product; $r.UBR=$ubr
     $r.Elevated=$true
     $r.WebServiceInstalled=$r.IISInstalled=$r.WebRoleInstalled=(!$NoIis)
@@ -75,6 +76,53 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     Assert-OsUpdate ($reads.SSU -eq [int]($build -eq 14393 -and (!$NoIis -or 'KB5134786' -in $r.Baseline.KBs))) 'read native Winners only for a 14393 OS package'
     Assert-OsUpdate ($r.IISUpdates.Count -eq [int](!$NoIis)) 'select a Windows update only with IIS'
     $r
+}
+
+& {
+    # The latest kernel event is from a previous session, 34 seconds before success.
+    $marker=[pscustomobject]@{RecordId=200;TimeCreated=([datetimeoffset]'2026-12-16T02:00:00+08:00').UtcDateTime}
+    function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
+        if (12 -in $FilterHashtable.Id) { return $marker }
+        $reads.WU++
+        foreach ($record in @(19,300,'2026-12-16T02:00:34+08:00'),@(43,100,'2026-12-11T12:00:00+08:00')) {
+            $ev=[pscustomobject]@{Id=$record[0];RecordId=$record[1];TimeCreated=([datetimeoffset]$record[2]).UtcDateTime}
+            $ev | Add-Member ScriptMethod ToXml {
+                '<Event><EventData><Data Name="updateTitle">Windows (KB5143579)</Data><Data Name="updateGuid">e3c4ad5d-9483-4047-bf60-7241ca82a751</Data><Data Name="updateRevisionNumber">3</Data></EventData></Event>'
+            }
+            $ev
+        }
+    }
+    $params=@{inventoryIds=@('KB5137299','KB5143579');ubr=10251;NoIis=$true;NoNet35=$true;qfeDay='2026-12-15'
+        bootUtc='2026-12-17T07:00:00Z';startUtc='2026-12-19T07:00:00Z'}
+    $r=Read-TestUpdates @params
+    $r.Disk.Add([pscustomobject]@{CLR='4';Version='4.8.10011.0';State='FIXED'})
+    $r.Counts.Defender=2
+    $r.Decision=Get-Decision $r
+    $u=$r.HttpSysUpdates[0]
+    $d=$r.Decision
+    $rows=@(Get-NemesRemediation $r)
+    $row=$rows | Where-Object KB -eq KB5143579
+    Assert-OsUpdate ($u.Event19 -eq 300 -and $u.Event43 -eq 100 -and !$u.EvidenceConflict -and
+        $u.BootRelation -eq 'BEFORE_BOOT' -and $r.HttpSysRestart -eq 'VERIFIED') 'earlier event 12 is not the WMI boot'
+    $line=$r.PatchTimeline | Where-Object KB -eq KB5135566
+    Assert-OsUpdate ($u.EventOrder.EarlierBoot -and $u.EventOrder.BootRecord -eq 200 -and
+        $line.ReasonZh.Contains('较早启动事件 12 #200') -and $line.ReasonEn.Contains('Update event 19 #300')) 'explain previous boot order'
+    Assert-OsUpdate ($d.HttpSys.PatchState -eq 'PATCHED' -and $d.RemediationVerdict.State -eq 'PASS' -and
+        $d.IntrusionVerdict.State -eq 'REVIEW') 'remediation and Defender findings are independent'
+    Assert-OsUpdate ($rows.Count -eq 2 -and $rows[0].StatusZh -eq '已安装，已核实生效' -and
+        $row.StatusZh.Contains('KB5143579 已覆盖 KB5135566')) 'both verified KB rows explain activation'
+    Assert-OsUpdate ($d.Plan.CoveredKBs -eq 'KB5137299, KB5143579' -and $d.Plan.MissingCount -eq 0 -and
+        !$d.Plan.UnverifiedKBs -and $row.Includes -eq 'KB5135566' -and $row.State -eq 'REGISTERED' -and
+        !(Get-NemesInstallationPlan $r @()).Steps.Count) 'no install step or duplicate download'
+    $r.UBR=10248
+    Assert-OsUpdate ((Get-Decision $r).HttpSys.PatchState -ne 'PATCHED') 'the installed rollup still requires its own build'
+    $marker.RecordId=400
+    Assert-OsUpdate ((Read-TestUpdates @params).HttpSysRestart -eq 'UNKNOWN') 'older marker with reversed record order'
+    $marker.RecordId=200
+    $marker.TimeCreated=([datetimeoffset]$params.bootUtc).UtcDateTime
+    Assert-OsUpdate ((Read-TestUpdates @params).HttpSysRestart -eq 'UNKNOWN') 'same boot with reversed record order'
+    $marker.RecordId=400
+    Assert-OsUpdate ((Read-TestUpdates @params).HttpSysRestart -eq 'VERIFIED') 'current event 12 corroborates WMI'
 }
 
 & {

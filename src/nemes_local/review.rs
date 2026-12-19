@@ -93,6 +93,10 @@ pub(super) fn add_remediation(data: &mut Value) {
                 d["HttpSys"]["Advice"].as_str().unwrap_or("已核实"),
                 d["HttpSys"]["AdviceEn"].as_str().unwrap_or("Verified"),
             )
+        } else if d["RemediationVerdict"]["State"] == "PASS"
+            && words(&p["CoveredKBs"]).any(|actual| actual == kb)
+        {
+            ("REGISTERED", "已安装，已核实生效", "Installed and verified")
         } else {
             (
                 "REGISTERED",
