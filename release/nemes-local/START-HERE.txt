@@ -1,7 +1,7 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.1
+CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.2
 
-2.9.1 三项检查 / Three independent checks
+2.9.2 三项检查 / Three independent checks
 
 先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
 绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
@@ -137,10 +137,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.9.1-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.9.2-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.9.1-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.9.2-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -162,7 +162,7 @@ an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
 点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start
-从目录联接启动程序时，2.9.1 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
+从目录联接启动程序时，2.9.2 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
 再用核实后的路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到
 本机固定盘上的普通目录，确保目录未同步、路径不经过联接或符号链接，再启动并重试。
 此项仅处理提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
@@ -174,7 +174,11 @@ fixed local drive with no junctions or symbolic links in the path. Launch it
 there and retry. Path checks for scans, configuration files, package folders
 and report exports remain in place.
 
-2.9.1 本机复验 / Verify remediation
+2.9.2 本机复验 / Verify remediation
+
+如果已安装的累积更新仍显示“待核实”，请用本版重新扫描，查看“补丁生效时间线”。当更新成功事件早于本次启动日、间隔超过 5 分钟，且安装登记日期与该 KB 的成功记录相符时，程序会按较早启动事件 12 自身的时间核对记录顺序，再用 WMI 的最近启动时间判断更新是否生效。已核实覆盖的补丁无需重复安装。入侵线索仍须单独核对。
+
+If an installed cumulative update still shows “Needs review”, rescan with this version and check the update timeline. When the registered KB succeeded before the current boot day, more than five minutes before boot, and the registration date agrees with that history, the checker compares an earlier event 12 with its own timestamp. It uses the last boot time from WMI to verify activation. A verified cumulative update covers the earlier fix. Review intrusion indicators separately.
 
 W3C 是日志格式。程序从 IIS 配置读取开关、继承和集中日志设置。已安装 IIS Web 服务时，即使没有产生任何 W3C 文件、仅输出到 ETW 或关闭日志，也要核查并安装缺失的适用安全更新。已核实覆盖的更新无需重复安装。日志缺失会影响入侵排查。
 
@@ -332,7 +336,7 @@ cumulative updates KB5062560, KB5062557 or KB5062572. If Windows permits, a
 single reboot can cover checkpoint KB5043080 and the next cumulative update.
 Whenever Windows prompts for a restart, reboot and rescan before continuing.
 
-2.9.1 单独下载前置包 / Download a prerequisite separately
+2.9.2 单独下载前置包 / Download a prerequisite separately
 ---------------------------------------------------------
 在“修复方案”中，每个前置 KB 单独排在目标补丁之前，标明必需或建议。
 Win32 每页最多显示 3 行，超过 3 行时翻页查看。先核对本机安装状态。

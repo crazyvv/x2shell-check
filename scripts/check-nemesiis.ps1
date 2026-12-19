@@ -1038,7 +1038,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.9.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
+        ToolVersion = '2.9.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
         CVEs = @('CVE-2026-142748','CVE-2026-105519','CVE-2026-145705'); UBR = $null; ServicingStackRevision = $null
         HttpSysBaseline = $null; HttpSysUpdates = @(); HttpSysRestart = 'UNKNOWN'
         Exposure = @{}; IocSummary = @{}; Hunt = @{}
@@ -5849,6 +5849,16 @@ function Get-NemesPatchTimeline($Data) {
                 $zh=$NemesLabelsZh.BootRelation[$reason]
                 $en=Get-CheckEnglish $zh
             }
+            $order=$row.EventOrder
+            if ($order) {
+                $zh+=" · 更新事件 $($order.LatestId) #$($order.LatestRecord)"
+                $en+=" · Update event $($order.LatestId) #$($order.LatestRecord)"
+                if ($order.BootEventUtc) {
+                    $cn,$us=if ($order.EarlierBoot) { '较早启动','Earlier boot' } else { '启动','Boot' }
+                    $zh+=" · ${cn}事件 12 #$($order.BootRecord) $($order.BootEventUtc)"
+                    $en+=" · $us event 12 #$($order.BootRecord) $($order.BootEventUtc)"
+                }
+            }
             $date=if ($row.InstalledUtc) { $row.InstalledUtc } elseif ($row.QfeDate) { "$($row.QfeDate) (local)" }
                 elseif ($row.CbsDate) { "$($row.CbsDate) (local)" } else { '?' }
             $actual=if ($row.EvidenceKB) { $row.EvidenceKB } else { '?' }
@@ -6191,9 +6201,10 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
     $history=@($Records | Where-Object {
         $_.KBs -contains $KB -or ($ParentKB -and $_.KBs -contains $ParentKB)
     } | Sort-Object Record)
-    $result=@{Start=$null;Success=$null;Conflict=$false}
+    $result=@{Start=$null;Success=$null;Conflict=$false;EarlierBoot=$false;Latest=$null}
     if (!$history.Count) { return $result }
     $last=$history[-1]
+    $result.Latest=$last
     # An unresolved retry, failure or timestamp reversal prevents reuse of an old 19.
     # 若记录显示新一轮安装、失败或时间倒序，不得沿用先前的成功事件。
     if ($last.Id -ne 19 -or !$last.Record -or @($history | Where-Object { $_.At -gt $last.At }).Count -or
@@ -6222,8 +6233,16 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
     # Event 12 checks the order within this System log. WMI supplies the boot timestamp.
     # 事件 12 交叉核对同一系统日志内的先后顺序，启动时间取自 WMI。
     if ($BootTime -and $BootRecord) {
+        # For a dated direct success before the boot day, an older event 12
+        # checks only its own log order. Keep a five-minute guard at midnight.
+        # 上次启动的记录号只与其自身时间核对，不能与本次 WMI 启动时间混用。
+        $endDay=$last.At.ToLocalTime().Date
+        $result.EarlierBoot=$BootRecord.Record -gt 0 -and $BootRecord.At -and $BootRecord.At -lt $last.At -and
+            ($BootTime-$last.At).TotalMinutes -gt 5 -and $endDay -lt $BootTime.ToLocalTime().Date -and
+            $Day -and $Day -le $endDay -and $last.KBs -contains $KB
+        $boundary=if ($result.EarlierBoot) { $BootRecord.At } else { $BootTime }
         foreach ($e in $result.Start,$result.Success) {
-            if ($e -and ($e.Record -eq $BootRecord.Record -or (($e.Record -lt $BootRecord.Record) -ne ($e.At -lt $BootTime)))) {
+            if ($e -and ($e.Record -eq $BootRecord.Record -or (($e.Record -lt $BootRecord.Record) -ne ($e.At -lt $boundary)))) {
                 $result.Conflict=$true
             }
         }
@@ -6382,7 +6401,7 @@ function Get-UpdateEvidence {
             !$end -and $bootTime -and $bootTime -le $now -and $at -lt $bootTime -and $day -eq $bootTime.ToLocalTime().Date
         # Windows PowerShell 5.1 may serialize a subexpression with no output as {}.
         # 显式写入空值，避免 5.1 将缺少的日期或 KB 导出为空对象。
-        [pscustomobject]@{
+        $update=[pscustomobject]@{
             KB=$kb; Found=$found; EvidenceKB=$(if ($found) { $actual } else { $null })
             CurrentState=$(if ($item.Conflict) { 'CONFLICT' } elseif ($found) { 'INSTALLED' } else { 'UNKNOWN' })
             EventKB=$(if ($end) { if ($end.KBs -contains $actual) { $actual } else { $parent } } else { $null })
@@ -6397,6 +6416,14 @@ function Get-UpdateEvidence {
             Event19=$(if ($end) { $end.Record } else { $null })
             Event43=$(if ($begin) { $begin.Record } else { $null })
         }
+        if ($timeline.Conflict -or $timeline.EarlierBoot) {
+            $update | Add-Member -NotePropertyName EventOrder -NotePropertyValue ([ordered]@{
+                LatestId=$timeline.Latest.Id;LatestRecord=$timeline.Latest.Record;LatestUtc=$timeline.Latest.At.ToString('o')
+                BootRecord=$bootRecord.Record;BootEventUtc=$(if ($bootRecord.At) { $bootRecord.At.ToString('o') } else { $null })
+                EarlierBoot=$timeline.EarlierBoot
+            })
+        }
+        $update
     }
     foreach ($kb in $allKBs) {
         $actual=$kb
@@ -10113,6 +10140,9 @@ function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
             elseif ($http -and $Data.Decision.HttpSys.PatchState -eq 'PATCHED' -and
                 $Data.Decision.IIS.PatchState -in 'PATCHED','NOT_APPLICABLE') {
                 'REGISTERED',$Data.Decision.HttpSys.Advice,$Data.Decision.HttpSys.AdviceEn
+            }
+            elseif ($Data.Decision.RemediationVerdict.State -eq 'PASS' -and $kb -in ($plan.CoveredKBs -split ',\s*')) {
+                'REGISTERED','已安装，已核实生效','Installed and verified'
             }
             else { 'REGISTERED','已登记，另核对生效状态','Registered. Check activation separately' }
         $guidance=if ($http -and !$Data.Decision.IIS.InstallReadiness) { $Data.Decision.HttpSys }

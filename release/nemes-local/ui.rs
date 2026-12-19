@@ -35,8 +35,6 @@ const ATTRIBUTION_NOTE: &str = "不同漏洞可能共享证据。可疑请求本
 const FINDING_LIMIT: &str = "优先展示紧急线索，最多 20 条。 / Up to 20 findings, urgent items first. See the full report for details.";
 const UNKNOWN_SCOPE: &str = "适用范围尚未核实。请先检查环境证据。\n\
     Applicability is incomplete. Review environment evidence first.";
-const PATCH_GUIDE: &str = "先核实前置包和适用性。手动安装所需更新，按要求重启并复扫。时间证据缺失不代表需要再次重启。\n\
-    Check prerequisites and applicability. Manually install required updates, reboot as directed and rescan. Missing timestamps alone do not justify a second reboot.";
 const APP_LIMIT: &str = "仅显示前 100 项。请导出报告核对其余记录。\n\
     Showing the first 100 applications. Export a report for the remaining entries.";
 const NO_APPLICATION_DATA: &str = "没有可展示的应用记录，请核对 IIS 安装状态和采集范围。\n\
@@ -2537,7 +2535,14 @@ impl Dashboard {
                     desk::PatchAction::Download => (RED, Action::Packages(Job::Remediation(index))),
                     desk::PatchAction::Downloaded => (RED, Action::OpenPatch(index)),
                     desk::PatchAction::Installed | desk::PatchAction::Satisfied => {
-                        (INK, Action::PatchStatus(index))
+                        let verified = status == desk::PatchAction::Satisfied
+                            || data["Decision"]["RemediationVerdict"]["State"] == "PASS";
+                        let tone = if verified {
+                            desk::Tone::Pass.colors().0
+                        } else {
+                            INK
+                        };
+                        (tone, Action::PatchStatus(index))
                     }
                     desk::PatchAction::Pending | desk::PatchAction::Review => {
                         (OCHRE, Action::PatchStatus(index))
@@ -2566,7 +2571,10 @@ impl Dashboard {
                 );
             }
         }
-        plan.child(label(tr(lang, PATCH_GUIDE), 13., MUTED).p_4())
+        if let Some(guide) = desk::installation_guide(data, lang) {
+            plan = plan.child(label(guide, 13., MUTED).p_4());
+        }
+        plan
     }
 
     fn system_card(&self, data: &Value) -> Div {
