@@ -1600,6 +1600,49 @@ mod tests {
     }
 
     #[test]
+    fn shared_cve_targets_download_once_and_skip_newly_installed_successors() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/nemes-dual.json")).unwrap();
+        for case in cases.iter().filter(|case| case["combined"].is_string()) {
+            let data = json!({"Build":case["build"],"ProductType":case["product"],"UBR":case["ubr"],
+                "Decision":{"Plan":case["plan"]}});
+            let target = case["rollup"].as_str().unwrap();
+            let mut order = plan(&data);
+            order.ssu = Some(9999);
+            order.prepare(|_| {});
+            let matching = |row: &&Value| row["ForKB"] == target;
+            assert_eq!(
+                order.items.iter().filter(matching).count(),
+                1,
+                "{}",
+                case["name"]
+            );
+            assert_eq!(
+                order.items.iter().find(matching).unwrap()["State"],
+                "PLANNED"
+            );
+            assert!(
+                order
+                    .items
+                    .iter()
+                    .all(|row| row["ForKB"] != case["combined"])
+            );
+            for replacement in candidates(&data, target) {
+                let mut refreshed = plan(&data);
+                refreshed.ssu = Some(9999);
+                refreshed
+                    .inventory
+                    .insert(replacement.kb.clone(), "INSTALLED");
+                refreshed.prepare(|_| {});
+                assert_eq!(
+                    refreshed.items.iter().find(matching).unwrap()["State"],
+                    "INSTALLED"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_new_http_only_registration_stops_the_entire_prerequisite_chain() {
         let data = server(Some(2100));
         let http = json!({"Target":"KB5143584"});

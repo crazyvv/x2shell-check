@@ -601,9 +601,41 @@ impl CveView<'_> {
     pub fn evidence(&self) -> String {
         format!(
             "{}    {}",
-            tr(self.lang, "已安装 / Installed"),
+            tr(self.lang, "安装记录 / Recorded KB"),
             text(&self.assessment["EvidenceKBs"])
         )
+    }
+
+    // Explain only a replacement verified by the assessment.
+    // In particular, the recommended download target is not installation evidence.
+    pub fn coverage_note(&self, lang: Lang) -> Option<String> {
+        let check = self.assessment;
+        if !matches!(
+            check["CVE"].as_str(),
+            Some("CVE-2026-142748" | "CVE-2026-105519" | "CVE-2026-145705")
+        ) || check["PatchState"] != "PATCHED"
+            || !matches!(check["Restart"].as_str(), Some("VERIFIED" | "NOT_REQUIRED"))
+        {
+            return None;
+        }
+        let baseline = check["ApplicableKBs"].as_str()?.trim();
+        let installed = check["EvidenceKBs"].as_str()?.trim();
+        if baseline == installed
+            || [baseline, installed]
+                .iter()
+                .any(|id| id.is_empty() || id.contains(','))
+        {
+            return None;
+        }
+        Some(lang.pair(
+            &format!("{installed} 已覆盖 {baseline}，无需重复安装。"),
+            &format!("{installed} covers {baseline}. No separate install needed."),
+        ))
+    }
+
+    pub fn overview_kbs(&self, separator: &str) -> String {
+        self.coverage_note(self.lang)
+            .unwrap_or_else(|| format!("{}{separator}{}", self.applicable(), self.evidence()))
     }
 
     pub fn versions(&self) -> String {
@@ -696,8 +728,7 @@ impl CveView<'_> {
                 13.,
                 status_tone(&self.assessment["Restart"]),
             ))
-            .child(label(self.applicable(), 13., MUTED))
-            .child(label(self.evidence(), 13., INK))
+            .child(label(self.overview_kbs("\n"), 13., INK))
             .child(
                 label(
                     tr(self.lang, "利用线索 / Exploitation indicators"),
@@ -817,6 +848,17 @@ fn metric_row() -> Div {
         .bg(rgb(0xf8fafc))
 }
 
+fn update_heading(lang: Lang, update: &Value) -> String {
+    match update["EvidenceKB"].as_str().filter(|s| !s.is_empty()) {
+        Some(kb) => kb.to_owned(),
+        None => format!(
+            "{}   {}",
+            tr(lang, "基线 KB / Baseline"),
+            text(&update["KB"])
+        ),
+    }
+}
+
 fn update_text(lang: Lang, data: &Value, update: &Value) -> String {
     let label = |group: &str| {
         let key = update[group].as_str().unwrap_or("UNKNOWN");
@@ -828,7 +870,6 @@ fn update_text(lang: Lang, data: &Value, update: &Value) -> String {
     };
     let mut lines = vec![label("CurrentState"), label("BootRelation")];
     for (key, title) in [
-        ("EvidenceKB", "安装记录 / Installed"),
         ("EventKB", "更新事件 / Update event"),
         ("StartedUtc", "开始 / Start UTC"),
         ("InstalledUtc", "安装时间 / Installed UTC"),
@@ -2148,7 +2189,10 @@ impl Dashboard {
                     .child(item(tr(lang, "整机重启 / Reboot"), view.reboot()))
                     .child(item(tr(lang, "处置建议 / Next steps"), view.advice()));
                 for update in view.updates.as_array().into_iter().flatten() {
-                    cards = cards.child(item(text(&update["KB"]), update_text(lang, data, update)));
+                    cards = cards.child(item(
+                        update_heading(lang, update),
+                        update_text(lang, data, update),
+                    ));
                 }
             }
             cards = cards.child(
@@ -3358,6 +3402,41 @@ mod tests {
             });
             assert_eq!(phase.download_input().unwrap()["Build"], 20348);
             assert_eq!(phase.title(), "NemesIIS Local | Result 0");
+        }
+    }
+
+    #[test]
+    fn windows_replacements_require_verified_activation_and_actual_evidence() {
+        let mut data = json!({"Decision":{"HttpSys":{"CVE":"CVE-2026-145705",
+            "PatchState":"PATCHED","Restart":"VERIFIED","ApplicableKBs":"KB5135566",
+            "EvidenceKBs":"KB5143579","TargetKB":"KB5143579"}}});
+        let message = |data: &Value| cve_views(data)[2].overview_kbs(" ");
+        assert!(message(&data).contains("KB5143579 已覆盖 KB5135566，无需重复安装"));
+        assert_eq!(
+            update_heading(
+                Lang::Both,
+                &json!({"KB":"KB5135566","EvidenceKB":"KB5143579"})
+            ),
+            "KB5143579"
+        );
+        for (state, restart, observed) in [
+            ("PATCHED", "NOT_REQUIRED", "KB5143587"),
+            ("UNKNOWN", "UNKNOWN", "KB5143579"),
+            ("PATCHED_PENDING_RESTART", "PENDING", "KB5143579"),
+            ("PATCHED", "UNKNOWN", "KB5143579"),
+            ("PATCHED", "VERIFIED", "KB5135566"),
+            ("PATCHED", "VERIFIED", ""),
+        ] {
+            let check = &mut data["Decision"]["HttpSys"];
+            check["PatchState"] = json!(state);
+            check["Restart"] = json!(restart);
+            check["EvidenceKBs"] = json!(observed);
+            if restart == "NOT_REQUIRED" {
+                assert!(message(&data).contains("KB5143587 covers KB5135566"));
+                assert!(!message(&data).contains("KB5143579"));
+            } else {
+                assert!(!message(&data).contains("无需重复安装"));
+            }
         }
     }
 

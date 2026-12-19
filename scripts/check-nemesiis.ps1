@@ -1038,7 +1038,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.9.0'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
+        ToolVersion = '2.9.1'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
         CVEs = @('CVE-2026-142748','CVE-2026-105519','CVE-2026-145705'); UBR = $null; ServicingStackRevision = $null
         HttpSysBaseline = $null; HttpSysUpdates = @(); HttpSysRestart = 'UNKNOWN'
         Exposure = @{}; IocSummary = @{}; Hunt = @{}
@@ -1271,10 +1271,20 @@ function New-PatchDecision($Cve,$State,$Restart,$Advice,$Base,$Updates,$Minimum,
     $evidence=@(foreach ($u in $Updates) {
         if ($u.Found) { if ($u.EvidenceKB) { $u.EvidenceKB } else { $u.KB } }
     })
+    $adviceEn=Get-CheckEnglish $Advice
+    if ($State -eq 'PATCHED' -and $Restart -in 'VERIFIED','NOT_REQUIRED') {
+        foreach ($u in $Updates) {
+            if ($u.Found -and $u.KB -and $u.EvidenceKB -and $u.EvidenceKB -ne $u.KB) {
+                $Advice="$($u.EvidenceKB) 已覆盖 $($u.KB)，无需重复安装。$Advice"
+                $adviceEn="$($u.EvidenceKB) covers $($u.KB). No separate installation is needed. $adviceEn"
+                break
+            }
+        }
+    }
     [pscustomobject][ordered]@{
         CVE=$Cve; PatchState=$State; PatchStateZh=$meaning; PatchStateEn=Get-CheckEnglish $meaning
         Restart=$Restart; RestartZh=$boot; RestartEn=Get-CheckEnglish $boot
-        Advice=$Advice; AdviceEn=Get-CheckEnglish $Advice
+        Advice=$Advice; AdviceEn=$adviceEn
         ApplicableKBs=[string]($Base.KBs -join ','); EvidenceKBs=$evidence -join ','
         Minimum=[string]$Minimum; Version=[string]$Version
     }
@@ -1534,6 +1544,29 @@ function Test-OutdatedBranch($Data,$KB) {
             ($KB -in 'KB5137295','KB5137297' -and $file.CLR -eq '4')) { return $true }
     }
     return $false
+}
+
+# Use the Windows target already selected for download. Preserve separate prerequisites.
+function Get-CombinedUpdate($Data,$Decision) {
+    $kb=$Decision.IIS.ApplicableKBs
+    if (!$kb -or $Decision.IIS.PatchState -ne 'VULNERABLE_UNPATCHED' -or
+        $kb -notin ($Decision.Plan.MissingKBs -split ',\s*')) { return }
+    $http=$Decision.HttpSys
+    if ($http.PatchState -eq 'VULNERABLE_UNPATCHED' -and $http.TargetKB -eq $kb -and
+        $http.ApplicableKBs -and $http.ApplicableKBs -ne $kb) {
+        $original=$http.ApplicableKBs
+        $other='CVE-2026-145705'
+        $zh="推荐 $kb，可同时修复 IIS（CVE-2026-105519）和 HTTP.sys（CVE-2026-145705），无需另装 $original。"
+        $en="Use $kb for both IIS (CVE-2026-105519) and HTTP.sys (CVE-2026-145705). No separate $original is needed."
+    } elseif ($Data.Build -eq 14393 -and $kb -eq 'KB5143581' -and
+        $Decision.Framework.PatchState -eq 'VULNERABLE_UNPATCHED' -and
+        'KB5134786' -in $Data.Baseline.KBs -and (Test-OutdatedBranch $Data 'KB5134786')) {
+        $original='KB5134786'
+        $other='CVE-2026-142748'
+        $zh='推荐 KB5143581，同时修复 IIS（CVE-2026-105519）和系统内置 .NET（CVE-2026-142748），无需另装 KB5134786。若使用 .NET 4.8，仍需单独核对 KB5137295。'
+        $en='Use KB5143581 for IIS (CVE-2026-105519) and in-box .NET (CVE-2026-142748). No separate KB5134786 is needed. For .NET 4.8, check KB5137295 separately.'
+    } else { return }
+    [pscustomobject][ordered]@{ KB=$kb; Includes=$original; CVEs=@('CVE-2026-105519',$other); Zh=$zh; En=$en }
 }
 
 function Get-StandardPlan($Data,$Patch,$Iis,$Http) {
@@ -2116,6 +2149,12 @@ function Get-Decision($Data) {
     }
     $result=[ordered]@{ Risk=$rank; ExitCode=$code; Advice=$action; RiskEn=Get-CheckEnglish $rank; AdviceEn=Get-CheckEnglish $action
         Framework=Get-FrameworkDecision $Data $patch; IIS=$iis; HttpSys=$http; Plan=Get-StandardPlan $Data $patch $iis $http }
+    $combined=Get-CombinedUpdate $Data $result
+    if ($combined) {
+        $result.CombinedUpdate=$combined
+        $result.Advice+=" $($combined.Zh)"
+        $result.AdviceEn+=" $($combined.En)"
+    }
     $result.HostLinks=$hostLinks.ToArray()
     Add-Member -InputObject $result.Framework -NotePropertyMembers $netTrace
     Add-Member -InputObject $result.IIS -NotePropertyMembers $iisTrace
@@ -6311,26 +6350,9 @@ function Get-UpdateEvidence {
         $httpBase=Get-HttpSysBaseline $r.Build $r.ProductType $r.UBR $inventory
         $r.HttpSysBaseline=$httpBase
     }
-    foreach ($kb in $allKBs) {
-        $actual=$kb
-        if ($kb -eq $httpKB) {
-            $active=if ("10.0.$($r.Build).$($r.UBR)" -eq $httpBase.HotpatchMinimum) { $httpBase.HotpatchKB }
-            foreach ($candidate in $active,$httpBase.SupersedingKB,$httpKB,$httpBase.HotpatchKB) {
-                if ($candidate -and ($inventory[$candidate].QFE -or $inventory[$candidate].CBS)) {
-                    $actual=$candidate
-                    break
-                }
-            }
-        } elseif ($kb -eq $windowsKB) {
-            $active=if ($iisBase.HotpatchKB -in 'KB5143994','KB5144098') { $iisBase.HotpatchKB }
-            foreach ($candidate in $active,$iisBase.SupersedingKB,$windowsKB,$iisBase.HotpatchKB,$iisBase.AlternateHotpatchKB) {
-                if ($candidate -and ($inventory[$candidate].QFE -or $inventory[$candidate].CBS)) {
-                    $actual=$candidate
-                    break
-                }
-            }
-        } elseif ($kb -eq 'KB5134786' -and $inventory.ContainsKey('KB5143581') -and
-            ($inventory['KB5143581'].QFE -or $inventory['KB5143581'].CBS)) { $actual='KB5143581' }
+    # Reuse the same captured inventory and events for each candidate KB.
+    $readRow={
+        param($kb,$actual)
         $item=$inventory[$actual]
         $found=($item.QFE -or $item.CBS) -and !$item.Conflict
         if (!$found -and $kb -ne $windowsKB -and $kb -ne $httpKB) { Add-Gap Update "未检出 $kb，核实替代更新或安装记录" }
@@ -6360,7 +6382,7 @@ function Get-UpdateEvidence {
             !$end -and $bootTime -and $bootTime -le $now -and $at -lt $bootTime -and $day -eq $bootTime.ToLocalTime().Date
         # Windows PowerShell 5.1 may serialize a subexpression with no output as {}.
         # 显式写入空值，避免 5.1 将缺少的日期或 KB 导出为空对象。
-        $row=[pscustomobject]@{
+        [pscustomobject]@{
             KB=$kb; Found=$found; EvidenceKB=$(if ($found) { $actual } else { $null })
             CurrentState=$(if ($item.Conflict) { 'CONFLICT' } elseif ($found) { 'INSTALLED' } else { 'UNKNOWN' })
             EventKB=$(if ($end) { if ($end.KBs -contains $actual) { $actual } else { $parent } } else { $null })
@@ -6375,12 +6397,34 @@ function Get-UpdateEvidence {
             Event19=$(if ($end) { $end.Record } else { $null })
             Event43=$(if ($begin) { $begin.Record } else { $null })
         }
+    }
+    foreach ($kb in $allKBs) {
+        $actual=$kb
+        if ($kb -eq $httpKB) {
+            $active=if ("10.0.$($r.Build).$($r.UBR)" -eq $httpBase.HotpatchMinimum) { $httpBase.HotpatchKB }
+            foreach ($candidate in $active,$httpBase.SupersedingKB,$httpKB,$httpBase.HotpatchKB) {
+                if ($candidate -and ($inventory[$candidate].QFE -or $inventory[$candidate].CBS)) {
+                    $actual=$candidate
+                    break
+                }
+            }
+        } elseif ($kb -eq $windowsKB) {
+            $active=if ($iisBase.HotpatchKB -in 'KB5143994','KB5144098') { $iisBase.HotpatchKB }
+            foreach ($candidate in $active,$iisBase.SupersedingKB,$windowsKB,$iisBase.HotpatchKB,$iisBase.AlternateHotpatchKB) {
+                if ($candidate -and ($inventory[$candidate].QFE -or $inventory[$candidate].CBS)) {
+                    $actual=$candidate
+                    break
+                }
+            }
+        } elseif ($kb -eq 'KB5134786' -and $inventory.ContainsKey('KB5143581') -and
+            ($inventory['KB5143581'].QFE -or $inventory['KB5143581'].CBS)) { $actual='KB5143581' }
+        $row=& $readRow $kb $actual
         if ($kb -eq $windowsKB -or $kb -eq $httpKB) {
             $isHttp=$kb -eq $httpKB
             $activeBase=if ($isHttp) { $httpBase } else { $iisBase }
             $hot=if ($isHttp) { $actual -in $httpBase.HotpatchKBs } else { $actual -in $iisBase.HotpatchKB,$iisBase.AlternateHotpatchKB }
             $row | Add-Member -NotePropertyName Hotpatch -NotePropertyValue $hot
-            if ($isHttp -and !$found) {
+            if ($isHttp -and !$row.Found) {
                 foreach ($id in $httpBase.HotpatchKBs) {
                     if ($inventory[$id].QFE -or $inventory[$id].CBS) { $row.EvidenceConflict=$true }
                 }
@@ -6397,9 +6441,20 @@ function Get-UpdateEvidence {
             # /help/5143587 and /help/5143588 require no restart. Match the exact active revision.
             # 仅在热补丁已登记且当前版本完全匹配时免除该补丁的重启要求。
             if ($row.Hotpatch) {
-                $activation=if ($actual -eq $activeBase.HotpatchKB -and $found -and !$row.Incomplete -and !$row.EvidenceConflict -and
+                $activation=if ($actual -eq $activeBase.HotpatchKB -and $row.Found -and !$row.Incomplete -and !$row.EvidenceConflict -and
                     $row.BootRelation -ne 'CONFLICT' -and $null -ne $r.UBR -and
                     "10.0.$($r.Build).$($r.UBR)" -eq $activeBase.HotpatchMinimum) { 'NOT_REQUIRED' } else { 'UNKNOWN' }
+            }
+            # A pending rollup does not undo an active, independently verified HTTP.sys fix.
+            # 仅在原始补丁与当前运行版本完全匹配，且两条登记的重启顺序均可核实时采用原始证据。
+            if ($isHttp -and $row.EvidenceKB -eq $httpBase.SupersedingKB -and $row.BootRelation -eq 'AFTER_BOOT' -and
+                "10.0.$($r.Build).$($r.UBR)" -eq $httpBase.Minimum -and ($inventory[$httpKB].QFE -or $inventory[$httpKB].CBS)) {
+                $original=& $readRow $httpKB $httpKB
+                if ($original.EvidenceKB -eq $httpKB -and (Get-RestartState @($original) $r.BootUtc $r.Pending) -eq 'VERIFIED') {
+                    $original | Add-Member -NotePropertyName Hotpatch -NotePropertyValue $false
+                    $row=$original
+                    $activation='VERIFIED'
+                }
             }
             if ($isHttp) { $r.HttpSysUpdates=@($row); $r.HttpSysRestart=$activation }
             else { $r.IISUpdates=@($row); $r.IISRestart=$activation }
@@ -9255,7 +9310,10 @@ function Write-VerdictLine($Verdict,[string]$Line) {
 
 function Add-HuntSummary($Data,$OutputFields,[switch]$English) {
     $name=if ($English) { 'HttpSysTargetKB' } else { 'HTTP.sys推荐KB' }
-    $OutputFields[$name]=$Data.Decision.HttpSys.TargetKB
+    # The target identifies the servicing branch. Only recommend an actual missing update.
+    $http=$Data.Decision.HttpSys
+    $OutputFields[$name]=if ($http.PatchState -eq 'VULNERABLE_UNPATCHED' -and
+        $http.TargetKB -in ($Data.Decision.Plan.MissingKBs -split ',\s*')) { $http.TargetKB } else { '' }
     foreach ($zh in $CveChecks.Keys) {
         $scope=$CveChecks[$zh]
         foreach ($field in $ResponseFields.Keys) {
@@ -10046,13 +10104,23 @@ function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
         if ($kb -in ($Data.Decision.IIS.ApplicableKBs -split ',\s*')) { $parts+='Windows IIS' }
         $http=$kb -eq $Data.Decision.HttpSys.TargetKB
         if ($http) { $parts+='Windows HTTP.sys' }
-        $state,$zh,$en=if ($kb -in ($plan.MissingKBs -split ',\s*')) { 'MISSING','需补装','Missing' }
+        $combined=$Data.Decision.CombinedUpdate
+        $state,$zh,$en=if ($kb -in ($plan.MissingKBs -split ',\s*')) {
+                if ($kb -eq $combined.KB) { 'MISSING',$combined.Zh,$combined.En }
+                else { 'MISSING','需补装','Missing' }
+            }
             elseif ($kb -in ($plan.UnverifiedKBs -split ',\s*')) { 'REVIEW','待核实','Review' }
+            elseif ($http -and $Data.Decision.HttpSys.PatchState -eq 'PATCHED' -and
+                $Data.Decision.IIS.PatchState -in 'PATCHED','NOT_APPLICABLE') {
+                'REGISTERED',$Data.Decision.HttpSys.Advice,$Data.Decision.HttpSys.AdviceEn
+            }
             else { 'REGISTERED','已登记，另核对生效状态','Registered. Check activation separately' }
         $guidance=if ($http -and !$Data.Decision.IIS.InstallReadiness) { $Data.Decision.HttpSys }
             elseif ($kb -in 'KB5143581','KB5143582','KB5143584') { $Data.Decision.IIS }
             elseif ($kb -eq 'KB5134786') { $Data.Decision.Framework }
         if ($guidance.InstallReadiness) {
+            $zh=$zh.TrimEnd('。')
+            $en=$en.TrimEnd('.')
             $zh+="。$(Get-NemesPrerequisiteText $Data $guidance)$($guidance.Advice)"
             $en+=". $(Get-NemesPrerequisiteText $Data $guidance -English) $($guidance.AdviceEn)"
         }
@@ -10425,7 +10493,7 @@ $(Format-CveIndicators $Data.Decision.HttpSys -Html)
 "@)
     Add-NemesReviewHtml $h $Data
     $labels=[ordered]@{
-        适用KB='适用 KB / Applicable KBs'; 实装KB='实装 KB / Observed KBs'; 修复基线='修复基线 / Fixed version'
+        适用KB='基线 KB / Baseline KBs'; 实装KB='实装 KB / Observed KBs'; 修复基线='修复基线 / Fixed version'
         实际版本='实际版本 / Observed version'; 建议='处置建议 / Next steps'
     }
     foreach ($zh in $CveChecks.Keys) {

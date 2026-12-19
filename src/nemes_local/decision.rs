@@ -38,9 +38,26 @@ fn patch_result(
         .filter(|r| r["Found"] == true)
         .filter_map(|r| r["EvidenceKB"].as_str().or_else(|| r["KB"].as_str()))
         .collect::<Vec<_>>();
-    json!({"CVE":cve,"PatchState":state,"PatchStateZh":meaning,"PatchStateEn":en(meaning),
+    let mut result = json!({"CVE":cve,"PatchState":state,"PatchStateZh":meaning,"PatchStateEn":en(meaning),
         "Restart":restart,"RestartZh":boot,"RestartEn":en(boot),"Advice":advice,"AdviceEn":en(advice),
-        "ApplicableKBs":applicable.join(","),"EvidenceKBs":evidence.join(",")})
+        "ApplicableKBs":applicable.join(","),"EvidenceKBs":evidence.join(",")});
+    if state == "PATCHED" && matches!(restart, "VERIFIED" | "NOT_REQUIRED") {
+        for row in updates {
+            if row["Found"] == true
+                && let (Some(kb), Some(actual)) = (row["KB"].as_str(), row["EvidenceKB"].as_str())
+                && !actual.is_empty()
+                && actual != kb
+            {
+                result["Advice"] = json!(format!("{actual} 已覆盖 {kb}，无需重复安装。{advice}"));
+                result["AdviceEn"] = json!(format!(
+                    "{actual} covers {kb}. No separate installation is needed. {}",
+                    en(advice)
+                ));
+                break;
+            }
+        }
+    }
+    result
 }
 
 pub(super) fn iis_scope(data: &Value) -> &'static str {
@@ -577,6 +594,55 @@ fn package_plan(data: &Value, patch: &str, iis: &Value, http: &Value) -> Value {
     plan
 }
 
+// Keep the advice tied to the exact Windows target used by the download plan.
+// A single cumulative update can cover two fixes and still need prerequisites.
+fn combined_update(data: &Value, decision: &Value) -> Option<Value> {
+    let iis = &decision["IIS"];
+    let http = &decision["HttpSys"];
+    let kb = iis["ApplicableKBs"].as_str().filter(|s| !s.is_empty())?;
+    if iis["PatchState"] != "VULNERABLE_UNPATCHED"
+        || !decision["Plan"]["MissingKBs"]
+            .as_str()?
+            .split(',')
+            .any(|id| id.trim() == kb)
+    {
+        return None;
+    }
+    let (other, original, zh, en) = if http["PatchState"] == "VULNERABLE_UNPATCHED"
+        && http["TargetKB"] == kb
+        && http["ApplicableKBs"] != kb
+    {
+        let original = http["ApplicableKBs"].as_str().filter(|s| !s.is_empty())?;
+        (
+            "CVE-2026-145705",
+            original,
+            format!(
+                "推荐 {kb}，可同时修复 IIS（CVE-2026-105519）和 HTTP.sys（CVE-2026-145705），无需另装 {original}。"
+            ),
+            format!(
+                "Use {kb} for both IIS (CVE-2026-105519) and HTTP.sys (CVE-2026-145705). No separate {original} is needed."
+            ),
+        )
+    } else if data["Build"] == 14393
+        && kb == "KB5143581"
+        && decision["Framework"]["PatchState"] == "VULNERABLE_UNPATCHED"
+        && rows(&data["Baseline"]["KBs"])
+            .iter()
+            .any(|k| k == "KB5134786")
+        && old_branch(data, "KB5134786")
+    {
+        (
+            "CVE-2026-142748",
+            "KB5134786",
+            "推荐 KB5143581，同时修复 IIS（CVE-2026-105519）和系统内置 .NET（CVE-2026-142748），无需另装 KB5134786。若使用 .NET 4.8，仍需单独核对 KB5137295。".to_owned(),
+            "Use KB5143581 for IIS (CVE-2026-105519) and in-box .NET (CVE-2026-142748). No separate KB5134786 is needed. For .NET 4.8, check KB5137295 separately.".to_owned(),
+        )
+    } else {
+        return None;
+    };
+    Some(json!({"KB":kb,"Includes":original,"CVEs":["CVE-2026-105519",other],"Zh":zh,"En":en}))
+}
+
 #[cfg(test)]
 pub(super) fn decide(data: &Value) -> Value {
     evaluate(data, &Evidence::default())
@@ -973,6 +1039,14 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
     result["HttpSys"] = http;
     result["Framework"] = framework_result(data, patch, reboot);
     result["IIS"] = iis;
+    if let Some(combined) = combined_update(data, &result) {
+        for (key, lang) in [("Advice", "Zh"), ("AdviceEn", "En")] {
+            let existing = result[key].as_str().unwrap_or_default();
+            let note = combined[lang].as_str().unwrap_or_default();
+            result[key] = json!(format!("{existing} {note}"));
+        }
+        result["CombinedUpdate"] = combined;
+    }
     for (component, trace) in [
         ("Framework", framework_trace),
         ("IIS", iis_trace),
