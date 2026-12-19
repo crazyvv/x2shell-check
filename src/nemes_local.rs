@@ -1292,8 +1292,28 @@ mod tests {
         assert_eq!(data["SummaryEn"]["Risk"], en);
         let html = fs::read_to_string(folder.path().join("report.html")).unwrap();
         let overview = html.split("</section>").next().unwrap();
-        assert!(overview.contains(zh) && overview.contains(en));
+        let (fix, audit) = overview
+            .split_once("入侵线索 / Intrusion indicators")
+            .expect("independent intrusion verdict");
+        assert!(fix.contains("漏洞修复 / Remediation"));
+        assert_eq!(data["Decision"]["RemediationVerdict"]["State"], "PASS");
+        let audit_state = match data["Decision"]["IncidentState"].as_str() {
+            Some("INCOMPLETE") => "REVIEW",
+            Some("NO_INDICATORS") => "PASS",
+            other => panic!("unexpected incident state with zero alerts: {other:?}"),
+        };
+        assert_eq!(data["Decision"]["IntrusionVerdict"]["State"], audit_state);
         let csv = fs::read_to_string(folder.path().join("summary.csv")).unwrap();
+        for (key, banner) in [("RemediationVerdict", fix), ("IntrusionVerdict", audit)] {
+            for lang in ["Zh", "En"] {
+                let label = data["Decision"][key][lang].as_str().unwrap();
+                assert!(
+                    banner.contains(label) && csv.contains(label),
+                    "{key} {lang}"
+                );
+            }
+        }
+        // The combined risk label is retained for machine-readable exports only.
         assert!(csv.contains(zh) && csv.contains(en));
     }
 
