@@ -23,6 +23,44 @@ foreach ($test in @(@(7601,3),@(9600,3),@(26100,0),@(20348,1),@(26300,3),@(28000
     Assert-OsUpdate ($null -eq (Get-IisBaseline $test[0] $test[1])) "unsupported product/build $test"
 }
 
+# Exercise the real neutral CBS package parser, including shared servicing branches.
+& {
+    function Open-NemesCbsPackages {
+        $packages=[pscustomobject]@{}
+        $packages | Add-Member ScriptMethod GetSubKeyNames { $keys }
+        $packages | Add-Member ScriptMethod OpenSubKey {
+            param($name,$write)
+            if ($write -or $name -ne $expected) { throw "unrecognized CBS package $name" }
+            $key=[pscustomobject]@{}
+            $key | Add-Member ScriptMethod GetValue { if ($args[0] -eq 'CurrentState') { $packageState } }
+            $key | Add-Member ScriptMethod Dispose {}
+            $key
+        }
+        $packages | Add-Member ScriptMethod Dispose {}
+        $packages
+    }
+    foreach ($case in @(
+        @(14393,'14393.9782.1.25','KB5134786'), @(14393,'14393.9784.1.1','KB5143581'),
+        @(17763,'17763.9623.1.32','KB5134640'), @(17763,'17763.9625.1.1','KB5143582'),
+        @(19044,'19041.7940.1.35','KB5134642'), @(19045,'19041.7943.1.1','KB5143583'),
+        @(20348,'20348.6016.1.32','KB5133464'), @(20348,'20348.6019.1.1','KB5143584'),
+        @(26100,'26100.34029.1.29','KB5134635'), @(26100,'26100.34034.1.1','KB5143580'),
+        @(26100,'26100.10248.1.23','KB5135566'), @(26200,'26100.10251.1.1','KB5143579'),
+        @(26300,'26100.10253.1.1','KB5143899'), @(28000,'28000.3779.1.27','KB5135564'),
+        @(28000,'28000.3782.1.1','KB5143578'), @(28000,'28000.3784.1.1','KB5143901')
+    )) {
+        $expected='Package_for_RollupFix~31bf3856ad364e35~amd64~~'+$case[1]
+        $keys=@($expected,$expected.Replace('amd64','arm64'),$expected.Replace('31bf','31be'),($expected+'0'))
+        $inventory=@{}; $inventory[$case[2]]=@{}
+        foreach ($packageState in 0x70,0x60,0x50) {
+            $got=@(Get-CbsInventory $inventory $null $case[0])
+            Assert-OsUpdate ($got.Count -eq 1 -and $got[0].KB -eq $case[2] -and
+                $got[0].Installed -eq ($packageState -eq 0x70) -and !$got[0].PrerequisiteIdentity) "exact rollup $case $packageState"
+        }
+        Assert-OsUpdate (@(Get-CbsInventory @{} $null $case[0]).Count -eq 0) "out of scope $case"
+    }
+}
+
 function Get-QfeInventory {
     $reads.QFE++
     foreach ($id in $inventoryIds) { [pscustomobject]@{ HotFixID=$id; InstalledOn=$qfeDay } }
@@ -55,13 +93,16 @@ function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
 }
 function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='2026-12-12',$line='4.8.1',$eventKB='',
                           [switch]$failCbs,[switch]$NoIis,[switch]$ComponentsOnly,[switch]$NoNet35,[switch]$NoFramework,
+                          $pendingFlags=@(),[switch]$unknownFlags,[switch]$notElevated,
                           $bootUtc='2026-12-14T13:00:00Z',$startUtc='2026-12-15T12:00:00Z') {
     $reads=@{QFE=0; CBS=0; WU=0; SSU=0}
     $r=New-Check
     $r.BootUtc=$bootUtc
     $r.StartUtc=$startUtc
     $r.Build=$build; $r.ProductType=$product; $r.UBR=$ubr
-    $r.Elevated=$true
+    $r.Elevated=!$notElevated
+    $r.PendingKnown=!$unknownFlags
+    $r.Pending=$pendingFlags
     $r.WebServiceInstalled=$r.IISInstalled=$r.WebRoleInstalled=(!$NoIis)
     if ($ComponentsOnly) { $r.IISInstalled=$true }
     $r.Net35Known=$true
@@ -78,10 +119,118 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     $r
 }
 
+# Reproduce a 17763 host with only update 43, then add independent servicing evidence.
+& {
+    $boot=([datetimeoffset]'2026-12-21T03:55:10.500Z').UtcDateTime
+    $start=$boot.AddMinutes(-30)
+    $finish=$boot.AddMinutes(-5)
+    $kb='KB5143582'
+    $params=@{inventoryIds=@($kb);ubr=9625;build=17763;product=3;NoFramework=$true;NoIis=$true
+        qfeDay=$finish.ToLocalTime().Date;bootUtc=$boot.ToString('o');startUtc=$boot.AddMinutes(11).ToString('o')}
+    function New-Setup($at=$finish,$id=2,$target='5112',$errorCode='0',$number=9,$identifier=$kb) {
+        $event=[pscustomobject]@{Id=$id;RecordId=$number;TimeCreated=$at;KB=$identifier;Target=$target;Code=$errorCode}
+        $event | Add-Member ScriptMethod ToXml {
+            '<Event><System><Provider Name="Microsoft-Windows-Servicing"/><Channel>Setup</Channel></System><EventData><Data Name="identifier">{0}</Data><Data Name="targetPackageState">{1}</Data><Data Name="errorCode">{2}</Data></EventData></Event>' -f $this.KB,$this.Target,$this.Code
+        }
+        $event
+    }
+    function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
+        if ($FilterHashtable.LogName -eq 'Setup') { return $setup }
+        if (12 -in $FilterHashtable.Id) {
+            return [pscustomobject]@{RecordId=239521;TimeCreated=$boot.AddTicks(2881131)}
+        }
+        $reads.WU++
+        if (!$wuId) { return }
+        $ev=[pscustomobject]@{Id=$wuId;RecordId=238331;TimeCreated=$start;KB=$kb}
+        $ev | Add-Member ScriptMethod ToXml { '<Event><EventData><Data Name="updateTitle">Windows ({0})</Data></EventData></Event>' -f $this.KB }
+        $ev
+    }
+    function Get-CbsInventory($Inventory,$StackRevision,$StackBuild) {
+        $reads.CBS++
+        if ($cbs) { [pscustomobject]@{KB=$kb;Installed=$true;At=$cbs;Day=$cbs.ToLocalTime().Date} }
+    }
+    $cbs=$setup=$null
+    $wuId=43
+    $r=Read-TestUpdates @params
+    $row=$r.HttpSysUpdates[0]
+    $r.Decision=Get-Decision $r
+    $line=Get-NemesRemediation $r
+    Assert-OsUpdate ($row.BootRelation -eq 'START_ONLY' -and !$row.EvidenceConflict -and !$row.Event19 -and
+        $row.Event43 -eq 238331 -and $row.StartedUtc -eq $start.ToString('o') -and $row.EventOrder.BootRecord -eq 239521 -and
+        $row.EventKB -eq $kb -and !$row.InstalledUtc -and $r.HttpSysRestart -eq 'UNKNOWN') 'start without a success is not a conflict'
+    Assert-OsUpdate ($line.State -eq 'REGISTERED' -and $line.Activation -eq 'REVIEW' -and
+        $line.StatusZh -eq '已安装，生效待确认' -and $r.Decision.HttpSys.PatchState -eq 'UNKNOWN' -and
+        $r.Decision.Plan.CoveredKBs -eq $kb -and $r.Decision.Plan.MissingCount -eq 0 -and
+        !$r.Decision.Plan.UnverifiedKBs -and !(Get-NemesInstallationPlan $r @()).Steps.Count -and
+        $r.PatchTimeline[0].ReasonZh.Contains('缺少本轮成功证据')) 'separate registration and activation'
+    foreach ($withoutIis in $true,$false) {
+        $absent=Read-TestUpdates @() 9622 17763 3 -NoFramework -NoIis:$withoutIis -BootUtc $params.bootUtc -StartUtc $params.startUtc
+        $plan=(Get-Decision $absent).Plan
+        Assert-OsUpdate (!$plan.MissingKBs -and $plan.UnverifiedKBs -eq $kb) "no duplicate download for an unresolved install, no IIS=$withoutIis"
+    }
+    $cbs=$finish
+    $r=Read-TestUpdates @params
+    Assert-OsUpdate ($r.HttpSysUpdates[0].Precision -eq 'CBS' -and $r.HttpSysRestart -eq 'VERIFIED') 'QFE and CBS corroborate the start'
+    foreach ($cbs in $start,$start.AddMinutes(-2),$boot,$boot.AddMinutes(1)) {
+        Assert-OsUpdate ((Read-TestUpdates @params).HttpSysRestart -eq 'UNKNOWN') 'older or postboot CBS cannot verify current retry'
+    }
+    $cbs=$null
+    $setup=New-Setup -target '0x000013f8' -errorCode '0x0'
+    foreach ($wuId in 43,0) {
+        $r=Read-TestUpdates @params
+        $row=$r.HttpSysUpdates[0]
+        Assert-OsUpdate ($r.HttpSysRestart -eq 'VERIFIED' -and $row.Precision -eq 'Servicing' -and !$row.Event19 -and
+            $row.ServicingEvent -eq 9 -and $row.ServicingUtc -eq $row.InstalledUtc -and
+            $r.PatchTimeline[0].ReasonEn.Contains('Servicing event 2 #9') -and
+            (Get-Decision $r).HttpSys.PatchState -eq 'PATCHED') "verified Setup installation $wuId"
+    }
+    $wuId=43
+    foreach ($source in 'Setup','CBS') {
+        $cbs=if ($source -eq 'CBS') { $finish }
+        $setup=if ($source -eq 'Setup') { New-Setup }
+        foreach ($guard in @(@{pendingFlags=@('WU')},@{pendingFlags=@('CBS')},@{unknownFlags=$true},@{notElevated=$true})) {
+            Assert-OsUpdate ((Read-TestUpdates @params @guard).HttpSysRestart -eq 'UNKNOWN') "$source requires admin and clear pending flags"
+        }
+    }
+    $cbs=$null
+    foreach ($setup in @(
+        (New-Setup -at $start),(New-Setup -at $boot),(New-Setup -at $boot.AddSeconds(2)),
+        (New-Setup -target 112),(New-Setup -errorCode 'unknown'),(New-Setup -identifier 'KB51435820'),
+        (New-Setup -identifier 'KB5134640'),(New-Setup -id 1),(New-Setup -id 4),
+        @((New-Setup -id 5 -number 10),(New-Setup)),@((New-Setup -number 10),(New-Setup -number 11)),
+        @((New-Setup -number 10),(New-Setup -at $finish.AddSeconds(1)))
+    )) {
+        Assert-OsUpdate ((Read-TestUpdates @params).HttpSysRestart -eq 'UNKNOWN') 'reject untrusted, stale or incomplete Setup evidence'
+    }
+    foreach ($setup in (New-Setup -id 3),(New-Setup -target 5000),(New-Setup -target 5005),(New-Setup -errorCode 1)) {
+        Assert-OsUpdate ((Read-TestUpdates @params).HttpSysUpdates[0].EvidenceConflict) 'failure or removal blocks verification'
+    }
+    $wuId=20
+    $setup=New-Setup
+    Assert-OsUpdate ((Read-TestUpdates @params).HttpSysUpdates[0].EvidenceConflict) 'Setup cannot override a failed update'
+    $wuId=0
+    $setup=New-Setup -at $boot.AddSeconds(3)
+    $params.qfeDay=$params.qfeDay.AddDays(-1)
+    Assert-OsUpdate ((Read-TestUpdates @params).HttpSysRestart -eq 'UNKNOWN') 'later Setup invalidates older date-only registration'
+    # Repeat the direct, corroborated install on every supported OS family.
+    $wuId=43
+    foreach ($os in @(@(14393,3),@(17763,2),@(19044,1),@(19045,1),@(20348,3),@(26100,3),
+            @(26100,1),@(26200,1),@(26300,1),@(28000,1))) {
+        $base=Get-IisBaseline $os[0] $os[1]
+        $kb=$base.KBs[0]
+        $setup=New-Setup
+        $r=Read-TestUpdates @($kb) ([int]$base.Minimum.Split('.')[-1]) $os[0] $os[1] -NoFramework `
+            -QfeDay $finish.ToLocalTime().Date -BootUtc $params.bootUtc -StartUtc $params.startUtc
+        Assert-OsUpdate ($r.IISRestart -eq 'VERIFIED' -and $r.IISUpdates[0].Precision -eq 'Servicing' -and
+            ($os[0] -eq 14393 -or $r.HttpSysRestart -eq 'VERIFIED')) "cross-version Setup evidence $os"
+    }
+}
+
 & {
     # The latest kernel event is from a previous session, 34 seconds before success.
     $marker=[pscustomobject]@{RecordId=200;TimeCreated=([datetimeoffset]'2026-12-16T02:00:00+08:00').UtcDateTime}
     function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
+        if ($FilterHashtable.LogName -eq 'Setup') { return }
         if (12 -in $FilterHashtable.Id) { return $marker }
         $reads.WU++
         foreach ($record in @(19,300,'2026-12-16T02:00:34+08:00'),@(43,100,'2026-12-11T12:00:00+08:00')) {

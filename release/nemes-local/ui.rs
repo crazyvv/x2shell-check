@@ -875,9 +875,14 @@ fn update_text(lang: Lang, data: &Value, update: &Value) -> String {
         ("QfeDate", "QFE 日期 / Date"),
         ("CbsDate", "CBS 日期 / Date"),
     ] {
-        if key == "InstalledUtc" && update["Precision"] != "Event19" {
-            continue;
-        }
+        let title = match (key, update["Precision"].as_str()) {
+            ("InstalledUtc", Some("Servicing")) => {
+                "组件维护事件 2 安装时间 / Servicing event 2 installation UTC"
+            }
+            ("InstalledUtc", Some("Event19")) => title,
+            ("InstalledUtc", _) => continue,
+            _ => title,
+        };
         if let Some(value) = update[key].as_str() {
             lines.push(format!("{}    {value}", tr(lang, title)));
         }
@@ -2393,6 +2398,14 @@ fn patch_status(data: &Value, update: &Value, lang: Lang) -> String {
     field(lang, update, "Status")
 }
 
+fn installed_tone(update: &Value) -> u32 {
+    match update["Activation"].as_str() {
+        Some("VERIFIED") => desk::Tone::Pass.colors().0,
+        Some("PENDING") => RED,
+        _ => OCHRE,
+    }
+}
+
 fn table<const N: usize>(cells: [String; N], tone: u32, header: bool) -> Div {
     let mut line = row()
         .items_start()
@@ -2534,15 +2547,11 @@ impl Dashboard {
                 let (tone, action) = match status {
                     desk::PatchAction::Download => (RED, Action::Packages(Job::Remediation(index))),
                     desk::PatchAction::Downloaded => (RED, Action::OpenPatch(index)),
-                    desk::PatchAction::Installed | desk::PatchAction::Satisfied => {
-                        let verified = status == desk::PatchAction::Satisfied
-                            || data["Decision"]["RemediationVerdict"]["State"] == "PASS";
-                        let tone = if verified {
-                            desk::Tone::Pass.colors().0
-                        } else {
-                            INK
-                        };
-                        (tone, Action::PatchStatus(index))
+                    desk::PatchAction::Installed => {
+                        (installed_tone(update), Action::PatchStatus(index))
+                    }
+                    desk::PatchAction::Satisfied => {
+                        (desk::Tone::Pass.colors().0, Action::PatchStatus(index))
                     }
                     desk::PatchAction::Pending | desk::PatchAction::Review => {
                         (OCHRE, Action::PatchStatus(index))
@@ -3116,6 +3125,20 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn installed_action_is_independent_of_activation_tone() {
+        for (activation, tone) in [
+            ("REVIEW", OCHRE),
+            ("PENDING", RED),
+            ("VERIFIED", desk::Tone::Pass.colors().0),
+        ] {
+            let row = json!({"KB":"KB5143582","EvidenceKB":"KB5143582",
+                "State":"REGISTERED","Activation":activation});
+            assert_eq!(desk::patch_action(&row).caption(Lang::Zh), "已安装");
+            assert_eq!(installed_tone(&row), tone);
+        }
+    }
+
+    #[test]
     fn prerequisite_rows_keep_their_own_role_and_status() {
         let data = json!({"Build":17763, "Decision":{"IIS":{"InstallReadiness":"NEEDS_SSU"}}});
         let prerequisite = json!({"KB":"KB5005112","Prerequisite":true,
@@ -3458,6 +3481,14 @@ mod tests {
         );
         assert!(view.contains("同一天 / Same day") && view.contains("2026-12-16"));
         assert!(!view.contains("Success UTC"));
+        let servicing = update_text(
+            Lang::Both,
+            &data,
+            &json!({"Precision":"Servicing","InstalledUtc":"2026-12-21T03:00:00Z"}),
+        );
+        assert!(
+            servicing.contains("Servicing event 2") && servicing.contains("2026-12-21T03:00:00Z")
+        );
         assert_eq!(status_tone(&json!("MALICIOUS_FILE")), RED);
         assert_eq!(status_tone(&json!("PATCHED_PENDING_RESTART")), RED);
         assert_eq!(status_tone(&json!("BLOCKED")), OCHRE);

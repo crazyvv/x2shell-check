@@ -86,6 +86,15 @@ pub(super) fn iis_scope(data: &Value) -> &'static str {
     }
 }
 
+// An unmatched start can be a servicing operation still in progress. Never
+// turn it into a missing package just because the inventory isn't updated yet.
+fn confirmed_missing(row: &Value) -> bool {
+    row["Found"] == false
+        && row["Incomplete"] == false
+        && row["EvidenceConflict"] == false
+        && row["BootRelation"] != "START_ONLY"
+}
+
 fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
     let advice = match state {
         "NOT_APPLICABLE" => "未安装 .NET Framework，本项无需安装补丁或重启。",
@@ -109,12 +118,9 @@ fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
         && data["Elevated"] == true
         && rows(&base["KBs"]).iter().any(|kb| kb == "KB5134786")
         && old_branch(data, "KB5134786")
-        && rows(&data["Updates"]).iter().any(|row| {
-            row["KB"] == "KB5134786"
-                && row["Found"] == false
-                && row["Incomplete"] == false
-                && row["EvidenceConflict"] == false
-        }))
+        && rows(&data["Updates"])
+            .iter()
+            .any(|row| row["KB"] == "KB5134786" && confirmed_missing(row)))
     .then(|| prerequisites(data, "KB5134786"))
     .flatten();
     let advice = readiness.as_ref().map_or(advice, |ready| ready.advice);
@@ -304,10 +310,8 @@ fn iis_result(data: &Value) -> Value {
         let components_only = scope == "NOT_APPLICABLE" && data["IISInstalled"] == true;
         let reference = &data["IISMaintenance"];
         let reliable = reference["Incomplete"] == false && reference["EvidenceConflict"] == false;
-        let recommend = components_only
-            && reliable
-            && reference["Found"] == false
-            && reference["BelowBaseline"] == true;
+        let recommend =
+            components_only && confirmed_missing(reference) && reference["BelowBaseline"] == true;
         let advice = if recommend {
             "仅检出 IIS 组件，未安装 Web 角色和 W3SVC。不涉及此漏洞，建议升级适用的 Windows 安全补丁。"
         } else if components_only && reliable && reference["Found"] == true {
@@ -417,7 +421,7 @@ fn windows_result(data: &Value, http: bool) -> Value {
         && (row["Hotpatch"] == true) == hot
         && row["EvidenceConflict"] == false
         && row["Incomplete"] == false;
-    let restart = if !valid || data["Elevated"] != true {
+    let restart = if !valid || data["Elevated"] != true || row["BootRelation"] == "START_ONLY" {
         "UNKNOWN"
     } else {
         match (hot, activation.as_str(), row["BootRelation"].as_str()) {
@@ -427,8 +431,7 @@ fn windows_result(data: &Value, http: bool) -> Value {
             _ => "UNKNOWN",
         }
     };
-    let missing =
-        row["Found"] == false && row["EvidenceConflict"] == false && row["Incomplete"] == false;
+    let missing = confirmed_missing(row);
     let (state, advice) = if data["Elevated"] != true {
         (
             "UNKNOWN",
@@ -489,6 +492,16 @@ fn windows_result(data: &Value, http: bool) -> Value {
     };
     let advice = readiness.as_ref().map_or(advice, |ready| ready.advice);
     let mut result = patch_result(cve, state, restart, advice, base, updates);
+    if state == "UNKNOWN" && restart == "UNKNOWN" && valid && !hot && data["Elevated"] == true {
+        let title = "已安装，生效待确认";
+        result["PatchStateZh"] = json!(title);
+        result["PatchStateEn"] = json!(en(title));
+        if row["BootRelation"] == "START_ONLY" {
+            let note = "仅见安装开始事件 43，未核实本轮安装完成时间。请核对组件维护记录，无需仅因此重装或再次重启。";
+            result["Advice"] = json!(note);
+            result["AdviceEn"] = json!(en(note));
+        }
+    }
     if let Some(ready) = readiness {
         ready.add_to(&mut result);
     }
@@ -575,7 +588,7 @@ fn package_plan(data: &Value, patch: &str, iis: &Value, http: &Value) -> Value {
             } else {
                 old_branch(data, kb)
             };
-            if reliable && row["Found"] == false && outdated {
+            if data["Elevated"] == true && confirmed_missing(row) && outdated {
                 missing.push(kb);
             } else {
                 unverified.push(kb);
@@ -1264,6 +1277,43 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_retry_neither_proves_activation_nor_queues_a_reinstall() {
+        let mut d = verified();
+        d["IISUpdates"][0]["BootRelation"] = json!("START_ONLY");
+        d["IISRestart"] = json!("UNKNOWN");
+        let result = decide(&d);
+        assert_eq!(result["IIS"]["PatchState"], "UNKNOWN");
+        assert_eq!(result["IIS"]["PatchStateZh"], "已安装，生效待确认");
+        assert_eq!(
+            result["IIS"]["PatchStateEn"],
+            "Installed. Activation needs review."
+        );
+        assert!(
+            result["IIS"]["AdviceEn"]
+                .as_str()
+                .unwrap()
+                .contains("event 43")
+        );
+        assert_eq!(result["Plan"]["CoveredKBs"], "KB5143582");
+        assert_eq!(result["Plan"]["MissingKBs"], "");
+        assert_eq!(result["RemediationVerdict"]["State"], "REVIEW");
+        d["UBR"] = json!(107);
+        d["IISUpdates"][0]["Found"] = json!(false);
+        d["IISUpdates"][0]["EvidenceKB"] = Value::Null;
+        let unknown = decide(&d);
+        assert_eq!(unknown["IIS"]["PatchState"], "UNKNOWN");
+        assert!(unknown["IIS"]["InstallReadiness"].is_null());
+        assert_eq!(unknown["Plan"]["CoveredKBs"], "");
+        assert_eq!(unknown["Plan"]["MissingKBs"], "");
+        assert!(
+            unknown["Plan"]["UnverifiedKBs"]
+                .as_str()
+                .unwrap()
+                .contains("KB5143582")
+        );
+    }
+
+    #[test]
     fn server_2019_version_prerequisites_do_not_decide_patch_status() {
         let mut d = verified();
         assert!(decide(&d)["IIS"]["InstallReadiness"].is_null());
@@ -1663,6 +1713,11 @@ mod tests {
         assert_eq!(only_net["Plan"]["MissingKBs"], "KB5134786");
         assert_eq!(only_net["Plan"]["UnverifiedKBs"], "KB5137295");
         assert!(only_net["Plan"]["MissingCount"].is_null());
+        d["Updates"][1]["BootRelation"] = json!("START_ONLY");
+        let waiting = decide(&d);
+        assert!(waiting["Framework"]["InstallReadiness"].is_null());
+        assert_eq!(waiting["Plan"]["MissingKBs"], "");
+        d["Updates"][1]["BootRelation"] = Value::Null;
         d["Updates"][1]["Incomplete"] = json!(true);
         assert_eq!(decide(&d)["Plan"]["MissingKBs"], "");
         assert!(decide(&d)["Framework"]["InstallReadiness"].is_null());

@@ -618,6 +618,18 @@ impl HttpBaseline {
             .find(registered)
             .unwrap_or(self.original);
         let mut row = read(chosen.0);
+        // Before registration appears, a start or failed attempt for the actual
+        // download target still rules out a confirmed missing update.
+        if chosen == self.original
+            && !registered(&chosen)
+            && row["EvidenceConflict"] == false
+            && row["Event43"].is_null()
+        {
+            let target = read(self.rollup.standard.0);
+            if target["BootRelation"] == "START_ONLY" || target["EvidenceConflict"] == true {
+                row = target;
+            }
+        }
         // A post-boot rollup still needs a reboot for IIS. It does not undo
         // an independently verified HTTP.sys fix on the exact running build.
         // update_row suppresses boot ordering for incomplete or conflicting evidence.
@@ -729,6 +741,7 @@ impl WindowsBaseline {
             && row["Incomplete"] == false
             && row["EvidenceConflict"] == false
             && row["BootRelation"] != "CONFLICT"
+            && row["BootRelation"] != "START_ONLY"
         {
             "NOT_REQUIRED"
         } else {
@@ -753,6 +766,8 @@ fn parent_kb(build: u32, kb: &str) -> Option<&'static str> {
 
 #[derive(Default, Clone, Copy)]
 struct Registration {
+    // Supplementary proof requires a privileged scan and readable, clear reboot flags.
+    allow_supplement: bool,
     qfe: bool,
     cbs: bool,
     qfe_day: Option<NaiveDate>,
@@ -871,6 +886,37 @@ fn prerequisite_kb(identity: &str, suffix: &str) -> Option<&'static str> {
     }
 }
 
+// Neutral x64 Package_for_RollupFix versions from the December 2026
+// WSUS offline catalog (through 20348) and the MSUs' LCUCompDB metadata
+// (26100 and newer). The servicing branch can differ from the OS build:
+// 19044/19045 use 19041, and 26200/26300 use the client 26100 packages.
+// Only look up the result in the host's applicable inventory. Never infer
+// a hotpatch, a later LCU, or a KB from the first two version fields.
+fn rollup_kb(identity: &str, suffix: &str) -> Option<&'static str> {
+    if identity != "PACKAGE_FOR_ROLLUPFIX" {
+        return None;
+    }
+    match suffix.strip_prefix("31bf3856ad364e35~amd64~~")? {
+        "14393.9782.1.25" => Some("KB5134786"),
+        "14393.9784.1.1" => Some("KB5143581"),
+        "17763.9623.1.32" => Some("KB5134640"),
+        "17763.9625.1.1" => Some("KB5143582"),
+        "19041.7940.1.35" => Some("KB5134642"),
+        "19041.7943.1.1" => Some("KB5143583"),
+        "20348.6016.1.32" => Some("KB5133464"),
+        "20348.6019.1.1" => Some("KB5143584"),
+        "26100.34029.1.29" => Some("KB5134635"),
+        "26100.34034.1.1" => Some("KB5143580"),
+        "26100.10248.1.23" => Some("KB5135566"),
+        "26100.10251.1.1" => Some("KB5143579"),
+        "26100.10253.1.1" => Some("KB5143899"),
+        "28000.3779.1.27" => Some("KB5135564"),
+        "28000.3782.1.1" => Some("KB5143578"),
+        "28000.3784.1.1" => Some("KB5143901"),
+        _ => None,
+    }
+}
+
 pub(super) fn visit_cbs<T>(
     inventory: &mut HashMap<String, T>,
     mut stack: Option<(u32, &mut ServicingStack)>,
@@ -904,6 +950,7 @@ pub(super) fn visit_cbs<T>(
         }
         let prerequisite = prerequisite_kb(&upper, &suffix);
         let Some(item) = prerequisite
+            .or_else(|| rollup_kb(&upper, &suffix))
             .or_else(|| {
                 upper.strip_prefix("PACKAGE_FOR_").filter(|code| {
                     !matches!(
@@ -959,6 +1006,7 @@ fn machine(s: &mut Scan, wmi: Option<&WMIConnection>) -> Option<DateTime<Utc>> {
     if !admin {
         s.gap("Host", "当前未提权，使用管理员权限复查");
     }
+    s.data["PendingKnown"] = json!(true);
     for (label, key) in [
         ("CBS", format!(r"{CBS}\RebootPending")),
         (
@@ -970,11 +1018,14 @@ fn machine(s: &mut Scan, wmi: Option<&WMIConnection>) -> Option<DateTime<Utc>> {
         match reg_exists(&key) {
             Ok(true) => s.push("Pending", json!(label)),
             Ok(false) => {}
-            Err(_) => s.gap_en(
-                "Host",
-                "系统重启标志不可读",
-                "Could not read system restart indicators.",
-            ),
+            Err(_) => {
+                s.data["PendingKnown"] = json!(false);
+                s.gap_en(
+                    "Host",
+                    "系统重启标志不可读",
+                    "Could not read system restart indicators.",
+                );
+            }
         }
     }
     let info = wmi?.raw_query::<OsInfo>("SELECT Caption,Version,BuildNumber,ProductType,LastBootUpTime FROM Win32_OperatingSystem")
@@ -1206,17 +1257,20 @@ fn update_events<'a>(
     result.boot_record = boot_record;
     // A new retry or failed installation supersedes the older success as
     // evidence of the latest operation. Do not reuse an earlier attempt's start.
-    if last.id != 19
+    if last.id == 20
         || last.record == 0
         || relevant.iter().any(|e| e.at > last.at)
+        || (last.id == 43 && !title_has(last, kb))
         || (!title_has(last, kb) && day != Some(last.at.with_timezone(&Local).date_naive()))
     {
         result.conflict = true;
         return result;
     }
-    result.success = Some(last);
+    if last.id == 19 {
+        result.success = Some(last);
+    }
     // Event 12 may be missing for the current boot. Never combine a previous
-    // session's record ID with WMI's timestamp. Require a dated direct success
+    // session's record ID with WMI's timestamp. Require a dated direct event
     // on an earlier day, with a five-minute guard around midnight/boot skew.
     result.earlier_boot = boot.zip(boot_record).is_some_and(|(t, b)| {
         let end_day = last.at.with_timezone(&Local).date_naive();
@@ -1235,6 +1289,12 @@ fn update_events<'a>(
     };
     if crosses_boot(last) {
         result.conflict = true;
+        return result;
+    }
+    // A direct start without a later success is incomplete, not contradictory.
+    // Never pair this attempt with an older success (even for the same KB).
+    if last.id == 43 {
+        result.start = Some(last);
         return result;
     }
     let guid = last.get("updateGuid").trim();
@@ -1341,6 +1401,7 @@ fn update_row(
         .unwrap_or(kb);
     let registration = inventory.get(actual).copied().unwrap_or_default();
     let Registration {
+        allow_supplement,
         qfe,
         cbs,
         qfe_day,
@@ -1355,7 +1416,7 @@ fn update_row(
     let found = (qfe || cbs) && !conflict;
     let started = timeline.start.map(|e| e.at);
     let ended = timeline.success.map(|e| e.at);
-    let event_kb = timeline.success.and_then(|e| {
+    let event_kb = timeline.success.or(timeline.start).and_then(|e| {
         if title_has(e, actual) {
             Some(actual)
         } else {
@@ -1379,6 +1440,40 @@ fn update_row(
             .zip(ended)
             .zip(cbs_at)
             .is_some_and(|((b, end), at)| (at < b) != (end < b));
+    let start_only = started.is_some() && ended.is_none();
+    // Setup and System have independent record sequences. Compare timestamps
+    // across channels, and never reuse a pre-retry or a different KB's event.
+    let servicing = events
+        .iter()
+        .filter(|e| {
+            e.channel == "Servicing" && e.get("packageIdentifier").eq_ignore_ascii_case(actual)
+        })
+        .max_by_key(|e| e.record);
+    let relevant_service = servicing.filter(|e| ended.or(started).is_none_or(|last| e.at >= last));
+    let failed = relevant_service
+        .is_some_and(|e| e.id == 3 || e.get("failed") == "true" || e.get("removed") == "true");
+    let conflict_evidence = conflict || timeline.conflict || invalid_time || failed;
+    let can_supplement = allow_supplement
+        && found
+        && complete
+        && qfe
+        && qfe_day.is_some()
+        && !conflict_evidence
+        && ended.is_none()
+        && boot.is_some_and(|b| b <= now)
+        && cbs_at.is_none_or(|at| {
+            started.is_none_or(|start| at > start) && boot.is_some_and(|b| at < b)
+        });
+    let service_success = relevant_service.filter(|e| {
+        can_supplement
+            && e.id == 2
+            && e.record > 0
+            && e.get("installed") == "true"
+            && e.at >= release
+            && boot.is_some_and(|b| e.at < b)
+            && started.is_none_or(|at| e.at > at)
+            && Some(e.at.with_timezone(&Local).date_naive()) == qfe_day
+    });
     let corroborated = cbs_at.filter(|&at| {
         found
             && complete
@@ -1386,19 +1481,40 @@ fn update_row(
             && cbs
             && qfe_day == cbs_day
             && qfe_day.is_some()
-            && !invalid_time
-            && !timeline.conflict
+            && !conflict_evidence
             && ended.is_none()
+            && if start_only {
+                can_supplement && relevant_service.is_none()
+            } else {
+                relevant_service.is_none_or(|e| e.at < at)
+            }
             && boot.is_some_and(|b| {
-                at < b && b <= now && day == Some(b.with_timezone(&Local).date_naive())
+                at < b
+                    && b <= now
+                    && (start_only || day == Some(b.with_timezone(&Local).date_naive()))
             })
     });
+    let installed = ended
+        .or_else(|| service_success.map(|e| e.at))
+        .or(corroborated);
     // A bundle title identifies the rollup only. Its exact time cannot
     // establish when this child package was installed on the boot date.
     let bundle_only = event_kb.is_some() && event_kb != Some(actual);
-    let relation = if conflict || timeline.conflict || invalid_time {
+    let relation = if conflict_evidence {
         "CONFLICT"
-    } else if !found || !complete {
+    } else if start_only && installed.is_none() {
+        "START_ONLY"
+    } else if !found
+        || !complete
+        || (installed.is_none()
+            && relevant_service.is_some_and(|e| {
+                day.zip(boot).is_some_and(|(d, b)| {
+                    d < b.with_timezone(&Local).date_naive()
+                        && d < e.at.with_timezone(&Local).date_naive()
+                })
+            }))
+    {
+        // A later servicing attempt makes an older day-only registration inconclusive.
         "TIME_UNKNOWN"
     } else if day.is_none() && ended.is_some() {
         // An exact, current QFE registration can lack InstalledOn. update_events
@@ -1421,10 +1537,12 @@ fn update_row(
     {
         "BUNDLE_ONLY"
     } else {
-        boot_relation(now, boot, day, started, ended.or(corroborated))
+        boot_relation(now, boot, day, started, installed)
     };
     let precision = if ended.is_some() {
         "Event19"
+    } else if service_success.is_some() {
+        "Servicing"
     } else if corroborated.is_some() {
         "CBS"
     } else if day.is_some() {
@@ -1443,12 +1561,17 @@ fn update_row(
     // inventory must never be serialized as an exact midnight installation.
     let mut row = json!({
         "KB":kb, "EvidenceKB":found.then_some(actual),"CurrentState":current,
-        "EvidenceConflict":conflict || timeline.conflict || invalid_time,"Incomplete":!complete,
+        "EvidenceConflict":relation == "CONFLICT","Incomplete":!complete,
         "EventKB":event_kb,"Found":found,"QFE":qfe,"QfeDate":qfe_day,"CBS":cbs,"CbsDate":cbs_day,
-        "CbsInstalledUtc":cbs_at,"StartedUtc":started,"InstalledUtc":ended.or(corroborated),"Precision":precision,"BootRelation":relation,
+        "CbsInstalledUtc":cbs_at,"StartedUtc":started,"InstalledUtc":installed,"Precision":precision,"BootRelation":relation,
         "Event19":timeline.success.map(|e| e.record),"Event43":timeline.start.map(|e| e.record),
     });
-    if timeline.conflict || timeline.earlier_boot {
+    if let Some(event) = servicing {
+        row["ServicingEvent"] = json!(event.record);
+        row["ServicingId"] = json!(event.id);
+        row["ServicingUtc"] = json!(event.at);
+    }
+    if timeline.conflict || timeline.earlier_boot || start_only {
         row["EventOrder"] = json!({
             "LatestId":timeline.latest.map(|e| e.id),
             "LatestRecord":timeline.latest.map(|e| e.record),
@@ -1545,6 +1668,12 @@ fn updates(
         );
     } else if check_stack {
         s.data["ServicingStackRevision"] = json!(stack.installed());
+    }
+    let allow_supplement = s.data["Elevated"] == true
+        && s.data["PendingKnown"] == true
+        && s.data["Pending"].as_array().is_some_and(Vec::is_empty);
+    for item in inventory.values_mut() {
+        item.allow_supplement = allow_supplement;
     }
     // Share the raw inventory and System log only. Missing .NET registrations
     // must not make an independently verified OS update inconclusive, or vice versa.
@@ -1840,6 +1969,14 @@ fn patch_timeline(data: &Value) -> Value {
                     en.push_str(&format!(" · {us} event 12 #{number} {at}"));
                 }
             }
+            if let (Some(id), Some(number), Some(at)) = (
+                row["ServicingId"].as_u64(),
+                row["ServicingEvent"].as_u64(),
+                row["ServicingUtc"].as_str(),
+            ) {
+                zh.push_str(&format!(" · 组件维护事件 {id} #{number} {at}"));
+                en.push_str(&format!(" · Servicing event {id} #{number} {at}"));
+            }
             timeline.push(json!({"CVE":cve,"KB":kb,"EvidenceKB":row["EvidenceKB"],"Source":step,
                 "BootRelation":reason,"InstalledUtc":row["InstalledUtc"], "BootUtc":data["BootUtc"],
                 "ReasonZh":format!("{key} · 安装记录 {} · 启动 {boot} · {zh}",date.replace("(local)","(本地)")),
@@ -2021,6 +2158,63 @@ mod tests {
             ] {
                 assert_eq!(prerequisite_kb(id, &bad), None);
             }
+        }
+    }
+
+    #[test]
+    fn rollups_require_an_exact_neutral_identity_for_each_servicing_branch() {
+        let id = "PACKAGE_FOR_ROLLUPFIX";
+        for (build, product, version, kb) in [
+            (14393, 3, "14393.9782.1.25", "KB5134786"),
+            (14393, 3, "14393.9784.1.1", "KB5143581"),
+            (17763, 3, "17763.9623.1.32", "KB5134640"),
+            (17763, 3, "17763.9625.1.1", "KB5143582"),
+            (19044, 1, "19041.7940.1.35", "KB5134642"),
+            (19045, 1, "19041.7943.1.1", "KB5143583"),
+            (20348, 2, "20348.6016.1.32", "KB5133464"),
+            (20348, 3, "20348.6019.1.1", "KB5143584"),
+            (26100, 3, "26100.34029.1.29", "KB5134635"),
+            (26100, 2, "26100.34034.1.1", "KB5143580"),
+            (26100, 1, "26100.10248.1.23", "KB5135566"),
+            (26200, 1, "26100.10251.1.1", "KB5143579"),
+            (26300, 1, "26100.10253.1.1", "KB5143899"),
+            (28000, 1, "28000.3779.1.27", "KB5135564"),
+            (28000, 1, "28000.3782.1.1", "KB5143578"),
+            (28000, 1, "28000.3784.1.1", "KB5143901"),
+        ] {
+            let suffix = format!("31bf3856ad364e35~amd64~~{version}");
+            assert_eq!(rollup_kb(id, &suffix), Some(kb));
+            assert_eq!(prerequisite_kb(id, &suffix), None);
+            assert_eq!(rollup_kb("PACKAGE_FOR_DOTNETROLLUP", &suffix), None);
+            for invalid in [
+                suffix.replace("amd64", "arm64"),
+                suffix.replace("31bf", "0000"),
+                suffix.replace("~~", "~en-us~"),
+                format!("{suffix}0"),
+            ] {
+                assert_eq!(rollup_kb(id, &invalid), None, "{invalid}");
+            }
+            if let Some(http) = http_baseline(build, product) {
+                let revision = u32::from(parse_version(version).unwrap()[1]);
+                assert!(http.keys().any(|u| u == (kb, revision)));
+                if build == 26100 {
+                    let other = http_baseline(build, if product == 1 { 3 } else { 1 }).unwrap();
+                    assert!(!other.keys().any(|u| u.0 == kb));
+                }
+            }
+        }
+        for invalid in [
+            "17763.9625",
+            "17763.9625.1.2",
+            "17763.7558.1.16",
+            "26100.33922.1.1",
+            "26200.10251.1.1",
+            "19045.7943.1.1",
+        ] {
+            assert_eq!(
+                rollup_kb(id, &format!("31bf3856ad364e35~amd64~~{invalid}")),
+                None
+            );
         }
     }
 
@@ -2406,7 +2600,10 @@ mod tests {
         for id in [20, 43] {
             events.push(event(id, 301, "20261216020500.000000+480"));
             let blocked = read(&events).1;
-            assert_eq!(blocked["BootRelation"], "CONFLICT");
+            assert_eq!(
+                blocked["BootRelation"],
+                if id == 20 { "CONFLICT" } else { "START_ONLY" }
+            );
             assert_eq!(blocked["EventOrder"]["LatestId"], id);
             assert!(blocked["Event19"].is_null());
             events.pop();
@@ -2418,6 +2615,143 @@ mod tests {
         assert_eq!(read(&events).1["BootRelation"], "CONFLICT");
         events[1].record = 400;
         assert_eq!(read(&events).1["BootRelation"], "BEFORE_BOOT");
+    }
+
+    #[test]
+    fn installation_start_needs_independent_completion_before_boot() {
+        let boot = "2026-12-21T03:55:10.500Z".parse::<DateTime<Utc>>().unwrap();
+        let now = boot + Duration::minutes(12);
+        for (build, product) in [
+            (14393, 3),
+            (17763, 3),
+            (19044, 1),
+            (19045, 1),
+            (20348, 2),
+            (26100, 3),
+            (26100, 1),
+            (26200, 1),
+            (26300, 1),
+            (28000, 1),
+        ] {
+            let base = iis_baseline(build, product).unwrap();
+            let (kb, ubr) = base.standard;
+            let completion = boot - Duration::minutes(3);
+            let day = completion.with_timezone(&Local).date_naive();
+            let mut reg = Registration {
+                allow_supplement: true,
+                ..Default::default()
+            };
+            reg.add_qfe(kb, &day.to_string(), now);
+            let start = || Event {
+                channel: "Update".into(),
+                id: 43,
+                record: 238331,
+                at: boot - Duration::minutes(8),
+                fields: HashMap::from([("updateTitle".into(), format!("Windows ({kb})"))]),
+            };
+            let kernel = || Event {
+                channel: "Boot".into(),
+                id: 12,
+                record: 239521,
+                at: boot + Duration::nanoseconds(288113100),
+                fields: HashMap::new(),
+            };
+            let setup = |id, record, at| Event {
+                channel: "Servicing".into(),
+                id,
+                record,
+                at,
+                fields: HashMap::from([
+                    ("packageIdentifier".into(), kb.to_owned()),
+                    ("installed".into(), (id == 2).to_string()),
+                ]),
+            };
+            let success = || setup(2, 15, completion);
+            let read = |reg, events: &[Event], complete| {
+                let inv = HashMap::from([(kb.to_owned(), reg)]);
+                base.evidence(build, &inv, events, Some(boot), now, complete)
+            };
+            if let Some(http) = http_baseline(build, product) {
+                let (_, row) = http.evidence(None, &HashMap::new(), |id| {
+                    update_row(
+                        id,
+                        build,
+                        &HashMap::new(),
+                        &[start(), kernel()],
+                        Some(boot),
+                        now,
+                        true,
+                    )
+                });
+                assert_eq!(row["KB"], http.original.0);
+                assert!(row["EvidenceKB"].is_null());
+                assert_eq!(row["EventKB"], kb);
+                assert_eq!(row["BootRelation"], "START_ONLY");
+            }
+            let row = read(reg, &[start(), kernel()], true);
+            assert_eq!(row["CurrentState"], "INSTALLED");
+            assert_eq!(row["Event43"], 238331);
+            assert_eq!(row["EventOrder"]["BootRecord"], 239521);
+            assert_eq!(row["BootRelation"], "START_ONLY");
+            assert_eq!(row["EvidenceConflict"], false);
+            assert_eq!(base.restart(&row, Some(ubr)), "UNKNOWN");
+            assert!(row["InstalledUtc"].is_null());
+            let msg = patch_timeline(&json!({"IISUpdates":[row],"BootUtc":boot}));
+            assert!(
+                msg[0]["ReasonZh"]
+                    .as_str()
+                    .unwrap()
+                    .contains("缺少本轮成功证据")
+            );
+
+            let events = [success(), kernel(), start()];
+            let verified = read(reg, &events, true);
+            assert_eq!(verified["Precision"], "Servicing");
+            assert_eq!(verified["ServicingEvent"], 15);
+            assert!(verified["Event19"].is_null());
+            assert_eq!(base.restart(&verified, Some(ubr)), "VERIFIED");
+            assert_eq!(read(reg, &[success()], true)["BootRelation"], "BEFORE_BOOT");
+            assert_ne!(read(reg, &events, false)["BootRelation"], "BEFORE_BOOT");
+            let mut cbs = reg;
+            cbs.add_cbs(true, Some(completion));
+            let row = read(cbs, &[start(), kernel()], true);
+            assert_eq!(row["Precision"], "CBS");
+            assert_eq!(base.restart(&row, Some(ubr)), "VERIFIED");
+            cbs.allow_supplement = false;
+            assert_eq!(read(cbs, &events, true)["BootRelation"], "START_ONLY");
+            assert_eq!(read(cbs, &[start()], true)["BootRelation"], "START_ONLY");
+            let mut wrong = success();
+            wrong
+                .fields
+                .insert("packageIdentifier".into(), format!("{kb}0"));
+            for invalid in [
+                wrong,
+                setup(2, 16, start().at),
+                setup(2, 16, boot),
+                setup(2, 16, now),
+            ] {
+                assert_eq!(
+                    read(reg, &[start(), invalid], true)["BootRelation"],
+                    "START_ONLY"
+                );
+            }
+            for newer in [
+                setup(3, 16, completion + Duration::seconds(1)),
+                setup(1, 17, completion + Duration::minutes(1)),
+            ] {
+                let blocked = read(reg, &[start(), success(), newer], true);
+                assert_ne!(blocked["BootRelation"], "BEFORE_BOOT");
+            }
+            let mut rollback = setup(2, 16, boot);
+            rollback.fields = HashMap::from([
+                ("packageIdentifier".into(), kb.into()),
+                ("removed".into(), "true".into()),
+            ]);
+            assert_eq!(
+                read(reg, &[start(), success(), rollback], true)["BootRelation"],
+                "CONFLICT"
+            );
+        }
     }
 
     #[test]
@@ -2882,7 +3216,10 @@ mod tests {
             record(43, 3, "KB51372890", a, "3"),
         ];
         let timeline = |events: &[Event]| update_events(events, kb, None, None, None).conflict;
-        assert!(timeline(&events));
+        let retry = update_events(&events, kb, None, None, None);
+        assert!(!retry.conflict);
+        assert!(retry.success.is_none());
+        assert_eq!(retry.start.unwrap().record, 9);
         events[0].at = events[1].at;
         events[0].record = 7;
         assert!(timeline(&events));

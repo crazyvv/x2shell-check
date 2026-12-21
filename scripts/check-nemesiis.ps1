@@ -356,11 +356,12 @@ $NemesLabelsZh = [ordered]@{
         DATE_AFTER_BOOT='仅有启动日之后的安装日期，缺少开始时间'
         REGISTRATION_UNDATED='当前安装日期未核实，无法关联历史成功事件'
         BUNDLE_ONLY='只有总包事件，无法确定子包安装顺序'
+        START_ONLY='仅有安装开始记录，缺少本轮成功证据'
         TIME_UNKNOWN='启动或安装时间缺失或无效'
     }
     Pending = @{ CBS='组件维护服务要求重启'; WU='Windows 更新要求重启' }
     State = @{ NOT_APPLICABLE='不适用'; FIXED='版本达到修复基线'; OLD='版本低于修复基线'; UNKNOWN='版本未核实' }
-    Precision = @{ CBS='已安装 CBS 包时间与 QFE 日期一致'; Event19='更新成功事件 19'; Day='仅精确到本地日期'; Unknown='安装时间未知' }
+    Precision = @{ Servicing='组件维护安装成功事件 2'; CBS='已安装 CBS 包时间与 QFE 日期一致'; Event19='更新成功事件 19'; Day='仅精确到本地日期'; Unknown='安装时间未知' }
     W3SVC = @{
         Running='运行中'; Stopped='已停止'; Paused='已暂停'; StartPending='正在启动'
         StopPending='正在停止'; PausePending='正在暂停'; ContinuePending='正在恢复'
@@ -723,6 +724,10 @@ $NemesEnglish = @{
     '启动后记录成功，缺少匹配的安装开始时间' = 'Success logged after boot. No matching installation start was found.'
     '安装跨越本次启动，需核实完成时间' = 'The installation spanned the last boot. Verify when it completed.'
     '安装记录时间不一致' = 'Conflicting installation timestamps'
+    '仅有安装开始记录，缺少本轮成功证据' = 'Installation started. Completion of this attempt is unverified.'
+    '组件维护安装成功事件 2' = 'Servicing installation success event 2'
+    '已安装，生效待确认' = 'Installed. Activation needs review.'
+    '仅见安装开始事件 43，未核实本轮安装完成时间。请核对组件维护记录，无需仅因此重装或再次重启。' = 'Only installation start event 43 was found for this attempt. Check servicing records for completion. This alone does not warrant reinstalling or rebooting again.'
     '启动或安装时间缺失或无效' = 'Missing or invalid boot or installation time'
     '请按进程号核对加载记录、模块路径和版本，确认旧模块来源并复查工作进程。' = 'Check the load record, module path and version for each affected PID. Identify the source of the older module and recheck the worker.'
     '无法确认更新和开机的先后顺序。请按更新编号核对安装记录和上次整机启动时间。' = 'The order of installation and reboot is unclear. Compare the installation records for each KB with the last server boot time.'
@@ -1038,7 +1043,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.9.2'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
+        ToolVersion = '2.9.3'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
         CVEs = @('CVE-2026-142748','CVE-2026-105519','CVE-2026-145705'); UBR = $null; ServicingStackRevision = $null
         HttpSysBaseline = $null; HttpSysUpdates = @(); HttpSysRestart = 'UNKNOWN'
         Exposure = @{}; IocSummary = @{}; Hunt = @{}
@@ -1053,7 +1058,7 @@ function New-Check {
         AspNetFeature = $null; Applications = [Collections.Generic.List[object]]::new()
         Sites = [Collections.Generic.List[object]]::new()
         Modules = [Collections.Generic.List[object]]::new()
-        Baseline = $null; Updates = @(); Pending = @(); Restart = 'UNKNOWN'
+        Baseline = $null; Updates = @(); Pending = @(); PendingKnown = $false; Restart = 'UNKNOWN'
         Disk = [Collections.Generic.List[object]]::new()
         Workers = [Collections.Generic.List[object]]::new()
         Logs = [Collections.Generic.List[object]]::new()
@@ -1180,6 +1185,7 @@ function Get-VersionResult([string]$FileVersion, $Base) {
 # 更新成功事件可能在启动时补记，需配对开始事件才能确认安装发生在启动之后。
 function Get-KbBootRelation($Update, $BootUtc) {
     if ($Update.EvidenceConflict) { return 'CONFLICT' }
+    if ($Update.Event43 -and !$Update.Event19 -and !$Update.InstalledUtc) { return 'START_ONLY' }
     if (!$BootUtc -or $Update.Found -eq $false -or $Update.Incomplete) { return 'TIME_UNKNOWN' }
     try {
         $boot=[datetimeoffset]::Parse($BootUtc).UtcDateTime
@@ -1189,6 +1195,13 @@ function Get-KbBootRelation($Update, $BootUtc) {
         $date=if ($Update.QfeDate) { $Update.QfeDate } else { $Update.CbsDate }
         $day=if ($date) { [datetime]::ParseExact($date,'yyyy-MM-dd',[cultureinfo]::InvariantCulture) }
         if ($day -and $day -gt $now.ToLocalTime().Date) { return 'TIME_UNKNOWN' }
+        if ($Update.Precision -eq 'Servicing') {
+            if (!$Update.QFE -or !$Update.QfeDate -or $Update.ServicingId -ne 2 -or !$Update.ServicingEvent -or
+                !$Update.ServicingUtc -or $Update.InstalledUtc -ne $Update.ServicingUtc) { return 'TIME_UNKNOWN' }
+            $at=[datetimeoffset]::Parse($Update.ServicingUtc).UtcDateTime
+            if ($at.ToLocalTime().Date -eq $day -and $at -lt $boot) { return 'BEFORE_BOOT' }
+            return 'TIME_UNKNOWN'
+        }
         if ($Update.Precision -eq 'CBS') {
             if (!$Update.CBS -or !$Update.QFE -or !$day -or $Update.CbsDate -ne $Update.QfeDate -or
                 !$Update.CbsInstalledUtc -or $Update.InstalledUtc -ne $Update.CbsInstalledUtc) { return 'TIME_UNKNOWN' }
@@ -1200,6 +1213,7 @@ function Get-KbBootRelation($Update, $BootUtc) {
             if (!$day) { return 'TIME_UNKNOWN' }
             if ($bootDay -eq $day) { return 'SAME_DAY' }
             if ($bootDay -lt $day) { return 'DATE_AFTER_BOOT' }
+            if ($Update.ServicingUtc -and [datetimeoffset]::Parse($Update.ServicingUtc).LocalDateTime.Date -gt $day) { return 'TIME_UNKNOWN' }
             return 'BEFORE_BOOT'
         }
         if ($Update.Precision -ne 'Event19' -or !$Update.InstalledUtc) { return 'TIME_UNKNOWN' }
@@ -1241,6 +1255,7 @@ function Get-RestartState($Updates, $BootUtc, $Pending) {
     $state='VERIFIED'
     foreach ($u in $Updates) {
         $relation=Get-KbBootRelation $u $BootUtc
+        if ($relation -eq 'CONFLICT') { $u | Add-Member -Force -NotePropertyName EvidenceConflict -NotePropertyValue $true }
         $u | Add-Member -Force -NotePropertyName BootRelation -NotePropertyValue $relation
         if ($relation -eq 'AFTER_BOOT') { $state='PENDING' }
         elseif ($relation -ne 'BEFORE_BOOT' -and $state -ne 'PENDING') { $state='UNKNOWN' }
@@ -1372,7 +1387,7 @@ function Get-FrameworkDecision($Data,$State) {
     if ($Data.Build -eq 14393 -and $Data.Elevated -and $State -eq 'VULNERABLE_UNPATCHED' -and
         'KB5134786' -in $Data.Baseline.KBs -and (Test-OutdatedBranch $Data 'KB5134786')) {
         $row=$Data.Updates | Where-Object KB -eq 'KB5134786' | Select-Object -First 1
-        if ($row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false) {
+        if ($row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false) {
             $readiness=Get-Nemes14393Readiness $Data.UBR $Data.ServicingStackRevision $Data.ProductType
             if ($readiness) { $advice=Get-Nemes14393Advice $readiness $Data.ProductType }
         }
@@ -1426,7 +1441,7 @@ function Get-IisDecision($Data) {
         if ($scope -eq 'NOT_APPLICABLE' -and $Data.IISInstalled -eq $true) {
             $refRow=$Data.IISMaintenance
             $reliable=$refRow.Incomplete -eq $false -and $refRow.EvidenceConflict -eq $false
-            $recommend=$reliable -and $refRow.Found -eq $false -and $refRow.BelowBaseline -eq $true
+            $recommend=$reliable -and $refRow.Found -eq $false -and $refRow.BootRelation -ne 'START_ONLY' -and $refRow.BelowBaseline -eq $true
             $advice=if ($recommend) { '仅检出 IIS 组件，未安装 Web 角色和 W3SVC。不涉及此漏洞，建议升级适用的 Windows 安全补丁。' }
                 elseif ($reliable -and $refRow.Found -eq $true) { '仅检出 IIS 组件，未安装 Web 角色和 W3SVC。不涉及此漏洞，已检出相关 Windows 更新记录。' }
                 else { '仅检出 IIS 组件，未安装 Web 角色和 W3SVC。不涉及此漏洞。如尚未更新，建议升级适用的 Windows 安全补丁。' }
@@ -1477,7 +1492,7 @@ function Get-NemesWindowsDecision($Data,[switch]$HttpSys) {
         $row.CurrentState -eq 'INSTALLED' -and ($row.EvidenceKB -eq $kb -or $hot -or $successor) -and
         ([bool]$row.Hotpatch -eq $hot) -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false
     $restart='UNKNOWN'
-    if ($valid -and $Data.Elevated) {
+    if ($valid -and $Data.Elevated -and $row.BootRelation -ne 'START_ONLY') {
         if ($hot -and $activation -eq 'NOT_REQUIRED' -and $null -ne $ubr -and $ubr -eq $floor) { $restart='NOT_REQUIRED' }
         elseif (!$hot -and $activation -eq 'VERIFIED' -and $row.BootRelation -eq 'BEFORE_BOOT') { $restart='VERIFIED' }
         elseif (!$hot -and $activation -eq 'PENDING' -and $row.BootRelation -eq 'AFTER_BOOT') { $restart='PENDING' }
@@ -1494,7 +1509,7 @@ function Get-NemesWindowsDecision($Data,[switch]$HttpSys) {
     } elseif ($restart -eq 'VERIFIED' -and $null -ne $ubr -and $ubr -ge $floor) {
         $state='PATCHED'; $advice='Windows 更新、系统版本及更新后整机重启已核实。'
     } elseif ($null -ne $ubr -and $ubr -lt $floor -and ($null -eq $hotFloor -or $ubr -ne $hotFloor) -and
-              $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false) {
+              $row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false) {
         $state='VULNERABLE_UNPATCHED'; $advice='Windows 版本低于 IIS 修复基线。请安装适用的 Windows 安全更新并整机重启。'
     } else {
         $advice='核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。'
@@ -1509,21 +1524,29 @@ function Get-NemesWindowsDecision($Data,[switch]$HttpSys) {
     }
     $readiness=$null
     if ($build -eq 14393 -and $target -eq 'KB5143581' -and $Data.Elevated -and
-        $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
+        $row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
         ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
         $minimumUBR=8246
         $readiness=Get-Nemes14393Readiness $ubr $Data.ServicingStackRevision $Data.ProductType
         if ($readiness) { $advice=Get-Nemes14393Advice $readiness $Data.ProductType }
     } elseif ((($build -eq 17763 -and $Data.ProductType -in 1,2,3 -and $target -eq 'KB5143582') -or
         ($build -eq 20348 -and $Data.ProductType -in 2,3 -and $target -eq 'KB5143584')) -and $Data.Elevated -and
-        $row.Found -eq $false -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
+        $row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
         ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
         $minimumUBR=if ($build -eq 17763) { 7558 } else { 3932 }
         $stack=Get-NemesRevision $Data.ServicingStackRevision -Stack
         $readiness=Get-NemesRollupReadiness $ubr $stack $minimumUBR (Get-NemesStackMinimum $build $Data.ProductType)
         $advice=Get-NemesRollupAdvice $build $readiness $stack
     }
+    $activationReview=$valid -and $Data.Elevated -and !$hot -and $state -eq 'UNKNOWN' -and $restart -eq 'UNKNOWN'
+    if ($activationReview -and $row.BootRelation -eq 'START_ONLY') {
+        $advice='仅见安装开始事件 43，未核实本轮安装完成时间。请核对组件维护记录，无需仅因此重装或再次重启。'
+    }
     $decision=New-PatchDecision $cve $state $restart $advice $base $updates $minimum $version
+    if ($activationReview) {
+        $decision.PatchStateZh='已安装，生效待确认'
+        $decision.PatchStateEn=Get-CheckEnglish $decision.PatchStateZh
+    }
     if ($readiness) {
         Add-Member -InputObject $decision -NotePropertyMembers @{
             InstallReadiness=$readiness
@@ -1598,7 +1621,7 @@ function Get-StandardPlan($Data,$Patch,$Iis,$Http) {
             if ($row.EvidenceKB -notin $covered) { $covered+=$row.EvidenceKB }
         } elseif (!$merged) {
             $old=if ($windows) { $check.PatchState -eq 'VULNERABLE_UNPATCHED' } else { Test-OutdatedBranch $Data $kb }
-            if ($reliable -and $row.Found -eq $false -and $old) { $missing+=$kb }
+            if ($reliable -and $row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $old) { $missing+=$kb }
             else { $unverified+=$kb }
         }
     }
@@ -5859,6 +5882,10 @@ function Get-NemesPatchTimeline($Data) {
                     $en+=" · $us event 12 #$($order.BootRecord) $($order.BootEventUtc)"
                 }
             }
+            if ($row.ServicingEvent) {
+                $zh+=" · 组件维护事件 $($row.ServicingId) #$($row.ServicingEvent) $($row.ServicingUtc)"
+                $en+=" · Servicing event $($row.ServicingId) #$($row.ServicingEvent) $($row.ServicingUtc)"
+            }
             $date=if ($row.InstalledUtc) { $row.InstalledUtc } elseif ($row.QfeDate) { "$($row.QfeDate) (local)" }
                 elseif ($row.CbsDate) { "$($row.CbsDate) (local)" } else { '?' }
             $actual=if ($row.EvidenceKB) { $row.EvidenceKB } else { '?' }
@@ -5966,12 +5993,14 @@ function Get-HostEvidence {
     $r.HostProfile=Get-NemesHostProfile $r.Build $r.ProductType $regBuild $nt.DisplayVersion $r.UBR
     if ($r.HostProfile.State -eq 'CONFLICT') { Add-Gap Host '系统版本证据冲突，暂停推荐补丁' }
     Get-FrameworkEvidence
+    $r.PendingKnown=$false
     foreach ($pair in @(
         @{Label='CBS'; Key='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'},
         @{Label='WU'; Key='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'}
     )) {
         if (Test-Path -LiteralPath $pair.Key -ErrorAction Stop) { $r.Pending += $pair.Label }
     }
+    $r.PendingKnown=$true
 }
 
 # MSRC 2026-Dec, CVE-2026-105519. Successors documented in /help/5143899 and /help/5143901.
@@ -6121,8 +6150,7 @@ function Get-NemesInstalledStack($Packages,$Names,[int]$Build) {
     $latest
 }
 
-# Use the signed package identities only in the prerequisite download plan.
-# The CVE installation check does not infer KBs from rollup version numbers.
+# Only these signed package identities allow prerequisite supersedence in the download plan.
 function Get-NemesPrerequisiteIdentities([int]$Build) {
     $ids=@{}
     switch ($Build) {
@@ -6136,6 +6164,47 @@ function Get-NemesPrerequisiteIdentities([int]$Build) {
         }
         20348 {
             $ids['Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.3932.1.11']='KB5062572'
+        }
+    }
+    $ids
+}
+
+# Full neutral x64 CBS identities from the Microsoft offline catalog and UUP LCUCompDB. The applicability
+# inventory selects the KB and edition. Never use a build or revision alone.
+# 仅按完整的微软包标识匹配，再与本机适用 KB 核对。19044/19045 共用 19041 维护分支。
+function Get-NemesRollupIdentities([int]$Build) {
+    $ids=@{}
+    $prefix='Package_for_RollupFix~31bf3856ad364e35~amd64~~'
+    switch ($Build) {
+        14393 {
+            $ids[$prefix+'14393.9782.1.25']='KB5134786'
+            $ids[$prefix+'14393.9784.1.1']='KB5143581'
+        }
+        17763 {
+            $ids[$prefix+'17763.9623.1.32']='KB5134640'
+            $ids[$prefix+'17763.9625.1.1']='KB5143582'
+        }
+        { $_ -in 19044,19045 } {
+            $ids[$prefix+'19041.7940.1.35']='KB5134642'
+            $ids[$prefix+'19041.7943.1.1']='KB5143583'
+        }
+        20348 {
+            $ids[$prefix+'20348.6016.1.32']='KB5133464'
+            $ids[$prefix+'20348.6019.1.1']='KB5143584'
+        }
+        { $_ -in 26100,26200,26300 } {
+            $ids[$prefix+'26100.10248.1.23']='KB5135566'
+            $ids[$prefix+'26100.10251.1.1']='KB5143579'
+            $ids[$prefix+'26100.10253.1.1']='KB5143899'
+            if ($Build -eq 26100) {
+                $ids[$prefix+'26100.34029.1.29']='KB5134635'
+                $ids[$prefix+'26100.34034.1.1']='KB5143580'
+            }
+        }
+        28000 {
+            $ids[$prefix+'28000.3779.1.27']='KB5135564'
+            $ids[$prefix+'28000.3782.1.1']='KB5143578'
+            $ids[$prefix+'28000.3784.1.1']='KB5143901'
         }
     }
     $ids
@@ -6156,9 +6225,11 @@ function Get-CbsInventory($Inventory,$StackRevision,[int]$Build,[switch]$Prerequ
         if ($names.Count -gt 100000) { throw 'CBS' }
         if ($null -ne $StackRevision) { $StackRevision.Value=Get-NemesInstalledStack $packages $names $Build }
         $identities=if ($Prerequisites) { Get-NemesPrerequisiteIdentities $Build }
+        $rollups=Get-NemesRollupIdentities $Build
         foreach ($name in $names) {
             $prerequisiteIdentity=$identities -and $identities.ContainsKey($name)
             if ($prerequisiteIdentity) { $id=$identities[$name] }
+            elseif ($rollups.ContainsKey($name)) { $id=$rollups[$name] }
             elseif ($name -match '^Package_for_(KB[0-9]{7,8})~31bf3856ad364e35~') {
                 $id=$Matches[1]
                 if ($Prerequisites -and $id -in 'KB5134638','KB5005112','KB5062557','KB5062560','KB5062572') { continue }
@@ -6207,15 +6278,17 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
     $result.Latest=$last
     # An unresolved retry, failure or timestamp reversal prevents reuse of an old 19.
     # 若记录显示新一轮安装、失败或时间倒序，不得沿用先前的成功事件。
-    if ($last.Id -ne 19 -or !$last.Record -or @($history | Where-Object { $_.At -gt $last.At }).Count -or
-        ($last.KBs -notcontains $KB -and $Day -ne $last.At.ToLocalTime().Date)) {
+    if ($last.Id -notin 19,43 -or $last.Record -le 0 -or @($history | Where-Object { $_.At -gt $last.At }).Count -or
+        ($last.KBs -notcontains $KB -and ($last.Id -eq 43 -or $Day -ne $last.At.ToLocalTime().Date))) {
         $result.Conflict=$true
         return $result
     }
-    $result.Success=$last
+    # A direct start is useful for ordering, never proof that this attempt succeeded.
+    # 仅有开始事件时保留记录号和时间，不借用更早的成功事件。
+    if ($last.Id -eq 43) { $result.Start=$last } else { $result.Success=$last }
     $parsedGuid=[guid]::Empty
     $format=if ($last.Guid -like '{*}') { 'B' } else { 'D' }
-    if ([guid]::TryParseExact($last.Guid,$format,[ref]$parsedGuid) -and $parsedGuid -ne [guid]::Empty -and
+    if ($last.Id -eq 19 -and [guid]::TryParseExact($last.Guid,$format,[ref]$parsedGuid) -and $parsedGuid -ne [guid]::Empty -and
         $last.Revision -cmatch '^[0-9]+$' -and $null -ne ($last.Revision -as [uint32])) {
         for ($i=$history.Count-2; $i -ge 0; $i--) {
             $prior=$history[$i]
@@ -6244,10 +6317,62 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
         foreach ($e in $result.Start,$result.Success) {
             if ($e -and ($e.Record -eq $BootRecord.Record -or (($e.Record -lt $BootRecord.Record) -ne ($e.At -lt $boundary)))) {
                 $result.Conflict=$true
+                if ($last.Id -eq 43) { $result.Start=$null }
             }
         }
     }
     $result
+}
+
+function ConvertTo-NemesServicingNumber([string]$Value) {
+    if ($Value -match '\A0x[0-9a-f]+\z') {
+        try { return [Convert]::ToUInt32($Value.Substring(2),16) } catch { return }
+    }
+    if ($Value -match '\A[0-9]+\z') { return ($Value -as [uint32]) }
+}
+
+# Only inspect structured Setup data. Record IDs are channel-local. A successful
+# transition to an absent state is not an installation, regardless of the UI language.
+# 只解析 Setup 结构化字段。记录号不能与 System 比较，不能把卸载成功当作安装成功。
+function Get-NemesServicingEvents($Inventory) {
+    $latest=@{}
+    try {
+        $filter=@{LogName='Setup'; ProviderName='Microsoft-Windows-Servicing'; Id=1,2,3,4,5,6
+            StartTime=[datetime]::new(2026,12,8,0,0,0,[DateTimeKind]::Utc)}
+        $events=@(Get-WinEvent -FilterHashtable $filter -MaxEvents 2001 -ErrorAction Stop)
+        if ($events.Count -gt 2000) { return @{} }
+        $previousRecord=$null
+        $previousTimes=@{}
+        foreach ($event in $events) {
+            $record=[long]$event.RecordId
+            if ($event.Id -notin $filter.Id -or $record -le 0 -or ($previousRecord -and $previousRecord -le $record)) { return @{} }
+            $previousRecord=$record
+            $xml=[xml]$event.ToXml()
+            if ($xml.Event.System.Channel -ne 'Setup' -or $xml.Event.System.Provider.Name -ne $filter.ProviderName) { return @{} }
+            $fields=@{}
+            foreach ($field in $xml.Event.EventData.Data) {
+                $name=$field.GetAttribute('Name')
+                if ($name -eq 'identifier') { $name='packageIdentifier' }
+                if ($name -notin 'packageIdentifier','targetPackageState','errorCode') { continue }
+                if ($fields.ContainsKey($name) -or $field.SelectSingleNode('*')) { return @{} }
+                $fields[$name]=$field.InnerText.Trim()
+            }
+            if (!$fields.ContainsKey('packageIdentifier')) { return @{} }
+            $kb=([string]$fields.packageIdentifier).ToUpperInvariant()
+            if ($kb -notmatch '\AKB[0-9]{7}\z' -or !$Inventory.ContainsKey($kb)) { continue }
+            $at=$event.TimeCreated.ToUniversalTime()
+            if ($previousTimes[$kb] -and $at -gt $previousTimes[$kb]) { return @{} }
+            $previousTimes[$kb]=$at
+            if ($latest.ContainsKey($kb)) { continue }
+            $errorCode=if (!$fields.errorCode) { 0 } else { ConvertTo-NemesServicingNumber $fields.errorCode }
+            $target=ConvertTo-NemesServicingNumber $fields.targetPackageState
+            $installed=$event.Id -eq 2 -and $errorCode -eq 0 -and $target -eq 5112
+            $blocked=$event.Id -eq 3 -or ($event.Id -eq 2 -and
+                ($errorCode -gt 0 -or ($errorCode -eq 0 -and $target -in 5000,5005)))
+            $latest[$kb]=@{Id=$event.Id; Record=$record; At=$at; Installed=$installed; Blocked=$blocked}
+        }
+    } catch { return @{} }
+    $latest
 }
 
 function Get-UpdateEvidence {
@@ -6359,6 +6484,8 @@ function Get-UpdateEvidence {
         }
     }
 
+    $servicing=Get-NemesServicingEvents $inventory
+    $allowSupplement=$r.Elevated -and $r.PendingKnown -and !$r.Pending.Count
     # One inventory, independent KBs and event timelines for .NET and Windows.
     # 共用一次采集，分别匹配 .NET 和 Windows 的当前安装记录与时间线。
     $allKBs=@()
@@ -6396,27 +6523,46 @@ function Get-UpdateEvidence {
             ($end -and ($end.At -lt $release -or $end.At -gt $now)) -or
             ($at -and ($at -lt $release -or $at -gt $now -or
                 ($end -and $bootTime -and (($at -lt $bootTime) -ne ($end.At -lt $bootTime)))))
+        # Timestamps, not record numbers, order Setup and System across channels.
+        # 不跨日志比较记录号。仅用本轮开始之后、开机之前且与 QFE 同日的成功记录补证。
+        $startOnly=$begin -and !$end
+        $service=$servicing[$actual]
+        $relevant=$service -and (!$end -or $service.At -ge $end.At) -and (!$begin -or $service.At -ge $begin.At)
+        $conflict=$item.Conflict -or $timeline.Conflict -or $invalid -or ($relevant -and $service.Blocked)
+        $canSupplement=$allowSupplement -and $found -and $complete -and $item.QFE -and $item.QfeDay -and
+            !$conflict -and !$end -and $bootTime -and $bootTime -le $now -and
+            (!$at -or ($at -lt $bootTime -and (!$begin -or $at -gt $begin.At)))
+        $serviceSuccess=$canSupplement -and $relevant -and $service.Installed -and $service.At -ge $release -and
+            $service.At -lt $bootTime -and (!$begin -or $service.At -gt $begin.At) -and
+            $service.At.ToLocalTime().Date -eq $item.QfeDay
         $corroborated=$at -and $found -and $complete -and $item.CBS -and $item.QFE -and
-            $item.QfeDay -and $item.QfeDay -eq $item.CbsDay -and !$invalid -and !$timeline.Conflict -and
-            !$end -and $bootTime -and $bootTime -le $now -and $at -lt $bootTime -and $day -eq $bootTime.ToLocalTime().Date
+            $item.QfeDay -and $item.QfeDay -eq $item.CbsDay -and !$conflict -and !$end -and
+            (($startOnly -and $canSupplement -and !$relevant) -or
+            (!$startOnly -and (!$service -or $service.At -lt $at))) -and $bootTime -and $bootTime -le $now -and
+            $at -lt $bootTime -and ($startOnly -or $day -eq $bootTime.ToLocalTime().Date)
         # Windows PowerShell 5.1 may serialize a subexpression with no output as {}.
         # 显式写入空值，避免 5.1 将缺少的日期或 KB 导出为空对象。
         $update=[pscustomobject]@{
             KB=$kb; Found=$found; EvidenceKB=$(if ($found) { $actual } else { $null })
             CurrentState=$(if ($item.Conflict) { 'CONFLICT' } elseif ($found) { 'INSTALLED' } else { 'UNKNOWN' })
-            EventKB=$(if ($end) { if ($end.KBs -contains $actual) { $actual } else { $parent } } else { $null })
-            EvidenceConflict=($item.Conflict -or $timeline.Conflict -or $invalid); Incomplete=(!$complete)
+            EventKB=$(if ($startOnly -or $end.KBs -contains $actual) { $actual } elseif ($end) { $parent } else { $null })
+            EvidenceConflict=$conflict; Incomplete=(!$complete)
             QFE=[bool]$item.QFE; CBS=[bool]$item.CBS
             QfeDate=$(if ($item.QfeDay) { $item.QfeDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) } else { $null })
             CbsDate=$(if ($item.CbsDay) { $item.CbsDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) } else { $null })
             StartedUtc=$(if ($begin) { $begin.At.ToString('o') } else { $null })
             CbsInstalledUtc=$(if ($at) { $at.ToString('o') } else { $null })
-            InstalledUtc=$(if ($end) { $end.At.ToString('o') } elseif ($corroborated) { $at.ToString('o') } else { $null })
-            Precision=$(if ($end) { 'Event19' } elseif ($corroborated) { 'CBS' } elseif ($day) { 'Day' } else { 'Unknown' })
+            InstalledUtc=$(if ($end) { $end.At.ToString('o') } elseif ($serviceSuccess) { $service.At.ToString('o') } elseif ($corroborated) { $at.ToString('o') } else { $null })
+            Precision=$(if ($end) { 'Event19' } elseif ($serviceSuccess) { 'Servicing' } elseif ($corroborated) { 'CBS' } elseif ($day) { 'Day' } else { 'Unknown' })
             Event19=$(if ($end) { $end.Record } else { $null })
             Event43=$(if ($begin) { $begin.Record } else { $null })
         }
-        if ($timeline.Conflict -or $timeline.EarlierBoot) {
+        if ($service) {
+            $update | Add-Member -NotePropertyMembers @{
+                ServicingEvent=$service.Record; ServicingId=$service.Id; ServicingUtc=$service.At.ToString('o')
+            }
+        }
+        if ($timeline.Conflict -or $timeline.EarlierBoot -or $startOnly) {
             $update | Add-Member -NotePropertyName EventOrder -NotePropertyValue ([ordered]@{
                 LatestId=$timeline.Latest.Id;LatestRecord=$timeline.Latest.Record;LatestUtc=$timeline.Latest.At.ToString('o')
                 BootRecord=$bootRecord.Record;BootEventUtc=$(if ($bootRecord.At) { $bootRecord.At.ToString('o') } else { $null })
@@ -6446,6 +6592,14 @@ function Get-UpdateEvidence {
         } elseif ($kb -eq 'KB5134786' -and $inventory.ContainsKey('KB5143581') -and
             ($inventory['KB5143581'].QFE -or $inventory['KB5143581'].CBS)) { $actual='KB5143581' }
         $row=& $readRow $kb $actual
+        # HTTP.sys may target a newer LCU even when IIS is absent. Do not recommend
+        # downloading that LCU again if a matching attempt is still unresolved.
+        if ($kb -eq $httpKB -and $actual -eq $httpKB -and !$row.Found -and !$row.EvidenceConflict) {
+            $candidate=& $readRow $kb $httpBase.TargetKB
+            if (!$candidate.Found -and ($candidate.EvidenceConflict -or ($candidate.Event43 -and !$candidate.Event19))) {
+                $row=$candidate
+            }
+        }
         if ($kb -eq $windowsKB -or $kb -eq $httpKB) {
             $isHttp=$kb -eq $httpKB
             $activeBase=if ($isHttp) { $httpBase } else { $iisBase }
@@ -6460,6 +6614,7 @@ function Get-UpdateEvidence {
             if (!$isHttp -and $maintenanceOnly) {
                 $below=$null -ne $r.UBR -and [long]$r.UBR -lt [long]($iisBase.Minimum.Split('.')[-1]) -and
                     "10.0.$($r.Build).$($r.UBR)" -ne $iisBase.HotpatchMinimum
+                $row | Add-Member -NotePropertyName BootRelation -NotePropertyValue (Get-KbBootRelation $row $r.BootUtc)
                 $row | Add-Member -NotePropertyName BelowBaseline -NotePropertyValue $below
                 $r.IISMaintenance=$row
                 continue
@@ -6469,7 +6624,7 @@ function Get-UpdateEvidence {
             # 仅在热补丁已登记且当前版本完全匹配时免除该补丁的重启要求。
             if ($row.Hotpatch) {
                 $activation=if ($actual -eq $activeBase.HotpatchKB -and $row.Found -and !$row.Incomplete -and !$row.EvidenceConflict -and
-                    $row.BootRelation -ne 'CONFLICT' -and $null -ne $r.UBR -and
+                    $row.BootRelation -notin 'CONFLICT','START_ONLY' -and $null -ne $r.UBR -and
                     "10.0.$($r.Build).$($r.UBR)" -eq $activeBase.HotpatchMinimum) { 'NOT_REQUIRED' } else { 'UNKNOWN' }
             }
             # A pending rollup does not undo an active, independently verified HTTP.sys fix.
@@ -10128,22 +10283,38 @@ function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
             if ($Data.Net35 -and ($net.Count -lt 2 -or $kb -in 'KB5143581','KB5134786','KB5138063')) { $parts+='.NET 3.5' }
             if ($Data.Net4Installed -and ($net.Count -lt 2 -or $kb -in 'KB5137295','KB5137297')) { $parts+='.NET 4.x' }
         }
-        if ($kb -in ($Data.Decision.IIS.ApplicableKBs -split ',\s*')) { $parts+='Windows IIS' }
+        $iis=$kb -in ($Data.Decision.IIS.ApplicableKBs -split ',\s*')
+        if ($iis) { $parts+='Windows IIS' }
         $http=$kb -eq $Data.Decision.HttpSys.TargetKB
         if ($http) { $parts+='Windows HTTP.sys' }
+        $includes=if ($merged) { 'KB5134786' }
+            elseif ($http -and $kb -ne $Data.Decision.HttpSys.ApplicableKBs) { $Data.Decision.HttpSys.ApplicableKBs }
+            else { '' }
+        $row=@($Data.Updates)+@($Data.IISUpdates)+@($Data.HttpSysUpdates) | Where-Object {
+            $_.Found -and ($_.KB -eq $kb -or ($http -and $_.KB -eq $includes -and $kb -ne $Data.Decision.IIS.ApplicableKBs))
+        } | Select-Object -First 1
         $combined=$Data.Decision.CombinedUpdate
+        $applicableStates=@(
+            if ($merged -or $kb -in $net) { $Data.Decision.Framework.PatchState }
+            if ($iis) { $Data.Decision.IIS.PatchState }
+            if ($http) { $Data.Decision.HttpSys.PatchState }
+        )
+        $active=if ($row.EvidenceKB) {
+            if ('PATCHED_PENDING_RESTART' -in $applicableStates) { 'PENDING' }
+            elseif ('UNKNOWN' -in $applicableStates) { 'REVIEW' }
+            elseif ($applicableStates.Count -and !@($applicableStates | Where-Object { $_ -ne 'PATCHED' }).Count) { 'VERIFIED' }
+        }
         $state,$zh,$en=if ($kb -in ($plan.MissingKBs -split ',\s*')) {
                 if ($kb -eq $combined.KB) { 'MISSING',$combined.Zh,$combined.En }
                 else { 'MISSING','需补装','Missing' }
             }
             elseif ($kb -in ($plan.UnverifiedKBs -split ',\s*')) { 'REVIEW','待核实','Review' }
-            elseif ($http -and $Data.Decision.HttpSys.PatchState -eq 'PATCHED' -and
-                $Data.Decision.IIS.PatchState -in 'PATCHED','NOT_APPLICABLE') {
+            elseif ($active -eq 'PENDING') { 'REGISTERED','已安装，待重启','Installed. Restart required.' }
+            elseif ($active -eq 'REVIEW') { 'REGISTERED','已安装，生效待确认','Installed. Activation needs review.' }
+            elseif ($http -and $active -eq 'VERIFIED') {
                 'REGISTERED',$Data.Decision.HttpSys.Advice,$Data.Decision.HttpSys.AdviceEn
             }
-            elseif ($Data.Decision.RemediationVerdict.State -eq 'PASS' -and $kb -in ($plan.CoveredKBs -split ',\s*')) {
-                'REGISTERED','已安装，已核实生效','Installed and verified'
-            }
+            elseif ($active -eq 'VERIFIED') { 'REGISTERED','已安装，已核实生效','Installed and verified' }
             else { 'REGISTERED','已登记，另核对生效状态','Registered. Check activation separately' }
         $guidance=if ($http -and !$Data.Decision.IIS.InstallReadiness) { $Data.Decision.HttpSys }
             elseif ($kb -in 'KB5143581','KB5143582','KB5143584') { $Data.Decision.IIS }
@@ -10154,14 +10325,8 @@ function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
             $zh+="。$(Get-NemesPrerequisiteText $Data $guidance)$($guidance.Advice)"
             $en+=". $(Get-NemesPrerequisiteText $Data $guidance -English) $($guidance.AdviceEn)"
         }
-        $includes=if ($merged) { 'KB5134786' }
-            elseif ($http -and $kb -ne $Data.Decision.HttpSys.ApplicableKBs) { $Data.Decision.HttpSys.ApplicableKBs }
-            else { '' }
-        $row=@($Data.Updates)+@($Data.IISUpdates)+@($Data.HttpSysUpdates) | Where-Object {
-            $_.Found -and ($_.KB -eq $kb -or ($http -and $_.KB -eq $includes -and $kb -ne $Data.Decision.IIS.ApplicableKBs))
-        } | Select-Object -First 1
         [ordered]@{ KB=$kb; Components=$parts -join ' + '; State=$state; StatusZh=$zh; StatusEn=$en
-            EvidenceKB=$row.EvidenceKB; Includes=$includes
+            EvidenceKB=$row.EvidenceKB; Includes=$includes; Activation=$(if ($state -eq 'REGISTERED' -and $active) { $active } else { $null })
             Prerequisite=$false; Recommended=$false }
     }
 }
@@ -10555,6 +10720,8 @@ $(Format-CveIndicators $Data.Decision.HttpSys -Html)
         KB='基线 KB|Baseline KB';EventKB='事件 KB|Event KB'
         Event43='事件 43 记录号|Event 43 record ID';StartedUtc='安装开始|Start (UTC)'
         Event19='事件 19 记录号|Event 19 record ID';InstalledUtc='事件 19 时间|Event 19 time (UTC)'
+        ServicingId='组件维护事件|Servicing event';ServicingEvent='组件维护记录号|Servicing record ID'
+        ServicingUtc='组件维护时间|Servicing time (UTC)'
         QfeDate='QFE 日期（本地）|QFE date (local)';CbsDate='CBS 日期（本地）|CBS date (local)'
     }
     foreach ($scope in $CveChecks.Values) {

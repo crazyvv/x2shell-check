@@ -1,7 +1,7 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.2
+CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.3
 
-2.9.2 三项检查 / Three independent checks
+2.9.3 三项检查 / Three independent checks
 
 先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
 绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
@@ -137,10 +137,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.9.2-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.9.3-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.9.2-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.9.3-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -162,7 +162,7 @@ an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
 点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start
-从目录联接启动程序时，2.9.2 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
+从目录联接启动程序时，2.9.3 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
 再用核实后的路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到
 本机固定盘上的普通目录，确保目录未同步、路径不经过联接或符号链接，再启动并重试。
 此项仅处理提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
@@ -174,7 +174,11 @@ fixed local drive with no junctions or symbolic links in the path. Launch it
 there and retry. Path checks for scans, configuration files, package folders
 and report exports remain in place.
 
-2.9.2 本机复验 / Verify remediation
+2.9.3 本机复验 / Verify remediation
+
+看到“已安装，生效待确认”时，先查看补丁生效时间线。Windows 更新事件 43 只说明安装开始。若未匹配到本轮成功事件 19，本版会核对同一 KB 的 CBS 安装时间和 Setup 日志中的组件维护成功事件 2。请以管理员身份复扫，核对安装日期、系统版本和待重启标志。仅有开始记录或同日日期时，无法确认安装完成与启动的先后顺序。请勿仅为消除黄色提示重复安装或重启。失败、回滚和矛盾记录仍需复核。
+
+If activation needs review, check the update timeline. Windows Update event 43 records the start of an attempt. When event 19 is missing, the checker looks for a matching CBS installation time or Servicing success event 2 in Setup. Rescan as administrator and check the registration date, OS revision and reboot flags. A start or same-day date alone cannot prove completion before boot. Do not reinstall or reboot solely to clear a yellow status. Investigate failures, rollbacks and conflicting records.
 
 如果已安装的累积更新仍显示“待核实”，请用本版重新扫描，查看“补丁生效时间线”。当更新成功事件早于本次启动日、间隔超过 5 分钟，且安装登记日期与该 KB 的成功记录相符时，程序会按较早启动事件 12 自身的时间核对记录顺序，再用 WMI 的最近启动时间判断更新是否生效。已核实覆盖的补丁无需重复安装。入侵线索仍须单独核对。
 
@@ -336,7 +340,7 @@ cumulative updates KB5062560, KB5062557 or KB5062572. If Windows permits, a
 single reboot can cover checkpoint KB5043080 and the next cumulative update.
 Whenever Windows prompts for a restart, reboot and rescan before continuing.
 
-2.9.2 单独下载前置包 / Download a prerequisite separately
+2.9.3 单独下载前置包 / Download a prerequisite separately
 ---------------------------------------------------------
 在“修复方案”中，每个前置 KB 单独排在目标补丁之前，标明必需或建议。
 Win32 每页最多显示 3 行，超过 3 行时翻页查看。先核对本机安装状态。
