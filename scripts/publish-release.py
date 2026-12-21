@@ -54,12 +54,13 @@ def main(tag, directory):
 
 扫描工作台按 Apache、NGINX、Java/JVM 和 PHP 展示各自证据。知识库按组件和 CVE 索引，`/tools` 提供 Bash 下载、批量用法及退出码说明。Linux 的 Rust `collect` 生成可导入网页的主机报告。
 
-## 变更日志（自 v0.8.17）
+## Windows 本机自查更新（自 v0.8.18）
 
-- **NemesIIS 本机离线自查（Windows）**。新增无需 PowerShell 的原生 Rust 命令 `nemes-local`：通过 Win32 与 WMI 读取 IIS、.NET、补丁、重启与审计证据，生成中英双语报告，保存在可执行文件同级的独立 `NemesIIS-*` 目录；无需初始化或 Web 服务。
-- **独立 PowerShell 巡检脚本**。新增 `check-nemesiis.ps1`（离线补丁与事件检查），可单独分发到 Windows 主机，与原生检查并列。
-- **双语报告与并行指引**。帮助、控制台与报告并行输出中文与英文的结论、指引和标签，优先展示双语结果。
-- **准确性**。区分 IIS 安装与日志记录、降低自检误报；按 KB 核对重启并关联 Windows Update 事件；v1.3.1 区分原始 .NET 4.0 与并排 CLR 2/CLR 4，并在 Windows Server 2022 上验证有/无 IIS、禁用 W3C 日志与常规 ASP.NET 编译等场景。
+- Windows 完整版解压后运行 `x2shell-check.exe nemes-local`。独立窗口和 PowerShell 脚本请见 [IIS-check v2.9.3](https://github.com/{repository}/releases/tag/nemes-local-v2.9.3)。
+- 分别检查 .NET Framework、IIS 和 HTTP.sys，分别显示漏洞修复与入侵线索结论。按系统和组件核对前置更新，合并能由同一累积更新修复的项目。
+- 为受支持的 Windows Server 2016、2019、2022、2025 和 Windows 10、11 分支补充累积更新包识别。已登记的补丁和重启生效状态分开显示。只有安装开始事件 43 时，使用同一补丁的组件维护记录交叉验证，保留证据不足、失败和回滚提示。
+- 更新包需要手动安装。请核对适用性、签名与哈希，按报告中的安装顺序操作并在需要时重启复查。
+- 安全提示　独立版曾收到 Defender 告警，原因仍待核实。请在隔离环境复核，遇到告警保留隔离和保护历史记录。
 
 源码提供可选的体积优化构建，执行 `cargo build --profile release-small --locked -j 4` 即可。下方平台附件使用标准 Release 配置。
 """, encoding="utf-8")

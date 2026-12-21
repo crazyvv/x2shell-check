@@ -642,7 +642,7 @@ impl Scan {
         let until = Utc::now();
         let since = until - chrono::Duration::days(i64::from(options.days));
         let mut data = json!({
-            "ToolVersion":"2.9.2","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-18",
+            "ToolVersion":"2.9.3","Engine":"Rust","EngineVersion":env!("CARGO_PKG_VERSION"),"CVE":"CVE-2026-142748","BaselineDate":"2026-12-18",
             "Host":env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into()),"StartUtc":until,"Days":options.days,"SinceUtc":since,
             "Elevated":false,"OS":"","Build":0,"ProductType":0,"BootUtc":null,
             "IIS":"未知","W3SVC":"未知","AspNet":"未知","Net35":false,"Net4":"","Release":0,
@@ -871,11 +871,13 @@ impl Scan {
         progress(1);
         self.data["DefenderService"] = json!(persistence::defender_service());
         exposure::load_iocs(self);
-        let events = events::collect(self);
+        let mut events = events::collect(self);
         let host = host::inventory(self);
         progress(2);
         iis::collect(self);
         process::collect(self, &events);
+        // Setup ID 1 must never enter the Sysmon process history.
+        events::servicing_history(self, &mut events);
         host::collect_updates(self, &events, host);
         drop(events);
         if !self.expired() {

@@ -40,6 +40,20 @@ pub(super) fn readiness_summary(data: &Value, check: &Value) -> [String; 2] {
     ]
 }
 
+// An installed KB can cover more than one component. Keep its activation
+// independent of unrelated patches and of the incident investigation.
+fn activation(states: &[&Value]) -> Option<&'static str> {
+    if states.iter().any(|s| **s == "PATCHED_PENDING_RESTART") {
+        Some("PENDING")
+    } else if states.iter().any(|s| **s == "UNKNOWN") {
+        Some("REVIEW")
+    } else if !states.is_empty() && states.iter().all(|s| **s == "PATCHED") {
+        Some("VERIFIED")
+    } else {
+        None
+    }
+}
+
 pub(super) fn add_remediation(data: &mut Value) {
     let d = &data["Decision"];
     let p = &d["Plan"];
@@ -49,7 +63,9 @@ pub(super) fn add_remediation(data: &mut Value) {
             && data["Build"] == 14393
             && words(&d["Framework"]["ApplicableKBs"]).any(|k| k == "KB5134786");
         let mut parts = Vec::new();
+        let mut states = Vec::new();
         if merged || words(&d["Framework"]["ApplicableKBs"]).any(|k| k == kb) {
+            states.push(&d["Framework"]["PatchState"]);
             let split = words(&d["Framework"]["ApplicableKBs"]).count() > 1;
             if data["Net35"] == true
                 && (!split || matches!(kb, "KB5143581" | "KB5134786" | "KB5138063"))
@@ -63,11 +79,31 @@ pub(super) fn add_remediation(data: &mut Value) {
         }
         if words(&d["IIS"]["ApplicableKBs"]).any(|k| k == kb) {
             parts.push("Windows IIS");
+            states.push(&d["IIS"]["PatchState"]);
         }
         let http = d["HttpSys"]["TargetKB"] == kb;
         if http {
             parts.push("Windows HTTP.sys");
+            states.push(&d["HttpSys"]["PatchState"]);
         }
+        let includes = if merged {
+            "KB5134786"
+        } else if http && d["HttpSys"]["ApplicableKBs"] != kb {
+            d["HttpSys"]["ApplicableKBs"].as_str().unwrap_or_default()
+        } else {
+            ""
+        };
+        let evidence = ["Updates", "IISUpdates", "HttpSysUpdates"]
+            .iter()
+            .flat_map(|k| data[*k].as_array().into_iter().flatten())
+            .find(|u| {
+                u["Found"] == true
+                    && (u["KB"] == kb
+                        || (http && u["KB"] == includes && d["IIS"]["ApplicableKBs"] != kb))
+            })
+            .and_then(|u| u["EvidenceKB"].as_str())
+            .filter(|v| !v.is_empty());
+        let active = evidence.and_then(|_| activation(&states));
         let (state, zh, en) = if words(&p["MissingKBs"]).any(|k| k == kb) {
             let combined = &d["CombinedUpdate"];
             if combined["KB"] == kb {
@@ -81,21 +117,25 @@ pub(super) fn add_remediation(data: &mut Value) {
             }
         } else if words(&p["UnverifiedKBs"]).any(|k| k == kb) {
             ("REVIEW", "待核实", "Review")
-        } else if http
-            && d["HttpSys"]["PatchState"] == "PATCHED"
-            && matches!(
-                d["IIS"]["PatchState"].as_str(),
-                Some("PATCHED" | "NOT_APPLICABLE")
+        } else if active == Some("PENDING") {
+            (
+                "REGISTERED",
+                "已安装，待重启",
+                "Installed. Restart required.",
             )
-        {
+        } else if active == Some("REVIEW") {
+            (
+                "REGISTERED",
+                "已安装，生效待确认",
+                "Installed. Activation needs review.",
+            )
+        } else if http && active == Some("VERIFIED") {
             (
                 "REGISTERED",
                 d["HttpSys"]["Advice"].as_str().unwrap_or("已核实"),
                 d["HttpSys"]["AdviceEn"].as_str().unwrap_or("Verified"),
             )
-        } else if d["RemediationVerdict"]["State"] == "PASS"
-            && words(&p["CoveredKBs"]).any(|actual| actual == kb)
-        {
+        } else if active == Some("VERIFIED") {
             ("REGISTERED", "已安装，已核实生效", "Installed and verified")
         } else {
             (
@@ -126,23 +166,9 @@ pub(super) fn add_remediation(data: &mut Value) {
         } else {
             (zh.to_owned(), en.to_owned())
         };
-        let includes = if merged {
-            "KB5134786"
-        } else if http && d["HttpSys"]["ApplicableKBs"] != kb {
-            d["HttpSys"]["ApplicableKBs"].as_str().unwrap_or_default()
-        } else {
-            ""
-        };
-        let evidence = ["Updates", "IISUpdates", "HttpSysUpdates"]
-            .iter()
-            .flat_map(|k| data[*k].as_array().into_iter().flatten())
-            .find(|u| {
-                u["Found"] == true
-                    && (u["KB"] == kb
-                        || (http && u["KB"] == includes && d["IIS"]["ApplicableKBs"] != kb))
-            })
-            .and_then(|u| u["EvidenceKB"].as_str());
-        lines.push(json!({"KB":kb,"Prerequisite":false,"Recommended":false,"Components":parts.join(" + "),"State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":includes}));
+        let active = active.filter(|_| state == "REGISTERED");
+        lines.push(json!({"KB":kb,"Prerequisite":false,"Recommended":false,"Components":parts.join(" + "),
+            "State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":includes,"Activation":active}));
     }
     data["Remediation"] = json!(lines);
 }
@@ -386,6 +412,35 @@ mod tests {
             d["Remediation"][1]["StatusEn"],
             "Missing. Install SSU first"
         );
+    }
+    #[test]
+    fn activation_is_local_to_the_installed_update() {
+        let mut d = json!({
+            "Updates":[{"KB":"KB5137290","Found":true,"EvidenceKB":"KB5137290"}],
+            "HttpSysUpdates":[{"KB":"KB5134640","Found":true,"EvidenceKB":"KB5143582"}],
+            "Decision":{
+                "Framework":{"PatchState":"PATCHED","ApplicableKBs":"KB5137290"},
+                "IIS":{"PatchState":"NOT_APPLICABLE","ApplicableKBs":""},
+                "HttpSys":{"PatchState":"UNKNOWN","ApplicableKBs":"KB5134640","TargetKB":"KB5143582"},
+                "Plan":{"KBs":"KB5137290, KB5143582","CoveredKBs":"KB5137290, KB5143582"}
+            }
+        });
+        add_remediation(&mut d);
+        assert_eq!(d["Remediation"][0]["StatusZh"], "已安装，已核实生效");
+        assert_eq!(d["Remediation"][0]["Activation"], "VERIFIED");
+        let row = &d["Remediation"][1];
+        assert_eq!(row["State"], "REGISTERED");
+        assert_eq!(row["EvidenceKB"], "KB5143582");
+        assert_eq!(row["Includes"], "KB5134640");
+        assert_eq!(row["StatusZh"], "已安装，生效待确认");
+        assert_eq!(row["Activation"], "REVIEW");
+        d["Decision"]["HttpSys"]["PatchState"] = json!("PATCHED_PENDING_RESTART");
+        add_remediation(&mut d);
+        assert_eq!(d["Remediation"][1]["Activation"], "PENDING");
+        d["Decision"]["Plan"]["UnverifiedKBs"] = json!("KB5143582");
+        add_remediation(&mut d);
+        assert_eq!(d["Remediation"][1]["State"], "REVIEW");
+        assert!(d["Remediation"][1]["Activation"].is_null());
     }
     #[test]
     fn prerequisite_actions_follow_inventory_and_keep_independent_cached_rows() {

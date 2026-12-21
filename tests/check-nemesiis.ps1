@@ -1042,7 +1042,9 @@ try {
     $null=Test-UpdateRecords @($successAfter) UNKNOWN UNPAIRED
     $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 -1)) UNKNOWN ACROSS_BOOT
     $null=Test-UpdateRecords @($successAfter,$startAfter) UNKNOWN CONFLICT $fixtureBoot.AddDays(-1).Date
-    $null=Test-UpdateRecords @((New-UpdateEvent 43 15),$successAfter) UNKNOWN CONFLICT
+    $retry=Test-UpdateRecords @((New-UpdateEvent 43 15),$successAfter) UNKNOWN START_ONLY
+    Assert-Result $retry.Event43 1015 "keep new start after old success"
+    Assert-Result $retry.Event19 $null "do not reuse old success"
     $null=Test-UpdateRecords @((New-UpdateEvent 20 15),$successAfter) UNKNOWN CONFLICT
     $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 10 -RecordId 1005)) UNKNOWN CONFLICT
     $null=Test-UpdateRecords @($successAfter,(New-UpdateEvent 43 5 -RecordId 1011)) UNKNOWN CONFLICT

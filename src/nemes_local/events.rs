@@ -156,6 +156,66 @@ fn positional_key(id: u32, slot: usize) -> Option<&'static str> {
     }
 }
 
+// Servicing's InstallStateMap uses 0x13f8 for Installed, unlike the CBS
+// registry CurrentState. Event 2 also covers removals. Avoid localized text.
+fn servicing_fields(id: u32, data: roxmltree::Node<'_, '_>) -> Option<HashMap<String, String>> {
+    let mut identifier = None;
+    let mut target = None;
+    let mut error = None;
+    for field in data.children().filter(|n| n.has_tag_name("Data")) {
+        let key = field.attribute("Name").unwrap_or_default();
+        let slot = if key.eq_ignore_ascii_case("identifier")
+            || key.eq_ignore_ascii_case("packageIdentifier")
+        {
+            &mut identifier
+        } else if key.eq_ignore_ascii_case("targetPackageState") {
+            &mut target
+        } else if key.eq_ignore_ascii_case("errorCode") {
+            &mut error
+        } else {
+            continue;
+        };
+        if field.children().any(|n| n.is_element())
+            || slot
+                .replace(field.text().unwrap_or_default().trim())
+                .is_some()
+        {
+            return None;
+        }
+    }
+    let mut fields = HashMap::new();
+    let kb = identifier?.to_ascii_uppercase();
+    if !kb.starts_with("KB") || kb.len() != 9 || !kb[2..].bytes().all(|b| b.is_ascii_digit()) {
+        return Some(fields);
+    }
+    fields.insert("packageIdentifier".to_owned(), kb);
+    let number = |s: &str| {
+        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u32::from_str_radix(hex, 16).ok()
+        } else if s.bytes().all(|b| b.is_ascii_digit()) {
+            s.parse::<u32>().ok()
+        } else {
+            None
+        }
+    };
+    let error = match error {
+        None | Some("") => Some(0),
+        Some(text) => number(text),
+    };
+    let flag = match (id, target.and_then(number), error) {
+        (2, Some(5112), Some(0)) => "installed",
+        (2, Some(5000 | 5005), Some(0)) => "removed",
+        (3, _, _) | (2, _, Some(1..)) => "failed",
+        // Retain all other attempts to prevent reuse of an older success.
+        _ => return Some(fields),
+    };
+    fields.insert(flag.to_owned(), "true".to_owned());
+    Some(fields)
+}
+
 fn parse_event(xml: &str, channel: &str) -> Option<Event> {
     // Use the non-localized schema and the parser's default DTD prohibition.
     let doc = roxmltree::Document::parse(xml).ok()?;
@@ -171,6 +231,23 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
     let provider = property("Provider")
         .and_then(|n| n.attribute("Name"))
         .unwrap_or_default();
+    if channel == "Servicing" {
+        if !provider.eq_ignore_ascii_case("Microsoft-Windows-Servicing")
+            || property("Channel")?.text()? != "Setup"
+            || !matches!(id, 1..=6)
+            || record == 0
+        {
+            return None;
+        }
+        let data = root.children().find(|n| n.has_tag_name("EventData"))?;
+        return Some(Event {
+            channel: channel.to_owned(),
+            id,
+            at,
+            record,
+            fields: servicing_fields(id, data)?,
+        });
+    }
     let aux = auxiliary_keys(channel, id, provider);
     let keys: &[&str] = match id {
         19 | 20 | 43 => &["updateTitle", "updateGuid", "updateRevisionNumber"],
@@ -963,6 +1040,67 @@ fn boot_history(s: &mut Scan, out: &mut Vec<Event>) {
     }
 }
 
+// The query runs newest first. Record IDs share one Setup sequence, while
+// the installation clock must be consistent within each individual KB.
+fn servicing_ordered(history: &[Event]) -> bool {
+    let mut times = HashMap::new();
+    let mut previous = None;
+    for event in history {
+        if event.record == 0 || previous.is_some_and(|record| event.record >= record) {
+            return false;
+        }
+        previous = Some(event.record);
+        let kb = event.get("packageIdentifier");
+        if !kb.is_empty()
+            && times
+                .insert(kb, event.at)
+                .is_some_and(|later| event.at > later)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+// Optional independent Setup log. Never use a partial history, as a failed
+// read or malformed record could hide a retry or rollback of an earlier KB.
+pub(super) fn servicing_history(s: &Scan, out: &mut Vec<Event>) {
+    const FILTER: &str = "*[System[Provider[@Name='Microsoft-Windows-Servicing'] and (EventID=1 or EventID=2 or EventID=3 or EventID=4 or EventID=5 or EventID=6) and TimeCreated[@SystemTime>='2026-12-08T00:00:00.000Z']]]";
+    if s.expired() {
+        return;
+    }
+    let Ok(mut query) = Query::open("Setup", FILTER, EvtQueryReverseDirection) else {
+        return;
+    };
+    let mut history = Vec::new();
+    for count in 0..=2000 {
+        if s.expired() {
+            return;
+        }
+        let record = match query.next() {
+            Ok(None) => {
+                if servicing_ordered(&history) {
+                    out.extend(
+                        history
+                            .into_iter()
+                            .filter(|event| !event.get("packageIdentifier").is_empty()),
+                    );
+                }
+                return;
+            }
+            Ok(Some(record)) if count < 2000 => record,
+            _ => return,
+        };
+        let Some(event) = query
+            .render(&record)
+            .and_then(|xml| parse_event(&xml, "Servicing"))
+        else {
+            return;
+        };
+        history.push(event);
+    }
+}
+
 pub(super) fn collect(s: &mut Scan) -> Vec<Event> {
     const SYSMON: &str = "Microsoft-Windows-Sysmon/Operational";
     let mut events = Vec::new();
@@ -1052,6 +1190,98 @@ mod tests {
             )
             .relevant()
         );
+    }
+
+    #[test]
+    fn setup_history_requires_a_verified_package_and_install_state() {
+        let xml = r#"<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+            <System><Provider Name="Microsoft-Windows-Servicing"/><EventID>2</EventID>
+            <EventRecordID>123</EventRecordID><Channel>Setup</Channel>
+            <TimeCreated SystemTime="2026-12-21T03:30:00.1234567Z"/></System>
+            <EventData><Data Name="identifier">kb5143582</Data>
+            <Data Name="targetPackageState">5112</Data>
+            <Data Name="targetPackageStateTextized">Installed</Data>
+            <Data Name="errorCode">0x00000000</Data>
+            <Data Name="client">private</Data></EventData></Event>"#;
+        let read = |text: &str| parse_event(text, "Servicing");
+        for valid in [
+            xml.to_owned(),
+            xml.replace("identifier", "packageIdentifier")
+                .replace("5112", "0x13f8")
+                .replace("Installed", "已安装")
+                .replace("0x00000000", ""),
+        ] {
+            let event = read(&valid).unwrap();
+            assert_eq!(event.record, 123);
+            assert_eq!(event.get("packageIdentifier"), "KB5143582");
+            assert_eq!(event.get("installed"), "true");
+            assert_eq!(event.fields.len(), 2);
+        }
+        for bad in [
+            xml.replace("Servicing", "Other"),
+            xml.replace("Setup", "System"),
+            xml.replace(">123<", ">0<"),
+            xml.replace(
+                "</EventData>",
+                r#"<Data Name="packageIdentifier">KB5143582</Data></EventData>"#,
+            ),
+        ] {
+            assert!(read(&bad).is_none());
+        }
+        for name in ["KB51435821", "KB5143582-extra", "Other KB5143582"] {
+            assert!(
+                read(&xml.replace("kb5143582", name))
+                    .unwrap()
+                    .fields
+                    .is_empty()
+            );
+        }
+        for (from, to, flag) in [
+            ("5112", "5000", "removed"),
+            ("5112", "5005", "removed"),
+            ("0x00000000", "0x80070002", "failed"),
+            (">2<", ">3<", "failed"),
+            ("5112", "112", ""),
+            ("5112", "Installed", ""),
+            ("0x00000000", "unknown", ""),
+            (">2<", ">1<", ""),
+            (">2<", ">4<", ""),
+            (">2<", ">5<", ""),
+            (">2<", ">6<", ""),
+        ] {
+            let event = read(&xml.replace(from, to)).unwrap();
+            assert_eq!(event.get("packageIdentifier"), "KB5143582");
+            assert_eq!(event.get("installed"), "");
+            if flag.is_empty() {
+                assert_eq!(event.fields.len(), 1);
+            } else {
+                assert_eq!(event.get(flag), "true");
+            }
+        }
+    }
+
+    #[test]
+    fn setup_history_rejects_record_and_per_package_time_reversals() {
+        let event = |record, kb: &str, time| Event {
+            channel: "Servicing".into(),
+            id: 2,
+            at: DateTime::from_timestamp(time, 0).unwrap(),
+            record,
+            fields: HashMap::from([("packageIdentifier".to_owned(), kb.to_owned())]),
+        };
+        let mut events = [
+            event(400, "KB5143582", 30),
+            event(300, "KB5143584", 55),
+            event(200, "KB5143582", 10),
+            event(100, "KB5143582", 10),
+        ];
+        assert!(servicing_ordered(&events));
+        events[3] = event(100, "KB5143582", 20);
+        assert!(!servicing_ordered(&events));
+        for record in [0, 200, 201] {
+            events[3] = event(record, "KB5143582", 5);
+            assert!(!servicing_ordered(&events));
+        }
     }
 
     #[test]
