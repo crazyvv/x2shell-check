@@ -1711,6 +1711,15 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ## 发布流程
 
+完整版和 Windows 独立版统一在 `main` 开发。默认每次打包都从同一份通过测试的 `main` 提交发布两个 Release。两版分别维护版本号、标签和附件，也可以按需单独构建或发布。
+
+1. 在同一次提交中分别更新根目录和 `release/nemes-local/` 的 `Cargo.toml`、`Cargo.lock`，同步脚本、程序版本和发布说明。推送到 `main` 后记录完整提交号，核对 Windows 测试和独立版打包结果。
+2. **完整版**使用该提交的 `vX.Y.Z` 标签发布 Windows 和 Linux 包，保留为 GitHub Latest。
+3. **独立版**从该提交导出独立源码，沿用 `nemes-local-vX.Y.Z` 标签，在导出提交说明中保留 `Standalone source export from <main 提交号>.`。按下文流程上传、核验并公开发布，独立版不占用 Latest。
+4. **双版验收**需要 Python 3.11 及以上版本和已登录的 GitHub CLI。在仓库中运行 `git fetch origin main` 和 `python3 scripts/verify-release-pair.py <main 提交号>`。脚本只读核对完整版标签、独立版导出记录、两版公开状态和 Latest 归属，重新下载附件校验 SHA-256，并将脚本附件与源提交逐字节比对。全部通过后输出两条发布链接。若一版尚未完成，只补发缺少的版本，保留已公开的标签和附件。
+
+### 完整版
+
 `.github/workflows/release.yml` 在推送与 Cargo.toml 版本一致的 `vX.Y.Z` 标签时执行，也支持从 Actions 页面手工选择已有标签运行。Windows MSVC 与 Linux musl 在各自系统上执行测试、发布构建和本地启动检查，再打包两个平台的程序、示例配置、文档及许可证。
 
 两个平台都通过后才创建草稿 Release、上传附件、下载回验 SHA-256 并公开发布；已公开的附件不会被自动覆盖。`release-manifests` 分支保存发布回执（链接、源提交及校验值），便于核对发布状态。
@@ -1729,6 +1738,8 @@ cargo +1.100.1 build --release --locked --target x86_64-pc-windows-msvc --manife
 [Windows 专项打包流程](.github/workflows/nemes-local-package.yml) 检查独立版 `IIS-check.exe` 与脚本。发布文件包括 `nemes-local-vX.Y.Z-windows-x86_64.zip`、`check-nemesiis.ps1` 和 `SHA256SUMS`。独立版使用 `nemes-local-vX.Y.Z` 标签，完整版使用 `vX.Y.Z`。
 
 The Windows package workflow checks the standalone `IIS-check.exe` and the script. Release files include `nemes-local-vX.Y.Z-windows-x86_64.zip`, `check-nemesiis.ps1` and `SHA256SUMS`. Standalone releases use the tag `nemes-local-vX.Y.Z`. Full releases use `vX.Y.Z`.
+
+独立版发布时，使用同一提交由 `main` 推送触发且成功的打包运行，手动运行的构建仅用于验证。在对应标签创建 Release 草稿，正文写入已核验的 ZIP SHA-256。通过 [独立版上传流程](.github/workflows/nemes-local-upload.yml) 传入运行 ID、标签和 ZIP SHA-256。流程会上传并回验三个附件，**完成后仍是草稿**。核对发布说明及预发布标记后，另行公开该 Release，并关闭 Latest 选项。
 
 如遇 Defender 告警，请保留隔离和原始事件。事件 1116 记录检测对象，按检测 ID、时间、路径关联 1117 的动作与状态。允许操作不能证明已处置。1118 和 1119 表示处置失败。由安全团队核对该版本哈希，按组织授权向微软提交复核。不要将事件原文、内网路径或样本公开上传。
 For a Defender alert, preserve quarantine and original events. Correlate event 1116 to 1117 by detection ID, time and file. Check the actual action and status. An Allow action does not establish remediation. Events 1118 and 1119 indicate failed actions. Security staff should verify release hashes and seek Microsoft review under organizational policy. Keep internal paths, samples and event XML private.
