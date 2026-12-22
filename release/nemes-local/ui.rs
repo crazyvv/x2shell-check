@@ -866,11 +866,22 @@ fn update_text(lang: Lang, data: &Value, update: &Value) -> String {
             &data["LabelsEn"][group][key],
         )
     };
-    let mut lines = vec![label("CurrentState"), label("BootRelation")];
+    let mut lines = Vec::new();
+    if update["InstallOutcome"].is_string() {
+        lines.push(label("InstallOutcome"));
+    }
+    lines.extend([label("CurrentState"), label("BootRelation")]);
+    if update["ServicingState"].is_string() {
+        lines.push(label("ServicingState"));
+    }
     for (key, title) in [
+        ("FailureKB", "安装失败的补丁 / Failed update"),
+        ("FailureUtc", "安装失败时间 / Failure UTC"),
+        ("FailureCode", "安装错误码 / Installation error code"),
         ("EventKB", "更新事件 / Update event"),
         ("StartedUtc", "开始 / Start UTC"),
         ("InstalledUtc", "安装时间 / Installed UTC"),
+        ("ServicingUtc", "组件维护时间 / Servicing UTC"),
         ("CbsInstalledUtc", "CBS 时间 / CBS time UTC"),
         ("QfeDate", "QFE 日期 / Date"),
         ("CbsDate", "CBS 日期 / Date"),
@@ -911,6 +922,27 @@ fn localized_packages(lang: Lang, value: String) -> String {
     value
 }
 
+// The engine distinguishes an unresolved failure from a failed attempt
+// followed by a successful installation. Only unresolved items need an alert.
+pub(super) fn installation_alert(update: &Value, lang: Lang) -> Option<(desk::Tone, &'static str)> {
+    let (tone, message) = match update["InstallOutcome"].as_str()? {
+        "FAILED" => (
+            desk::Tone::Fail,
+            "安装失败。请查看“修复方案”，排除故障后重新安装仍缺少的适用补丁。 / Installation failed. Check Remediation, resolve the cause and reinstall if still missing and applicable.",
+        ),
+        "FAILED_REVIEW" => (
+            desk::Tone::Review,
+            "有安装失败记录。请在“修复方案”中核实，仅在确认缺失后重新安装。 / Installation failure recorded. Check Remediation and reinstall only if the update is missing.",
+        ),
+        "ROLLED_BACK" => (
+            desk::Tone::Review,
+            "补丁已卸载或回滚。请在“修复方案”中核实是否仍需安装。 / Update removed or rolled back. Check Remediation to see if it is still needed.",
+        ),
+        _ => return None,
+    };
+    Some((tone, tr(lang, message)))
+}
+
 fn overview_verdicts(data: &Value, lang: Lang) -> Div {
     let [fix, intrusion] = desk::verdicts(&data["Decision"]);
     let banner = |v: desk::Verdict<'_>, title_size: f32| {
@@ -941,6 +973,23 @@ fn overview_verdicts(data: &Value, lang: Lang) -> Div {
         .flex_shrink_0()
         .child(banner(fix, 23.))
         .child(banner(intrusion, 17.))
+        .children(list(&data["Remediation"]).filter_map(|update| {
+            let (tone, message) = installation_alert(update, lang)?;
+            let (ink, paper) = tone.colors();
+            let kb = update["FailureKB"]
+                .as_str()
+                .filter(|kb| !kb.is_empty())
+                .unwrap_or_else(|| update["KB"].as_str().unwrap_or("—"));
+            Some(
+                bold(format!("{kb}    {message}"), 15., ink)
+                    .px_4()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(paper))
+                    .border_l_4()
+                    .border_color(rgb(ink)),
+            )
+        }))
 }
 
 impl Dashboard {
@@ -2380,22 +2429,27 @@ fn section_title(lang: Lang, title: &str) -> Div {
     bold(tr(lang, title), 17., INK).px_4().py_3()
 }
 
-fn patch_status(data: &Value, update: &Value, lang: Lang) -> String {
-    if update["Prerequisite"] != true
-        && let Some(readiness) = desk::readiness_for(data, &update["KB"])
-    {
-        return match readiness {
-            "SSU_RECOMMENDED" => lang.pair("建议更新服务堆栈", "SSU recommended"),
-            "NEEDS_LCU" => lang.pair("先补累积更新", "LCU needed first"),
-            "NEEDS_SSU" => lang.pair("先更新服务堆栈", "SSU needed first"),
-            "PREREQS_MET" => lang.pair(
-                "前置版本达标，核对适用性",
-                "Version checks passed. Check applicability",
-            ),
-            _ => lang.pair("核对前置条件", "Check prerequisites"),
-        };
+fn patch_readiness(data: &Value, update: &Value, lang: Lang) -> Option<String> {
+    if update["Prerequisite"] == true {
+        return None;
     }
-    field(lang, update, "Status")
+    Some(match desk::readiness_for(data, &update["KB"])? {
+        "SSU_RECOMMENDED" => lang.pair("建议更新服务堆栈", "SSU recommended"),
+        "NEEDS_LCU" => lang.pair("先补累积更新", "LCU needed first"),
+        "NEEDS_SSU" => lang.pair("先更新服务堆栈", "SSU needed first"),
+        "PREREQS_MET" => lang.pair(
+            "前置版本达标，核对适用性",
+            "Version checks passed. Check applicability",
+        ),
+        _ => lang.pair("核对前置条件", "Check prerequisites"),
+    })
+}
+
+fn patch_status(update: &Value, lang: Lang) -> String {
+    match (update["StatusZh"].as_str(), update["StatusEn"].as_str()) {
+        (Some(zh), Some(en)) => translated_lines(lang, zh, en),
+        _ => field(lang, update, "Status"),
+    }
 }
 
 fn installed_tone(update: &Value) -> u32 {
@@ -2477,7 +2531,7 @@ impl Dashboard {
 
     fn plan_table(&self, data: &Value, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
-        let mut plan = panel().overflow_hidden().child(section_title(
+        let mut plan = panel().child(section_title(
             lang,
             "本机修复方案 / Remediation for this device",
         ));
@@ -2512,8 +2566,11 @@ impl Dashboard {
             }
             plan = plan.child(
                 table(
-                    ["补丁与组件 / Update and components", "状态 / Status"]
-                        .map(|t| tr(lang, t).to_owned()),
+                    [format!(
+                        "{}    ·    {}",
+                        tr(lang, "补丁与组件 / Update and components"),
+                        tr(lang, "安装状态 / Installation status"),
+                    )],
                     MUTED,
                     true,
                 )
@@ -2525,13 +2582,15 @@ impl Dashboard {
                 ),
             );
             for (index, update) in list(&data["Remediation"]).enumerate() {
-                let mut id = text(&update["KB"]);
-                id.push_str(&format!("\n{}", text(&update["Components"])));
+                let mut id = format!("{}    {}", text(&update["KB"]), text(&update["Components"]));
                 if let Some(kb) = update["Includes"].as_str().filter(|s| !s.is_empty()) {
                     id.push_str(&format!("\n{} {kb}", tr(lang, "包含 / Includes")));
                 }
                 if let Some(kb) = update["EvidenceKB"].as_str().filter(|s| !s.is_empty()) {
                     id.push_str(&format!("\n{} {kb}", tr(lang, "安装记录 / Detected KB")));
+                }
+                if let Some(note) = patch_readiness(data, update, lang) {
+                    id.push_str(&format!("\n{note}"));
                 }
                 let status = desk::patch_action(update);
                 if status == desk::PatchAction::Downloaded
@@ -2575,8 +2634,21 @@ impl Dashboard {
                         Action::CopyPatch(index),
                     ));
                 }
+                // Let both translations wrap across the entire row, even on a
+                // narrow RDP desktop with both package buttons visible.
+                let (ink, paper) = installation_alert(update, lang)
+                    .map_or((tone, PAPER), |(alert, _)| alert.colors());
                 plan = plan.child(
-                    table([id, patch_status(data, update, lang)], tone, false).child(buttons),
+                    col()
+                        .flex_shrink_0()
+                        .bg(rgb(paper))
+                        .child(table([id], INK, false).child(buttons))
+                        .child(
+                            bold(patch_status(update, lang), 14., ink)
+                                .flex_shrink_0()
+                                .px_4()
+                                .pb_2(),
+                        ),
                 );
             }
         }
@@ -3144,11 +3216,58 @@ mod tests {
         let prerequisite = json!({"KB":"KB5005112","Prerequisite":true,
             "StatusZh":"必需前置 需补装","StatusEn":"Required prerequisite Missing"});
         assert_eq!(
-            patch_status(&data, &prerequisite, Lang::Both),
-            "必需前置 需补装 / Required prerequisite Missing"
+            patch_status(&prerequisite, Lang::Both),
+            "必需前置 需补装\nRequired prerequisite Missing"
         );
+        assert_eq!(patch_readiness(&data, &prerequisite, Lang::Both), None);
         let target = json!({"KB":"KB5143582","Prerequisite":false,"StatusEn":"Missing"});
-        assert_eq!(patch_status(&data, &target, Lang::En), "SSU needed first");
+        assert_eq!(patch_status(&target, Lang::En), "Missing");
+        assert_eq!(
+            patch_readiness(&data, &target, Lang::En).as_deref(),
+            Some("SSU needed first")
+        );
+    }
+
+    #[test]
+    fn failed_installations_keep_guidance_and_download_actions() {
+        let data = json!({"Build":17763, "Decision":{"IIS":{"InstallReadiness":"NEEDS_SSU"}}});
+        let zh = "安装失败。核实前置条件后重新安装。";
+        let en = "Installation failed. Check prerequisites and reinstall.";
+        let mut row = json!({"KB":"KB5143582","State":"MISSING","InstallOutcome":"FAILED",
+            "StatusZh":zh,"StatusEn":en});
+        assert!(patch_readiness(&data, &row, Lang::Both).is_some());
+        assert_eq!(patch_status(&row, Lang::En), en);
+        assert_eq!(patch_status(&row, Lang::Zh), zh);
+        assert_eq!(desk::patch_action(&row), desk::PatchAction::Download);
+        row["CachedPackage"] = json!({"State":"VERIFIED"});
+        assert_eq!(desk::patch_action(&row), desk::PatchAction::Downloaded);
+        assert_eq!(patch_status(&row, Lang::Both), format!("{zh}\n{en}"));
+        let (tone, warning) = installation_alert(&row, Lang::Both).unwrap();
+        assert_eq!(tone, desk::Tone::Fail);
+        assert!(warning.contains("安装失败") && warning.contains("reinstall"));
+    }
+
+    #[test]
+    fn installation_history_preserves_activation_and_review_states() {
+        let mut row = json!({"KB":"KB5143584","EvidenceKB":"KB5143584","State":"REVIEW",
+            "InstallOutcome":"FAILED_REVIEW","CachedPackage":{"State":"VERIFIED"}});
+        let (tone, warning) = installation_alert(&row, Lang::En).unwrap();
+        assert_eq!(tone, desk::Tone::Review);
+        assert!(warning.contains("only if") && !warning.contains("安装"));
+        assert_eq!(desk::patch_action(&row), desk::PatchAction::Review);
+        row["InstallOutcome"] = json!("ROLLED_BACK");
+        let (tone, warning) = installation_alert(&row, Lang::Zh).unwrap();
+        assert_eq!(tone, desk::Tone::Review);
+        assert!(warning.contains("已卸载") && !warning.contains("Update"));
+        row["State"] = json!("REGISTERED");
+        row["InstallOutcome"] = json!("RECOVERED");
+        assert!(installation_alert(&row, Lang::Both).is_none());
+        assert_eq!(desk::patch_action(&row), desk::PatchAction::Installed);
+        row["Activation"] = json!("REVIEW");
+        assert_eq!(installed_tone(&row), OCHRE);
+        row["Activation"] = json!("VERIFIED");
+        assert_eq!(installed_tone(&row), desk::Tone::Pass.colors().0);
+        assert!(installation_alert(&json!({}), Lang::Both).is_none());
     }
 
     #[test]
@@ -3494,6 +3613,21 @@ mod tests {
         assert_eq!(status_tone(&json!("BLOCKED")), OCHRE);
         assert_ne!(status_tone(&json!("UNKNOWN")), TEAL);
     }
+    #[test]
+    fn update_cards_label_the_outcome_and_preserve_failure_details() {
+        let data = json!({
+            "LabelsZh":{"InstallOutcome":{"RECOVERED":"此前安装失败，后续安装已成功"}},
+            "LabelsEn":{"InstallOutcome":{"RECOVERED":"Installation succeeded after an earlier failure."}}
+        });
+        let update = json!({"InstallOutcome":"RECOVERED","FailureKB":"KB5143584",
+            "FailureUtc":"2026-12-20T00:00:00Z","FailureCode":"0x80070005"});
+        let view = update_text(Lang::Both, &data, &update);
+        assert!(view.starts_with("此前安装失败，后续安装已成功 / Installation succeeded"));
+        assert!(view.contains("KB5143584") && view.contains("0x80070005"));
+        assert!(view.contains("2026-12-20T00:00:00Z"));
+        assert!(!view.contains("Installed UTC"));
+    }
+
     #[test]
     fn inventory_is_separate_and_badges_use_the_report() {
         let data = json!({"Counts":{"Inventory":25,"Process":1,"Request":2},

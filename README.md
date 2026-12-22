@@ -305,7 +305,7 @@ If Defender detects a threat, stop execution and distribution. Preserve quaranti
 
 Download the Windows x64 ZIP from [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local). Extract it to a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe`**, choose 7, 14, 30 or 90 days (default 30), then select **Start scan** or press Enter. The standalone GUI scans offline without PowerShell.
 
-### 2.9.3 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
+### 2.9.4 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
 
 两项修复都缺失时，“修复方案”只列一个可同时覆盖两项的 Windows 累积更新。表中列出各系统可合并的基线，前置包、独立 .NET 包和热补丁适用性另行核对。安装登记、系统版本和重启要求均核实后，不再推荐旧包。旧包单独安装不能证明已修复 IIS。
 
@@ -347,11 +347,19 @@ For all three CVEs, these four releases lack verified applicable KBs and fixed-v
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.9.3 本机复验 / Verify remediation
+### 2.9.4 本机复验 / Verify remediation
 
-看到“已安装，生效待确认”时，先查看补丁生效时间线。Windows 更新事件 43 只说明安装开始。若未匹配到本轮成功事件 19，本版会核对同一 KB 的 CBS 安装时间和 Setup 日志中的组件维护成功事件 2。请以管理员身份复扫，核对安装日期、系统版本和待重启标志。仅有开始记录或同日日期时，无法确认安装完成与启动的先后顺序。请勿仅为消除黄色提示重复安装或重启。失败、回滚和矛盾记录仍需复核。
+Windows 更新事件 20 或 Setup 日志中的组件维护事件 3 表示当次安装失败。请以管理员身份复扫，在“修复方案”和“补丁生效时间线”按 KB 核对。对常规更新，若同一 KB 随后安装成功（事件 19），当前仍登记为已安装，安装完成后已整机重启且系统或组件版本达标，无需因历史失败重装。
 
-If activation needs review, check the update timeline. Windows Update event 43 records the start of an attempt. When event 19 is missing, the checker looks for a matching CBS installation time or Servicing success event 2 in Setup. Rescan as administrator and check the registration date, OS revision and reboot flags. A start or same-day date alone cannot prove completion before boot. Do not reinstall or reboot solely to clear a yellow status. Investigate failures, rollbacks and conflicting records.
+Windows Update event 20 or Servicing event 3 in the Setup log records a failed attempt. Rescan as administrator. Check the KB in Remediation and the Patch timeline. For a regular update, look for later success (event 19) for the same KB. No reinstall is needed if that KB remains installed, Windows rebooted after installation and the OS or component meets the version baseline.
+
+看到“已安装，生效待确认”时，请留意事件 43 只表示安装开始。缺少本轮事件 19 时，请按同一 KB 核对 CBS 的精确安装时间（仅限已安装的包），或 Setup 中确认安装成功的组件维护事件 2。完成时间须与 QFE 登记日期在本地同一天，早于本次启动。如有失败或重试，完成时间还须晚于最近的失败和重试开始时间。还须确认采集完整、记录顺序无冲突且无待重启标志。仅有同日日期无法确认先后顺序。
+
+Event 43 only records the start of an attempt. If event 19 is missing, check the exact installation time of a package marked installed in CBS or Servicing event 2 confirming installation in Setup. The evidence must match the same KB and local QFE date. Completion must precede boot and follow any failure or retry start. Records must be complete and consistent, with no pending reboot flags. A date alone cannot prove same-day order.
+
+若最新尝试失败、更新已卸载或回退，或记录相互矛盾，请按时间和错误码核对更新历史及 CBS.log。确认待重启时，在维护窗口整机重启并复扫。排除失败原因、补齐必要前置包后，仅在确认仍缺少适用修复且无生效的替代更新时，才重新安装经核验的适用包。请勿仅为消除黄色提示重复安装或重启。
+
+If the latest attempt failed, the update was removed or rolled back, or records conflict, check the time and error code in update history and CBS.log. If a restart is required, reboot Windows in a maintenance window and rescan. Resolve the cause and install missing prerequisites. Reinstall a verified, applicable package only if the fix is still missing and no active successor covers it. Do not reinstall or reboot solely to clear a yellow status.
 
 如果已安装的累积更新仍显示“待核实”，请用本版重新扫描，查看“补丁生效时间线”。当更新成功事件早于本次启动日、间隔超过 5 分钟，且安装登记日期与该 KB 的成功记录相符时，程序会按较早启动事件 12 自身的时间核对记录顺序，再用 WMI 的最近启动时间判断更新是否生效。已核实覆盖的补丁无需重复安装。入侵线索仍须单独核对。
 
@@ -363,7 +371,7 @@ The app opens with your current permissions. Select Start scan or press Enter in
 
 **点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start**
 
-从目录联接启动独立版时，2.9.3 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
+从目录联接启动独立版时，2.9.4 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
 
 When launched through a directory junction, the standalone app first tries to verify the actual local image path of the running `IIS-check.exe` and uses the verified path to request UAC elevation. If verification fails, extract the release again into a regular, unsynced folder on a fixed local drive with no junctions or symbolic links in the path, then retry. This change applies only to elevation. Existing path checks for scanning, configuration files, packages and reports remain in place.
 
@@ -943,9 +951,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.9.3 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.9.4 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.9.3 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.9.4 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -969,7 +977,7 @@ On Windows 11 26H2 without IIS, check HTTP.sys independently. A verified KB51355
 
 #### .NET 与 IIS 的最少补丁 / Minimum .NET and IIS updates
 
-HTTP.sys 的独立基线和合并方式见上面的 2.9.3 对照表。See the HTTP.sys table above for cumulative coverage.
+HTTP.sys 的独立基线和合并方式见上面的 2.9.4 对照表。See the HTTP.sys table above for cumulative coverage.
 
 **下表假设两项漏洞均适用且尚未安装相关更新。** .NET Framework 更新修复 CVE-2026-142748，Windows 带外更新修复 IIS 的 CVE-2026-105519。按产品、Build 和已安装分支选行。仅安装 3.5 时选 3.5 行。3.5 与 4.x 共存时优先选组合行，没有组合行则选对应的 4.x 行。表中已合并重复项与已验证的替代关系。已安装有效替代包或热补丁时无需重复安装。
 
@@ -1090,9 +1098,9 @@ even on a fully patched host.
 For automation use both verdict objects and read State, Zh and En.
 Legacy risk fields and process exit codes remain available for older consumers.
 
-2.9.3 的 Rust 与 PowerShell 首屏分别展示三项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.9.4 的 Rust 与 PowerShell 首屏分别展示三项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.9.3 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.9.4 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |
@@ -1184,13 +1192,17 @@ Use CSV column names for aggregation. English columns start with `EN_`. In JSON,
 
 **重启核对 / Reboot verification**
 
-打开“更新与重启依据”，按 KB 对照上次启动时间、QFE 本地安装日期和 Windows 更新事件。CBS 和 WU 标志仅供系统维护参考，不能单独证明该补丁待重启。安装与启动顺序分别见 `Updates[].BootRelation`（.NET）和 `IISUpdates[].BootRelation`（Windows）。
+打开“更新与重启依据”，按 KB 对照上次启动时间、QFE 本地安装日期和 Windows 更新事件。CBS 和 WU 标志仅供系统维护参考，不能单独证明该补丁待重启。安装与启动顺序分别见 `Updates[].BootRelation`（.NET）、`IISUpdates[].BootRelation`（IIS）和 `HttpSysUpdates[].BootRelation`（HTTP.sys）。
 
-Compare each KB with the last server boot in **Update and reboot evidence**. CBS and WU flags apply to the whole system. They cannot identify which update needs a reboot. Check `Updates[].BootRelation` for .NET and `IISUpdates[].BootRelation` for Windows.
+Compare each KB with the last server boot in **Update and reboot evidence**. CBS and WU flags apply to the whole system. They cannot identify which update needs a reboot. Check `Updates[].BootRelation` for .NET, `IISUpdates[].BootRelation` for IIS and `HttpSysUpdates[].BootRelation` for HTTP.sys.
 
-每项适用更新都需核实当前安装登记。历史成功事件不能单独证明仍已安装。对 Server 2019、2022 的已知汇总更新，可用总包事件辅助定位，单凭总包事件和子包同日登记无法确定子包与重启的先后顺序。Server 2016 构建 14393 识别 KB5143581 对 KB5134786 的更新关系，.NET 4.8 仍单独检查。检查最新安装、后续失败或重试、系统启动记录顺序及来源冲突。只有日期时，安装时间留空。仅当已安装的 CBS 包时间早于本次启动、与 QFE 登记同日且无事件冲突时，才用它补充同日重启证据。
+在相关更新行中，`InstallOutcome` 为 `FAILED` 表示安装失败且未检出当前安装登记，`FAILED_REVIEW` 表示失败后结果待核实，`ROLLED_BACK` 表示已卸载或回退，`RECOVERED` 表示失败后已有成功证据。按 `FailureKB`、`FailureUtc` 和可用的 `FailureCode` 定位原记录。是否生效仍看对应漏洞的 `PatchState` 和 `Restart`。
 
-Check each applicable update against current registration. A historical success alone is insufficient. On Server 2019 and 2022 a bundle identifies a candidate update. Same-day child registration and a bundle event alone cannot establish installation order. On build 14393, KB5143581 can cover KB5134786. Verify .NET 4.8 separately. The check accounts for later retries, failures, record order and conflicts. Date-only records have no synthetic timestamp. Same-day CBS evidence requires an installed package, a matching QFE date, an installation time before boot and no conflicts.
+For affected updates, `InstallOutcome` distinguishes a failed installation with no current registration (`FAILED`), an unresolved failure (`FAILED_REVIEW`), removal or rollback (`ROLLED_BACK`) and subsequent success (`RECOVERED`). Use `FailureKB`, `FailureUtc` and any `FailureCode` to locate the event. Check `PatchState` and `Restart` for the relevant CVE to verify activation.
+
+每项适用更新都需核实当前安装登记。历史成功事件不能单独证明仍已安装。对 Server 2019、2022 的已知汇总更新，可用总包事件辅助定位，单凭总包事件和子包同日登记无法确定子包与重启的先后顺序。Server 2016 构建 14393 识别 KB5143581 对 KB5134786 的更新关系，.NET 4.8 仍单独检查。检查最新安装、后续失败或重试、系统启动记录顺序及来源冲突。只有日期时，安装时间留空。缺少本轮事件 19 时，查看 `Precision` 确认是否有 CBS 或组件维护（`Servicing`）补证。
+
+Check each applicable update against current registration. A historical success alone is insufficient. On Server 2019 and 2022 a bundle identifies a candidate update. Same-day child registration and a bundle event alone cannot establish installation order. On build 14393, KB5143581 can cover KB5134786. Verify .NET 4.8 separately. The check accounts for later retries, failures, record order and conflicts. Date-only records have no synthetic timestamp. When event 19 is missing for this attempt, check `Precision` for corroboration from `CBS` or `Servicing`.
 
 **QFE 未提供可用日期时**，只有本机清单确认当前已安装、最近的事件 43 和 19 直接匹配同一 KB、更新标识及修订号、记录号和时间顺序一致，且成功早于整机启动时，才用这对事件确认已重启。采集不全、证据冲突、后续失败或重试都会阻止这项判断。QFE 原日期缺失时仍留空。对于月日顺序有歧义的日期，只在发布日期至采集日之间有唯一合理读法时才采用。
 
@@ -1198,11 +1210,12 @@ Check each applicable update against current registration. A historical success 
 
 | 依据 / Evidence | 判读 / Interpretation |
 | --- | --- |
-| `BEFORE_BOOT` | 成功事件早于启动，或仅有的安装日期早于启动日。 / Success was logged before boot, or the only available installation date precedes the boot date. |
+| `BEFORE_BOOT` | 已核实安装完成时间早于启动，或仅有的安装日期早于启动日。 / Installation completed before boot, or the only available installation date precedes the boot date. |
 | `AFTER_BOOT` | 事件 43 与 19 按 KB、更新标识和修订号配对，均晚于启动。 / Matched installation start and success events both occurred after boot. |
 | `DATE_AFTER_BOOT`、`BUNDLE_ONLY`、`REGISTRATION_UNDATED` | 只有晚于启动日的日期、只有总包事件，或缺少安装日期和有效的启动前配对事件。均需复核。 / Verify the installation timeline for a later date without a start event, bundle-only evidence or an undated registration without a valid pre-boot pair. |
 | `SAME_DAY`、`UNPAIRED`、`ACROSS_BOOT` | 只有同日日期、启动后补记成功且缺少匹配开始记录，或安装跨越启动。请核实更新历史。 / Check update history if only a same-day date is available, a post-boot success lacks a matching start, or installation spanned the reboot. |
-| `CONFLICT`、`TIME_UNKNOWN` | 记录矛盾或时间缺失，无法确定顺序。 / Conflicting or missing timestamps leave the order unverified. |
+| `START_ONLY` | 仅见事件 43，未核实本轮安装完成。请核对同一 KB 的组件维护记录。 / Only event 43 is available for this attempt. Check servicing records for that KB to verify completion. |
+| `CONFLICT`、`TIME_UNKNOWN` | 失败未解决、更新已回退、记录矛盾或时间缺失时，需复核。 / Review unresolved failures, rollbacks, conflicting records or missing timestamps. |
 
 | 退出码 / Code | 结果 / Result | 处置 / Action |
 | --- | --- | --- |

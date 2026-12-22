@@ -1,5 +1,6 @@
 //! Installation advice is a projection of local inventory, never a download request.
 //! Candidate files can be staged before a reboot. They do not prove installation.
+use super::review;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -61,6 +62,10 @@ const VERIFY: Text = [
     "先核实，勿仅因证据不足而重启。",
     "Verify first. Missing evidence alone does not justify a reboot.",
 ];
+const VERIFY_AFTER_REBOOT: Text = [
+    "按上方待重启步骤复查后，再决定下一步。",
+    "Follow the reboot step above and rescan before proceeding.",
+];
 const NOT_READY: Text = [
     "暂不执行。补齐前置后复扫，按新结果继续。",
     "Wait until prerequisites are ready, then rescan and follow the refreshed plan.",
@@ -116,7 +121,7 @@ fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn step(item: &Value, role: &str, action: Text, reboot_after: &str, reboot: Text) -> Value {
+fn step(item: &Value, role: &str, action: [&str; 2], reboot_after: &str, reboot: Text) -> Value {
     let kb = item["KB"].as_str().unwrap_or_default();
     let state = item["State"].as_str().unwrap_or("REVIEW");
     let mut result = json!({
@@ -181,7 +186,7 @@ pub(super) fn staging(state: Option<&str>) -> bool {
 
 // The planner appends prerequisites before each target. Preserve that order
 // inside the prerequisite group, so unrelated .NET targets don't split a chain.
-fn install_step(item: &Value) -> Value {
+fn install_step(data: &Value, item: &Value, pending: bool) -> Value {
     let prerequisite = item["Prerequisite"] == true;
     let role = if item["Recommended"] == true {
         "RECOMMENDED"
@@ -190,20 +195,40 @@ fn install_step(item: &Value) -> Value {
     } else {
         "TARGET"
     };
+    let kb = item["ForKB"].as_str().unwrap_or_default();
+    let update = if prerequisite {
+        &Value::Null
+    } else {
+        review::target_update(data, kb)
+    };
+    let missing = ids(&data["Decision"]["Plan"]["MissingKBs"]).any(|id| id == kb);
+    let issue = review::install_issue(update, kb, missing, pending);
+    let issue = issue.as_ref().map(|s| s.each_ref().map(String::as_str));
+    // A cached file does not resolve a conflicting installation record.
+    if let Some(action) = issue
+        && (!missing || update["InstallOutcome"] != "FAILED" || item["State"] == "REVIEW")
+    {
+        return step(
+            item,
+            "REVIEW",
+            action,
+            "REVIEW",
+            if pending { VERIFY_AFTER_REBOOT } else { VERIFY },
+        );
+    }
     match item["State"].as_str() {
-        Some("BLOCKED") => return step(item, role, BLOCKED, "REVIEW", NOT_READY),
+        Some("BLOCKED") => return step(item, role, issue.unwrap_or(BLOCKED), "REVIEW", NOT_READY),
         state if staging(state) => {}
         _ => {
             return step(
                 item,
                 "REVIEW",
-                if prerequisite { REVIEW_DEP } else { REVIEW },
+                issue.unwrap_or(if prerequisite { REVIEW_DEP } else { REVIEW }),
                 "REVIEW",
                 VERIFY,
             );
         }
     }
-    let kb = item["ForKB"].as_str().unwrap_or_default();
     let depends = !list(&item["DependsOn"]).is_empty();
     if !prerequisite {
         let prompt = if kb.starts_with("KB513") && kb != "KB5134786" {
@@ -214,7 +239,7 @@ fn install_step(item: &Value) -> Value {
         return step(
             item,
             role,
-            if depends { TARGET_DEP } else { TARGET },
+            issue.unwrap_or(if depends { TARGET_DEP } else { TARGET }),
             "IF_PROMPTED",
             prompt,
         );
@@ -252,19 +277,24 @@ fn install_step(item: &Value) -> Value {
     }
 }
 
+pub(super) fn reboot_pending(data: &Value) -> bool {
+    let plan = &data["Decision"]["Plan"];
+    ["Framework", "IIS", "HttpSys"]
+        .iter()
+        .any(|&key| data["Decision"][key]["Restart"] == "PENDING")
+        || (list(&data["Pending"])
+            .iter()
+            .any(|flag| flag == "CBS" || flag == "WU")
+            && (ids(&plan["MissingKBs"]).next().is_some()
+                || ids(&plan["UnverifiedKBs"])
+                    .any(|kb| review::unresolved(review::target_update(data, kb)))))
+}
+
 pub(super) fn build(data: &Value, items: &[Value]) -> Value {
-    let decision = &data["Decision"];
-    let plan = &decision["Plan"];
+    let plan = &data["Decision"]["Plan"];
     let missing = &plan["MissingKBs"];
     let unverified = &plan["UnverifiedKBs"];
-    let pending = items.iter().any(|r| r["State"] == "PENDING")
-        || ["Framework", "IIS", "HttpSys"]
-            .iter()
-            .any(|&key| decision[key]["Restart"] == "PENDING")
-        || (ids(missing).next().is_some()
-            && list(&data["Pending"])
-                .iter()
-                .any(|flag| flag == "CBS" || flag == "WU"));
+    let pending = items.iter().any(|r| r["State"] == "PENDING") || reboot_pending(data);
     let mut steps = Vec::new();
     if pending {
         steps.push(step(
@@ -300,6 +330,11 @@ pub(super) fn build(data: &Value, items: &[Value]) -> Value {
             if seen.contains(kb) || seen.contains(actual) {
                 continue;
             }
+            // A prior download does not put a successfully retried KB back in
+            // the install queue. Keep any unresolved activation in the plan.
+            if !required && review::target_update(data, kb)["InstallOutcome"] == "RECOVERED" {
+                continue;
+            }
             seen.extend([kb, actual]);
             let mut row = item.clone();
             row["DependsOn"] = json!(
@@ -310,18 +345,16 @@ pub(super) fn build(data: &Value, items: &[Value]) -> Value {
                         .any(|parent| parent["ForKB"] == **dep && parent["State"] == "INSTALLED"))
                     .collect::<Vec<_>>()
             );
-            steps.push(install_step(&row));
+            steps.push(install_step(data, &row, pending));
         }
     }
     // A failed local inventory or an unverified target is never an install order.
     for kb in ids(missing).chain(ids(unverified)) {
         if seen.insert(kb) {
-            steps.push(step(
-                &json!({"KB":kb,"State":"REVIEW"}),
-                "REVIEW",
-                REVIEW,
-                "REVIEW",
-                VERIFY,
+            steps.push(install_step(
+                data,
+                &json!({"KB":kb,"ForKB":kb,"State":"REVIEW"}),
+                pending,
             ));
         }
     }
@@ -458,6 +491,84 @@ mod tests {
                 assert!(summary(&data, true).contains(FILE_READY[1]));
             }
         }
+    }
+
+    #[test]
+    fn reinstall_guidance_keeps_prerequisites_and_reboot_order() {
+        let mut data = json!({
+            "IISUpdates":[{"KB":"KB5143582","Found":false,"InstallOutcome":"FAILED","FailureKB":"KB5143582"}],
+            "Decision":{"Plan":{"MissingKBs":"KB5143582"}}
+        });
+        let mut items = json!([
+            {"KB":"KB5062557","ForKB":"KB5062557","State":"FAILED","Prerequisite":true},
+            {"KB":"KB5143582","ForKB":"KB5143582","State":"BLOCKED","DependsOn":["KB5062557"]}
+        ]);
+        let plan = build(&data, list(&items));
+        let steps = &plan["Steps"];
+        assert_eq!(steps[0]["RebootAfter"], "REQUIRED_RESCAN");
+        assert!(!steps[0]["ActionZh"].as_str().unwrap().contains("安装失败"));
+        assert_eq!(steps[1]["RebootAfter"], "REVIEW");
+        assert_eq!(steps[1]["DependsOn"], json!(["KB5062557"]));
+        assert!(
+            steps[1]["ActionZh"]
+                .as_str()
+                .unwrap()
+                .contains("需重新安装")
+        );
+        assert!(steps[1]["RebootZh"].as_str().unwrap().contains("补齐前置"));
+        items[0]["State"] = json!("INSTALLED");
+        items[1]["State"] = json!("CACHED");
+        let plan = build(&data, list(&items));
+        let ready = &plan["Steps"][0];
+        assert_eq!(ready["RebootAfter"], "FINAL_RESCAN");
+        assert!(
+            ready["ActionZh"]
+                .as_str()
+                .unwrap()
+                .starts_with(FILE_READY[0])
+        );
+        assert!(
+            ready["ActionEn"]
+                .as_str()
+                .unwrap()
+                .contains("Installation failed")
+        );
+        assert!(ready["ActionEn"].as_str().unwrap().contains("reinstall"));
+        // A failed inventory still needs guidance, without an install order.
+        let plan = build(&data, &[]);
+        assert_eq!(plan["Steps"][0]["Role"], "REVIEW");
+        assert!(
+            plan["Steps"][0]["ActionZh"]
+                .as_str()
+                .unwrap()
+                .contains("安装失败")
+        );
+        data["Decision"]["Plan"] = json!({"UnverifiedKBs":"KB5143582"});
+        data["Pending"] = json!(["WU"]);
+        for outcome in ["FAILED", "FAILED_REVIEW", "ROLLED_BACK"] {
+            data["IISUpdates"][0]["InstallOutcome"] = json!(outcome);
+            let plan = build(&data, list(&items));
+            let steps = &plan["Steps"];
+            assert_eq!(steps[0]["Role"], "REBOOT");
+            assert_eq!(steps[1]["Role"], "REVIEW");
+            assert_eq!(steps[1]["RebootAfter"], "REVIEW");
+            assert!(steps[1]["ActionZh"].as_str().unwrap().contains("核实"));
+            assert!(
+                steps[1]["ActionZh"]
+                    .as_str()
+                    .unwrap()
+                    .contains("需重新安装")
+            );
+            assert!(
+                !steps[1]["ActionZh"]
+                    .as_str()
+                    .unwrap()
+                    .contains(FILE_READY[0])
+            );
+        }
+        data["IISUpdates"][0]["InstallOutcome"] = json!("RECOVERED");
+        data["Decision"]["Plan"] = json!({"CoveredKBs":"KB5143582"});
+        assert!(list(&build(&data, list(&items))["Steps"]).is_empty());
     }
 
     #[cfg(feature = "desktop")]

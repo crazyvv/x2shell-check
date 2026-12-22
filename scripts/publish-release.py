@@ -54,11 +54,11 @@ def main(tag, directory):
 
 扫描工作台按 Apache、NGINX、Java/JVM 和 PHP 展示各自证据。知识库按组件和 CVE 索引，`/tools` 提供 Bash 下载、批量用法及退出码说明。Linux 的 Rust `collect` 生成可导入网页的主机报告。
 
-## Windows 本机自查更新（自 v0.8.18）
+## Windows 本机自查更新（自 v0.8.19）
 
-- Windows 完整版解压后运行 `x2shell-check.exe nemes-local`。独立窗口和 PowerShell 脚本请见 [IIS-check v2.9.3](https://github.com/{repository}/releases/tag/nemes-local-v2.9.3)。
+- Windows 完整版解压后运行 `x2shell-check.exe nemes-local`。独立窗口和 PowerShell 脚本请见 [IIS-check v2.9.4](https://github.com/{repository}/releases/tag/nemes-local-v2.9.4)。
 - 分别检查 .NET Framework、IIS 和 HTTP.sys，分别显示漏洞修复与入侵线索结论。按系统和组件核对前置更新，合并能由同一累积更新修复的项目。
-- 为受支持的 Windows Server 2016、2019、2022、2025 和 Windows 10、11 分支补充累积更新包识别。已登记的补丁和重启生效状态分开显示。只有安装开始事件 43 时，使用同一补丁的组件维护记录交叉验证，保留证据不足、失败和回滚提示。
+- 为受支持的 Windows Server 2016、2019、2022、2025 和 Windows 10、11 分支补充累积更新包识别。已登记的补丁和重启生效状态分开显示。安装时间线解释开始、成功、失败和卸载。安装失败且确认缺失时，先处理前置条件再重新安装。若后续成功证据、版本和重启顺序均已核实，保留历史失败记录，无需重复安装。
 - 更新包需要手动安装。请核对适用性、签名与哈希，按报告中的安装顺序操作并在需要时重启复查。
 - 安全提示　独立版曾收到 Defender 告警，原因仍待核实。请在隔离环境复核，遇到告警保留隔离和保护历史记录。
 

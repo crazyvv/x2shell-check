@@ -1462,7 +1462,11 @@ fn cell(data: &Value, table: &str, row: &Value, key: &str) -> String {
         (_, "InstalledUtc") if row["Precision"] != "Event19" => "—".into(),
         (_, "Area" | "Type") | ("Channels", "Name") => labeled(data, "Area", &raw),
         (_, "State") if table == "Disk" || table == "Workers" => labeled(data, "State", &raw),
-        (_, "Kind" | "Precision" | "BootRelation" | "CurrentState") => labeled(data, key, &raw),
+        (
+            _,
+            "Kind" | "Precision" | "BootRelation" | "CurrentState" | "InstallOutcome"
+            | "ServicingState",
+        ) => labeled(data, key, &raw),
         (
             _,
             "MetricZh" | "ReasonZh" | "StatusZh" | "StateZh" | "MappingZh" | "AdviceZh"
@@ -1649,7 +1653,8 @@ const GAP_GUIDE: Columns = &[
 const UPDATES: Columns = &[
     ("KB", "基线 KB", "Baseline KB"),
     ("EvidenceKB", "检出 KB", "Observed KB"),
-    ("CurrentState", "当前安装状态", "Current installation"),
+    ("CurrentState", "本机安装登记", "Registration"),
+    ("InstallOutcome", "失败与后续结果", "Failure and follow-up"),
     ("Found", "有记录", "Found"),
     ("QFE", "本机补丁清单", "QFE inventory"),
     ("CBS", "组件维护包清单", "CBS inventory"),
@@ -1661,10 +1666,23 @@ const UPDATES: Columns = &[
 const UPDATE_EVENTS: Columns = &[
     ("KB", "基线 KB", "Baseline KB"),
     ("EventKB", "事件 KB", "Event KB"),
-    ("Event43", "事件 43 记录号", "Event 43 record ID"),
+    (
+        "Event43",
+        "开始安装（事件 43）",
+        "Installation started (43)",
+    ),
     ("StartedUtc", "安装开始", "Start (UTC)"),
-    ("Event19", "事件 19 记录号", "Event 19 record ID"),
+    (
+        "Event19",
+        "安装成功（事件 19）",
+        "Installation succeeded (19)",
+    ),
     ("InstalledUtc", "事件 19 时间", "Event 19 time (UTC)"),
+    ("ServicingState", "组件维护结果", "Servicing result"),
+    ("ServicingUtc", "组件维护时间", "Servicing time (UTC)"),
+    ("FailureKB", "安装失败的 KB", "Failed KB"),
+    ("FailureUtc", "失败时间", "Failure time (UTC)"),
+    ("FailureCode", "错误码", "Error code"),
     ("QfeDate", "QFE 日期（本地）", "QFE date (local)"),
     ("CbsDate", "CBS 日期（本地）", "CBS date (local)"),
 ];

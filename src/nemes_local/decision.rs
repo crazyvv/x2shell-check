@@ -91,8 +91,9 @@ pub(super) fn iis_scope(data: &Value) -> &'static str {
 fn confirmed_missing(row: &Value) -> bool {
     row["Found"] == false
         && row["Incomplete"] == false
-        && row["EvidenceConflict"] == false
         && row["BootRelation"] != "START_ONLY"
+        && (row["EvidenceConflict"] == false
+            || (row["InstallOutcome"] == "FAILED" && row["CurrentState"] == "UNKNOWN"))
 }
 
 fn framework_result(data: &Value, state: &str, restart: &str) -> Value {
@@ -656,6 +657,82 @@ fn combined_update(data: &Value, decision: &Value) -> Option<Value> {
     Some(json!({"KB":kb,"Includes":original,"CVEs":["CVE-2026-105519",other],"Zh":zh,"En":en}))
 }
 
+// Keep reinstallation instructions tied to the final plan. A failed attempt
+// by itself does not establish that an applicable update is missing.
+fn describe_installation(data: &Value, result: &mut Value) {
+    let missing = result["Plan"]["MissingKBs"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let mut seen = Vec::new();
+    for (side, source) in [
+        ("Framework", "Updates"),
+        ("IIS", "IISUpdates"),
+        ("HttpSys", "HttpSysUpdates"),
+    ] {
+        if matches!(
+            result[side]["PatchState"].as_str(),
+            Some("NOT_APPLICABLE" | "PATCHED")
+        ) {
+            continue;
+        }
+        for row in rows(&data[source]) {
+            let Some(kb) = row["FailureKB"]
+                .as_str()
+                .or_else(|| row["EvidenceKB"].as_str())
+                .or_else(|| row["KB"].as_str())
+            else {
+                continue;
+            };
+            let target = result[side]["TargetKB"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(kb);
+            let (title, note) = match row["InstallOutcome"].as_str() {
+                Some("FAILED") if missing.split(',').any(|k| k.trim() == target) => (
+                    "安装失败，需重新安装",
+                    "安装失败。请先解决失败原因，按修复方案核对前置条件并重新安装适用补丁。",
+                ),
+                Some("FAILED" | "FAILED_REVIEW") => (
+                    "安装失败，后续安装结果待确认",
+                    "安装失败。请核实后续是否安装成功，若仍未成功，请排除故障后重新安装适用补丁。",
+                ),
+                Some("ROLLED_BACK") => (
+                    "补丁已卸载或回滚",
+                    "已卸载或回滚。请核对替代更新，若仍缺少修复，请重新安装适用补丁。",
+                ),
+                _ => continue,
+            };
+            let check = &mut result[side];
+            if check["PatchState"] == "UNKNOWN" || check["PatchState"] == "VULNERABLE_UNPATCHED" {
+                check["PatchStateZh"] = json!(title);
+                check["PatchStateEn"] = json!(en(title));
+            }
+            if !check["InstallReadiness"].is_null() && check["PrerequisiteAdvice"].is_null() {
+                check["PrerequisiteAdvice"] = check["Advice"].clone();
+                check["PrerequisiteAdviceEn"] = check["AdviceEn"].clone();
+            }
+            let zh = format!("{kb} {note}");
+            let english = format!("{kb} {}", en(note));
+            for (key, text) in [("Advice", &zh), ("AdviceEn", &english)] {
+                check[key] = json!(format!(
+                    "{text} {}",
+                    check[key].as_str().unwrap_or_default()
+                ));
+            }
+            if !seen.contains(&kb) {
+                seen.push(kb);
+                for (key, text) in [("Advice", zh), ("AdviceEn", english)] {
+                    result[key] = json!(format!(
+                        "{} {text}",
+                        result[key].as_str().unwrap_or_default()
+                    ));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn decide(data: &Value) -> Value {
     evaluate(data, &Evidence::default())
@@ -1082,6 +1159,7 @@ pub(super) fn evaluate(data: &Value, traces: &Evidence) -> Value {
         result[format!("{key}Zh")] = json!(meaning);
         result[format!("{key}En")] = json!(en(meaning));
     }
+    describe_installation(data, &mut result);
     add_verdicts(&mut result);
     result
 }
@@ -1409,6 +1487,52 @@ mod tests {
             excluded["IISUpdates"][0][flag] = json!(true);
             assert!(decide(&excluded)["IIS"]["InstallReadiness"].is_null());
         }
+    }
+
+    #[test]
+    fn failed_attempt_guidance_tracks_the_current_package_and_version() {
+        let mut d = verified();
+        d["Pending"] = json!([]);
+        for update in d["Updates"].as_array_mut().unwrap() {
+            update["EvidenceKB"] = update["KB"].clone();
+            update["EvidenceConflict"] = json!(false);
+            update["Incomplete"] = json!(false);
+            update["CurrentState"] = json!("INSTALLED");
+        }
+        d["UBR"] = json!(9624);
+        d["IISRestart"] = json!("UNKNOWN");
+        d["IISUpdates"] = json!([{"KB":"KB5143582","FailureKB":"KB5143582","Found":false,
+            "EvidenceConflict":true,"CurrentState":"UNKNOWN","BootRelation":"CONFLICT",
+            "InstallOutcome":"FAILED","Incomplete":false}]);
+        let missing = decide(&d);
+        assert_eq!(missing["Plan"]["MissingKBs"], "KB5143582");
+        assert_eq!(missing["IIS"]["PatchStateZh"], "安装失败，需重新安装");
+        assert!(
+            missing["IIS"]["AdviceEn"]
+                .as_str()
+                .unwrap()
+                .contains("reinstall")
+        );
+        assert!(
+            !missing["IIS"]["PrerequisiteAdvice"]
+                .as_str()
+                .unwrap()
+                .contains("安装失败")
+        );
+        d["UBR"] = json!(9625);
+        let current = decide(&d);
+        assert_eq!(current["Plan"]["MissingKBs"], "");
+        assert_eq!(current["Plan"]["UnverifiedKBs"], "KB5143582");
+        assert_eq!(
+            current["IIS"]["PatchStateZh"],
+            "安装失败，后续安装结果待确认"
+        );
+        let mut d = verified();
+        d["IISUpdates"][0]["InstallOutcome"] = json!("RECOVERED");
+        d["IISUpdates"][0]["FailureKB"] = json!("KB5143582");
+        let ok = decide(&d);
+        assert_eq!(ok["IIS"]["PatchState"], "PATCHED");
+        assert!(!ok["Advice"].as_str().unwrap().contains("重新安装"));
     }
 
     #[test]

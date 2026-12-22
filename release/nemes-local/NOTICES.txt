@@ -1,5 +1,5 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.3
+CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.4
 独立版程序 / Standalone executable    IIS-check.exe
 
 基线来源 / Baseline source
@@ -86,6 +86,17 @@ file. Downloading does not establish local applicability. The GUI and
 PowerShell script never launch installers, change the update source
 or reboot the host. Select Manual install in the GUI to see instructions even
 before downloading or after a failure.
+
+安装失败后 / After a failed installation
+----------------------------------------
+Windows 更新事件 20 或 Setup 中的组件维护事件 3 仅说明当次尝试失败。
+请按 START-HERE.txt 的“本机复验”核对同一 KB 的后续成功记录、版本和重启顺序。
+若有回退或记录冲突，先核对错误码和前置条件。按需重启并复扫，确认仍缺修复后再补装。
+Windows Update event 20 or Servicing event 3 in Setup records a failed attempt.
+See “Verify remediation” in START-HERE.txt. Check for later success for the same
+KB, the installed version and boot order. If records conflict or an update
+rolled back, check the error code and prerequisites. Reboot if required,
+rescan and reinstall only if the fix is still missing.
 
 参考项目与许可 / References and licenses
 ----------------------------------------
