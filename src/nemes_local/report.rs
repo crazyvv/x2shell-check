@@ -2077,8 +2077,20 @@ fn check_details(data: &Value) -> String {
     out
 }
 
+const QUICK_TITLE: &str = "简明操作步骤 / Quick steps";
+
 fn review_html(data: &Value) -> String {
     let mut out = String::new();
+    let quick = rows(&data["InstallationPlan"]["QuickSteps"]);
+    if !quick.is_empty() {
+        out.push_str(&format!("<h2>{QUICK_TITLE}</h2><div class='note'><ol>"));
+        for step in quick {
+            out.push_str("<li>");
+            out.push_str(&pair(&text(&step["TextZh"]), &text(&step["TextEn"])));
+            out.push_str("</li>");
+        }
+        out.push_str("</ol></div>");
+    }
     let p = &data["HostProfile"];
     if p.is_object() {
         out.push_str(&format!(
@@ -2414,6 +2426,20 @@ pub(super) fn console(data: &Value) -> String {
             status("CoverageState")
         )
     };
+    let mut plan = Vec::new();
+    let quick = rows(&data["InstallationPlan"]["QuickSteps"]);
+    if !quick.is_empty() {
+        plan.push(QUICK_TITLE.to_owned());
+        for step in quick {
+            plan.push(format!(
+                "{}、{} / {}",
+                step["Order"],
+                text(&step["TextZh"]),
+                text(&step["TextEn"])
+            ));
+        }
+    }
+    plan.extend(package_lines(en).map(|(label, list)| format!("{label}  {list}")));
     let lines = [
         headline("漏洞修复 / Remediation", "RemediationVerdict"),
         headline("入侵线索 / Intrusion indicators", "IntrusionVerdict"),
@@ -2486,9 +2512,7 @@ pub(super) fn console(data: &Value) -> String {
             text(&en["FindingCount"]),
             text(&en["GapTypes"])
         ),
-        package_lines(en)
-            .map(|(label, list)| format!("{label}  {list}"))
-            .join("\n"),
+        plan.join("\n"),
         download_lines(data),
         format!("处置建议  {}", text(&zh["建议"])),
         format!("Next steps  {}", text(&en["Advice"])),
@@ -3596,6 +3620,39 @@ mod tests {
         assert_eq!(lines[3].1, "KB5137282");
         assert!(lines[1].1.contains("KB5137282"));
         Ok(())
+    }
+
+    #[test]
+    fn quick_steps_precede_details_and_preserve_legacy_output() {
+        let mut data = json!({"InstallationPlan":{"Steps":[
+            {"Order":1,"KB":"KB5062572","ActionZh":"原有安装说明","ActionEn":"Detailed instructions"}
+        ]}});
+        add_summary(&mut data);
+        let original = [html(&data), console(&data)];
+        assert!(original.iter().all(|s| !s.contains(QUICK_TITLE)));
+        data["InstallationPlan"]["QuickSteps"] = json!([
+            {"Order":1,"TextZh":"安装 KB5062572","TextEn":"Install KB5062572"},
+            {"Order":2,"TextZh":"重启并复扫","TextEn":"Reboot and rescan"},
+            {"Order":3,"TextZh":"安装 <KB5143584>","TextEn":"Install <KB5143584>"}
+        ]);
+        let page = html(&data);
+        let cli = console(&data);
+        for output in [&page, &cli] {
+            let (_, body) = output.split_once(QUICK_TITLE).unwrap();
+            let (quick, detail) = body.split_once("安装顺序与重启").unwrap();
+            assert!(quick.find("安装 KB5062572").unwrap() < quick.find("重启并复扫").unwrap());
+            assert!(quick.find("Reboot and rescan").unwrap() < quick.find("KB5143584").unwrap());
+            assert!(detail.contains("原有安装说明") && detail.contains("Detailed instructions"));
+        }
+        assert!(page.contains("<ol><li>安装 KB5062572") && page.contains("&lt;KB5143584&gt;"));
+        assert!(!page.contains("<KB5143584>"));
+        assert!(
+            cli.contains(
+                "1、安装 KB5062572 / Install KB5062572\n2、重启并复扫 / Reboot and rescan"
+            )
+        );
+        data["InstallationPlan"]["QuickSteps"] = json!([]);
+        assert_eq!([html(&data), console(&data)], original);
     }
 
     #[test]

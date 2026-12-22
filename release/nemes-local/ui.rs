@@ -2936,6 +2936,17 @@ impl Dashboard {
             Tab::Findings => body.child(self.evidence(data)),
             Tab::Updates => {
                 let mut page = body
+                    .when_some(desk::quick_steps(data, lang), |page, (title, lines)| {
+                        page.child(
+                            panel()
+                                .bg(rgb(ICE))
+                                .px_4()
+                                .py_3()
+                                .gap_1()
+                                .child(bold(title, 17., TEAL))
+                                .children(lines.into_iter().map(|line| label(line, 15., INK))),
+                        )
+                    })
                     .when_some(desk::installation_order(data, lang), |page, order| {
                         page.child(Self::installation_card(order))
                     })

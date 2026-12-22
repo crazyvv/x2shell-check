@@ -2,9 +2,9 @@
 
 [下载独立版 / Download](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local) · [操作与判读 / Operator guide](../../release/nemes-local/START-HERE.txt)
 
-2.9.4 的首屏先显示漏洞修复，再显示入侵线索，随后列出 CVE-2026-142748（.NET Framework）、CVE-2026-105519（Windows IIS）、CVE-2026-145705（HTTP.sys）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
+2.9.5 的首屏先显示漏洞修复，再显示入侵线索，随后列出 CVE-2026-142748（.NET Framework）、CVE-2026-105519（Windows IIS）、CVE-2026-145705（HTTP.sys）各自的修复状态和利用迹象。先看本机适用及缺失的 KB，再核对重启、线索和采集覆盖。详见[补丁对照与处置 / Update comparison and actions](../../release/nemes-local/START-HERE.txt)。
 
-Version 2.9.4 shows remediation first, followed by the intrusion check and remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
+Version 2.9.5 shows remediation first, followed by the intrusion check and remediation and exploitation indicators for each CVE. Check applicable and missing KBs for this host, then review reboot status, incident indicators and coverage.
 
 下方为 2.1.x 版 GPUI 操作示意，使用虚构的 WEB-LAB-01 数据。新版分别检查三项漏洞，提供“下载配置”和“下载补丁”两个独立按钮，报告按钮及 Win32 兼容窗口布局也有变化。
 
@@ -14,7 +14,7 @@ The screenshots illustrate the earlier 2.1.x GPUI workflow with synthetic WEB-LA
 
 The 2.8.8 standalone build removes static Windows ICU imports. Startup and downloads still require verification on an actual Server 2016 host.
 
-### 2.9.4 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
+### 2.9.5 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
 
 两项修复都缺失时，“修复方案”只列一个可同时覆盖两项的 Windows 累积更新。表中列出各系统可合并的基线，前置包、独立 .NET 包和热补丁适用性另行核对。安装登记、系统版本和重启要求均核实后，不再推荐旧包。旧包单独安装不能证明已修复 IIS。
 
@@ -44,7 +44,7 @@ Use **Log analysis** to select authorized exports scoped to the host. Rescan bef
 
 [MSRC](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705) · [Front Door WAF](https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-drs)
 
-### 2.9.4 本机复验 / Verify remediation
+### 2.9.5 本机复验 / Verify remediation
 
 Windows 更新事件 20 或 Setup 日志中的组件维护事件 3 表示当次安装失败。请以管理员身份复扫，在“修复方案”和“补丁生效时间线”按 KB 核对。对常规更新，若同一 KB 随后安装成功（事件 19），当前仍登记为已安装，安装完成后已整机重启且系统或组件版本达标，无需因历史失败重装。
 
@@ -76,7 +76,7 @@ The app opens with your current permissions. Select Start scan or press Enter in
 
 **点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start**
 
-从目录联接启动独立版时，2.9.4 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
+从目录联接启动独立版时，2.9.5 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
 
 When launched through a directory junction, the standalone app first tries to verify the actual local image path of the running `IIS-check.exe` and uses the verified path to request UAC elevation. If verification fails, extract the release again into a regular, unsynced folder on a fixed local drive with no junctions or symbolic links in the path, then retry. This change applies only to elevation. Existing path checks for scanning, configuration files, packages and reports remain in place.
 
@@ -136,9 +136,13 @@ A required prerequisite awaiting reboot, unverified or unavailable after downloa
 
 **本机安装顺序 / Installation order for this device**
 
-GPUI 和 Win32 的 **修复方案** 按步骤列出操作和重启要求。Rust 和 PowerShell 离线扫描也能生成计划。控制台、HTML、JSON 的 `InstallationPlan.Steps` 和 CSV 末尾两列 `安装顺序与重启`、`EN_InstallationOrder` 均可查看。程序不会自动安装或重启。
+先看 **修复方案 → 简明操作步骤**。按编号安装，看到“重启并复扫”时，按复扫后的新清单继续。已确认缺少的前置包会排在依赖它的补丁之前。若只有前置条件不明，可先手动尝试已核验的目标包。若因缺少前置更新无法安装，按提示补装相应 KB 后重试。自动下载仍会跳过前置条件未核实的包。
 
-Open **Remediation** in either GPUI or Win32 to see each step and its reboot requirements. Rust and PowerShell can plan offline. Review the order in the console, HTML, JSON under `InstallationPlan.Steps`, or the final two CSV columns `安装顺序与重启` and `EN_InstallationOrder`. The tool never installs updates or reboots automatically.
+Start with **Remediation → Quick steps**. Follow the numbered list and use the refreshed plan after each reboot and rescan. Confirmed missing prerequisites come first. When only a prerequisite is uncertain, try the verified target package manually. If installation fails because that prerequisite is missing, install the indicated KB and retry. Automatic download continues to skip packages with unresolved prerequisites.
+
+GPUI 和 Win32 的 **修复方案**、控制台和 HTML 均保留详细步骤。Rust 和 PowerShell 离线扫描也能生成计划。JSON 的 `InstallationPlan.QuickSteps` 保存简明步骤，`InstallationPlan.Steps` 保存详细步骤。CSV 末尾两列 `安装顺序与重启` 和 `EN_InstallationOrder` 保留详细步骤。程序不会自动安装或重启。
+
+Open **Remediation** in either GPUI or Win32 to see each step and its reboot requirements. Rust and PowerShell can plan offline. Review the order in the console, HTML, JSON under `InstallationPlan.QuickSteps` and `InstallationPlan.Steps`, or the final two CSV columns `安装顺序与重启` and `EN_InstallationOrder`. The tool never installs updates or reboots automatically.
 
 **桌面版按 KB 下载 / Download by KB in the desktop app**
 
@@ -186,9 +190,9 @@ The screenshots below show an earlier bilingual layout. Use the seven tabs in th
 
 ## 开始扫描 / Start scan
 
-解压 `nemes-local-v2.9.4-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
+解压 `nemes-local-v2.9.5-windows-x86_64.zip` 后，双击独立版 `IIS-check.exe`。完整版的命令行程序仍为 `x2shell-check.exe`。
 
-Extract `nemes-local-v2.9.4-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
+Extract `nemes-local-v2.9.5-windows-x86_64.zip` and double-click `IIS-check.exe` for the standalone GUI. The full CLI remains `x2shell-check.exe`.
 
 窗口以当前权限打开，等待操作。选择 7、14、30 或 90 天，点击 **开始扫描 / Start scan**。就绪时也可以直接按 Enter。关闭待命窗口不会创建报告或给出通过结论。
 
@@ -608,9 +612,9 @@ If you need the KB5137299 MSU and WSUS does not provide it, use an approved inte
 
 The updated IIS verdict for this example is NOT_APPLICABLE. Separate fields show on-disk and loaded versions, incident assessment and coverage. The sample host has no IIS web server or W3SVC. Its applicable .NET updates and reboot are verified, with no findings to review. **Pass** confirms local remediation. Historical gaps remain available for follow-up.
 
-2.9.4 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。三项均不适用时，适用与缺失数量均为 0。
+2.9.5 分别识别 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时选择对应的 3.5 更新，共存时分别核对两个分支。已确认缺少某组件时，该项不要求补丁。安装情况不明时保留待核实。三项均不适用时，适用与缺失数量均为 0。
 
-Version 2.9.4 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when none of the three CVEs applies.
+Version 2.9.5 checks .NET Framework 3.5, 4.x and the IIS web service separately. It selects the matching update for 3.5 alone and checks both branches when they coexist. A confirmed absence removes that requirement. Uncertain installation evidence needs review. Both applicable and missing counts are zero when none of the three CVEs applies.
 
 导出后，在 `result.json` 的 `Decision.Plan` 中，`KBs` 是本机适用组合，`CoveredKBs` 为已确认安装的实际更新。请按 `MissingKBs` 安排补丁并复核 `UnverifiedKBs`。`MissingCount` 为 `null` 表示缺失数量尚未核实。即使缺失为 0，也要确认版本和重启。
 

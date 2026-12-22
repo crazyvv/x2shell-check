@@ -160,28 +160,30 @@ fn step(item: &Value, role: &str, action: [&str; 2], reboot_after: &str, reboot:
     result
 }
 
-pub(super) fn staging(state: Option<&str>) -> bool {
+fn package_available(state: Option<&str>) -> bool {
     matches!(
         state,
-        Some(
-            "PLANNED"
-                | "OFFERED"
-                | "AVAILABLE"
-                | "QUERY_ONLY"
-                | "CACHED"
-                | "VERIFIED"
-                | "ACCESS_DENIED"
-                | "NO_LOCATION"
-                | "MISSING"
-                | "CANCELLED"
-                | "HASH_ERROR"
-                | "SIGNATURE_ERROR"
-                | "FAILED"
-                | "WSUS_ERROR"
-                | "HTTP_CONTENT_DISABLED"
-                | "SOURCE_REJECTED",
-        )
+        Some("PLANNED" | "OFFERED" | "AVAILABLE" | "QUERY_ONLY" | "CACHED" | "VERIFIED")
     )
+}
+
+pub(super) fn staging(state: Option<&str>) -> bool {
+    package_available(state)
+        || matches!(
+            state,
+            Some(
+                "ACCESS_DENIED"
+                    | "NO_LOCATION"
+                    | "MISSING"
+                    | "CANCELLED"
+                    | "HASH_ERROR"
+                    | "SIGNATURE_ERROR"
+                    | "FAILED"
+                    | "WSUS_ERROR"
+                    | "HTTP_CONTENT_DISABLED"
+                    | "SOURCE_REJECTED"
+            )
+        )
 }
 
 // The planner appends prerequisites before each target. Preserve that order
@@ -244,36 +246,30 @@ fn install_step(data: &Value, item: &Value, pending: bool) -> Value {
             prompt,
         );
     }
-    // SSU rules differ. Checkpoint packages may share a reboot with their target.
+    let action = match kb {
+        "KB5134638" if role == "RECOMMENDED" => RECOMMENDED,
+        "KB5005112" | "KB5134638" => SSU,
+        "KB5043080" => CHECKPOINT,
+        _ if depends => LCU_DEP,
+        _ => LCU,
+    };
+    let (code, reboot) = prerequisite_reboot(kb);
+    if code == "REVIEW" {
+        return step(item, "REVIEW", REVIEW_DEP, code, reboot);
+    }
+    step(item, role, action, code, reboot)
+}
+
+// Use the same reboot rule in the detailed plan and in any conditional retry.
+fn prerequisite_reboot(kb: &str) -> (&'static str, Text) {
     match kb {
-        "KB5005112" => step(item, role, SSU, "NONE", NONE),
-        "KB5134638" => step(
-            item,
-            role,
-            if role == "RECOMMENDED" {
-                RECOMMENDED
-            } else {
-                SSU
-            },
-            "IF_PROMPTED",
-            IF_PROMPTED,
-        ),
-        "KB5043080" => step(item, role, CHECKPOINT, "IF_PROMPTED", CHECKPOINT_REBOOT),
-        "KB5124010" => step(
-            item,
-            role,
-            if depends { LCU_DEP } else { LCU },
-            "IF_PROMPTED",
-            IF_PROMPTED,
-        ),
-        "KB5062560" | "KB5062557" | "KB5062572" | "KB5062554" | "KB5060842" => step(
-            item,
-            role,
-            if depends { LCU_DEP } else { LCU },
-            "REQUIRED_RESCAN",
-            REQUIRED_RESCAN,
-        ),
-        _ => step(item, "REVIEW", REVIEW_DEP, "REVIEW", VERIFY),
+        "KB5005112" => ("NONE", NONE),
+        "KB5134638" | "KB5124010" => ("IF_PROMPTED", IF_PROMPTED),
+        "KB5043080" => ("IF_PROMPTED", CHECKPOINT_REBOOT),
+        "KB5062560" | "KB5062557" | "KB5062572" | "KB5062554" | "KB5060842" => {
+            ("REQUIRED_RESCAN", REQUIRED_RESCAN)
+        }
+        _ => ("REVIEW", VERIFY),
     }
 }
 
@@ -370,7 +366,249 @@ pub(super) fn build(data: &Value, items: &[Value]) -> Value {
     for (i, row) in steps.iter_mut().enumerate() {
         row["Order"] = json!(i + 1);
     }
-    json!({"Steps":steps})
+    let quick = quick_steps(data, &mut steps, items);
+    json!({"Steps":steps,"QuickSteps":quick})
+}
+
+// Only a prerequisite with unresolved evidence may move to a conditional
+// instruction. A blocked transfer, an unverified target or a pending reboot
+// is never permission to install. Keep the downloader's states intact.
+fn quick_steps(data: &Value, steps: &mut [Value], items: &[Value]) -> Vec<Value> {
+    let mut lines = Vec::new();
+    let mut add = |zh: &str, en: &str| {
+        lines.push(json!({"Order":lines.len()+1,"TextZh":zh,"TextEn":en}));
+    };
+    if steps.iter().any(|s| s["Role"] == "REBOOT") {
+        add(
+            "先重启并复扫，按新结果继续",
+            "Reboot and rescan first. Follow the updated steps.",
+        );
+        return lines;
+    }
+    let decision = &data["Decision"];
+    let missing = &decision["Plan"]["MissingKBs"];
+    let readiness = |state: &str| {
+        ["IIS", "HttpSys", "Framework"]
+            .iter()
+            .any(|side| decision[*side]["InstallReadiness"] == state)
+    };
+    let mut unknown = HashSet::new();
+    let mut conditional = HashSet::<String>::new();
+    let mut held = HashSet::<String>::new();
+    let mut seen_fallbacks = HashSet::new();
+    let mut finish = false;
+    let mut further_check = false;
+    let prerequisite = |id: &str| {
+        items
+            .iter()
+            .find(|i| i["ForKB"] == id && i["Prerequisite"] == true)
+    };
+    for step in &mut *steps {
+        let Some(id) = step["ForKB"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let kb = step["KB"].as_str().unwrap_or(&id).to_owned();
+        let parent = prerequisite(&id);
+        if step["Role"] == "RECOMMENDED" || parent.is_some_and(|p| p["Recommended"] == true) {
+            continue;
+        }
+        let target = parent.is_none();
+        if !target && step["State"] == "REVIEW" && prerequisite_reboot(&id).0 != "REVIEW" {
+            // A known low stack on a newer build cannot be fixed by downgrading
+            // to an old cumulative update, even if the inventory says REVIEW.
+            if readiness("NEEDS_SSU") && matches!(id.as_str(), "KB5062557" | "KB5062572") {
+                let floor = if id == "KB5062557" {
+                    "17763.7557"
+                } else {
+                    "20348.3920"
+                };
+                add(
+                    &format!("先用适用的累积更新将服务堆栈升至 {floor} 或更高"),
+                    &format!(
+                        "First update the servicing stack to {floor} or later using an applicable cumulative update."
+                    ),
+                );
+                add("重启并复扫", "Reboot and rescan.");
+                held.insert(id);
+                continue;
+            }
+            if (readiness("NEEDS_LCU")
+                && matches!(id.as_str(), "KB5062560" | "KB5062557" | "KB5062572"))
+                || (readiness("NEEDS_SSU") && id == "KB5134638")
+            {
+                add(
+                    &format!("先核实并补装适用的 {kb} 或更新版本"),
+                    &format!("Verify and install {kb} or a later applicable update first."),
+                );
+                if id != "KB5134638" {
+                    add("重启并复扫", "Reboot and rescan.");
+                }
+                held.insert(id);
+                continue;
+            }
+            unknown.insert(id);
+            continue;
+        }
+        if step["Role"] == "REVIEW" || (target && !ids(missing).any(|k| k == id)) {
+            let update = review::target_update(data, &id);
+            if review::unresolved(update) {
+                add(
+                    &format!("核实 {kb} 的安装结果，确认仍缺失后再重装"),
+                    &format!("Verify {kb}. Reinstall only if still missing."),
+                );
+            } else {
+                add(
+                    &format!("核实 {kb} 的安装状态和适用性，暂缓安装"),
+                    &format!("Verify installation and applicability of {kb} before proceeding."),
+                );
+            }
+            held.insert(id);
+            continue;
+        }
+        let deps = list(&step["DependsOn"]);
+        let requires = |set: &HashSet<String>| {
+            deps.iter()
+                .filter_map(Value::as_str)
+                .any(|k| set.contains(k))
+        };
+        let blocked = step["State"] == "BLOCKED";
+        // Even a verified cached file must wait for an unavailable parent.
+        let depends_on_unknown = requires(&unknown) || requires(&conditional);
+        let safe_chain = deps.iter().all(|d| {
+            d.as_str().is_some_and(|k| {
+                unknown.contains(k)
+                    || conditional.contains(k)
+                    || prerequisite(k).is_some_and(|p| package_available(p["State"].as_str()))
+            })
+        });
+        if requires(&held) || (blocked && !(depends_on_unknown && safe_chain)) {
+            add(
+                &format!("前置包未就绪，暂缓安装 {kb}"),
+                &format!("Wait for the prerequisites before installing {kb}."),
+            );
+            held.insert(id);
+            continue;
+        }
+        let fallback: Vec<_> = deps
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|k| unknown.contains(*k) && !seen_fallbacks.contains(*k))
+            .map(str::to_owned)
+            .collect();
+        if blocked {
+            conditional.insert(id.clone());
+            step["ActionZh"] = json!("自动下载已暂停。请按简明步骤使用已核验的适用包手动安装。");
+            step["ActionEn"] = json!(
+                "Automatic download is paused. Follow the quick steps with a verified, applicable package."
+            );
+            let prompt = if target {
+                FINAL_RESCAN
+            } else {
+                prerequisite_reboot(&kb).1
+            };
+            step["RebootZh"] = json!(prompt[0]);
+            step["RebootEn"] = json!(prompt[1]);
+        }
+        if matches!(
+            step["State"].as_str(),
+            Some("HASH_ERROR" | "SIGNATURE_ERROR")
+        ) {
+            add(
+                &format!("{kb} 校验失败，请重新获取并核验，暂勿安装"),
+                &format!(
+                    "Verification failed for {kb}. Obtain and verify a new copy before installation."
+                ),
+            );
+            held.insert(id);
+            continue;
+        }
+        if !blocked && !package_available(step["State"].as_str()) {
+            add(
+                &format!("先获取并核验 {kb} 的安装包"),
+                &format!("Obtain and verify the {kb} package first."),
+            );
+            held.insert(id);
+            continue;
+        }
+        let retry = target && review::target_update(data, &id)["InstallOutcome"] == "FAILED";
+        let (mut zh, mut en) = if retry {
+            (
+                format!("排除失败原因后重新安装 {kb}"),
+                format!("Resolve the failure and reinstall {kb}."),
+            )
+        } else if !fallback.is_empty() {
+            (
+                format!("先尝试安装 {kb}"),
+                format!("Try installing {kb} first."),
+            )
+        } else if further_check {
+            (
+                format!("复扫后仍缺失时，安装 {kb}"),
+                format!("Install {kb} if still missing after the rescan."),
+            )
+        } else {
+            (format!("安装 {kb}"), format!("Install {kb}."))
+        };
+        if step["RebootAfter"] == "IF_PROMPTED"
+            || (!target && prerequisite_reboot(&kb).0 == "IF_PROMPTED")
+        {
+            zh.push_str("（按提示重启）");
+            en.push_str(" Reboot if prompted.");
+        }
+        add(&zh, &en);
+        if !fallback.is_empty() {
+            let reboot = fallback
+                .iter()
+                .any(|k| prerequisite_reboot(k).0 == "REQUIRED_RESCAN");
+            let (cn, us) = if reboot {
+                ("，重启并复扫后", " Reboot and rescan, then ")
+            } else {
+                ("，再", " Then ")
+            };
+            add(
+                &format!(
+                    "若因缺少前置更新无法安装，先装 {}{cn}重试 {kb}",
+                    fallback.join(" → ")
+                ),
+                &format!(
+                    "If a prerequisite is missing, install {}.{us}retry {kb}.",
+                    fallback.join(" -> ")
+                ),
+            );
+            seen_fallbacks.extend(fallback);
+        }
+        if target {
+            finish = true;
+        } else if prerequisite_reboot(&kb).0 == "REQUIRED_RESCAN" {
+            add("重启并复扫", "Reboot and rescan.");
+            further_check = true;
+        }
+    }
+    for step in steps.iter_mut().filter(|s| {
+        s["ForKB"]
+            .as_str()
+            .is_some_and(|kb| seen_fallbacks.contains(kb))
+    }) {
+        step["ActionZh"] = json!("前置条件未确认。若后续补丁因缺少此前置项无法安装，再补装此项。");
+        step["ActionEn"] =
+            json!("Prerequisite unconfirmed. Install it if the next update reports it missing.");
+    }
+    if finish {
+        add(
+            "安装成功后重启并复扫",
+            "After installation succeeds, reboot and rescan.",
+        );
+    } else if lines.is_empty() {
+        let (zh, en) = match decision["RemediationVerdict"]["State"].as_str() {
+            Some("PASS") => ("无需安装补丁或重启", "No installation or reboot needed."),
+            _ => (
+                "请核实下方补丁和重启记录，暂勿重复安装",
+                "Review the update and boot records below before reinstalling.",
+            ),
+        };
+        return vec![json!({"Order":1,"TextZh":zh,"TextEn":en})];
+    }
+    lines
 }
 
 pub(super) fn summary(data: &Value, english: bool) -> String {
@@ -485,6 +723,20 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(json!(actual), case["Expected"], "{name}");
+            if let Some(expected) = case["QuickZh"].as_array() {
+                let quick = list(&data["InstallationPlan"]["QuickSteps"]);
+                assert_eq!(quick.len(), expected.len(), "{name}: quick step count");
+                for (idx, (step, zh)) in quick.iter().zip(expected).enumerate() {
+                    assert_eq!(step["Order"], idx + 1, "{name}");
+                    assert_eq!(step["TextZh"], *zh, "{name}");
+                    assert!(
+                        step["TextEn"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty() && s.is_ascii()),
+                        "{name}"
+                    );
+                }
+            }
             if name == "2019-independent-net" {
                 assert_eq!(steps[0]["DependsOn"], json!([]));
                 assert_eq!(steps[2]["DependsOn"], json!(["KB5062557"]));

@@ -54,11 +54,11 @@ def main(tag, directory):
 
 扫描工作台按 Apache、NGINX、Java/JVM 和 PHP 展示各自证据。知识库按组件和 CVE 索引，`/tools` 提供 Bash 下载、批量用法及退出码说明。Linux 的 Rust `collect` 生成可导入网页的主机报告。
 
-## Windows 本机自查更新（自 v0.8.19）
+## Windows 本机自查更新（自 v0.8.20）
 
-- Windows 完整版解压后运行 `x2shell-check.exe nemes-local`。独立窗口和 PowerShell 脚本请见 [IIS-check v2.9.4](https://github.com/{repository}/releases/tag/nemes-local-v2.9.4)。
-- 分别检查 .NET Framework、IIS 和 HTTP.sys，分别显示漏洞修复与入侵线索结论。按系统和组件核对前置更新，合并能由同一累积更新修复的项目。
-- 为受支持的 Windows Server 2016、2019、2022、2025 和 Windows 10、11 分支补充累积更新包识别。已登记的补丁和重启生效状态分开显示。安装时间线解释开始、成功、失败和卸载。安装失败且确认缺失时，先处理前置条件再重新安装。若后续成功证据、版本和重启顺序均已核实，保留历史失败记录，无需重复安装。
+- Windows 完整版解压后运行 `x2shell-check.exe nemes-local`。独立窗口和 PowerShell 脚本请见 [IIS-check v2.9.5](https://github.com/{repository}/releases/tag/nemes-local-v2.9.5)。
+- 修复方案顶部新增“简明操作步骤”，按本机情况列出安装顺序、重启与复扫时机。详细方案保留在下方。命令行、HTML 报告和 JSON 的 `InstallationPlan.QuickSteps` 同步输出。
+- 已确认缺少的必要前置补丁排在目标补丁之前。若仅前置条件不明，可先手动尝试已核验的目标包。安装程序提示缺少前置更新时，按清单补装对应 KB 后重试。自动下载继续检查前置条件。
 - 更新包需要手动安装。请核对适用性、签名与哈希，按报告中的安装顺序操作并在需要时重启复查。
 - 安全提示　独立版曾收到 Defender 告警，原因仍待核实。请在隔离环境复核，遇到告警保留隔离和保护历史记录。
 

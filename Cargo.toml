@@ -1,6 +1,6 @@
 [package]
 name = "x2shell-check"
-version = "0.8.20"
+version = "0.8.21"
 edition = "2024"
 rust-version = "1.91"
 autobins = false

@@ -1070,7 +1070,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.9.4'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
+        ToolVersion = '2.9.5'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
         CVEs = @('CVE-2026-142748','CVE-2026-105519','CVE-2026-145705'); UBR = $null; ServicingStackRevision = $null
         HttpSysBaseline = $null; HttpSysUpdates = @(); HttpSysRestart = 'UNKNOWN'
         Exposure = @{}; IocSummary = @{}; Hunt = @{}
@@ -10378,6 +10378,147 @@ function Get-NemesInstallIssue($Update,[string]$KB,[bool]$Missing,[bool]$Pending
     "$label$zh","$label$en"
 }
 
+# Keep the download state and dependency graph intact. Only an unconfirmed
+# prerequisite of a missing update can become a conditional install step.
+function Get-NemesQuickSteps($Data,[object[]]$Steps,[object[]]$Items,[string[]]$Missing) {
+    $lines=[Collections.Generic.List[object]]::new()
+    function Add-QuickStep([string]$Zh,[string]$En) {
+        $lines.Add([pscustomobject][ordered]@{Order=$lines.Count+1;TextZh=$Zh;TextEn=$En})
+    }
+    if ('REBOOT' -in $Steps.Role) {
+        Add-QuickStep '先重启并复扫，按新结果继续' 'Reboot and rescan first. Follow the updated steps.'
+        return $lines.ToArray()
+    }
+
+    $decision=$Data.Decision
+    $readiness=@($decision.IIS.InstallReadiness,$decision.HttpSys.InstallReadiness,$decision.Framework.InstallReadiness)
+    $parents=@{}
+    foreach ($item in $Items) {
+        if ($item.Prerequisite -and $item.ForKB -and !$parents[$item.ForKB]) { $parents[$item.ForKB]=$item }
+    }
+    $unknown=@{}
+    $conditional=@{}
+    $held=@{}
+    $seenFallbacks=@{}
+    $finish=$false
+    $rescan=$false
+    foreach ($step in $Steps) {
+        $id=$step.ForKB
+        $kb=$step.KB
+        $parent=$parents[$id]
+        if ($step.Role -eq 'RECOMMENDED' -or $parent.Recommended) { continue }
+        $target=!$parent
+        if (!$target -and $step.State -eq 'REVIEW' -and (Get-NemesPrerequisiteReboot $id) -ne 'REVIEW') {
+            # Do not recommend downgrading to an older cumulative update
+            # when a newer build has a known, insufficient servicing stack.
+            if ('NEEDS_SSU' -in $readiness -and $id -in 'KB5062557','KB5062572') {
+                $held[$id]=$true
+                $floor=if ($id -eq 'KB5062557') { '17763.7557' } else { '20348.3920' }
+                Add-QuickStep "先用适用的累积更新将服务堆栈升至 $floor 或更高" "First update the servicing stack to $floor or later using an applicable cumulative update."
+                Add-QuickStep '重启并复扫' 'Reboot and rescan.'
+                continue
+            }
+            if (('NEEDS_LCU' -in $readiness -and $id -in 'KB5062560','KB5062557','KB5062572') -or
+                ('NEEDS_SSU' -in $readiness -and $id -eq 'KB5134638')) {
+                $held[$id]=$true
+                Add-QuickStep "先核实并补装适用的 $kb 或更新版本" "Verify and install $kb or a later applicable update first."
+                if ($id -ne 'KB5134638') { Add-QuickStep '重启并复扫' 'Reboot and rescan.' }
+                continue
+            }
+            $unknown[$id]=$step
+            continue
+        }
+        $update=if ($target -or $step.Role -eq 'REVIEW') { Get-NemesTargetUpdate $Data $id }
+        if ($step.Role -eq 'REVIEW' -or ($target -and $id -notin $Missing)) {
+            $held[$id]=$true
+            if ($update.InstallOutcome -in 'FAILED','FAILED_REVIEW','ROLLED_BACK') {
+                Add-QuickStep "核实 $kb 的安装结果，确认仍缺失后再重装" "Verify $kb. Reinstall only if still missing."
+            } else {
+                Add-QuickStep "核实 $kb 的安装状态和适用性，暂缓安装" "Verify installation and applicability of $kb before proceeding."
+            }
+            continue
+        }
+
+        # A cached package cannot bypass a missing or invalid upstream file.
+        $wait=$false
+        $canTry=$false
+        $fallback=@(foreach ($dep in $step.DependsOn) {
+            if ($held[$dep]) { $wait=$true }
+            if ($unknown[$dep] -or $conditional[$dep]) { $canTry=$true }
+            elseif ($step.State -eq 'BLOCKED' -and $parents[$dep].State -notin 'PLANNED','OFFERED','AVAILABLE','QUERY_ONLY','CACHED','VERIFIED') {
+                $wait=$true
+            }
+            if ($unknown[$dep] -and !$seenFallbacks[$dep]) { $dep }
+        })
+        if ($wait -or ($step.State -eq 'BLOCKED' -and !$canTry)) {
+            $held[$id]=$true
+            Add-QuickStep "前置包未就绪，暂缓安装 $kb" "Wait for the prerequisites before installing $kb."
+            continue
+        }
+        $reboot=if ($target) { $step.RebootAfter } else { Get-NemesPrerequisiteReboot $kb }
+        if ($step.State -eq 'BLOCKED') {
+            $conditional[$id]=$true
+            $step.ActionZh='自动下载已暂停。请按简明步骤使用已核验的适用包手动安装。'
+            $step.ActionEn='Automatic download is paused. Follow the quick steps with a verified, applicable package.'
+            $prompt=if ($target) { 'FINAL_RESCAN' } elseif ($kb -eq 'KB5043080') { 'CHECKPOINT_REBOOT' }
+                elseif ($reboot -eq 'REVIEW') { 'VERIFY' } else { $reboot }
+            $step.RebootZh,$step.RebootEn=$NemesInstallationText[$prompt]
+        }
+        if ($step.State -in 'HASH_ERROR','SIGNATURE_ERROR') {
+            $held[$id]=$true
+            Add-QuickStep "$kb 校验失败，请重新获取并核验，暂勿安装" "Verification failed for $kb. Obtain and verify a new copy before installation."
+            continue
+        }
+        if ($step.State -in $NemesUnavailableFileStates) {
+            $held[$id]=$true
+            Add-QuickStep "先获取并核验 $kb 的安装包" "Obtain and verify the $kb package first."
+            continue
+        }
+        $zh,$en=if ($target -and $update.InstallOutcome -eq 'FAILED') { "排除失败原因后重新安装 $kb","Resolve the failure and reinstall $kb." }
+            elseif ($fallback.Count) { "先尝试安装 $kb","Try installing $kb first." }
+            elseif ($rescan) { "复扫后仍缺失时，安装 $kb","Install $kb if still missing after the rescan." }
+            else { "安装 $kb","Install $kb." }
+        if ($reboot -eq 'IF_PROMPTED') {
+            $zh+='（按提示重启）'
+            $en+=' Reboot if prompted.'
+        }
+        Add-QuickStep $zh $en
+        if ($fallback.Count) {
+            $mustRestart=$false
+            foreach ($dep in $fallback) {
+                if ((Get-NemesPrerequisiteReboot $dep) -eq 'REQUIRED_RESCAN') { $mustRestart=$true }
+                $seenFallbacks[$dep]=$true
+                $unknown[$dep].ActionZh='前置条件未确认。若后续补丁因缺少此前置项无法安装，再补装此项。'
+                $unknown[$dep].ActionEn='Prerequisite unconfirmed. Install it if the next update reports it missing.'
+            }
+            $cn,$us=if ($mustRestart) { '，重启并复扫后',' Reboot and rescan, then ' } else { '，再',' Then ' }
+            Add-QuickStep "若因缺少前置更新无法安装，先装 $($fallback -join ' → ')${cn}重试 $kb" "If a prerequisite is missing, install $($fallback -join ' -> ').${us}retry $kb."
+        }
+        if ($target) { $finish=$true }
+        elseif ($reboot -eq 'REQUIRED_RESCAN') {
+            Add-QuickStep '重启并复扫' 'Reboot and rescan.'
+            $rescan=$true
+        }
+    }
+    if ($finish) {
+        Add-QuickStep '安装成功后重启并复扫' 'After installation succeeds, reboot and rescan.'
+    } elseif (!$lines.Count) {
+        if ($decision.RemediationVerdict.State -eq 'PASS') {
+            Add-QuickStep '无需安装补丁或重启' 'No installation or reboot needed.'
+        } else {
+            Add-QuickStep '请核实下方补丁和重启记录，暂勿重复安装' 'Review the update and boot records below before reinstalling.'
+        }
+    }
+    $lines.ToArray()
+}
+
+function Get-NemesPrerequisiteReboot([string]$KB) {
+    if ($KB -eq 'KB5005112') { return 'NONE' }
+    if ($KB -in 'KB5134638','KB5043080','KB5124010') { return 'IF_PROMPTED' }
+    if ($KB -in 'KB5062560','KB5062557','KB5062572','KB5062554','KB5060842') { return 'REQUIRED_RESCAN' }
+    'REVIEW'
+}
+
 function Get-NemesInstallationPlan($Data,[object[]]$Items) {
     $text=$NemesInstallationText
     $plan=$Data.Decision.Plan
@@ -10457,14 +10598,14 @@ function Get-NemesInstallationPlan($Data,[object[]]$Items) {
             $lastTarget=$steps.Count
         } elseif ($kb -in 'KB5005112','KB5134638') {
             $action='SSU'
-            if ($kb -eq 'KB5005112') { $reboot='NONE' }
+            $reboot=Get-NemesPrerequisiteReboot $kb
         } elseif ($kb -eq 'KB5043080') {
             $action='CHECKPOINT'
             $message='CHECKPOINT_REBOOT'
         } elseif ($kb -in 'KB5062560','KB5062557','KB5062572','KB5062554','KB5060842','KB5124010') {
             $action=if ($dependencies.Count) { 'LCU_DEP' } else { 'LCU' }
             if ($kb -eq 'KB5062554') { $note='WIN10' }
-            if ($kb -ne 'KB5124010') { $reboot='REQUIRED_RESCAN' }
+            $reboot=Get-NemesPrerequisiteReboot $kb
         } else {
             $role='REVIEW'
             $action='REVIEW_DEP'
@@ -10489,7 +10630,9 @@ function Get-NemesInstallationPlan($Data,[object[]]$Items) {
         $last.RebootAfter='FINAL_RESCAN'
         $last.RebootZh,$last.RebootEn=$text.FINAL_RESCAN
     }
-    [pscustomobject]@{Steps=$steps.ToArray()}
+    $orderedSteps=$steps.ToArray()
+    $quick=@(Get-NemesQuickSteps $Data $orderedSteps $Items $missing)
+    [pscustomobject]@{Steps=$orderedSteps;QuickSteps=$quick}
 }
 
 function Format-NemesInstallationOrder($Plan,[switch]$English) {
@@ -10671,6 +10814,13 @@ function Read-NemesComparison($Data,[string]$Path) {
 }
 
 function Add-NemesReviewHtml($Builder,$Data) {
+    if ($Data.InstallationPlan.QuickSteps.Count) {
+        [void]$Builder.Append("<h2>简明操作步骤 / Quick steps</h2><div class='note'><ol>")
+        foreach ($step in $Data.InstallationPlan.QuickSteps) {
+            [void]$Builder.Append("<li>$(Format-Pair $step.TextZh $step.TextEn)</li>")
+        }
+        [void]$Builder.Append('</ol></div>')
+    }
     $p=$Data.HostProfile
     if ($p) {
         [void]$Builder.Append("<h2>版本识别依据 / System identification</h2><p>$(Format-Pair $p.ReasonZh $p.ReasonEn)</p><p>$(Format-Pair $p.FrameworkZh $p.FrameworkEn)</p>")
@@ -11212,6 +11362,12 @@ function Invoke-NemesIISCheck {
         Write-Host '时间相近不能单独归因。 / Timing alone cannot establish attribution.'
     }
     Write-Host "需复核线索 / Findings  $($en.FindingCount)    采集缺口 / Coverage gaps  $($en.GapTypes)"
+    if ($r.InstallationPlan.QuickSteps.Count) {
+        Write-Host '简明操作步骤 / Quick steps'
+        foreach ($step in $r.InstallationPlan.QuickSteps) {
+            Write-Host "$($step.Order)、$($step.TextZh) / $($step.TextEn)"
+        }
+    }
     $plan=Get-PackageLines $en
     foreach ($label in $plan.Keys) { Write-Host "$label  $($plan[$label])" }
     Write-Host "$($r.HostProfile.ReasonZh)  $($r.HostProfile.ReasonEn)"

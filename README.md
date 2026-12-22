@@ -305,7 +305,7 @@ If Defender detects a threat, stop execution and distribution. Preserve quaranti
 
 Download the Windows x64 ZIP from [NemesIIS Local](https://github.com/crazyvv/x2shell-check/releases?q=nemes-local). Extract it to a restricted, writable folder on a fixed local drive outside the web root. **Double-click `IIS-check.exe`**, choose 7, 14, 30 or 90 days (default 30), then select **Start scan** or press Enter. The standalone GUI scans offline without PowerShell.
 
-### 2.9.4 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
+### 2.9.5 多来源日志与 HTTP.sys / Multi-source logs and HTTP.sys
 
 两项修复都缺失时，“修复方案”只列一个可同时覆盖两项的 Windows 累积更新。表中列出各系统可合并的基线，前置包、独立 .NET 包和热补丁适用性另行核对。安装登记、系统版本和重启要求均核实后，不再推荐旧包。旧包单独安装不能证明已修复 IIS。
 
@@ -347,7 +347,7 @@ For all three CVEs, these four releases lack verified applicable KBs and fixed-v
 
 [Windows API](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getdpiforwindow) · [ICU](https://learn.microsoft.com/windows/win32/intl/international-components-for-unicode--icu-) · [微软更新清单 / MSRC](https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Dec) · [支持周期 / Servicing dates](https://learn.microsoft.com/windows-server/get-started/extended-security-updates-overview)
 
-### 2.9.4 本机复验 / Verify remediation
+### 2.9.5 本机复验 / Verify remediation
 
 Windows 更新事件 20 或 Setup 日志中的组件维护事件 3 表示当次安装失败。请以管理员身份复扫，在“修复方案”和“补丁生效时间线”按 KB 核对。对常规更新，若同一 KB 随后安装成功（事件 19），当前仍登记为已安装，安装完成后已整机重启且系统或组件版本达标，无需因历史失败重装。
 
@@ -371,7 +371,7 @@ The app opens with your current permissions. Select Start scan or press Enter in
 
 **点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start**
 
-从目录联接启动独立版时，2.9.4 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
+从目录联接启动独立版时，2.9.5 会优先核实当前进程实际运行的本机 `IIS-check.exe` 路径，再通过该路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到本机固定盘上、未同步且不经过目录联接或符号链接的普通目录，从那里重试。此处理仅用于提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
 
 When launched through a directory junction, the standalone app first tries to verify the actual local image path of the running `IIS-check.exe` and uses the verified path to request UAC elevation. If verification fails, extract the release again into a regular, unsynced folder on a fixed local drive with no junctions or symbolic links in the path, then retry. This change applies only to elevation. Existing path checks for scanning, configuration files, packages and reports remain in place.
 
@@ -407,9 +407,13 @@ A required prerequisite awaiting reboot, unverified or unavailable after downloa
 
 **本机安装顺序 / Installation order for this device**
 
-GPUI 和 Win32 的 **修复方案** 按步骤列出操作和重启要求。Rust 和 PowerShell 离线扫描也能生成计划。控制台、HTML、JSON 的 `InstallationPlan.Steps` 和 CSV 末尾两列 `安装顺序与重启`、`EN_InstallationOrder` 均可查看。程序不会自动安装或重启。
+先看 **修复方案 → 简明操作步骤**。按编号安装，看到“重启并复扫”时，按复扫后的新清单继续。已确认缺少的前置包会排在依赖它的补丁之前。若只有前置条件不明，可先手动尝试已核验的目标包。若因缺少前置更新无法安装，按提示补装相应 KB 后重试。自动下载仍会跳过前置条件未核实的包。
 
-Open **Remediation** in either GPUI or Win32 to see each step and its reboot requirements. Rust and PowerShell can plan offline. Review the order in the console, HTML, JSON under `InstallationPlan.Steps`, or the final two CSV columns `安装顺序与重启` and `EN_InstallationOrder`. The tool never installs updates or reboots automatically.
+Start with **Remediation → Quick steps**. Follow the numbered list and use the refreshed plan after each reboot and rescan. Confirmed missing prerequisites come first. When only a prerequisite is uncertain, try the verified target package manually. If installation fails because that prerequisite is missing, install the indicated KB and retry. Automatic download continues to skip packages with unresolved prerequisites.
+
+GPUI 和 Win32 的 **修复方案**、控制台和 HTML 均保留详细步骤。Rust 和 PowerShell 离线扫描也能生成计划。JSON 的 `InstallationPlan.QuickSteps` 保存简明步骤，`InstallationPlan.Steps` 保存详细步骤。CSV 末尾两列 `安装顺序与重启` 和 `EN_InstallationOrder` 保留详细步骤。程序不会自动安装或重启。
+
+Open **Remediation** in either GPUI or Win32 to see each step and its reboot requirements. Rust and PowerShell can plan offline. Review the order in the console, HTML, JSON under `InstallationPlan.QuickSteps` and `InstallationPlan.Steps`, or the final two CSV columns `安装顺序与重启` and `EN_InstallationOrder`. The tool never installs updates or reboots automatically.
 
 **Server 2019 示例 / Server 2019 example**　`17763.107`，IIS 适用，SSU 低于 `17763.2111`，确认缺少以下三包。
 
@@ -951,9 +955,9 @@ The client requests each file only from its designated host and blocks automatic
 
 #### 本机补丁清单 / Host update plan
 
-**先确认组件，再看缺失的 KB。** 2.9.4 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
+**先确认组件，再看缺失的 KB。** 2.9.5 分别确认 .NET Framework 3.5、4.x 和 IIS Web 服务。仅安装 3.5 时只核对 CLR 2，3.5 与 4.x 共存时同时核对 CLR 2 和 CLR 4。确认某项组件未安装时，相应漏洞的补丁和重启均为 `NOT_APPLICABLE`，清单排除该项。证据不足或冲突时保留未知，不能判为通过。
 
-**Check the installed components first.** Version 2.9.4 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
+**Check the installed components first.** Version 2.9.5 checks .NET Framework 3.5, 4.x and the IIS web service separately. It checks CLR 2 for 3.5 alone and both CLR 2 and CLR 4 when the branches coexist. Confirmed absence makes the corresponding patch and reboot checks `NOT_APPLICABLE` and removes that requirement from the plan. Missing or conflicting evidence prevents a pass.
 
 在 `result.json` 中，先看 `Net35Known`。只有它为 `true` 时，`Net35` 才能说明 3.5 是否安装。`Net4Installed` 记录 4.x，`FrameworkInstalled` 汇总两支。两支均确认未安装才标为 `false`，状态无法确认时为 `null`。
 
@@ -977,7 +981,7 @@ On Windows 11 26H2 without IIS, check HTTP.sys independently. A verified KB51355
 
 #### .NET 与 IIS 的最少补丁 / Minimum .NET and IIS updates
 
-HTTP.sys 的独立基线和合并方式见上面的 2.9.4 对照表。See the HTTP.sys table above for cumulative coverage.
+HTTP.sys 的独立基线和合并方式见上面的 2.9.5 对照表。See the HTTP.sys table above for cumulative coverage.
 
 **下表假设两项漏洞均适用且尚未安装相关更新。** .NET Framework 更新修复 CVE-2026-142748，Windows 带外更新修复 IIS 的 CVE-2026-105519。按产品、Build 和已安装分支选行。仅安装 3.5 时选 3.5 行。3.5 与 4.x 共存时优先选组合行，没有组合行则选对应的 4.x 行。表中已合并重复项与已验证的替代关系。已安装有效替代包或热补丁时无需重复安装。
 
@@ -1098,9 +1102,9 @@ even on a fully patched host.
 For automation use both verdict objects and read State, Zh and En.
 Legacy risk fields and process exit codes remain available for older consumers.
 
-2.9.4 的 Rust 与 PowerShell 首屏分别展示三项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
+2.9.5 的 Rust 与 PowerShell 首屏分别展示三项漏洞的修复状态和利用迹象。**任一单项达标都不能代替综合结论。** 例如，.NET 的安装和重启已核实，但没有 Sysmon 7 加载记录时，`Decision.Framework.PatchState=PATCHED` 和 `Decision.RuntimeState=UNKNOWN` 可以同时出现。先核对模块加载历史，缺少记录本身无需再次重启。
 
-In 2.9.4 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
+In 2.9.5 the Rust and PowerShell summaries show remediation and signs of exploitation separately for each CVE. **Check the overall verdict even when one patch is verified.** For example, a verified .NET update and reboot can coexist with missing Sysmon 7 records and an unverified runtime. Check module load history. Missing records alone do not warrant another reboot.
 
 | JSON 判定 / Decision | 结果与复核要点 / How to read it |
 | --- | --- |

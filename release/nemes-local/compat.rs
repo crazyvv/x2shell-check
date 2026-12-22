@@ -398,7 +398,12 @@ impl State {
                 body
             }
             Tab::Updates => {
-                let plan = desk::remediation(d, l);
+                let mut plan = String::new();
+                if let Some((title, lines)) = desk::quick_steps(d, l) {
+                    plan.push_str(&format!("{title}\n{}\n\n", lines.join("\n")));
+                }
+                plan.push_str(&installation_notices(d, l));
+                plan.push_str(&desk::remediation(d, l));
                 if self
                     .patch_rows()
                     .iter()
@@ -1123,7 +1128,7 @@ pub(super) fn launch() -> Result<i32> {
                 }
             };
             let include_downloads = notice.is_empty();
-            if matches!(state.page, Tab::Overview | Tab::Updates)
+            if state.page == Tab::Overview
                 && let Some(check) = state.assessment()
             {
                 notice.push_str(&installation_notices(&check.data, l));
@@ -1642,6 +1647,31 @@ mod tests {
         );
         assert!(state.actions.commands.is_empty());
         assert!(state.actions.verified.is_empty());
+    }
+
+    #[test]
+    fn quick_steps_precede_failure_notices_and_detailed_order() {
+        let state = State {
+            page: Tab::Updates,
+            lang: Lang::Zh,
+            scan: Some(Ok(Assessment {
+                code: 1,
+                folder: None,
+                data: json!({
+                    "InstallationPlan":{
+                        "QuickSteps":[{"Order":1,"TextZh":"重新安装 KB5143584"}],
+                        "Steps":[{"Order":1,"KB":"KB5143584","Role":"TARGET","ActionZh":"核实前置条件"}]
+                    },
+                    "Remediation":[{"KB":"KB5143584","State":"MISSING","InstallOutcome":"FAILED"}]
+                }),
+            })),
+            ..Default::default()
+        };
+        let page = state.page_text(30, "");
+        assert!(page.starts_with("简明操作步骤\n1、重新安装 KB5143584\n\nKB5143584    安装失败"));
+        assert!(page.contains("本机安装顺序\n1. KB5143584"));
+        assert!(page.contains("核实前置条件"));
+        assert_eq!(state.patch_rows().len(), 1);
     }
 
     #[test]
