@@ -6,7 +6,7 @@ use crate::{
     open_report, stage_name, start_check,
     ui::{
         DOWNLOAD_BUTTON, GUIDE_EN, GUIDE_ZH, REPORT_BUTTON, SAVE_AS_BUTTON, TABS, Tab, WSUS_BUTTON,
-        cve_views, source_status,
+        cve_views, installation_alert, source_status,
     },
 };
 use crate::{
@@ -233,6 +233,7 @@ const LAST_TAB_ID: usize = FIRST_TAB_ID + TABS.len() - 1;
 const PATCH_PAGE_SIZE: usize = 3;
 const PATCH_BUTTON: usize = 50;
 const PATCH_LABEL: usize = 60;
+const LAST_PATCH_LABEL: usize = PATCH_LABEL + PATCH_PAGE_SIZE - 1;
 const PATCH_COPY: usize = 70;
 const PATCH_PREV: usize = 80;
 const PATCH_RANGE: usize = 81;
@@ -274,6 +275,26 @@ fn patch_components(row: &serde_json::Value, lang: Lang) -> String {
 
 fn windows_lines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+// Keep unresolved installations visible above the long, scrollable plan.
+// The fixed action labels stay short enough for the downloaded-file controls.
+fn installation_notices(data: &serde_json::Value, lang: Lang) -> String {
+    let mut notices = String::new();
+    for row in data["Remediation"].as_array().into_iter().flatten() {
+        if let Some((_, message)) = installation_alert(row, lang) {
+            let kb = row["FailureKB"]
+                .as_str()
+                .filter(|kb| !kb.is_empty())
+                .or_else(|| row["KB"].as_str())
+                .unwrap_or("—");
+            notices.push_str(&format!("{kb}    {message}\n"));
+        }
+    }
+    if !notices.is_empty() {
+        notices.push('\n');
+    }
+    notices
 }
 
 // The directory picker is modal. On cancel preserve the current report,
@@ -535,15 +556,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             WM_CTLCOLORSTATIC
                 if matches!(
                     GetDlgCtrlID(lp as HWND) as usize,
-                    REMEDIATION_BANNER | INTRUSION_BANNER
+                    REMEDIATION_BANNER | INTRUSION_BANNER | PATCH_LABEL..=LAST_PATCH_LABEL
                 ) =>
             {
-                // These two STATICs store a small palette index, never a Rust
+                // These STATICs store a small palette index, never a Rust
                 // pointer. The system owns the DC brush for this paint call.
                 let tone = match GetWindowLongPtrW(lp as HWND, GWLP_USERDATA) {
                     n if n == desk::Tone::Pass as isize => desk::Tone::Pass,
                     n if n == desk::Tone::Fail as isize => desk::Tone::Fail,
-                    _ => desk::Tone::Review,
+                    n if n == desk::Tone::Review as isize => desk::Tone::Review,
+                    _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 };
                 let (fg, bg) = tone.colors();
                 let dc = wp as HDC;
@@ -950,7 +972,11 @@ pub(super) fn launch() -> Result<i32> {
                 MoveWindow(label, px(20), px(y + 6), px(x - 26), px(24), 1);
                 MoveWindow(button, px(x), px(y), px(width), px(32), 1);
                 MoveWindow(copy, px(531), px(y), px(277), px(32), 1);
+                // A paged slot may now hold an ordinary or recovered update.
+                let tone = installation_alert(row, l).map_or(-1, |(tone, _)| tone as isize);
+                SetWindowLongPtrW(label, GWLP_USERDATA, tone);
                 set_text(label, &title);
+                InvalidateRect(label, null(), 1);
                 set_text(button, &action.caption(l));
                 set_text(copy, &desk::copy_patch_caption(l));
                 EnableWindow(button, patch_click(index, action, false).is_some() as i32);
@@ -1096,11 +1122,17 @@ pub(super) fn launch() -> Result<i32> {
                     "NemesIIS Local | Ready".into()
                 }
             };
+            let include_downloads = notice.is_empty();
+            if matches!(state.page, Tab::Overview | Tab::Updates)
+                && let Some(check) = state.assessment()
+            {
+                notice.push_str(&installation_notices(&check.data, l));
+            }
             if state.page == Tab::Overview
                 && let Some(check) = state.assessment()
                 && l == Lang::Both
             {
-                notice.push_str(&summary(check, notice.is_empty()));
+                notice.push_str(&summary(check, include_downloads));
                 notice.push_str(&format!("\n{}", desk::remediation(&check.data, l)));
             } else {
                 notice.push_str(&state.page_text(days, url));
@@ -1552,6 +1584,34 @@ mod tests {
             assert_eq!(patch_click(0, action, false), None);
             assert_eq!(patch_click(0, action, true), None);
         }
+    }
+
+    #[test]
+    fn installation_notices_match_the_dashboard_and_keep_package_actions() {
+        let data = json!({"Remediation":[
+            {"KB":"KB5133464","FailureKB":"KB5143584","State":"MISSING",
+             "InstallOutcome":"FAILED","CachedPackage":{"State":"VERIFIED"}},
+            {"KB":"KB5143582","State":"REVIEW","InstallOutcome":"FAILED_REVIEW"},
+            {"KB":"KB5143581","State":"REVIEW","InstallOutcome":"ROLLED_BACK"},
+            {"KB":"KB5137295","State":"REGISTERED","InstallOutcome":"RECOVERED"},
+            {"KB":"KB5005112","Prerequisite":true,"State":"REGISTERED"}
+        ]});
+        let rows = &data["Remediation"];
+        for lang in [Lang::Zh, Lang::En, Lang::Both] {
+            let notices = installation_notices(&data, lang);
+            let mut lines = notices.trim().lines();
+            for (index, kb) in ["KB5143584", "KB5143582", "KB5143581"].iter().enumerate() {
+                let (_, message) = installation_alert(&rows[index], lang).unwrap();
+                assert_eq!(lines.next().unwrap(), format!("{kb}    {message}"));
+            }
+            assert_eq!(lines.next(), None);
+        }
+        assert_eq!(
+            patch_click(0, desk::patch_action(&rows[0]), true),
+            Some(PatchClick::Copy(0))
+        );
+        assert_eq!(patch_click(1, desk::patch_action(&rows[1]), false), None);
+        assert!(installation_notices(&json!({}), Lang::Both).is_empty());
     }
 
     #[test]

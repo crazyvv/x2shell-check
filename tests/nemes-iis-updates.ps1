@@ -207,23 +207,215 @@ function Read-TestUpdates($inventoryIds,$ubr,$build=26300,$product=1,$qfeDay='20
     }
     $wuId=20
     $setup=New-Setup
-    Assert-OsUpdate ((Read-TestUpdates @params).HttpSysUpdates[0].EvidenceConflict) 'Setup cannot override a failed update'
+    $row=(Read-TestUpdates @params).HttpSysUpdates[0]
+    Assert-OsUpdate ($row.InstallOutcome -eq 'RECOVERED' -and !$row.EvidenceConflict -and
+        $row.FailureId -eq 20 -and $row.FailureRecord -eq 238331 -and $row.Precision -eq 'Servicing') 'later, corroborated setup can resolve a historical failure'
     $wuId=0
     $setup=New-Setup -at $boot.AddSeconds(3)
     $params.qfeDay=$params.qfeDay.AddDays(-1)
     Assert-OsUpdate ((Read-TestUpdates @params).HttpSysRestart -eq 'UNKNOWN') 'later Setup invalidates older date-only registration'
     # Repeat the direct, corroborated install on every supported OS family.
-    $wuId=43
     foreach ($os in @(@(14393,3),@(17763,2),@(19044,1),@(19045,1),@(20348,3),@(26100,3),
             @(26100,1),@(26200,1),@(26300,1),@(28000,1))) {
         $base=Get-IisBaseline $os[0] $os[1]
         $kb=$base.KBs[0]
         $setup=New-Setup
-        $r=Read-TestUpdates @($kb) ([int]$base.Minimum.Split('.')[-1]) $os[0] $os[1] -NoFramework `
-            -QfeDay $finish.ToLocalTime().Date -BootUtc $params.bootUtc -StartUtc $params.startUtc
-        Assert-OsUpdate ($r.IISRestart -eq 'VERIFIED' -and $r.IISUpdates[0].Precision -eq 'Servicing' -and
-            ($os[0] -eq 14393 -or $r.HttpSysRestart -eq 'VERIFIED')) "cross-version Setup evidence $os"
+        foreach ($wuId in 43,20) {
+            $r=Read-TestUpdates @($kb) ([int]$base.Minimum.Split('.')[-1]) $os[0] $os[1] -NoFramework `
+                -QfeDay $finish.ToLocalTime().Date -BootUtc $params.bootUtc -StartUtc $params.startUtc
+            Assert-OsUpdate ($r.IISRestart -eq 'VERIFIED' -and $r.IISUpdates[0].Precision -eq 'Servicing' -and
+                ($os[0] -eq 14393 -or $r.HttpSysRestart -eq 'VERIFIED') -and
+                ($wuId -eq 43 -or $r.IISUpdates[0].InstallOutcome -eq 'RECOVERED')) "cross-version Setup evidence $os, event $wuId"
+        }
     }
+
+    # Synthetic Server 2022 replay. Both CVEs use the same registered cumulative update.
+    # 重放同日安装的跨日志事件，两个漏洞共用一份 KB5143584 证据。
+    $boot=([datetimeoffset]'2026-12-21T14:05:30.500Z').UtcDateTime
+    $start=$boot.AddMinutes(-30)
+    $finish=$boot.AddMinutes(-5)
+    $kb='KB5143584'
+    $params=@{inventoryIds=@($kb);ubr=6019;build=20348;product=3;NoFramework=$true
+        qfeDay=$finish.ToLocalTime().Date;bootUtc=$boot.ToString('o');startUtc=$boot.AddMinutes(11).ToString('o')}
+    $missing=$params.Clone()
+    $missing.inventoryIds=@()
+    $missing.ubr=6015
+    function New-WuEvent($id=20,$at=$start,$record=5500,$code='0x800F0922',$title=$kb) {
+        $event=[pscustomobject]@{Id=$id;RecordId=$record;TimeCreated=$at;Title=$title;Code=$code}
+        $event | Add-Member ScriptMethod ToXml {
+            '<Event><EventData><Data Name="updateTitle">Windows ({0})</Data><Data Name="errorCode">{1}</Data></EventData></Event>' -f $this.Title,$this.Code
+        }
+        $event
+    }
+    function Get-WinEvent($FilterHashtable,$MaxEvents,$ErrorAction) {
+        if ($FilterHashtable.LogName -eq 'Setup') {
+            if ($denySetup) { throw 'synthetic Setup access denial' }
+            return $setup
+        }
+        if (12 -in $FilterHashtable.Id) {
+            return [pscustomobject]@{RecordId=6500;TimeCreated=$boot.AddTicks(1500000)}
+        }
+        $reads.WU++
+        if ($wuRecords) { $wuRecords }
+    }
+    function Get-CbsInventory($Inventory,$StackRevision,$StackBuild) {
+        $reads.CBS++
+        $StackRevision.Value=3920
+        if ($failCbs) { throw 'synthetic CBS access denial' }
+        if ($cbs) { [pscustomobject]@{KB=$kb;Installed=!$staged;At=$cbs;Day=$cbs.ToLocalTime().Date} }
+    }
+    $wuRecords=$failed=New-WuEvent
+    $setup=$cbs=$null
+    $r=Read-TestUpdates @params
+    foreach ($row in $r.IISUpdates[0],$r.HttpSysUpdates[0]) {
+        Assert-OsUpdate ($row.InstallOutcome -eq 'FAILED_REVIEW' -and $row.EvidenceKB -eq $kb -and
+            $row.EvidenceConflict -and $row.BootRelation -eq 'CONFLICT' -and !$row.InstalledUtc -and
+            $row.FailureKB -eq $kb -and $row.FailureId -eq 20 -and $row.FailureRecord -eq 5500 -and
+            $row.FailureUtc -eq $start.ToString('o') -and $row.FailureCode -ceq '0x800F0922' -and
+            $row.EventOrder.LatestRecord -eq 5500 -and $row.EventOrder.BootRecord -eq 6500) 'revision and same-day registration cannot clear a failure'
+    }
+    Assert-OsUpdate ($r.ServicingHistoryComplete -and $r.HttpSysUpdates[0].KB -eq 'KB5133464' -and
+        $r.HttpSysRestart -eq 'UNKNOWN' -and $r.IISRestart -eq 'UNKNOWN') 'one unresolved installation covers the IIS and HTTP.sys timeline'
+    foreach ($history in $r.PatchTimeline) {
+        Assert-OsUpdate ($history.ReasonZh.Contains('安装失败，后续安装结果待确认') -and
+            $history.ReasonZh.Contains('错误码 0x800F0922') -and
+            ([regex]::Matches($history.ReasonZh,'更新事件 20 #5500').Count -eq 1) -and
+            $history.ReasonEn.Contains('installation failed (Update event 20 #5500')) 'explain the failure once on each timeline'
+    }
+    $review=$r
+    $retry=Read-TestUpdates @missing
+    Assert-OsUpdate ($retry.IISUpdates[0].InstallOutcome -eq 'FAILED' -and
+        $retry.HttpSysUpdates[0].FailureKB -eq $kb -and $retry.HttpSysUpdates[0].InstallOutcome -eq 'FAILED' -and
+        !$retry.IISUpdates[0].Found -and $retry.IISUpdates[0].EvidenceConflict) 'complete absence plus latest failure allows a retry'
+    foreach ($mode in 'CBS','Servicing','Both','Event19') {
+        $cbs=if ($mode -in 'CBS','Both') { $finish }
+        $setup=if ($mode -in 'Servicing','Both') { New-Setup }
+        $wuRecords=if ($mode -eq 'Event19') { (New-WuEvent 19 $finish 6000),$failed } else { $failed }
+        $r=Read-TestUpdates @params
+        $precision=if ($mode -eq 'Both') { 'Servicing' } else { $mode }
+        $d=Get-Decision $r
+        foreach ($row in $r.IISUpdates[0],$r.HttpSysUpdates[0]) {
+            Assert-OsUpdate ($row.InstallOutcome -eq 'RECOVERED' -and $row.FailureRecord -eq 5500 -and
+                !$row.EvidenceConflict -and $row.BootRelation -eq 'BEFORE_BOOT' -and
+                $row.InstalledUtc -eq $finish.ToString('o') -and $row.Precision -eq $precision -and
+                $row.EventOrder.BootRecord -eq 6500) "superseding success $mode"
+        }
+        Assert-OsUpdate ($d.IIS.PatchState -eq 'PATCHED' -and $d.HttpSys.PatchState -eq 'PATCHED' -and
+            $d.Plan.MissingCount -eq 0) "both CVEs verified $mode"
+        foreach ($history in $r.PatchTimeline) {
+            Assert-OsUpdate ($history.ReasonZh.Contains('此前安装失败，后续安装已成功') -and
+                $history.ReasonZh.Contains('安装早于本次启动') -and
+                ($history.ReasonZh.Contains('组件维护确认安装成功') -eq ($precision -eq 'Servicing'))) "describe recovery $mode"
+        }
+    }
+    $recovered=$r
+    $wuRecords=$failed
+    $cbs=$finish
+    $setup=New-Setup
+    foreach ($guard in @(@{pendingFlags=@('WU')},@{unknownFlags=$true},@{notElevated=$true},@{failCbs=$true})) {
+        $row=(Read-TestUpdates @params @guard).IISUpdates[0]
+        Assert-OsUpdate ($row.InstallOutcome -eq 'FAILED_REVIEW' -and !$row.InstalledUtc -and $row.EvidenceConflict) 'failure needs complete, elevated collection without pending reboot'
+    }
+    $denySetup=$true
+    $r=Read-TestUpdates @params
+    Assert-OsUpdate (!$r.ServicingHistoryComplete -and $r.IISUpdates[0].Incomplete -and
+        $r.IISUpdates[0].InstallOutcome -eq 'FAILED_REVIEW') 'Setup denial blocks a CBS recovery'
+    $denySetup=$false
+    $staged=$true
+    Assert-OsUpdate ((Read-TestUpdates @params).IISUpdates[0].InstallOutcome -eq 'FAILED_REVIEW') 'staged CBS package contradicts current registration'
+    $staged=$false
+    foreach ($cbs in $start,$start.AddMinutes(-1),$boot,$boot.AddMinutes(1)) {
+        Assert-OsUpdate ((Read-TestUpdates @params).IISUpdates[0].InstallOutcome -eq 'FAILED_REVIEW') 'CBS must agree with later Setup'
+    }
+    $cbs=$finish
+    foreach ($setup in (New-Setup -id 1),(New-Setup -at $boot),(New-Setup -at $start),
+        @((New-Setup -number 8),(New-Setup -number 10))) {
+        Assert-OsUpdate ((Read-TestUpdates @params).IISUpdates[0].InstallOutcome -eq 'FAILED_REVIEW') 'CBS cannot clear ambiguous Setup history'
+    }
+    $setup=New-Setup
+    foreach ($wuRecords in (New-WuEvent -title "$kb KB5133464"),(New-WuEvent -record 7000),(New-WuEvent -record 0),
+        (New-WuEvent -at $boot.AddDays(-15)),(New-WuEvent -at $boot.AddDays(1)),
+        @($failed,(New-WuEvent 19 $finish 4300)),@($failed,(New-WuEvent 43 $start 5500))) {
+        Assert-OsUpdate ((Read-TestUpdates @params).IISUpdates[0].InstallOutcome -eq 'FAILED_REVIEW') 'reject ambiguous title, invalid dates or order'
+    }
+    $wuRecords=$failed
+    $cbs=$null
+    foreach ($day in $null,$params.qfeDay.AddDays(-1)) {
+        $uncertain=$params.Clone()
+        $uncertain.qfeDay=$day
+        Assert-OsUpdate ((Read-TestUpdates @uncertain).IISUpdates[0].InstallOutcome -eq 'FAILED_REVIEW') 'required QFE day must match'
+    }
+    Assert-OsUpdate ((Read-TestUpdates @missing).IISUpdates[0].InstallOutcome -eq 'FAILED_REVIEW') 'later Setup without registration is not a confirmed missing retry'
+    $setup=$null
+    $wuRecords=@((New-WuEvent 43 $finish 6001),$failed,(New-WuEvent 19 $start.AddSeconds(-1) 5499))
+    $row=(Read-TestUpdates @params).IISUpdates[0]
+    Assert-OsUpdate ($row.BootRelation -eq 'START_ONLY' -and $row.FailureRecord -eq 5500 -and
+        !$row.InstalledUtc -and !$row.Event19 -and !$row.InstallOutcome) 'a new attempt cannot borrow the old success'
+    foreach ($code in '0x12zz','0x123456789','4294967296','=1+1','123|secret') {
+        $wuRecords=New-WuEvent -code $code
+        $row=(Read-TestUpdates @params).IISUpdates[0]
+        Assert-OsUpdate (!$row.FailureCode -and $row.FailureId -eq 20) 'discard untrusted error text'
+    }
+    $wuRecords=$null
+    foreach ($id in 2,3) {
+        $setup=New-Setup -id $id -at $start -errorCode 2148469026
+        $row=(Read-TestUpdates @missing).IISUpdates[0]
+        Assert-OsUpdate ($row.InstallOutcome -eq 'FAILED' -and $row.ServicingState -eq 'FAILED' -and
+            $row.FailureId -eq $id -and $row.FailureCode -ceq '2148469026') "Setup-only failure $id"
+        $setup=@((New-Setup -number 11),$setup)
+        $row=(Read-TestUpdates @params).IISUpdates[0]
+        Assert-OsUpdate ($row.InstallOutcome -eq 'RECOVERED' -and $row.ServicingState -eq 'INSTALLED' -and
+            $row.FailureRecord -eq 9 -and $row.ServicingEvent -eq 11) "Setup retry $id"
+    }
+    $setup=New-Setup -target 5000
+    $removed=Read-TestUpdates @params
+    Assert-OsUpdate ($removed.IISUpdates[0].InstallOutcome -eq 'ROLLED_BACK' -and
+        $removed.IISUpdates[0].ServicingState -eq 'REMOVED' -and !$removed.IISUpdates[0].FailureId) 'uninstall is distinct from failed installation'
+    $wuRecords=New-WuEvent 19 $start 5500
+    $setup=New-Setup -id 3
+    $row=(Read-TestUpdates @params).IISUpdates[0]
+    Assert-OsUpdate ($row.InstallOutcome -eq 'FAILED_REVIEW' -and !$row.Event19 -and !$row.InstalledUtc) 'Setup failure prevents reusing an older event 19'
+    $wuRecords=@((New-WuEvent 19 $finish 6000),$failed)
+    $setup=New-Setup -id 1 -at $finish.AddMinutes(1)
+    $row=(Read-TestUpdates @params).IISUpdates[0]
+    Assert-OsUpdate ($row.InstallOutcome -eq 'FAILED_REVIEW' -and !$row.InstalledUtc -and
+        $row.EventOrder.LatestId -eq 19) 'a later unfinished Setup attempt blocks the previous success'
+
+    # A verified file cannot establish installation. A registered failure requires
+    # review, while a confirmed missing update can enter the installation plan.
+    foreach ($sample in $review,$retry,$removed,$recovered) {
+        $sample.Decision=Get-Decision $sample
+        $plan=$sample.Decision.Plan
+        $line=Get-NemesRemediation $sample
+        $state=$sample.IISUpdates[0].InstallOutcome
+        Assert-OsUpdate ($plan.Count -eq 1 -and $plan.KBs -eq $kb -and $line.InstallOutcome -eq $state -and
+            $line.Includes -eq 'KB5133464') "single combined Windows update $state"
+        if ($state -eq 'RECOVERED') {
+            Assert-OsUpdate ($plan.CoveredKBs -eq $kb -and $line.Activation -eq 'VERIFIED' -and
+                $line.StatusZh -match '已恢复' -and $line.StatusEn -match 'recovered' -and
+                !(Get-NemesInstallationPlan $sample @()).Steps.Count) 'recovery retains failed history without a redundant install step'
+            continue
+        }
+        $steps=(Get-NemesInstallationPlan $sample @(@{KB=$kb;ForKB=$kb;State='VERIFIED'})).Steps
+        Assert-OsUpdate ($steps.Count -eq 1 -and $line.StatusZh -match '重新安装' -and $line.StatusEn -match 'reinstall' -and
+            $steps[0].ActionZh -match '重新安装' -and $steps[0].ActionEn -match 'reinstall') "bilingual retry instructions $state"
+        if ($state -eq 'ROLLED_BACK') {
+            Assert-OsUpdate ($line.StatusZh -match '已卸载' -and $line.StatusEn -match 'uninstalled') 'explain a removal'
+        } else {
+            Assert-OsUpdate ($line.StatusZh -match '安装失败' -and $line.StatusEn -match 'Installation failed') "explain a failed installation $state"
+        }
+        if ($state -eq 'FAILED') {
+            foreach ($component in $sample.Decision.IIS,$sample.Decision.HttpSys) {
+                Assert-OsUpdate ($component.PatchStateZh -eq '安装失败，需重新安装' -and
+                    $component.AdviceEn -match 'reinstall') 'both patch cards explain a failed installation'
+            }
+            Assert-OsUpdate ($line.State -eq 'MISSING' -and $plan.MissingKBs -eq $kb -and $steps[0].Role -eq 'TARGET') 'one applicable retry target'
+        } else {
+            Assert-OsUpdate ($line.State -eq 'REVIEW' -and !$plan.MissingKBs -and $plan.UnverifiedKBs -eq $kb -and
+                $steps[0].Role -eq 'REVIEW' -and $line.StatusZh -match '核实' -and $line.StatusEn -match 'Verify') "review before retry $state"
+        }
+    }
+    Write-Host 'PASS  Failed and recovered updates / 更新失败及后续成功证据测试通过'
 }
 
 & {

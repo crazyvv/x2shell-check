@@ -1,7 +1,7 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.3
+CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.4
 
-2.9.3 三项检查 / Three independent checks
+2.9.4 三项检查 / Three independent checks
 
 先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
 绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
@@ -137,10 +137,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.9.3-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.9.4-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.9.3-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.9.4-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -162,7 +162,7 @@ an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
 点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start
-从目录联接启动程序时，2.9.3 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
+从目录联接启动程序时，2.9.4 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
 再用核实后的路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到
 本机固定盘上的普通目录，确保目录未同步、路径不经过联接或符号链接，再启动并重试。
 此项仅处理提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
@@ -174,11 +174,19 @@ fixed local drive with no junctions or symbolic links in the path. Launch it
 there and retry. Path checks for scans, configuration files, package folders
 and report exports remain in place.
 
-2.9.3 本机复验 / Verify remediation
+2.9.4 本机复验 / Verify remediation
 
-看到“已安装，生效待确认”时，先查看补丁生效时间线。Windows 更新事件 43 只说明安装开始。若未匹配到本轮成功事件 19，本版会核对同一 KB 的 CBS 安装时间和 Setup 日志中的组件维护成功事件 2。请以管理员身份复扫，核对安装日期、系统版本和待重启标志。仅有开始记录或同日日期时，无法确认安装完成与启动的先后顺序。请勿仅为消除黄色提示重复安装或重启。失败、回滚和矛盾记录仍需复核。
+Windows 更新事件 20 或 Setup 日志中的组件维护事件 3 表示当次安装失败。请以管理员身份复扫，在“修复方案”和“补丁生效时间线”按 KB 核对。对常规更新，若同一 KB 随后安装成功（事件 19），当前仍登记为已安装，安装完成后已整机重启且系统或组件版本达标，无需因历史失败重装。
 
-If activation needs review, check the update timeline. Windows Update event 43 records the start of an attempt. When event 19 is missing, the checker looks for a matching CBS installation time or Servicing success event 2 in Setup. Rescan as administrator and check the registration date, OS revision and reboot flags. A start or same-day date alone cannot prove completion before boot. Do not reinstall or reboot solely to clear a yellow status. Investigate failures, rollbacks and conflicting records.
+Windows Update event 20 or Servicing event 3 in the Setup log records a failed attempt. Rescan as administrator. Check the KB in Remediation and the Patch timeline. For a regular update, look for later success (event 19) for the same KB. No reinstall is needed if that KB remains installed, Windows rebooted after installation and the OS or component meets the version baseline.
+
+看到“已安装，生效待确认”时，请留意事件 43 只表示安装开始。缺少本轮事件 19 时，请按同一 KB 核对 CBS 的精确安装时间（仅限已安装的包），或 Setup 中确认安装成功的组件维护事件 2。完成时间须与 QFE 登记日期在本地同一天，早于本次启动。如有失败或重试，完成时间还须晚于最近的失败和重试开始时间。还须确认采集完整、记录顺序无冲突且无待重启标志。仅有同日日期无法确认先后顺序。
+
+Event 43 only records the start of an attempt. If event 19 is missing, check the exact installation time of a package marked installed in CBS or Servicing event 2 confirming installation in Setup. The evidence must match the same KB and local QFE date. Completion must precede boot and follow any failure or retry start. Records must be complete and consistent, with no pending reboot flags. A date alone cannot prove same-day order.
+
+若最新尝试失败、更新已卸载或回退，或记录相互矛盾，请按时间和错误码核对更新历史及 CBS.log。确认待重启时，在维护窗口整机重启并复扫。排除失败原因、补齐必要前置包后，仅在确认仍缺少适用修复且无生效的替代更新时，才重新安装经核验的适用包。请勿仅为消除黄色提示重复安装或重启。
+
+If the latest attempt failed, the update was removed or rolled back, or records conflict, check the time and error code in update history and CBS.log. If a restart is required, reboot Windows in a maintenance window and rescan. Resolve the cause and install missing prerequisites. Reinstall a verified, applicable package only if the fix is still missing and no active successor covers it. Do not reinstall or reboot solely to clear a yellow status.
 
 如果已安装的累积更新仍显示“待核实”，请用本版重新扫描，查看“补丁生效时间线”。当更新成功事件早于本次启动日、间隔超过 5 分钟，且安装登记日期与该 KB 的成功记录相符时，程序会按较早启动事件 12 自身的时间核对记录顺序，再用 WMI 的最近启动时间判断更新是否生效。已核实覆盖的补丁无需重复安装。入侵线索仍须单独核对。
 
@@ -340,7 +348,7 @@ cumulative updates KB5062560, KB5062557 or KB5062572. If Windows permits, a
 single reboot can cover checkpoint KB5043080 and the next cumulative update.
 Whenever Windows prompts for a restart, reboot and rescan before continuing.
 
-2.9.3 单独下载前置包 / Download a prerequisite separately
+2.9.4 单独下载前置包 / Download a prerequisite separately
 ---------------------------------------------------------
 在“修复方案”中，每个前置 KB 单独排在目标补丁之前，标明必需或建议。
 Win32 每页最多显示 3 行，超过 3 行时翻页查看。先核对本机安装状态。
@@ -1402,6 +1410,16 @@ Missing image load records leave RuntimeState UNKNOWN. Review loaded versions ev
 if installation and reboot are verified. Check each KB when only a same-day date
 is available, the installation spans boot, or records conflict.
 
+在相关更新行中，InstallOutcome 为 FAILED 表示安装失败且未检出当前安装登记，
+FAILED_REVIEW 表示失败后结果待核实，ROLLED_BACK 表示已卸载或回退，
+RECOVERED 表示失败后已有成功证据。按 FailureKB、FailureUtc 和可用的 FailureCode
+定位原记录。是否生效仍看对应漏洞的 PatchState 和 Restart。
+For affected updates, InstallOutcome distinguishes a failed installation with no
+current registration (FAILED), an unresolved failure (FAILED_REVIEW), removal or
+rollback (ROLLED_BACK) and subsequent success (RECOVERED). Use FailureKB,
+FailureUtc and any FailureCode to locate the event. Check PatchState and Restart
+for the relevant CVE to verify activation.
+
 如果 QFE 已登记该更新但没有日期，程序会核对最近的安装开始事件 43 和成功事件 19。
 两条记录须直接匹配该 KB、更新标识和修订号，时间与记录号递增且都早于本次启动。
 采集不全、后续失败、重试或证据冲突时不能据此确认重启。若仅有总包事件、孤立的成功记录
@@ -1420,10 +1438,10 @@ or changes a verified patch decision.
 
 按漏洞查看利用迹象 / Review exploitation indicators by CVE
 ----------------------------------------------------------
-导出后分别查看 Decision.Framework 和 Decision.IIS。每项的 PatchState 是修复状态，
+导出后分别查看 Decision.Framework、Decision.IIS 和 Decision.HttpSys。每项的 PatchState 是修复状态，
 IncidentState 是历史利用迹象，CoverageState 是审计覆盖。补丁已生效时仍可能发现
 历史线索。请按 IncidentAdvice 复核，再查看 EvidenceRefs、Links 和 GapGuide。
-After export, inspect Decision.Framework and Decision.IIS separately. PatchState
+After export, inspect Decision.Framework, Decision.IIS and Decision.HttpSys. PatchState
 covers remediation, IncidentState covers signs of exploitation and CoverageState
 describes audit coverage. Patched systems can still have historical findings.
 Follow IncidentAdvice and check EvidenceRefs, Links and GapGuide.

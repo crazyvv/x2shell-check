@@ -275,6 +275,18 @@ if ($Help) {
 
 # Keep the original codes for automation. 中文释义仅用于展示，自动化仍可读取原始代码。
 $NemesLabelsZh = [ordered]@{
+    InstallOutcome = @{
+        FAILED='安装失败，未检出当前安装登记'
+        FAILED_REVIEW='安装失败，后续安装结果待确认'
+        RECOVERED='此前安装失败，后续安装已成功'
+        ROLLED_BACK='补丁已卸载或回滚'
+    }
+    ServicingState = @{
+        INSTALLED='组件维护确认安装成功'
+        REMOVED='组件维护记录显示已卸载'
+        FAILED='组件维护报告安装失败'
+        OTHER='组件维护操作，未确认安装成功'
+    }
     Download = [ordered]@{
         QUERY_ONLY='已实时查询 WSUS，未下载文件'
         OFFLINE='离线自查，未配置下载'
@@ -352,7 +364,7 @@ $NemesLabelsZh = [ordered]@{
     BootRelation = @{
         BEFORE_BOOT='安装早于本次启动'; AFTER_BOOT='安装晚于本次启动'
         SAME_DAY='仅有同日安装日期，先后顺序未知'; UNPAIRED='启动后记录成功，缺少匹配的安装开始时间'
-        ACROSS_BOOT='安装跨越本次启动，需核实完成时间'; CONFLICT='安装记录时间不一致'
+        ACROSS_BOOT='安装跨越本次启动，需核实完成时间'; CONFLICT='安装记录或时间顺序存在冲突'
         DATE_AFTER_BOOT='仅有启动日之后的安装日期，缺少开始时间'
         REGISTRATION_UNDATED='当前安装日期未核实，无法关联历史成功事件'
         BUNDLE_ONLY='只有总包事件，无法确定子包安装顺序'
@@ -449,6 +461,21 @@ $NemesLabelsZh = [ordered]@{
 # Translate only known messages. Never rewrite a site name, host, path or certificate subject.
 # 仅翻译工具生成的文案，站点名、主机名、路径和证书主体保留原文。
 $NemesEnglish = @{
+    '安装失败，未检出当前安装登记' = 'Installation failed. No current registration found.'
+    '安装失败，后续安装结果待确认' = 'Installation failed. Verify the outcome of any subsequent attempt.'
+    '此前安装失败，后续安装已成功' = 'Installation succeeded after an earlier failure.'
+    '补丁已卸载或回滚' = 'Update removed or rolled back'
+    '组件维护确认安装成功' = 'Servicing confirmed installation'
+    '组件维护记录显示已卸载' = 'Servicing recorded removal'
+    '组件维护报告安装失败' = 'Servicing reported installation failure'
+    '组件维护操作，未确认安装成功' = 'Servicing operation. Installation success unconfirmed.'
+    '安装失败，需重新安装' = 'Installation failed. Reinstall the update.'
+    '安装失败。请先解决失败原因，按修复方案核对前置条件并重新安装适用补丁。' = 'Installation failed. Resolve the cause, check prerequisites in Remediation and reinstall the applicable update.'
+    '安装失败。请核实后续是否安装成功，若仍未成功，请排除故障后重新安装适用补丁。' = 'Installation failed. Verify any later installation. If still unsuccessful, resolve the cause and reinstall the applicable update.'
+    '已卸载或回滚。请核对替代更新，若仍缺少修复，请重新安装适用补丁。' = 'Update removed or rolled back. Check superseding updates and reinstall the applicable update if still needed.'
+    '安装已开始，尚未确认完成' = 'Installation started. Completion unconfirmed.'
+    '安装成功，重启顺序待确认' = 'Installation succeeded. Verify reboot order.'
+    '安装记录或时间顺序存在冲突' = 'Conflicting installation records or timestamps'
     '子进程映像位于 ProgramData，文件名与已知活动相符，需核对签名与哈希' = 'The child image in ProgramData has a name used in a known campaign. Verify its signature and hash.'
     '同一 IIS 工作进程编译或加载动态程序集后 10 秒内启动可疑子进程，仅供关联复核' = 'The same IIS worker launched a suspicious child within 10 seconds of compilation or a dynamic assembly load. Corroboration required.'
     'IIS 工作进程崩溃记录，需对照请求时序' = 'IIS worker crash recorded. Compare with the request timeline.'
@@ -1043,7 +1070,7 @@ function Format-CheckLabel([string]$Group, [string]$Code) {
 function New-Check {
     $now = [datetime]::UtcNow
     [ordered]@{
-        ToolVersion = '2.9.3'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
+        ToolVersion = '2.9.4'; CVE = 'CVE-2026-142748'; BaselineDate = '2026-12-18'
         CVEs = @('CVE-2026-142748','CVE-2026-105519','CVE-2026-145705'); UBR = $null; ServicingStackRevision = $null
         HttpSysBaseline = $null; HttpSysUpdates = @(); HttpSysRestart = 'UNKNOWN'
         Exposure = @{}; IocSummary = @{}; Hunt = @{}
@@ -1367,6 +1394,11 @@ function Get-Nemes14393Advice($Readiness,$ProductType) {
     $text.Replace('14393.7692',"14393.$(Get-Nemes14393StackMinimum $ProductType)")
 }
 
+function Test-NemesMissingUpdate($Row) {
+    $Row.Found -eq $false -and $Row.Incomplete -eq $false -and $Row.BootRelation -ne 'START_ONLY' -and
+        ($Row.EvidenceConflict -eq $false -or ($Row.InstallOutcome -eq 'FAILED' -and $Row.CurrentState -eq 'UNKNOWN'))
+}
+
 function Get-FrameworkDecision($Data,$State) {
     $advice=switch ($State) {
         NOT_APPLICABLE { '未安装 .NET Framework，本项无需安装补丁或重启。' }
@@ -1387,7 +1419,7 @@ function Get-FrameworkDecision($Data,$State) {
     if ($Data.Build -eq 14393 -and $Data.Elevated -and $State -eq 'VULNERABLE_UNPATCHED' -and
         'KB5134786' -in $Data.Baseline.KBs -and (Test-OutdatedBranch $Data 'KB5134786')) {
         $row=$Data.Updates | Where-Object KB -eq 'KB5134786' | Select-Object -First 1
-        if ($row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false) {
+        if (Test-NemesMissingUpdate $row) {
             $readiness=Get-Nemes14393Readiness $Data.UBR $Data.ServicingStackRevision $Data.ProductType
             if ($readiness) { $advice=Get-Nemes14393Advice $readiness $Data.ProductType }
         }
@@ -1509,7 +1541,7 @@ function Get-NemesWindowsDecision($Data,[switch]$HttpSys) {
     } elseif ($restart -eq 'VERIFIED' -and $null -ne $ubr -and $ubr -ge $floor) {
         $state='PATCHED'; $advice='Windows 更新、系统版本及更新后整机重启已核实。'
     } elseif ($null -ne $ubr -and $ubr -lt $floor -and ($null -eq $hotFloor -or $ubr -ne $hotFloor) -and
-              $row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false) {
+              (Test-NemesMissingUpdate $row)) {
         $state='VULNERABLE_UNPATCHED'; $advice='Windows 版本低于 IIS 修复基线。请安装适用的 Windows 安全更新并整机重启。'
     } else {
         $advice='核对 IIS 对应的 Windows 更新或替代包、系统构建号和 UBR。常规更新还须核实补丁后整机重启。'
@@ -1524,14 +1556,14 @@ function Get-NemesWindowsDecision($Data,[switch]$HttpSys) {
     }
     $readiness=$null
     if ($build -eq 14393 -and $target -eq 'KB5143581' -and $Data.Elevated -and
-        $row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
+        (Test-NemesMissingUpdate $row) -and
         ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
         $minimumUBR=8246
         $readiness=Get-Nemes14393Readiness $ubr $Data.ServicingStackRevision $Data.ProductType
         if ($readiness) { $advice=Get-Nemes14393Advice $readiness $Data.ProductType }
     } elseif ((($build -eq 17763 -and $Data.ProductType -in 1,2,3 -and $target -eq 'KB5143582') -or
         ($build -eq 20348 -and $Data.ProductType -in 2,3 -and $target -eq 'KB5143584')) -and $Data.Elevated -and
-        $row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $row.EvidenceConflict -eq $false -and $row.Incomplete -eq $false -and
+        (Test-NemesMissingUpdate $row) -and
         ($state -eq 'VULNERABLE_UNPATCHED' -or $null -eq $ubr)) {
         $minimumUBR=if ($build -eq 17763) { 7558 } else { 3932 }
         $stack=Get-NemesRevision $Data.ServicingStackRevision -Stack
@@ -1621,7 +1653,7 @@ function Get-StandardPlan($Data,$Patch,$Iis,$Http) {
             if ($row.EvidenceKB -notin $covered) { $covered+=$row.EvidenceKB }
         } elseif (!$merged) {
             $old=if ($windows) { $check.PatchState -eq 'VULNERABLE_UNPATCHED' } else { Test-OutdatedBranch $Data $kb }
-            if ($reliable -and $row.Found -eq $false -and $row.BootRelation -ne 'START_ONLY' -and $old) { $missing+=$kb }
+            if ($Data.Elevated -and (Test-NemesMissingUpdate $row) -and $old) { $missing+=$kb }
             else { $unverified+=$kb }
         }
     }
@@ -2007,6 +2039,50 @@ function Add-CheckVerdicts($Result) {
     }
 }
 
+# Explain the latest outcome in both the per-CVE cards and the overall advice.
+# 只有补丁清单和版本共同确认缺失，才直接提示重新安装。合并更新只在总览提示一次。
+function Add-NemesInstallGuidance($Data,$Result) {
+    $missing=$Result.Plan.MissingKBs -split ',\s*'
+    $seen=@{}
+    foreach ($side in 'Framework','IIS','HttpSys') {
+        $check=$Result[$side]
+        if ($check.PatchState -in 'NOT_APPLICABLE','PATCHED') { continue }
+        $source=if ($side -eq 'Framework') { 'Updates' } else { $side+'Updates' }
+        foreach ($row in $Data.$source) {
+            $kb=if ($row.FailureKB) { $row.FailureKB } elseif ($row.EvidenceKB) { $row.EvidenceKB } else { $row.KB }
+            $target=if ($check.TargetKB) { $check.TargetKB } else { $kb }
+            if ($row.InstallOutcome -eq 'FAILED' -and $target -in $missing) {
+                $title='安装失败，需重新安装'
+                $note='安装失败。请先解决失败原因，按修复方案核对前置条件并重新安装适用补丁。'
+            } elseif ($row.InstallOutcome -in 'FAILED','FAILED_REVIEW') {
+                $title='安装失败，后续安装结果待确认'
+                $note='安装失败。请核实后续是否安装成功，若仍未成功，请排除故障后重新安装适用补丁。'
+            } elseif ($row.InstallOutcome -eq 'ROLLED_BACK') {
+                $title='补丁已卸载或回滚'
+                $note='已卸载或回滚。请核对替代更新，若仍缺少修复，请重新安装适用补丁。'
+            } else { continue }
+            if ($check.PatchState -in 'UNKNOWN','VULNERABLE_UNPATCHED') {
+                $check.PatchStateZh=$title
+                $check.PatchStateEn=Get-CheckEnglish $title
+            }
+            if ($check.InstallReadiness -and !$check.PrerequisiteAdvice) {
+                Add-Member -InputObject $check -NotePropertyMembers @{
+                    PrerequisiteAdvice=$check.Advice
+                    PrerequisiteAdviceEn=$check.AdviceEn
+                }
+            }
+            $english=Get-CheckEnglish $note
+            $check.Advice="$kb $note $($check.Advice)"
+            $check.AdviceEn="$kb $english $($check.AdviceEn)"
+            if (!$seen[$kb]) {
+                $seen[$kb]=$true
+                $Result.Advice+=" $kb $note"
+                $Result.AdviceEn+=" $kb $english"
+            }
+        }
+    }
+}
+
 function Get-Decision($Data) {
     $index=$Data._TraceIndex
     if (!$index) {
@@ -2189,6 +2265,7 @@ function Get-Decision($Data) {
         $result["${key}Zh"]=$NemesLabelsZh[$key][$value]
         $result["${key}En"]=Get-CheckEnglish $NemesLabelsZh[$key][$value]
     }
+    Add-NemesInstallGuidance $Data $result
     Add-CheckVerdicts $result
     [pscustomobject]$result
 }
@@ -5859,7 +5936,12 @@ function Get-NemesPatchTimeline($Data) {
         $activation=if ($key -eq 'HttpSysUpdates') { $Data.HttpSysRestart } else { $Data.IISRestart }
         foreach ($row in $Data.$key) {
             $reason=if ($row.BootRelation) { $row.BootRelation } else { 'TIME_UNKNOWN' }
-            if ($row.EvidenceConflict) {
+            $status=$NemesLabelsZh.InstallOutcome[[string]$row.InstallOutcome]
+            if ($status -and $row.InstallOutcome -ne 'RECOVERED') {
+                $zh=$status; $en=Get-CheckEnglish $zh
+            } elseif ($reason -eq 'START_ONLY') {
+                $zh=$NemesLabelsZh.BootRelation[$reason]; $en=Get-CheckEnglish $zh
+            } elseif ($row.EvidenceConflict) {
                 $zh='更新证据冲突'; $en='Conflicting update evidence'
             } elseif ($row.Incomplete) {
                 $zh='更新清单或日志不完整'; $en='Incomplete update inventory or events'
@@ -5872,27 +5954,50 @@ function Get-NemesPatchTimeline($Data) {
                 $zh=$NemesLabelsZh.BootRelation[$reason]
                 $en=Get-CheckEnglish $zh
             }
-            $order=$row.EventOrder
-            if ($order) {
-                $zh+=" · 更新事件 $($order.LatestId) #$($order.LatestRecord)"
-                $en+=" · Update event $($order.LatestId) #$($order.LatestRecord)"
-                if ($order.BootEventUtc) {
-                    $cn,$us=if ($order.EarlierBoot) { '较早启动','Earlier boot' } else { '启动','Boot' }
-                    $zh+=" · ${cn}事件 12 #$($order.BootRecord) $($order.BootEventUtc)"
-                    $en+=" · $us event 12 #$($order.BootRecord) $($order.BootEventUtc)"
+            if ($status -and $row.InstallOutcome -eq 'RECOVERED') {
+                $zh="$status · $zh"; $en="$(Get-CheckEnglish $status) · $en"
+            }
+            if ($row.FailureId -and $row.FailureRecord -and $row.FailureUtc) {
+                $failedKb=if ($row.FailureKB) { $row.FailureKB } else { $row.KB }
+                $cn,$us=if ($row.FailureId -eq 20) { '更新','Update' } else { '组件维护','Servicing' }
+                $zh+=" · $failedKb 安装失败（${cn}事件 $($row.FailureId) #$($row.FailureRecord) $($row.FailureUtc)）"
+                $en+=" · $failedKb installation failed ($us event $($row.FailureId) #$($row.FailureRecord) $($row.FailureUtc))"
+                if ($row.FailureCode) {
+                    $zh+=" · 错误码 $($row.FailureCode)"; $en+=" · Error code $($row.FailureCode)"
                 }
             }
-            if ($row.ServicingEvent) {
-                $zh+=" · 组件维护事件 $($row.ServicingId) #$($row.ServicingEvent) $($row.ServicingUtc)"
-                $en+=" · Servicing event $($row.ServicingId) #$($row.ServicingEvent) $($row.ServicingUtc)"
+            $order=$row.EventOrder
+            $id=$order.LatestId; $number=$order.LatestRecord
+            if (!$id -and $row.Event19) { $id=19; $number=$row.Event19 }
+            if (!$id -and $row.Event43) { $id=43; $number=$row.Event43 }
+            if ($id -and ($id -ne 20 -or $row.FailureId -ne 20 -or $number -ne $row.FailureRecord)) {
+                $cn,$us=switch ($id) {
+                    19 { if ($row.Event19) { '安装成功','Installation succeeded' } else { '此前的成功记录','Prior success record' } }
+                    20 { '安装失败','Installation failed' }
+                    43 { if ($row.Event43) { '开始安装','Installation started' } else { '此前的安装开始记录','Prior installation start' } }
+                    default { '安装结果未确认','Installation unverified' }
+                }
+                $zh+=" · $cn（更新事件 $id #$number）"
+                $en+=" · $us (Update event $id #$number)"
+            }
+            if ($order.BootEventUtc) {
+                $cn,$us=if ($order.EarlierBoot) { '较早启动','Earlier boot' } else { '启动','Boot' }
+                $zh+=" · ${cn}事件 12 #$($order.BootRecord) $($order.BootEventUtc)"
+                $en+=" · $us event 12 #$($order.BootRecord) $($order.BootEventUtc)"
+            }
+            if ($row.ServicingEvent -and ($row.ServicingId -ne $row.FailureId -or $row.ServicingEvent -ne $row.FailureRecord)) {
+                $note=$NemesLabelsZh.ServicingState[[string]$row.ServicingState]
+                if (!$note) { $note=$NemesLabelsZh.ServicingState.OTHER }
+                $zh+=" · $note（组件维护事件 $($row.ServicingId) #$($row.ServicingEvent) $($row.ServicingUtc)）"
+                $en+=" · $(Get-CheckEnglish $note) (Servicing event $($row.ServicingId) #$($row.ServicingEvent) $($row.ServicingUtc))"
             }
             $date=if ($row.InstalledUtc) { $row.InstalledUtc } elseif ($row.QfeDate) { "$($row.QfeDate) (local)" }
                 elseif ($row.CbsDate) { "$($row.CbsDate) (local)" } else { '?' }
             $actual=if ($row.EvidenceKB) { $row.EvidenceKB } else { '?' }
-            $name=if ($actual -eq $row.KB) { $row.KB } else { "$($row.KB) ← $actual" }
+            $name=if (!$row.EvidenceKB -or $actual -eq $row.KB) { $row.KB } else { "$($row.KB) ← $actual" }
             $source=if ($row.Hotpatch) { 'HOTPATCH' } elseif (!$row.EvidenceKB) { 'UNVERIFIED' }
                 elseif ($actual -ne $row.KB) { 'SUPERSEDING' } else { 'DIRECT' }
-            [ordered]@{CVE=$cve;KB=$row.KB;EvidenceKB=$row.EvidenceKB;Source=$source;BootRelation=$reason
+            [ordered]@{CVE=$cve;KB=$row.KB;EvidenceKB=$row.EvidenceKB;Source=$source;BootRelation=$reason;InstallOutcome=$row.InstallOutcome
                 InstalledUtc=$row.InstalledUtc;BootUtc=$Data.BootUtc
                 ReasonZh="$name · 安装记录 $($date.Replace('(local)','(本地)')) · 启动 $boot · $zh"
                 ReasonEn="$name · Install record $date · Boot $boot · $en"}
@@ -6272,20 +6377,29 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
     $history=@($Records | Where-Object {
         $_.KBs -contains $KB -or ($ParentKB -and $_.KBs -contains $ParentKB)
     } | Sort-Object Record)
-    $result=@{Start=$null;Success=$null;Conflict=$false;EarlierBoot=$false;Latest=$null}
+    $result=@{Start=$null;Success=$null;Conflict=$false;EarlierBoot=$false;Latest=$null;Failure=$null;OrderConflict=$false}
     if (!$history.Count) { return $result }
     $last=$history[-1]
     $result.Latest=$last
-    # An unresolved retry, failure or timestamp reversal prevents reuse of an old 19.
+    # Retain the last failure even when a new attempt or a direct success follows it.
+    # 只在同一日志内比较记录号。恢复判定还需要核对失败前后的记录顺序。
+    $previous=$null
+    foreach ($event in $history) {
+        if ($event.Id -eq 20) { $result.Failure=$event }
+        if ($event.Record -le 0 -or ($previous -and
+            ($previous.Record -ge $event.Record -or $previous.At -gt $event.At))) { $result.OrderConflict=$true }
+        $previous=$event
+    }
+    # An unresolved retry or failure prevents reuse of an old 19.
     # 若记录显示新一轮安装、失败或时间倒序，不得沿用先前的成功事件。
-    if ($last.Id -notin 19,43 -or $last.Record -le 0 -or @($history | Where-Object { $_.At -gt $last.At }).Count -or
+    if ($last.Id -notin 19,20,43 -or $last.Record -le 0 -or @($history | Where-Object { $_.At -gt $last.At }).Count -or
         ($last.KBs -notcontains $KB -and ($last.Id -eq 43 -or $Day -ne $last.At.ToLocalTime().Date))) {
         $result.Conflict=$true
         return $result
     }
     # A direct start is useful for ordering, never proof that this attempt succeeded.
     # 仅有开始事件时保留记录号和时间，不借用更早的成功事件。
-    if ($last.Id -eq 43) { $result.Start=$last } else { $result.Success=$last }
+    if ($last.Id -eq 43) { $result.Start=$last } elseif ($last.Id -eq 19) { $result.Success=$last }
     $parsedGuid=[guid]::Empty
     $format=if ($last.Guid -like '{*}') { 'B' } else { 'D' }
     if ($last.Id -eq 19 -and [guid]::TryParseExact($last.Guid,$format,[ref]$parsedGuid) -and $parsedGuid -ne [guid]::Empty -and
@@ -6314,8 +6428,9 @@ function Get-KbTimeline($Records,$KB,$ParentKB,$Day,$BootTime,$BootRecord) {
             ($BootTime-$last.At).TotalMinutes -gt 5 -and $endDay -lt $BootTime.ToLocalTime().Date -and
             $Day -and $Day -le $endDay -and $last.KBs -contains $KB
         $boundary=if ($result.EarlierBoot) { $BootRecord.At } else { $BootTime }
-        foreach ($e in $result.Start,$result.Success) {
+        foreach ($e in $result.Start,$result.Success,$result.Failure) {
             if ($e -and ($e.Record -eq $BootRecord.Record -or (($e.Record -lt $BootRecord.Record) -ne ($e.At -lt $boundary)))) {
+                if ($e.Id -eq 20) { $result.OrderConflict=$true; continue }
                 $result.Conflict=$true
                 if ($last.Id -eq 43) { $result.Start=$null }
             }
@@ -6334,8 +6449,9 @@ function ConvertTo-NemesServicingNumber([string]$Value) {
 # Only inspect structured Setup data. Record IDs are channel-local. A successful
 # transition to an absent state is not an installation, regardless of the UI language.
 # 只解析 Setup 结构化字段。记录号不能与 System 比较，不能把卸载成功当作安装成功。
-function Get-NemesServicingEvents($Inventory) {
+function Get-NemesServicingEvents($Inventory,[ref]$Complete) {
     $latest=@{}
+    if ($Complete) { $Complete.Value=$false }
     try {
         $filter=@{LogName='Setup'; ProviderName='Microsoft-Windows-Servicing'; Id=1,2,3,4,5,6
             StartTime=[datetime]::new(2026,12,8,0,0,0,[DateTimeKind]::Utc)}
@@ -6344,6 +6460,7 @@ function Get-NemesServicingEvents($Inventory) {
         $previousRecord=$null
         $previousTimes=@{}
         foreach ($event in $events) {
+            if ($null -eq $event) { continue }
             $record=[long]$event.RecordId
             if ($event.Id -notin $filter.Id -or $record -le 0 -or ($previousRecord -and $previousRecord -le $record)) { return @{} }
             $previousRecord=$record
@@ -6363,15 +6480,23 @@ function Get-NemesServicingEvents($Inventory) {
             $at=$event.TimeCreated.ToUniversalTime()
             if ($previousTimes[$kb] -and $at -gt $previousTimes[$kb]) { return @{} }
             $previousTimes[$kb]=$at
-            if ($latest.ContainsKey($kb)) { continue }
             $errorCode=if (!$fields.errorCode) { 0 } else { ConvertTo-NemesServicingNumber $fields.errorCode }
             $target=ConvertTo-NemesServicingNumber $fields.targetPackageState
-            $installed=$event.Id -eq 2 -and $errorCode -eq 0 -and $target -eq 5112
-            $blocked=$event.Id -eq 3 -or ($event.Id -eq 2 -and
-                ($errorCode -gt 0 -or ($errorCode -eq 0 -and $target -in 5000,5005)))
-            $latest[$kb]=@{Id=$event.Id; Record=$record; At=$at; Installed=$installed; Blocked=$blocked}
+            $state=if ($event.Id -eq 3 -or ($event.Id -eq 2 -and $errorCode -gt 0)) { 'FAILED' }
+                elseif ($event.Id -eq 2 -and $errorCode -eq 0 -and $target -in 5000,5005) { 'REMOVED' }
+                elseif ($event.Id -eq 2 -and $errorCode -eq 0 -and $target -eq 5112) { 'INSTALLED' }
+                else { 'OTHER' }
+            if (!$latest.ContainsKey($kb)) {
+                $latest[$kb]=@{Id=$event.Id;Record=$record;At=$at;State=$state}
+            }
+            if ($state -eq 'FAILED' -and !$latest[$kb].Failure) {
+                $latest[$kb].Failure=@{Id=$event.Id;Record=$record;At=$at;KBs=@($kb);Code=$fields.errorCode}
+            }
         }
-    } catch { return @{} }
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { return @{} }
+    }
+    if ($Complete) { $Complete.Value=$true }
     $latest
 }
 
@@ -6455,7 +6580,7 @@ function Get-UpdateEvidence {
     try {
         $filter=@{LogName='System';ProviderName='Microsoft-Windows-Kernel-General';Id=12}
         $startEvent=Get-WinEvent -FilterHashtable $filter -MaxEvents 1 -ErrorAction Stop | Select-Object -First 1
-        if ($startEvent.RecordId -and $startEvent.TimeCreated) {
+        if ($startEvent -and $startEvent.TimeCreated) {
             $bootRecord=@{Record=[long]$startEvent.RecordId;At=$startEvent.TimeCreated.ToUniversalTime()}
         }
     } catch { $bootRecord=$null }
@@ -6471,11 +6596,12 @@ function Get-UpdateEvidence {
             $fields=@{}
             foreach ($field in $xml.Event.EventData.Data) { $fields[$field.GetAttribute('Name')]=$field.InnerText }
             $title=if ($fields.updateTitle) { $fields.updateTitle } else { $fields.Title }
-            $ids=@([regex]::Matches([string]$title, '(?i)(?<![a-z0-9_])KB[0-9]{7,8}(?![a-z0-9_])') | ForEach-Object Value)
+            $ids=@([regex]::Matches([string]$title, '(?i)(?<![a-z0-9_])KB[0-9]{7,8}(?![a-z0-9_])') | ForEach-Object Value | Sort-Object -Unique)
             if (!$ids.Count) { continue }
             $records.Add([pscustomobject]@{
                 Id=$event.Id;Record=[long]$event.RecordId;At=$event.TimeCreated.ToUniversalTime()
                 KBs=$ids;Guid=([string]$fields.updateGuid).Trim();Revision=([string]$fields.updateRevisionNumber).Trim()
+                Code=([string]$fields.errorCode).Trim()
             })
         }
     } catch {
@@ -6484,7 +6610,9 @@ function Get-UpdateEvidence {
         }
     }
 
-    $servicing=Get-NemesServicingEvents $inventory
+    $serviceComplete=$false
+    $servicing=Get-NemesServicingEvents $inventory ([ref]$serviceComplete)
+    $r.ServicingHistoryComplete=$serviceComplete
     $allowSupplement=$r.Elevated -and $r.PendingKnown -and !$r.Pending.Count
     # One inventory, independent KBs and event timelines for .NET and Windows.
     # 共用一次采集，分别匹配 .NET 和 Windows 的当前安装记录与时间线。
@@ -6512,6 +6640,20 @@ function Get-UpdateEvidence {
         $timeline=Get-KbTimeline $records $actual $parent $day $bootTime $bootRecord
         $end=$timeline.Success
         $begin=$timeline.Start
+        # Record IDs are local to each channel. Never carry a success or a
+        # matching start across a newer failure in the other channel.
+        # 按 UTC 合并两个日志的失败记录，失败前的成功或开始事件不能沿用。
+        $service=$servicing[$actual]
+        $failure=$timeline.Failure
+        if ($service.Failure -and (!$failure -or $service.Failure.At -gt $failure.At)) { $failure=$service.Failure }
+        $removed=$service.State -eq 'REMOVED' -and (!$timeline.Latest -or $service.At -ge $timeline.Latest.At)
+        if ($removed -or ($failure -and $end -and $service.State -eq 'OTHER' -and $service.At -ge $end.At)) {
+            $begin=$end=$null
+        }
+        elseif ($failure) {
+            if ($end -and $end.At -le $failure.At) { $end=$null }
+            if ($begin -and $begin.At -le $failure.At) { $begin=$null }
+        }
         # An installed CBS time can resolve a same-day tie only with dated QFE
         # corroboration. It never resolves an ambiguous or conflicting event.
         # 同日需有独立 QFE 日期佐证，CBS 安装时间不能覆盖不明确或冲突的事件。
@@ -6523,30 +6665,57 @@ function Get-UpdateEvidence {
             ($end -and ($end.At -lt $release -or $end.At -gt $now)) -or
             ($at -and ($at -lt $release -or $at -gt $now -or
                 ($end -and $bootTime -and (($at -lt $bootTime) -ne ($end.At -lt $bootTime)))))
-        # Timestamps, not record numbers, order Setup and System across channels.
-        # 不跨日志比较记录号。仅用本轮开始之后、开机之前且与 QFE 同日的成功记录补证。
+        # A retry needs a strictly later success. A same-day QFE entry, an OS
+        # revision or the passage of a reboot alone cannot resolve a failure.
+        # 同日登记、系统版本达标或重启本身都不足以证明失败后安装成功。
         $startOnly=$begin -and !$end
-        $service=$servicing[$actual]
-        $relevant=$service -and (!$end -or $service.At -ge $end.At) -and (!$begin -or $service.At -ge $begin.At)
-        $conflict=$item.Conflict -or $timeline.Conflict -or $invalid -or ($relevant -and $service.Blocked)
-        $canSupplement=$allowSupplement -and $found -and $complete -and $item.QFE -and $item.QfeDay -and
+        $after=if ($begin) { $begin.At } elseif ($failure) { $failure.At }
+        $relevant=$service -and $service.State -ne 'FAILED' -and (!$end -or $service.At -ge $end.At) -and
+            (!$after -or $service.At -ge $after)
+        $conflict=$item.Conflict -or $timeline.Conflict -or $invalid -or $removed
+        $rowComplete=$complete -and (!$failure -or $end -or $serviceComplete)
+        $outcome=$null
+        if ($failure) {
+            $latest=$timeline.Latest
+            $ambiguous=$timeline.OrderConflict -or $failure.KBs.Count -ne 1 -or $failure.KBs -notcontains $actual -or
+                $failure.Record -le 0 -or $failure.At -lt $release -or $failure.At -gt $now -or
+                ($bootRecord -and ($bootRecord.Record -le 0 -or $bootRecord.At -gt $now)) -or
+                ($latest -and $latest.At -ge $failure.At -and
+                    ($latest.KBs.Count -ne 1 -or $latest.KBs -notcontains $actual -or
+                    ($latest.Id -ne 20 -and $latest.At -eq $failure.At))) -or
+                ($relevant -and $service.At -eq $failure.At)
+            $conflict=$conflict -or $ambiguous
+        }
+        $canSupplement=$allowSupplement -and $found -and $rowComplete -and $item.QFE -and $item.QfeDay -and
             !$conflict -and !$end -and $bootTime -and $bootTime -le $now -and
-            (!$at -or ($at -lt $bootTime -and (!$begin -or $at -gt $begin.At)))
-        $serviceSuccess=$canSupplement -and $relevant -and $service.Installed -and $service.At -ge $release -and
-            $service.At -lt $bootTime -and (!$begin -or $service.At -gt $begin.At) -and
+            (!$at -or ($at -lt $bootTime -and (!$after -or $at -gt $after)))
+        $serviceSuccess=$canSupplement -and $relevant -and $service.State -eq 'INSTALLED' -and $service.At -ge $release -and
+            $service.At -lt $bootTime -and (!$after -or $service.At -gt $after) -and
             $service.At.ToLocalTime().Date -eq $item.QfeDay
-        $corroborated=$at -and $found -and $complete -and $item.CBS -and $item.QFE -and
+        $corroborated=$at -and $found -and $rowComplete -and $item.CBS -and $item.QFE -and
             $item.QfeDay -and $item.QfeDay -eq $item.CbsDay -and !$conflict -and !$end -and
-            (($startOnly -and $canSupplement -and !$relevant) -or
-            (!$startOnly -and (!$service -or $service.At -lt $at))) -and $bootTime -and $bootTime -le $now -and
-            $at -lt $bootTime -and ($startOnly -or $day -eq $bootTime.ToLocalTime().Date)
+            (($after -and $canSupplement -and !$relevant) -or
+            (!$after -and (!$service -or $service.At -lt $at))) -and $bootTime -and $bootTime -le $now -and
+            $at -lt $bootTime -and ($after -or $day -eq $bootTime.ToLocalTime().Date)
+        if ($removed) { $outcome='ROLLED_BACK' }
+        elseif ($failure) {
+            if ($serviceSuccess -or $corroborated -or ($end -and $found -and $rowComplete -and !$conflict)) {
+                $outcome='RECOVERED'
+            } elseif ($conflict -or (!$end -and !$startOnly)) {
+                $outcome=if (!$conflict -and !$found -and !$relevant -and $rowComplete -and $allowSupplement -and
+                    $bootTime -and $bootTime -le $now) {
+                    'FAILED'
+                } else { 'FAILED_REVIEW' }
+                $conflict=$true
+            }
+        }
         # Windows PowerShell 5.1 may serialize a subexpression with no output as {}.
         # 显式写入空值，避免 5.1 将缺少的日期或 KB 导出为空对象。
         $update=[pscustomobject]@{
             KB=$kb; Found=$found; EvidenceKB=$(if ($found) { $actual } else { $null })
             CurrentState=$(if ($item.Conflict) { 'CONFLICT' } elseif ($found) { 'INSTALLED' } else { 'UNKNOWN' })
             EventKB=$(if ($startOnly -or $end.KBs -contains $actual) { $actual } elseif ($end) { $parent } else { $null })
-            EvidenceConflict=$conflict; Incomplete=(!$complete)
+            EvidenceConflict=$conflict; Incomplete=(!$rowComplete)
             QFE=[bool]$item.QFE; CBS=[bool]$item.CBS
             QfeDate=$(if ($item.QfeDay) { $item.QfeDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) } else { $null })
             CbsDate=$(if ($item.CbsDay) { $item.CbsDay.ToString('yyyy-MM-dd',[cultureinfo]::InvariantCulture) } else { $null })
@@ -6559,12 +6728,30 @@ function Get-UpdateEvidence {
         }
         if ($service) {
             $update | Add-Member -NotePropertyMembers @{
-                ServicingEvent=$service.Record; ServicingId=$service.Id; ServicingUtc=$service.At.ToString('o')
+                ServicingEvent=$service.Record; ServicingId=$service.Id; ServicingUtc=$service.At.ToString('o'); ServicingState=$service.State
             }
         }
-        if ($timeline.Conflict -or $timeline.EarlierBoot -or $startOnly) {
+        if ($outcome -eq 'RECOVERED' -and $end -and (Get-KbBootRelation $update $r.BootUtc) -eq 'CONFLICT') {
+            $outcome='FAILED_REVIEW'
+        }
+        if ($outcome) { $update | Add-Member -NotePropertyName InstallOutcome -NotePropertyValue $outcome }
+        if ($failure) {
+            $update | Add-Member -NotePropertyMembers @{
+                FailureId=$failure.Id;FailureRecord=$failure.Record;FailureUtc=$failure.At.ToString('o')
+                FailureKB=$(if ($failure.KBs -contains $actual) { $actual } else { $parent })
+            }
+            # Never copy an arbitrary XML field into a report.
+            # 报告只保留格式受限的十六进制或十进制错误码。
+            $code=[string]$failure.Code
+            if ($code -cmatch '\A0[xX][0-9a-fA-F]{1,8}\z' -or
+                ($code -cmatch '\A[0-9]{1,10}\z' -and $null -ne ($code -as [uint32]))) {
+                $update | Add-Member -NotePropertyName FailureCode -NotePropertyValue $code
+            }
+        }
+        if ($timeline.Conflict -or $timeline.EarlierBoot -or $startOnly -or $failure -or $removed) {
             $update | Add-Member -NotePropertyName EventOrder -NotePropertyValue ([ordered]@{
-                LatestId=$timeline.Latest.Id;LatestRecord=$timeline.Latest.Record;LatestUtc=$timeline.Latest.At.ToString('o')
+                LatestId=$timeline.Latest.Id;LatestRecord=$timeline.Latest.Record
+                LatestUtc=$(if ($timeline.Latest) { $timeline.Latest.At.ToString('o') } else { $null })
                 BootRecord=$bootRecord.Record;BootEventUtc=$(if ($bootRecord.At) { $bootRecord.At.ToString('o') } else { $null })
                 EarlierBoot=$timeline.EarlierBoot
             })
@@ -10097,6 +10284,7 @@ $NemesInstallationText=@{
     FINAL_RESCAN=@('目标补丁装完后整机重启，再次扫描确认修复。','After installing the target updates, reboot and rescan to verify remediation.')
     REBOOT_NOW=@('先整机重启并重新扫描，再按新结果继续。','Reboot and rescan first. Follow the refreshed plan.')
     VERIFY=@('先核实，勿仅因证据不足而重启。','Verify first. Missing evidence alone does not justify a reboot.')
+    VERIFY_AFTER_REBOOT=@('按上方待重启步骤复查后，再决定下一步。','Follow the reboot step above and rescan before proceeding.')
     NOT_READY=@('暂不执行。补齐前置后复扫，按新结果继续。','Wait until prerequisites are ready, then rescan and follow the refreshed plan.')
     FILE_UNAVAILABLE=@('尚未取得已核验的文件。','No verified file is available yet.')
     FILE_READY=@('文件已校验，尚未安装。','File verified. Installation remains outstanding.')
@@ -10133,13 +10321,69 @@ function Get-NemesInstallationItems($Data) {
     }
 }
 
+# Follow Decision.Plan. HTTP.sys-only targets use the original KB as a lookup
+# key. An older update included in an IIS rollup is not the rollup itself.
+function Get-NemesTargetUpdate($Data,[string]$KB) {
+    $wanted=$KB
+    if ($Data.Decision.HttpSys.TargetKB -eq $KB -and $Data.Decision.IIS.ApplicableKBs -ne $KB -and
+        $Data.Decision.HttpSys.ApplicableKBs) { $wanted=$Data.Decision.HttpSys.ApplicableKBs }
+    foreach ($entry in @($Data.Updates)+@($Data.IISUpdates)+@($Data.HttpSysUpdates)) {
+        if ($entry.KB -eq $wanted) { return $entry }
+    }
+}
+
+function Test-NemesPlanReboot($Data) {
+    if ($Data.Decision.Framework.Restart -eq 'PENDING' -or $Data.Decision.IIS.Restart -eq 'PENDING' -or
+        $Data.Decision.HttpSys.Restart -eq 'PENDING') { return $true }
+    if ('CBS' -in $Data.Pending -or 'WU' -in $Data.Pending) {
+        if ($Data.Decision.Plan.MissingKBs) { return $true }
+        foreach ($kb in (Split-NemesKBs $Data.Decision.Plan.UnverifiedKBs)) {
+            if ((Get-NemesTargetUpdate $Data $kb).InstallOutcome -in 'FAILED','FAILED_REVIEW','ROLLED_BACK') { return $true }
+        }
+    }
+    $false
+}
+
+function Get-NemesInstallIssue($Update,[string]$KB,[bool]$Missing,[bool]$Pending) {
+    if ($Update.InstallOutcome -notin 'FAILED','FAILED_REVIEW','ROLLED_BACK') {
+        if ($Update.BootRelation -eq 'START_ONLY') {
+            if ($Update.FailureId) {
+                '此前安装失败，本轮重试尚未确认完成。请先核实结果，避免重复安装。','An earlier installation failed. Verify that the retry finished before attempting another installation.'
+            } elseif (!$Update.Found) {
+                '安装已开始，尚未确认完成。请先核实本轮结果，避免重复安装。','Installation started. Verify completion before retrying.'
+            }
+        }
+        return
+    }
+    $label=if ($Update.FailureKB -and $Update.FailureKB -ne $KB) { "$($Update.FailureKB) " }
+    $removed=$Update.InstallOutcome -eq 'ROLLED_BACK'
+    $zh,$en=if ($removed) { '补丁已卸载。','Update uninstalled.' }
+        elseif ($Update.Found) { '安装失败，但已有安装登记。','Installation failed despite an existing registration.' }
+        elseif ($Update.InstallOutcome -eq 'FAILED') { '安装失败，未查到安装登记。','Installation failed. No current registration found.' }
+        else { '安装失败。','Installation failed.' }
+    if ($Pending) {
+        $zh+='系统待重启，请先整机重启并复扫。'
+        $en+=' A restart is pending. Reboot and rescan first.'
+    }
+    if ($removed) {
+        $zh+='请核实卸载原因。若仍缺少且适用，需重新安装。'
+        $en+=' Verify why it was removed. Reinstall only if still missing and applicable.'
+    } elseif ($Missing -and $Update.InstallOutcome -eq 'FAILED') {
+        $zh+='排查失败原因并满足前置条件后，若仍缺少且适用，需重新安装。'
+        $en+=' Resolve the failure and meet the prerequisites, then reinstall if still missing and applicable.'
+    } else {
+        $zh+='请先核实当前安装状态。若确认未安装成功且仍适用，需重新安装。'
+        $en+=' Verify the current installation status. Only reinstall if the update is confirmed unsuccessful and still applicable.'
+    }
+    "$label$zh","$label$en"
+}
+
 function Get-NemesInstallationPlan($Data,[object[]]$Items) {
     $text=$NemesInstallationText
     $plan=$Data.Decision.Plan
     $missing=@(Split-NemesKBs $plan.MissingKBs)
     $unverified=@(Split-NemesKBs $plan.UnverifiedKBs)
-    $pending=$Data.Decision.Framework.Restart -eq 'PENDING' -or $Data.Decision.IIS.Restart -eq 'PENDING' -or $Data.Decision.HttpSys.Restart -eq 'PENDING' -or
-        ($missing.Count -and ('CBS' -in $Data.Pending -or 'WU' -in $Data.Pending))
+    $pending=Test-NemesPlanReboot $Data
     $seen=@{}
     $installed=@{}
     foreach ($item in $Items) {
@@ -10159,6 +10403,8 @@ function Get-NemesInstallationPlan($Data,[object[]]$Items) {
             foreach ($item in $Items) {
                 if ([bool]$item.Prerequisite -ne $prerequisite -or !$item.KB -or $seen[$item.KB] -or
                     ($item.ForKB -and $seen[$item.ForKB])) { continue }
+                # A prior download cannot put a recovered update back in the queue.
+                if (!$prerequisite -and (Get-NemesTargetUpdate $Data $item.ForKB).InstallOutcome -eq 'RECOVERED') { continue }
                 $seen[$item.KB]=$true
                 if ($item.ForKB) { $seen[$item.ForKB]=$true }
                 $item
@@ -10183,9 +10429,16 @@ function Get-NemesInstallationPlan($Data,[object[]]$Items) {
         $reboot='IF_PROMPTED'
         $message=$null
         $note=$null
+        $update=if (!$item.Prerequisite -and $forKB) { Get-NemesTargetUpdate $Data $forKB }
+        $issue=Get-NemesInstallIssue $update $forKB ($forKB -in $missing) $pending
         if ($state -eq 'PENDING') {
             $role=$action='REBOOT'
             $reboot='REBOOT_NOW'
+        } elseif ($issue -and ($forKB -notin $missing -or $update.InstallOutcome -ne 'FAILED' -or $state -eq 'REVIEW')) {
+            # A cached file does not resolve a conflicting installation record.
+            $role=$action=$reboot='REVIEW'
+            $message=if ($pending) { 'VERIFY_AFTER_REBOOT' } else { 'VERIFY' }
+            $prefix=$null
         } elseif ($state -eq 'BLOCKED') {
             $action='BLOCKED'
             $reboot='REVIEW'
@@ -10220,7 +10473,7 @@ function Get-NemesInstallationPlan($Data,[object[]]$Items) {
             $prefix=$null
         }
         if (!$message) { $message=$reboot }
-        $zh,$en=$text[$action]
+        $zh,$en=if ($issue) { $issue } else { $text[$action] }
         foreach ($extra in $note,$prefix) {
             if (!$extra) { continue }
             $zh=$text[$extra][0]+' '+$zh
@@ -10275,6 +10528,7 @@ function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
     }
     $plan=$Data.Decision.Plan
     $net=$Data.Decision.Framework.ApplicableKBs -split ',\s*'
+    $pending=Test-NemesPlanReboot $Data
     foreach ($kb in ($plan.KBs -split ',\s*')) {
         if (!$kb) { continue }
         $merged=$kb -eq 'KB5143581' -and $Data.Build -eq 14393 -and 'KB5134786' -in $net
@@ -10290,9 +10544,7 @@ function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
         $includes=if ($merged) { 'KB5134786' }
             elseif ($http -and $kb -ne $Data.Decision.HttpSys.ApplicableKBs) { $Data.Decision.HttpSys.ApplicableKBs }
             else { '' }
-        $row=@($Data.Updates)+@($Data.IISUpdates)+@($Data.HttpSysUpdates) | Where-Object {
-            $_.Found -and ($_.KB -eq $kb -or ($http -and $_.KB -eq $includes -and $kb -ne $Data.Decision.IIS.ApplicableKBs))
-        } | Select-Object -First 1
+        $row=Get-NemesTargetUpdate $Data $kb
         $combined=$Data.Decision.CombinedUpdate
         $applicableStates=@(
             if ($merged -or $kb -in $net) { $Data.Decision.Framework.PatchState }
@@ -10305,29 +10557,57 @@ function Get-NemesRemediation($Data,[object[]]$Items=$Data.Downloads.Items) {
             elseif ($applicableStates.Count -and !@($applicableStates | Where-Object { $_ -ne 'PATCHED' }).Count) { 'VERIFIED' }
         }
         $state,$zh,$en=if ($kb -in ($plan.MissingKBs -split ',\s*')) {
-                if ($kb -eq $combined.KB) { 'MISSING',$combined.Zh,$combined.En }
+                if ($row.Found -eq $false) { 'MISSING','未安装，需补装','Not installed. Installation required' }
                 else { 'MISSING','需补装','Missing' }
             }
-            elseif ($kb -in ($plan.UnverifiedKBs -split ',\s*')) { 'REVIEW','待核实','Review' }
+            elseif ($kb -in ($plan.UnverifiedKBs -split ',\s*')) {
+                if ($row.EvidenceKB) {
+                    'REVIEW','已有安装登记，安装结果待核实。','Registered. Verify the installation result.'
+                } elseif ($row.Incomplete -or $row.EvidenceConflict) {
+                    'REVIEW','证据不足或有冲突，安装状态待核实。','Incomplete or conflicting evidence. Verify installation status.'
+                } elseif ($row.Found -eq $false) {
+                    'REVIEW','未查到安装登记，请核实安装状态和适用性。','No registration found. Verify installation status and applicability.'
+                } else { 'REVIEW','待核实','Review' }
+            }
             elseif ($active -eq 'PENDING') { 'REGISTERED','已安装，待重启','Installed. Restart required.' }
+            elseif ($active -eq 'REVIEW' -and $row.Precision -eq 'Day' -and $row.BootRelation -in 'SAME_DAY','DATE_AFTER_BOOT','TIME_UNKNOWN') {
+                'REGISTERED','已安装，仅有登记日期，生效待确认','Installed. Only the registration date is known. Verify activation.'
+            }
             elseif ($active -eq 'REVIEW') { 'REGISTERED','已安装，生效待确认','Installed. Activation needs review.' }
             elseif ($http -and $active -eq 'VERIFIED') {
                 'REGISTERED',$Data.Decision.HttpSys.Advice,$Data.Decision.HttpSys.AdviceEn
             }
             elseif ($active -eq 'VERIFIED') { 'REGISTERED','已安装，已核实生效','Installed and verified' }
             else { 'REGISTERED','已登记，另核对生效状态','Registered. Check activation separately' }
+        $issue=Get-NemesInstallIssue $row $kb ($state -eq 'MISSING') ($pending -or $active -eq 'PENDING')
+        if ($issue) { $zh,$en=$issue }
+        if ($row.InstallOutcome -eq 'RECOVERED') {
+            $zh="此前安装失败，后续已恢复。$zh"
+            $en="Installation recovered after an earlier failure. $en"
+        }
+        if ($state -eq 'MISSING' -and $kb -eq $combined.KB) {
+            $zh=$zh.TrimEnd('。')+'。'+$combined.Zh
+            $en=$en.TrimEnd('.')+'. '+$combined.En
+        }
         $guidance=if ($http -and !$Data.Decision.IIS.InstallReadiness) { $Data.Decision.HttpSys }
             elseif ($kb -in 'KB5143581','KB5143582','KB5143584') { $Data.Decision.IIS }
             elseif ($kb -eq 'KB5134786') { $Data.Decision.Framework }
         if ($guidance.InstallReadiness) {
             $zh=$zh.TrimEnd('。')
             $en=$en.TrimEnd('.')
-            $zh+="。$(Get-NemesPrerequisiteText $Data $guidance)$($guidance.Advice)"
-            $en+=". $(Get-NemesPrerequisiteText $Data $guidance -English) $($guidance.AdviceEn)"
+            $advice=if ($guidance.PrerequisiteAdvice) { $guidance.PrerequisiteAdvice } else { $guidance.Advice }
+            $adviceEn=if ($guidance.PrerequisiteAdviceEn) { $guidance.PrerequisiteAdviceEn } else { $guidance.AdviceEn }
+            $zh+="。$(Get-NemesPrerequisiteText $Data $guidance)$advice"
+            $en+=". $(Get-NemesPrerequisiteText $Data $guidance -English) $adviceEn"
         }
-        [ordered]@{ KB=$kb; Components=$parts -join ' + '; State=$state; StatusZh=$zh; StatusEn=$en
+        $result=[ordered]@{ KB=$kb; Components=$parts -join ' + '; State=$state; StatusZh=$zh; StatusEn=$en
             EvidenceKB=$row.EvidenceKB; Includes=$includes; Activation=$(if ($state -eq 'REGISTERED' -and $active) { $active } else { $null })
             Prerequisite=$false; Recommended=$false }
+        if ($row.InstallOutcome) {
+            $result.InstallOutcome=$row.InstallOutcome
+            if ($row.FailureKB) { $result.FailureKB=$row.FailureKB }
+        }
+        $result
     }
 }
 
@@ -10711,16 +10991,18 @@ $(Format-CveIndicators $Data.Decision.HttpSys -Html)
         [void]$h.Append('</dl>')
     }
     $updateColumns=[ordered]@{
-        KB='基线 KB|Baseline KB';EvidenceKB='检出 KB|Observed KB';CurrentState='当前安装状态|Current installation'
+        KB='基线 KB|Baseline KB';EvidenceKB='检出 KB|Observed KB';CurrentState='本机安装登记|Registration'
+        InstallOutcome='失败与后续结果|Failure and follow-up'
         Found='有记录|Found';QFE='本机补丁清单|QFE inventory';CBS='组件维护包清单|CBS inventory'
         CbsInstalledUtc='CBS 安装时间|CBS install time (UTC)'
         Precision='来源或精度|Source or precision';BootRelation='与本次启动的关系|Reboot evidence'
     }
     $eventColumns=[ordered]@{
         KB='基线 KB|Baseline KB';EventKB='事件 KB|Event KB'
-        Event43='事件 43 记录号|Event 43 record ID';StartedUtc='安装开始|Start (UTC)'
-        Event19='事件 19 记录号|Event 19 record ID';InstalledUtc='事件 19 时间|Event 19 time (UTC)'
-        ServicingId='组件维护事件|Servicing event';ServicingEvent='组件维护记录号|Servicing record ID'
+        Event43='开始安装（事件 43）|Installation started (43)';StartedUtc='安装开始|Start (UTC)'
+        Event19='安装成功（事件 19）|Installation succeeded (19)';InstalledUtc='事件 19 时间|Event 19 time (UTC)'
+        ServicingState='组件维护结果|Servicing result'
+        FailureKB='安装失败的 KB|Failed KB';FailureUtc='失败时间|Failure time (UTC)';FailureCode='错误码|Error code'
         ServicingUtc='组件维护时间|Servicing time (UTC)'
         QfeDate='QFE 日期（本地）|QFE date (local)';CbsDate='CBS 日期（本地）|CBS date (local)'
     }
@@ -10728,9 +11010,9 @@ $(Format-CveIndicators $Data.Decision.HttpSys -Html)
         $updateKey=if ($scope -eq 'Framework') { 'Updates' } else { $scope+'Updates' }
         if (!$Data.$updateKey.Count -and (!$Data.Decision.$scope -or $Data.Decision.$scope.PatchState -eq 'NOT_APPLICABLE')) { continue }
         $component=$CveComponents[$scope]
-        Add-Table $h "$component · 更新与重启依据 / Update and reboot evidence" $Data.$updateKey $updateColumns @{CurrentState='CurrentState';Precision='Precision';BootRelation='BootRelation'}
+        Add-Table $h "$component · 更新与重启依据 / Update and reboot evidence" $Data.$updateKey $updateColumns @{CurrentState='CurrentState';Precision='Precision';BootRelation='BootRelation';InstallOutcome='InstallOutcome'}
         if ($Data.$updateKey.Count) {
-            Add-Table $h '更新事件与本机日期 / Update events and local dates' $Data.$updateKey $eventColumns
+            Add-Table $h '更新事件与本机日期 / Update events and local dates' $Data.$updateKey $eventColumns @{ServicingState='ServicingState'}
         }
     }
     [void]$h.Append("<div class='note'><p><b>上次整机启动 / Last boot (UTC)　$(Format-Pair $s.整机启动UTC $en.BootUTC)</b></p>")

@@ -54,6 +54,105 @@ fn activation(states: &[&Value]) -> Option<&'static str> {
     }
 }
 
+// Use the same package as Decision.Plan. On an HTTP.sys-only host the update
+// is indexed by its original KB, even when a later cumulative package failed.
+// A different, older fix included in an IIS rollup cannot fail that rollup.
+pub(super) fn target_update<'a>(data: &'a Value, kb: &str) -> &'a Value {
+    let d = &data["Decision"];
+    let wanted = if d["HttpSys"]["TargetKB"] == kb && d["IIS"]["ApplicableKBs"] != kb {
+        d["HttpSys"]["ApplicableKBs"].as_str().unwrap_or(kb)
+    } else {
+        kb
+    };
+    ["Updates", "IISUpdates", "HttpSysUpdates"]
+        .iter()
+        .flat_map(|k| data[*k].as_array().into_iter().flatten())
+        .find(|u| u["KB"] == wanted)
+        .unwrap_or(&Value::Null)
+}
+
+pub(super) fn unresolved(update: &Value) -> bool {
+    matches!(
+        update["InstallOutcome"].as_str(),
+        Some("FAILED" | "FAILED_REVIEW" | "ROLLED_BACK")
+    )
+}
+
+// Only confirmed missing targets can receive a direct reinstall instruction.
+// An old registration or an adequate build needs verification first.
+pub(super) fn install_issue(
+    update: &Value,
+    kb: &str,
+    missing: bool,
+    pending: bool,
+) -> Option<[String; 2]> {
+    if !unresolved(update) {
+        if update["BootRelation"] == "START_ONLY" {
+            if update["FailureId"].is_number() {
+                return Some([
+                    "此前安装失败，本轮重试尚未确认完成。请先核实结果，避免重复安装。".into(),
+                    "An earlier installation failed. Verify that the retry finished before attempting another installation.".into(),
+                ]);
+            }
+            if update["Found"] != true {
+                return Some([
+                    "安装已开始，尚未确认完成。请先核实本轮结果，避免重复安装。".into(),
+                    "Installation started. Verify completion before retrying.".into(),
+                ]);
+            }
+        }
+        return None;
+    }
+    let actual = update["FailureKB"]
+        .as_str()
+        .filter(|s| !s.is_empty() && *s != kb);
+    let label = actual.map_or_else(String::new, |s| format!("{s} "));
+    let removed = update["InstallOutcome"] == "ROLLED_BACK";
+    let (zh, en) = if removed {
+        ("补丁已卸载。", "Update uninstalled.")
+    } else if update["Found"] == true {
+        (
+            "安装失败，但已有安装登记。",
+            "Installation failed despite an existing registration.",
+        )
+    } else if update["InstallOutcome"] == "FAILED" {
+        (
+            "安装失败，未查到安装登记。",
+            "Installation failed. No current registration found.",
+        )
+    } else {
+        ("安装失败。", "Installation failed.")
+    };
+    let (wait_zh, wait_en) = if pending {
+        (
+            "系统待重启，请先整机重启并复扫。",
+            " A restart is pending. Reboot and rescan first.",
+        )
+    } else {
+        ("", "")
+    };
+    let (action_zh, action_en) = if removed {
+        (
+            "请核实卸载原因。若仍缺少且适用，需重新安装。",
+            "Verify why it was removed. Reinstall only if still missing and applicable.",
+        )
+    } else if missing && update["InstallOutcome"] == "FAILED" {
+        (
+            "排查失败原因并满足前置条件后，若仍缺少且适用，需重新安装。",
+            "Resolve the failure and meet the prerequisites, then reinstall if still missing and applicable.",
+        )
+    } else {
+        (
+            "请先核实当前安装状态。若确认未安装成功且仍适用，需重新安装。",
+            "Verify the current installation status. Only reinstall if the update is confirmed unsuccessful and still applicable.",
+        )
+    };
+    Some([
+        format!("{label}{zh}{wait_zh}{action_zh}"),
+        format!("{label}{en}{wait_en} {action_en}"),
+    ])
+}
+
 pub(super) fn add_remediation(data: &mut Value) {
     let d = &data["Decision"];
     let p = &d["Plan"];
@@ -93,35 +192,58 @@ pub(super) fn add_remediation(data: &mut Value) {
         } else {
             ""
         };
-        let evidence = ["Updates", "IISUpdates", "HttpSysUpdates"]
-            .iter()
-            .flat_map(|k| data[*k].as_array().into_iter().flatten())
-            .find(|u| {
-                u["Found"] == true
-                    && (u["KB"] == kb
-                        || (http && u["KB"] == includes && d["IIS"]["ApplicableKBs"] != kb))
-            })
-            .and_then(|u| u["EvidenceKB"].as_str())
-            .filter(|v| !v.is_empty());
+        let update = target_update(data, kb);
+        let evidence = update["EvidenceKB"]
+            .as_str()
+            .filter(|v| update["Found"] == true && !v.is_empty());
         let active = evidence.and_then(|_| activation(&states));
         let (state, zh, en) = if words(&p["MissingKBs"]).any(|k| k == kb) {
-            let combined = &d["CombinedUpdate"];
-            if combined["KB"] == kb {
+            if update["Found"] == false {
                 (
                     "MISSING",
-                    combined["Zh"].as_str().unwrap_or("需补装"),
-                    combined["En"].as_str().unwrap_or("Missing"),
+                    "未安装，需补装",
+                    "Not installed. Installation required",
                 )
             } else {
                 ("MISSING", "需补装", "Missing")
             }
         } else if words(&p["UnverifiedKBs"]).any(|k| k == kb) {
-            ("REVIEW", "待核实", "Review")
+            let (zh, en) = if evidence.is_some() {
+                (
+                    "已有安装登记，安装结果待核实。",
+                    "Registered. Verify the installation result.",
+                )
+            } else if update["Incomplete"] == true || update["EvidenceConflict"] == true {
+                (
+                    "证据不足或有冲突，安装状态待核实。",
+                    "Incomplete or conflicting evidence. Verify installation status.",
+                )
+            } else if update["Found"] == false {
+                (
+                    "未查到安装登记，请核实安装状态和适用性。",
+                    "No registration found. Verify installation status and applicability.",
+                )
+            } else {
+                ("待核实", "Review")
+            };
+            ("REVIEW", zh, en)
         } else if active == Some("PENDING") {
             (
                 "REGISTERED",
                 "已安装，待重启",
                 "Installed. Restart required.",
+            )
+        } else if active == Some("REVIEW")
+            && update["Precision"] == "Day"
+            && matches!(
+                update["BootRelation"].as_str(),
+                Some("SAME_DAY" | "DATE_AFTER_BOOT" | "TIME_UNKNOWN")
+            )
+        {
+            (
+                "REGISTERED",
+                "已安装，仅有登记日期，生效待确认",
+                "Installed. Only the registration date is known. Verify activation.",
             )
         } else if active == Some("REVIEW") {
             (
@@ -144,6 +266,26 @@ pub(super) fn add_remediation(data: &mut Value) {
                 "Registered. Check activation separately",
             )
         };
+        let pending = super::installation::reboot_pending(data) || active == Some("PENDING");
+        let [mut zh, mut en] = install_issue(update, kb, state == "MISSING", pending)
+            .unwrap_or_else(|| [zh.to_owned(), en.to_owned()]);
+        if update["InstallOutcome"] == "RECOVERED" {
+            zh = format!("此前安装失败，后续已恢复。{zh}");
+            en = format!("Installation recovered after an earlier failure. {en}");
+        }
+        let combined = &d["CombinedUpdate"];
+        if state == "MISSING" && combined["KB"] == kb {
+            zh = format!(
+                "{}。{}",
+                zh.trim_end_matches('。'),
+                combined["Zh"].as_str().unwrap_or_default()
+            );
+            en = format!(
+                "{}. {}",
+                en.trim_end_matches('.'),
+                combined["En"].as_str().unwrap_or_default()
+            );
+        }
         // The legacy Framework fix can be standalone or folded into the IIS
         // rollup. Do not apply its Windows prerequisites to the separate 4.8 KB.
         let guidance = match kb {
@@ -152,23 +294,34 @@ pub(super) fn add_remediation(data: &mut Value) {
             "KB5134786" => &d["Framework"],
             _ => &Value::Null,
         };
-        let (zh, en) = if guidance["InstallReadiness"].is_string() {
-            let zh = zh.trim_end_matches('。');
-            let en = en.trim_end_matches('.');
+        if guidance["InstallReadiness"].is_string() {
             let [versions_zh, versions_en] = readiness_summary(data, guidance);
-            let advice = guidance["Advice"].as_str().unwrap_or_default();
-            let advice_en = guidance["AdviceEn"].as_str().unwrap_or_default();
+            // Per-CVE advice may also describe failures for other .NET targets.
+            let advice = guidance["PrerequisiteAdvice"]
+                .as_str()
+                .or_else(|| guidance["Advice"].as_str())
+                .unwrap_or_default();
+            let advice_en = guidance["PrerequisiteAdviceEn"]
+                .as_str()
+                .or_else(|| guidance["AdviceEn"].as_str())
+                .unwrap_or_default();
             let space = if versions_en.is_empty() { "" } else { " " };
-            (
-                format!("{zh}。{versions_zh}{advice}"),
-                format!("{en}. {versions_en}{space}{advice_en}"),
-            )
-        } else {
-            (zh.to_owned(), en.to_owned())
-        };
+            zh = format!("{}。{versions_zh}{advice}", zh.trim_end_matches('。'));
+            en = format!(
+                "{}. {versions_en}{space}{advice_en}",
+                en.trim_end_matches('.')
+            );
+        }
         let active = active.filter(|_| state == "REGISTERED");
-        lines.push(json!({"KB":kb,"Prerequisite":false,"Recommended":false,"Components":parts.join(" + "),
-            "State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":includes,"Activation":active}));
+        let mut row = json!({"KB":kb,"Prerequisite":false,"Recommended":false,"Components":parts.join(" + "),
+            "State":state,"StatusZh":zh,"StatusEn":en,"EvidenceKB":evidence,"Includes":includes,"Activation":active});
+        if update["InstallOutcome"].is_string() {
+            row["InstallOutcome"] = update["InstallOutcome"].clone();
+            if update["FailureKB"].is_string() {
+                row["FailureKB"] = update["FailureKB"].clone();
+            }
+        }
+        lines.push(row);
     }
     data["Remediation"] = json!(lines);
 }
@@ -441,6 +594,103 @@ mod tests {
         add_remediation(&mut d);
         assert_eq!(d["Remediation"][1]["State"], "REVIEW");
         assert!(d["Remediation"][1]["Activation"].is_null());
+    }
+
+    #[test]
+    fn failed_update_status_follows_the_actual_package() {
+        let mut d = json!({
+            "Build":20348,"Pending":["CBS"],"Net4Installed":true,
+            "Updates":[{"KB":"KB5137284","Found":true,"EvidenceKB":"KB5137284"}],
+            "IISUpdates":[{"KB":"KB5143584","Found":true,"EvidenceKB":"KB5143584",
+                "InstallOutcome":"FAILED_REVIEW","FailureKB":"KB5143584"}],
+            "HttpSysUpdates":[{"KB":"KB5133464","Found":true,"EvidenceKB":"KB5143584",
+                "InstallOutcome":"FAILED_REVIEW","FailureKB":"KB5143584"}],
+            "Decision":{
+                "Framework":{"ApplicableKBs":"KB5137284","PatchState":"PATCHED"},
+                "IIS":{"ApplicableKBs":"KB5143584","PatchState":"UNKNOWN"},
+                "HttpSys":{"TargetKB":"KB5143584","ApplicableKBs":"KB5133464","PatchState":"UNKNOWN"},
+                "Plan":{"KBs":"KB5137284, KB5143584","UnverifiedKBs":"KB5143584"}
+            }
+        });
+        add_remediation(&mut d);
+        assert_eq!(d["Remediation"].as_array().unwrap().len(), 2);
+        assert!(d["Remediation"][0].get("InstallOutcome").is_none());
+        assert_eq!(d["Remediation"][0]["Activation"], "VERIFIED");
+        let row = &d["Remediation"][1];
+        assert_eq!(row["State"], "REVIEW");
+        assert_eq!(row["InstallOutcome"], "FAILED_REVIEW");
+        assert_eq!(row["Components"], "Windows IIS + Windows HTTP.sys");
+        assert_eq!(row["Includes"], "KB5133464");
+        assert_eq!(row["EvidenceKB"], "KB5143584");
+        for word in ["安装失败", "已有安装登记", "待重启", "核实", "需重新安装"]
+        {
+            assert!(row["StatusZh"].as_str().unwrap().contains(word));
+        }
+        assert!(
+            row["StatusEn"]
+                .as_str()
+                .unwrap()
+                .contains("Only reinstall if")
+        );
+        d["Decision"]["IIS"] = Value::Null;
+        d["IISUpdates"] = json!([]);
+        d["HttpSysUpdates"][0]["FailureKB"] = json!("KB5133464");
+        add_remediation(&mut d);
+        assert_eq!(d["Remediation"][1]["FailureKB"], "KB5133464");
+        assert!(
+            d["Remediation"][1]["StatusZh"]
+                .as_str()
+                .unwrap()
+                .starts_with("KB5133464 安装失败")
+        );
+        d["HttpSysUpdates"][0]["InstallOutcome"] = json!("RECOVERED");
+        d["Decision"]["Plan"]["UnverifiedKBs"] = json!("");
+        d["Decision"]["HttpSys"]["PatchState"] = json!("PATCHED_PENDING_RESTART");
+        add_remediation(&mut d);
+        let row = &d["Remediation"][1];
+        assert_eq!(row["Activation"], "PENDING");
+        assert!(
+            row["StatusZh"]
+                .as_str()
+                .unwrap()
+                .contains("已恢复。已安装，待重启")
+        );
+        assert!(!row["StatusEn"].as_str().unwrap().contains("reinstall"));
+    }
+
+    #[test]
+    fn incomplete_retry_and_date_only_records_do_not_claim_failure() {
+        let mut d = example();
+        d["IISUpdates"] = json!([{"KB":"KB5143581","Found":false,"BootRelation":"START_ONLY"}]);
+        d["Updates"] = json!([{"KB":"KB5137295","Found":false,"InstallOutcome":"FAILED",
+            "FailureKB":"KB5137295"}]);
+        add_remediation(&mut d);
+        assert!(
+            d["Remediation"][0]["StatusZh"]
+                .as_str()
+                .unwrap()
+                .contains("需重新安装")
+        );
+        let row = &d["Remediation"][1];
+        assert_eq!(row["State"], "REVIEW");
+        assert!(
+            row["StatusEn"]
+                .as_str()
+                .unwrap()
+                .contains("Installation started")
+        );
+        assert!(row.get("InstallOutcome").is_none());
+        d["IISUpdates"] = json!([{"KB":"KB5143581","Found":true,"EvidenceKB":"KB5143581",
+            "Precision":"Day","BootRelation":"SAME_DAY"}]);
+        d["Decision"]["Plan"]["UnverifiedKBs"] = json!("");
+        add_remediation(&mut d);
+        assert!(
+            d["Remediation"][1]["StatusZh"]
+                .as_str()
+                .unwrap()
+                .contains("仅有登记日期")
+        );
+        assert_eq!(d["Remediation"][1]["Activation"], "REVIEW");
     }
     #[test]
     fn prerequisite_actions_follow_inventory_and_keep_independent_cached_rows() {

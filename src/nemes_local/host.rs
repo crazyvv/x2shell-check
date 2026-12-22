@@ -768,6 +768,7 @@ fn parent_kb(build: u32, kb: &str) -> Option<&'static str> {
 struct Registration {
     // Supplementary proof requires a privileged scan and readable, clear reboot flags.
     allow_supplement: bool,
+    servicing_incomplete: bool,
     qfe: bool,
     cbs: bool,
     qfe_day: Option<NaiveDate>,
@@ -1219,14 +1220,92 @@ fn title_has(event: &Event, kb: &str) -> bool {
         .any(|item| item.eq_ignore_ascii_case(kb))
 }
 
+// A bundle or a title naming several different updates cannot establish
+// which individual package failed or subsequently succeeded.
+fn direct_update(event: &Event, kb: &str) -> bool {
+    title_has(event, kb)
+        && !event
+            .get("updateTitle")
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| {
+                matches!(token.len(), 9 | 10)
+                    && token.as_bytes()[..2].eq_ignore_ascii_case(b"KB")
+                    && token[2..].bytes().all(|b| b.is_ascii_digit())
+                    && !token.eq_ignore_ascii_case(kb)
+            })
+}
+
+fn servicing_state(event: &Event) -> &'static str {
+    if event.id == 3 || event.get("failed") == "true" {
+        "FAILED"
+    } else if event.id == 2 && event.get("removed") == "true" {
+        "REMOVED"
+    } else if event.id == 2 && event.get("installed") == "true" {
+        "INSTALLED"
+    } else {
+        "OTHER"
+    }
+}
+
 #[derive(Default)]
 struct Timeline<'a> {
     start: Option<&'a Event>,
     success: Option<&'a Event>,
+    failure: Option<&'a Event>,
     latest: Option<&'a Event>,
+    servicing: Option<&'a Event>,
     boot_record: Option<&'a Event>,
     earlier_boot: bool,
     conflict: bool,
+    invalid_history: bool,
+    removed: bool,
+}
+
+fn invalid_order(history: &[&Event]) -> bool {
+    history.iter().any(|e| e.record == 0)
+        || history
+            .windows(2)
+            .any(|p| p[0].record >= p[1].record || p[0].at > p[1].at)
+}
+
+impl<'a> Timeline<'a> {
+    fn include_servicing(&mut self, events: &'a [Event], kb: &str) {
+        // Record IDs order events only within a channel. Keep the most recent
+        // failure even if an independent channel confirms a later installation.
+        let mut history: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                e.channel == "Servicing" && e.get("packageIdentifier").eq_ignore_ascii_case(kb)
+            })
+            .collect();
+        history.sort_unstable_by_key(|e| e.record);
+        self.servicing = history.last().copied();
+        self.invalid_history |= invalid_order(&history);
+        let setup_failure = history
+            .iter()
+            .rev()
+            .copied()
+            .find(|e| servicing_state(e) == "FAILED");
+        self.failure = setup_failure
+            .into_iter()
+            .chain(self.failure)
+            .max_by_key(|e| e.at);
+        self.removed = self.servicing.is_some_and(|e| {
+            servicing_state(e) == "REMOVED" && self.latest.is_none_or(|last| e.at >= last.at)
+        });
+        // A later Setup failure invalidates an older 19, including its matching
+        // start. A fresh 43 remains an open attempt until separately completed.
+        let retry = self.failure.is_some()
+            && self
+                .servicing
+                .zip(self.success)
+                .is_some_and(|(e, success)| servicing_state(e) == "OTHER" && e.at >= success.at);
+        let current = |e: &&Event| {
+            !self.removed && !retry && self.failure.is_none_or(|failed| e.at > failed.at)
+        };
+        self.start = self.start.filter(current);
+        self.success = self.success.filter(current);
+    }
 }
 
 fn update_events<'a>(
@@ -1249,16 +1328,19 @@ fn update_events<'a>(
         })
         .collect();
     relevant.sort_unstable_by_key(|e| e.record);
-    let mut result = Timeline::default();
+    let mut result = Timeline {
+        boot_record,
+        ..Default::default()
+    };
     let Some(&last) = relevant.last() else {
         return result;
     };
     result.latest = Some(last);
-    result.boot_record = boot_record;
+    result.failure = relevant.iter().rev().copied().find(|e| e.id == 20);
+    result.invalid_history = invalid_order(&relevant);
     // A new retry or failed installation supersedes the older success as
     // evidence of the latest operation. Do not reuse an earlier attempt's start.
-    if last.id == 20
-        || last.record == 0
+    if last.record == 0
         || relevant.iter().any(|e| e.at > last.at)
         || (last.id == 43 && !title_has(last, kb))
         || (!title_has(last, kb) && day != Some(last.at.with_timezone(&Local).date_naive()))
@@ -1287,8 +1369,14 @@ fn update_events<'a>(
             e.record == b.record || (e.record < b.record) != (e.at < boundary)
         })
     };
+    result.invalid_history |= result.failure.is_some_and(crosses_boot);
     if crosses_boot(last) {
         result.conflict = true;
+        return result;
+    }
+    // A failed attempt has no matching success in System. Only separate
+    // evidence strictly later than the failure can resolve it in update_row.
+    if last.id == 20 {
         return result;
     }
     // A direct start without a later success is incomplete, not contradictory.
@@ -1402,6 +1490,7 @@ fn update_row(
     let registration = inventory.get(actual).copied().unwrap_or_default();
     let Registration {
         allow_supplement,
+        servicing_incomplete,
         qfe,
         cbs,
         qfe_day,
@@ -1412,8 +1501,29 @@ fn update_row(
     } = registration;
     let day = registration.day();
     let parent = parent_kb(build, actual);
-    let timeline = update_events(events, actual, parent, day, boot);
+    let mut timeline = update_events(events, actual, parent, day, boot);
+    timeline.include_servicing(events, actual);
+    let Timeline {
+        failure,
+        servicing,
+        removed,
+        ..
+    } = timeline;
     let found = (qfe || cbs) && !conflict;
+    let release = release_utc(actual);
+    let invalid_failure = failure.is_some_and(|failed| {
+        failed.at < release
+            || failed.at > now
+            || (failed.channel == "Update" && !direct_update(failed, actual))
+            || timeline.invalid_history
+            || timeline
+                .boot_record
+                .is_some_and(|b| b.record == 0 || b.at > now)
+            || timeline.latest.is_some_and(|last| {
+                (last.at == failed.at && last.id != 20)
+                    || (last.at > failed.at && !direct_update(last, actual))
+            })
+    });
     let started = timeline.start.map(|e| e.at);
     let ended = timeline.success.map(|e| e.at);
     let event_kb = timeline.success.or(timeline.start).and_then(|e| {
@@ -1426,7 +1536,6 @@ fn update_row(
     // The exact CBS time is supplementary. It must agree with a separate
     // dated registration, have a plausible release date and not contradict
     // the event timeline. It cannot by itself prove a reboot is pending.
-    let release = release_utc(actual);
     let invalid_time = qfe_outside_window
         || day.is_some_and(|d| {
             d < release.with_timezone(&Local).date_naive()
@@ -1441,18 +1550,12 @@ fn update_row(
             .zip(cbs_at)
             .is_some_and(|((b, end), at)| (at < b) != (end < b));
     let start_only = started.is_some() && ended.is_none();
-    // Setup and System have independent record sequences. Compare timestamps
-    // across channels, and never reuse a pre-retry or a different KB's event.
-    let servicing = events
-        .iter()
-        .filter(|e| {
-            e.channel == "Servicing" && e.get("packageIdentifier").eq_ignore_ascii_case(actual)
-        })
-        .max_by_key(|e| e.record);
-    let relevant_service = servicing.filter(|e| ended.or(started).is_none_or(|last| e.at >= last));
-    let failed = relevant_service
-        .is_some_and(|e| e.id == 3 || e.get("failed") == "true" || e.get("removed") == "true");
-    let conflict_evidence = conflict || timeline.conflict || invalid_time || failed;
+    let after = ended.or(started).or_else(|| failure.map(|e| e.at));
+    let relevant_service = servicing
+        .filter(|e| servicing_state(e) != "FAILED" && after.is_none_or(|last| e.at >= last));
+    let complete = complete && (failure.is_none() || ended.is_some() || !servicing_incomplete);
+    let conflict_evidence =
+        conflict || timeline.conflict || invalid_time || invalid_failure || removed;
     let can_supplement = allow_supplement
         && found
         && complete
@@ -1461,17 +1564,15 @@ fn update_row(
         && !conflict_evidence
         && ended.is_none()
         && boot.is_some_and(|b| b <= now)
-        && cbs_at.is_none_or(|at| {
-            started.is_none_or(|start| at > start) && boot.is_some_and(|b| at < b)
-        });
+        && cbs_at
+            .is_none_or(|at| after.is_none_or(|start| at > start) && boot.is_some_and(|b| at < b));
     let service_success = relevant_service.filter(|e| {
         can_supplement
-            && e.id == 2
+            && servicing_state(e) == "INSTALLED"
             && e.record > 0
-            && e.get("installed") == "true"
             && e.at >= release
             && boot.is_some_and(|b| e.at < b)
-            && started.is_none_or(|at| e.at > at)
+            && after.is_none_or(|at| e.at > at)
             && Some(e.at.with_timezone(&Local).date_naive()) == qfe_day
     });
     let corroborated = cbs_at.filter(|&at| {
@@ -1483,7 +1584,9 @@ fn update_row(
             && qfe_day.is_some()
             && !conflict_evidence
             && ended.is_none()
-            && if start_only {
+            && if failure.is_some() || start_only {
+                // A newer, unfinished or ambiguous Setup transition precludes
+                // recovery by CBS alone. A prior failure is the lower bound.
                 can_supplement && relevant_service.is_none()
             } else {
                 relevant_service.is_none_or(|e| e.at < at)
@@ -1491,7 +1594,9 @@ fn update_row(
             && boot.is_some_and(|b| {
                 at < b
                     && b <= now
-                    && (start_only || day == Some(b.with_timezone(&Local).date_naive()))
+                    && (failure.is_some()
+                        || start_only
+                        || day == Some(b.with_timezone(&Local).date_naive()))
             })
     });
     let installed = ended
@@ -1500,7 +1605,8 @@ fn update_row(
     // A bundle title identifies the rollup only. Its exact time cannot
     // establish when this child package was installed on the boot date.
     let bundle_only = event_kb.is_some() && event_kb != Some(actual);
-    let relation = if conflict_evidence {
+    let unresolved = failure.is_some() && installed.is_none() && !start_only;
+    let relation = if conflict_evidence || unresolved {
         "CONFLICT"
     } else if start_only && installed.is_none() {
         "START_ONLY"
@@ -1570,8 +1676,41 @@ fn update_row(
         row["ServicingEvent"] = json!(event.record);
         row["ServicingId"] = json!(event.id);
         row["ServicingUtc"] = json!(event.at);
+        row["ServicingState"] = json!(servicing_state(event));
     }
-    if timeline.conflict || timeline.earlier_boot || start_only {
+    if let Some(failed) = failure {
+        let failure_kb = if failed.channel == "Update" && !title_has(failed, actual) {
+            parent
+        } else {
+            Some(actual)
+        };
+        row["FailureId"] = json!(failed.id);
+        row["FailureRecord"] = json!(failed.record);
+        row["FailureUtc"] = json!(failed.at);
+        row["FailureKB"] = json!(failure_kb);
+        let code = failed.get("errorCode");
+        if !code.is_empty() {
+            row["FailureCode"] = json!(code);
+        }
+        if relation == "CONFLICT" {
+            // A registration, ambiguous timing or a newer Setup action all
+            // require review before suggesting another installation.
+            let confirmed = allow_supplement
+                && complete
+                && !conflict_evidence
+                && !qfe
+                && !cbs
+                && boot.is_some_and(|b| b <= now)
+                && relevant_service.is_none();
+            row["InstallOutcome"] = json!(if confirmed { "FAILED" } else { "FAILED_REVIEW" });
+        } else if installed.is_some() && found && complete {
+            row["InstallOutcome"] = json!("RECOVERED");
+        }
+    }
+    if removed {
+        row["InstallOutcome"] = json!("ROLLED_BACK");
+    }
+    if timeline.conflict || timeline.earlier_boot || start_only || failure.is_some() || removed {
         row["EventOrder"] = json!({
             "LatestId":timeline.latest.map(|e| e.id),
             "LatestRecord":timeline.latest.map(|e| e.record),
@@ -1674,6 +1813,7 @@ fn updates(
         && s.data["Pending"].as_array().is_some_and(Vec::is_empty);
     for item in inventory.values_mut() {
         item.allow_supplement = allow_supplement;
+        item.servicing_incomplete = s.data["ServicingHistoryComplete"] != true;
     }
     // Share the raw inventory and System log only. Missing .NET registrations
     // must not make an independently verified OS update inconclusive, or vice versa.
@@ -1891,7 +2031,16 @@ fn patch_timeline(data: &Value) -> Value {
             let kb = row["KB"].as_str().unwrap_or("?");
             let evidence = row["EvidenceKB"].as_str().unwrap_or("?");
             let reason = row["BootRelation"].as_str().unwrap_or("TIME_UNKNOWN");
-            let (zh, en) = if row["EvidenceConflict"] == true {
+            let outcome = row["InstallOutcome"].as_str().unwrap_or_default();
+            let status = super::labels()["InstallOutcome"][outcome].as_str();
+            let (zh, en) = if let Some(note) = status.filter(|_| outcome != "RECOVERED") {
+                (note, super::en(note))
+            } else if reason == "START_ONLY" {
+                let note = super::labels()["BootRelation"][reason]
+                    .as_str()
+                    .unwrap_or("安装已开始，尚未确认完成");
+                (note, super::en(note))
+            } else if row["EvidenceConflict"] == true {
                 ("更新证据冲突", "Conflicting update evidence".to_owned())
             } else if row["Incomplete"] == true {
                 (
@@ -1945,40 +2094,89 @@ fn patch_timeline(data: &Value) -> Value {
             } else {
                 "DIRECT"
             };
-            let key = if evidence == kb {
+            let key = if evidence == kb || evidence == "?" {
                 kb.to_owned()
             } else {
                 format!("{kb} ← {evidence}")
             };
             let order = &row["EventOrder"];
             let (mut zh, mut en) = (zh.to_owned(), en);
-            if let (Some(id), Some(record)) =
-                (order["LatestId"].as_u64(), order["LatestRecord"].as_u64())
-            {
-                zh.push_str(&format!(" · 更新事件 {id} #{record}"));
-                en.push_str(&format!(" · Update event {id} #{record}"));
-                if let (Some(number), Some(at)) =
-                    (order["BootRecord"].as_u64(), order["BootEventUtc"].as_str())
-                {
-                    let (cn, us) = if order["EarlierBoot"] == true {
-                        ("较早启动", "Earlier boot")
-                    } else {
-                        ("启动", "Boot")
-                    };
-                    zh.push_str(&format!(" · {cn}事件 12 #{number} {at}"));
-                    en.push_str(&format!(" · {us} event 12 #{number} {at}"));
+            if let Some(note) = status.filter(|_| outcome == "RECOVERED") {
+                zh = format!("{note} · {zh}");
+                en = format!("{} · {en}", super::en(note));
+            }
+            if let (Some(id), Some(record), Some(at)) = (
+                row["FailureId"].as_u64(),
+                row["FailureRecord"].as_u64(),
+                row["FailureUtc"].as_str(),
+            ) {
+                let failed_kb = row["FailureKB"].as_str().unwrap_or(kb);
+                let (cn, us) = if id == 20 {
+                    ("更新", "Update")
+                } else {
+                    ("组件维护", "Servicing")
+                };
+                zh.push_str(&format!(
+                    " · {failed_kb} 安装失败（{cn}事件 {id} #{record} {at}）"
+                ));
+                en.push_str(&format!(
+                    " · {failed_kb} installation failed ({us} event {id} #{record} {at})"
+                ));
+                if let Some(code) = row["FailureCode"].as_str() {
+                    zh.push_str(&format!(" · 错误码 {code}"));
+                    en.push_str(&format!(" · Error code {code}"));
                 }
+            }
+            let latest = order["LatestId"]
+                .as_u64()
+                .zip(order["LatestRecord"].as_u64())
+                .or_else(|| row["Event19"].as_u64().map(|n| (19, n)))
+                .or_else(|| row["Event43"].as_u64().map(|n| (43, n)));
+            if let Some((id, record)) = latest
+                .filter(|&(id, n)| id != 20 || row["FailureId"] != 20 || row["FailureRecord"] != n)
+            {
+                let (cn, us) = match id {
+                    19 if row["Event19"].is_null() => ("此前的成功记录", "Prior success record"),
+                    19 => ("安装成功", "Installation succeeded"),
+                    20 => ("安装失败", "Installation failed"),
+                    43 if row["Event43"].is_null() => {
+                        ("此前的安装开始记录", "Prior installation start")
+                    }
+                    43 => ("开始安装", "Installation started"),
+                    _ => ("安装结果未确认", "Installation unverified"),
+                };
+                zh.push_str(&format!(" · {cn}（更新事件 {id} #{record}）"));
+                en.push_str(&format!(" · {us} (Update event {id} #{record})"));
+            }
+            if let (Some(number), Some(at)) =
+                (order["BootRecord"].as_u64(), order["BootEventUtc"].as_str())
+            {
+                let (cn, us) = if order["EarlierBoot"] == true {
+                    ("较早启动", "Earlier boot")
+                } else {
+                    ("启动", "Boot")
+                };
+                zh.push_str(&format!(" · {cn}事件 12 #{number} {at}"));
+                en.push_str(&format!(" · {us} event 12 #{number} {at}"));
             }
             if let (Some(id), Some(number), Some(at)) = (
                 row["ServicingId"].as_u64(),
                 row["ServicingEvent"].as_u64(),
                 row["ServicingUtc"].as_str(),
-            ) {
-                zh.push_str(&format!(" · 组件维护事件 {id} #{number} {at}"));
-                en.push_str(&format!(" · Servicing event {id} #{number} {at}"));
+            ) && (row["FailureId"] != id || row["FailureRecord"] != number)
+            {
+                let state = row["ServicingState"].as_str().unwrap_or("OTHER");
+                let note = super::labels()["ServicingState"][state]
+                    .as_str()
+                    .unwrap_or("组件维护操作，未确认安装成功");
+                zh.push_str(&format!(" · {note}（组件维护事件 {id} #{number} {at}）"));
+                en.push_str(&format!(
+                    " · {} (Servicing event {id} #{number} {at})",
+                    super::en(note)
+                ));
             }
             timeline.push(json!({"CVE":cve,"KB":kb,"EvidenceKB":row["EvidenceKB"],"Source":step,
-                "BootRelation":reason,"InstalledUtc":row["InstalledUtc"], "BootUtc":data["BootUtc"],
+                "BootRelation":reason,"InstallOutcome":row["InstallOutcome"],"InstalledUtc":row["InstalledUtc"], "BootUtc":data["BootUtc"],
                 "ReasonZh":format!("{key} · 安装记录 {} · 启动 {boot} · {zh}",date.replace("(local)","(本地)")),
                 "ReasonEn":format!("{key} · Install record {date} · Boot {boot} · {en}")}));
         }
@@ -2751,6 +2949,276 @@ mod tests {
                 read(reg, &[start(), success(), rollback], true)["BootRelation"],
                 "CONFLICT"
             );
+        }
+    }
+
+    #[test]
+    fn update_failure_requires_later_direct_proof_before_boot() {
+        let boot = "2026-12-21T14:05:30.500Z".parse::<DateTime<Utc>>().unwrap();
+        let now = boot + Duration::minutes(25);
+        let completion = boot - Duration::minutes(5);
+        let day = completion.with_timezone(&Local).date_naive();
+        for (build, product) in [
+            (14393, 3),
+            (17763, 3),
+            (19044, 1),
+            (19045, 1),
+            (20348, 2),
+            (20348, 3),
+            (26100, 3),
+            (26100, 1),
+            (26200, 1),
+            (26300, 1),
+            (28000, 1),
+        ] {
+            let base = iis_baseline(build, product).unwrap();
+            let (kb, ubr) = base.standard;
+            let failure = || Event {
+                channel: "Update".into(),
+                id: 20,
+                record: 5500,
+                at: boot - Duration::minutes(25),
+                fields: HashMap::from([
+                    ("updateTitle".into(), format!("Windows ({kb})")),
+                    ("errorCode".into(), "0x800F0922".into()),
+                ]),
+            };
+            let kernel = || Event {
+                channel: "Boot".into(),
+                id: 12,
+                record: 6500,
+                at: boot + Duration::nanoseconds(150000000),
+                fields: HashMap::new(),
+            };
+            let installed = |at| Event {
+                channel: "Servicing".into(),
+                id: 2,
+                record: 15,
+                at,
+                fields: HashMap::from([
+                    ("packageIdentifier".into(), kb.into()),
+                    ("installed".into(), "true".into()),
+                ]),
+            };
+            let evaluate = |reg, events: &[Event], complete| {
+                let inventory = HashMap::from([(kb.to_owned(), reg)]);
+                let row = base.evidence(build, &inventory, events, Some(boot), now, complete);
+                if let Some(http) = http_baseline(build, product) {
+                    let (_, proof) = http.evidence(Some(ubr), &inventory, |id| {
+                        update_row(id, build, &inventory, events, Some(boot), now, complete)
+                    });
+                    assert_eq!(proof["KB"], http.original.0);
+                    for key in ["EvidenceKB", "FailureKB", "InstallOutcome", "BootRelation"] {
+                        assert_eq!(proof[key], row[key], "{kb} {key}");
+                    }
+                }
+                row
+            };
+            let mut reg = Registration {
+                allow_supplement: true,
+                ..Default::default()
+            };
+            let attempts = [failure(), kernel()];
+            let missing = evaluate(reg, &attempts, true);
+            assert_eq!(missing["InstallOutcome"], "FAILED");
+            assert_eq!(missing["EvidenceConflict"], true);
+            assert_eq!(missing["FailureKB"], kb);
+            assert_eq!(missing["FailureCode"], "0x800F0922");
+            assert_eq!(missing["EventOrder"]["BootRecord"], 6500);
+            assert_eq!(
+                evaluate(reg, &attempts, false)["InstallOutcome"],
+                "FAILED_REVIEW"
+            );
+            reg.add_qfe(kb, &day.to_string(), now);
+            let unresolved = evaluate(reg, &attempts, true);
+            assert_eq!(unresolved["InstallOutcome"], "FAILED_REVIEW");
+            assert_eq!(unresolved["BootRelation"], "CONFLICT");
+            assert_eq!(base.restart(&unresolved, Some(ubr)), "UNKNOWN");
+            let history = patch_timeline(&json!({"IISUpdates":[unresolved],"BootUtc":boot}));
+            let text = history[0]["ReasonZh"].as_str().unwrap();
+            assert!(text.contains("安装失败，后续安装结果待确认"));
+            assert!(text.contains("错误码 0x800F0922"));
+            assert_eq!(text.matches("更新事件 20 #5500").count(), 1);
+            assert!(
+                history[0]["ReasonEn"]
+                    .as_str()
+                    .unwrap()
+                    .contains("installation failed (Update event 20 #5500")
+            );
+
+            let setup = [installed(completion), failure(), kernel()];
+            let mut cbs = reg;
+            cbs.add_cbs(true, Some(completion));
+            for (proof, precision) in [
+                (evaluate(reg, &setup, true), "Servicing"),
+                (evaluate(cbs, &attempts, true), "CBS"),
+                (evaluate(cbs, &setup, true), "Servicing"),
+            ] {
+                assert_eq!(proof["InstallOutcome"], "RECOVERED");
+                assert_eq!(proof["FailureId"], 20);
+                assert_eq!(proof["FailureRecord"], 5500);
+                assert_eq!(proof["FailureUtc"], json!(failure().at));
+                assert_eq!(proof["EventOrder"]["LatestId"], 20);
+                assert_eq!(proof["EvidenceKB"], kb);
+                assert_eq!(proof["Precision"], precision);
+                assert_eq!(proof["InstalledUtc"], json!(completion));
+                assert_eq!(proof["EvidenceConflict"], false);
+                assert!(proof["Event19"].is_null());
+                assert_eq!(base.restart(&proof, Some(ubr)), "VERIFIED");
+                let history = patch_timeline(&json!({"IISUpdates":[proof],"BootUtc":boot}));
+                let text = history[0]["ReasonZh"].as_str().unwrap();
+                assert!(text.contains("此前安装失败，后续安装已成功"));
+                assert!(text.contains("安装早于本次启动"));
+                assert_eq!(
+                    text.contains("组件维护确认安装成功"),
+                    precision == "Servicing"
+                );
+            }
+            for at in [failure().at - Duration::seconds(1), failure().at, boot, now] {
+                let mut bad = reg;
+                bad.add_cbs(true, Some(at));
+                for row in [
+                    evaluate(reg, &[failure(), installed(at)], true),
+                    evaluate(bad, &attempts, true),
+                    evaluate(bad, &setup, true),
+                ] {
+                    assert_eq!(row["BootRelation"], "CONFLICT");
+                    assert_eq!(row["InstallOutcome"], "FAILED_REVIEW");
+                }
+            }
+            let mut wrong = installed(completion);
+            wrong
+                .fields
+                .insert("packageIdentifier".into(), format!("{kb}0"));
+            let mut reversed = kernel();
+            reversed.record = 5500;
+            let mut other_day = reg;
+            other_day.qfe_day = day.pred_opt();
+            for blocked in [
+                evaluate(reg, &[failure(), wrong], true),
+                evaluate(other_day, &setup, true),
+                evaluate(cbs, &[failure(), reversed], true),
+                evaluate(cbs, &setup, false),
+                evaluate(
+                    Registration {
+                        allow_supplement: false,
+                        ..cbs
+                    },
+                    &setup,
+                    true,
+                ),
+                evaluate(
+                    Registration {
+                        servicing_incomplete: true,
+                        ..cbs
+                    },
+                    &attempts,
+                    true,
+                ),
+                evaluate(
+                    Registration {
+                        qfe_day: None,
+                        ..cbs
+                    },
+                    &setup,
+                    true,
+                ),
+                evaluate(
+                    Registration {
+                        qfe: false,
+                        qfe_day: None,
+                        ..cbs
+                    },
+                    &setup,
+                    true,
+                ),
+            ] {
+                assert_eq!(blocked["InstallOutcome"], "FAILED_REVIEW");
+                assert_eq!(base.restart(&blocked, Some(ubr)), "UNKNOWN");
+            }
+        }
+    }
+
+    #[test]
+    fn update_failure_preserves_history_without_reusing_stale_success() {
+        let boot = "2026-12-21T14:05:30.500Z".parse::<DateTime<Utc>>().unwrap();
+        let now = boot + Duration::hours(1);
+        let kb = "KB5137289";
+        let mut reg = Registration {
+            allow_supplement: true,
+            ..Default::default()
+        };
+        let completion = boot - Duration::minutes(10);
+        reg.add(
+            false,
+            true,
+            Some(completion.with_timezone(&Local).date_naive()),
+        );
+        let event = |id, record, minutes, title: &str| Event {
+            channel: if id < 10 { "Servicing" } else { "Update" }.into(),
+            id,
+            record,
+            at: boot + Duration::minutes(minutes),
+            fields: HashMap::from([
+                ("updateTitle".into(), title.to_owned()),
+                ("packageIdentifier".into(), kb.into()),
+                (title.into(), "true".into()),
+            ]),
+        };
+        let evaluate = |events: &[Event]| {
+            let inv = HashMap::from([(kb.to_owned(), reg)]);
+            update_row(kb, 17763, &inv, events, Some(boot), now, true)
+        };
+        let failed = || event(20, 100, -30, kb);
+        let setup = || event(2, 4, -10, "installed");
+        let success = || event(19, 120, -10, kb);
+        let retry = || event(43, 115, -15, kb);
+        let start_only = evaluate(&[failed(), retry()]);
+        assert_eq!(start_only["BootRelation"], "START_ONLY");
+        assert_eq!(start_only["FailureRecord"], 100);
+        assert!(start_only["InstallOutcome"].is_null());
+        let newer = evaluate(&[failed(), retry(), setup()]);
+        assert_eq!(newer["InstallOutcome"], "RECOVERED");
+        assert_eq!(newer["ServicingState"], "INSTALLED");
+        let direct = evaluate(&[failed(), success()]);
+        assert_eq!(direct["InstallOutcome"], "RECOVERED");
+        assert_eq!(direct["Event19"], 120);
+        assert_eq!(direct["FailureKB"], kb);
+        for id in [2, 3] {
+            let failed_setup = || event(id, 3, -20, "failed");
+            let row = evaluate(&[failed_setup(), event(19, 99, -22, kb)]);
+            assert_eq!(row["InstallOutcome"], "FAILED_REVIEW");
+            assert_eq!(row["ServicingState"], "FAILED");
+            assert_eq!(row["FailureId"], id);
+            assert!(row["Event19"].is_null());
+            assert!(row["InstalledUtc"].is_null());
+            let row = evaluate(&[failed(), failed_setup(), setup()]);
+            assert_eq!(row["InstallOutcome"], "RECOVERED");
+            assert_eq!(row["FailureRecord"], 3);
+            assert_eq!(row["ServicingEvent"], 4);
+        }
+        let rollback = evaluate(&[failed(), setup(), event(2, 5, -5, "removed")]);
+        assert_eq!(rollback["InstallOutcome"], "ROLLED_BACK");
+        assert_eq!(rollback["ServicingState"], "REMOVED");
+        assert_eq!(rollback["BootRelation"], "CONFLICT");
+        for events in [
+            vec![failed(), setup(), event(3, 5, -5, "failed")],
+            vec![failed(), setup(), event(1, 5, -5, "other")],
+            vec![failed(), success(), event(1, 5, -5, "other")],
+            vec![failed(), success(), event(20, 121, -3, kb)],
+            vec![failed(), event(19, 111, -30, kb)],
+            vec![failed(), event(19, 111, -5, "KB5139772")],
+            vec![event(20, 100, -30, "KB5139772"), setup()],
+            vec![event(20, 100, -30, "KB5137289 KB5137290"), setup()],
+            vec![event(20, 0, -30, kb), setup()],
+            vec![event(20, 100, -25_000, kb), setup()],
+            vec![event(20, 100, 61, kb), setup()],
+            vec![event(19, 99, -15, kb), failed(), setup()],
+        ] {
+            let blocked = evaluate(&events);
+            assert_eq!(blocked["InstallOutcome"], "FAILED_REVIEW", "{blocked}");
+            assert_eq!(blocked["BootRelation"], "CONFLICT");
+            assert_eq!(blocked["EvidenceConflict"], true);
         }
     }
 

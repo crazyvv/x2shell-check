@@ -156,6 +156,18 @@ fn positional_key(id: u32, slot: usize) -> Option<&'static str> {
     }
 }
 
+// Retain the provider's spelling (including any leading zeroes) only for
+// bounded unsigned numeric codes. Never forward localized error text.
+fn failure_code(raw: &str) -> Option<&str> {
+    let text = raw.trim();
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return ((1..=8).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then_some(text);
+    }
+    (text.len() <= 10 && text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u32>().is_ok())
+        .then_some(text)
+}
+
 // Servicing's InstallStateMap uses 0x13f8 for Installed, unlike the CBS
 // registry CurrentState. Event 2 also covers removals. Avoid localized text.
 fn servicing_fields(id: u32, data: roxmltree::Node<'_, '_>) -> Option<HashMap<String, String>> {
@@ -201,6 +213,7 @@ fn servicing_fields(id: u32, data: roxmltree::Node<'_, '_>) -> Option<HashMap<St
             None
         }
     };
+    let error_code = error.and_then(failure_code);
     let error = match error {
         None | Some("") => Some(0),
         Some(text) => number(text),
@@ -213,6 +226,11 @@ fn servicing_fields(id: u32, data: roxmltree::Node<'_, '_>) -> Option<HashMap<St
         _ => return Some(fields),
     };
     fields.insert(flag.to_owned(), "true".to_owned());
+    if flag == "failed"
+        && let Some(code) = error_code
+    {
+        fields.insert("errorCode".to_owned(), code.to_owned());
+    }
     Some(fields)
 }
 
@@ -250,7 +268,13 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
     }
     let aux = auxiliary_keys(channel, id, provider);
     let keys: &[&str] = match id {
-        19 | 20 | 43 => &["updateTitle", "updateGuid", "updateRevisionNumber"],
+        19 | 43 => &["updateTitle", "updateGuid", "updateRevisionNumber"],
+        20 => &[
+            "updateTitle",
+            "updateGuid",
+            "updateRevisionNumber",
+            "errorCode",
+        ],
         1 => &[
             "ParentImage",
             "Image",
@@ -312,7 +336,11 @@ fn parse_event(xml: &str, channel: &str) -> Option<Event> {
             if let Some(&canonical) = keys.iter().find(|k| k.eq_ignore_ascii_case(key))
                 && let Some(text) = field.text()
             {
-                if canonical == "ParentCommandLine" {
+                if canonical == "errorCode" {
+                    if let Some(code) = failure_code(text) {
+                        fields.insert(canonical.to_owned(), code.to_owned());
+                    }
+                } else if canonical == "ParentCommandLine" {
                     // Discard the raw argument list as soon as the pool is isolated.
                     if let Some(pool) = super::process::worker_pool(text) {
                         fields.insert("WorkerPool".to_owned(), pool.to_owned());
@@ -1064,8 +1092,11 @@ fn servicing_ordered(history: &[Event]) -> bool {
 
 // Optional independent Setup log. Never use a partial history, as a failed
 // read or malformed record could hide a retry or rollback of an earlier KB.
-pub(super) fn servicing_history(s: &Scan, out: &mut Vec<Event>) {
+pub(super) fn servicing_history(s: &mut Scan, out: &mut Vec<Event>) {
     const FILTER: &str = "*[System[Provider[@Name='Microsoft-Windows-Servicing'] and (EventID=1 or EventID=2 or EventID=3 or EventID=4 or EventID=5 or EventID=6) and TimeCreated[@SystemTime>='2026-12-08T00:00:00.000Z']]]";
+    // A successful empty query permits independent CBS evidence after a
+    // failure. An unreadable or truncated query cannot rule out a later retry.
+    s.data["ServicingHistoryComplete"] = json!(false);
     if s.expired() {
         return;
     }
@@ -1080,6 +1111,7 @@ pub(super) fn servicing_history(s: &Scan, out: &mut Vec<Event>) {
         let record = match query.next() {
             Ok(None) => {
                 if servicing_ordered(&history) {
+                    s.data["ServicingHistoryComplete"] = json!(true);
                     out.extend(
                         history
                             .into_iter()
@@ -1190,6 +1222,36 @@ mod tests {
             )
             .relevant()
         );
+    }
+
+    #[test]
+    fn update_failure_codes_are_bounded_and_structured() {
+        for (raw, expected) in [
+            (" 0x800F0922 ", "0x800F0922"),
+            ("0Xff", "0Xff"),
+            ("2147942402", "2147942402"),
+            ("4294967296", ""),
+            ("0x012345678", ""),
+            ("0x", ""),
+            ("-1", ""),
+            ("+123", ""),
+            ("123 private", ""),
+            ("０１２", ""),
+        ] {
+            let data = format!(r#"<Data Name="ErrorCode">{raw}</Data>"#);
+            let event = sample("Update", 20, &data);
+            assert_eq!(event.get("errorCode"), expected);
+            assert_eq!(sample("Update", 19, &data).get("errorCode"), "");
+            let xml =
+                format!(r#"<EventData><Data Name="identifier">KB5143584</Data>{data}</EventData>"#);
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let fields = servicing_fields(3, doc.root_element()).unwrap();
+            assert_eq!(fields["failed"], "true");
+            assert_eq!(
+                fields.get("errorCode").map(String::as_str).unwrap_or(""),
+                expected
+            );
+        }
     }
 
     #[test]

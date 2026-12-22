@@ -1,4 +1,16 @@
 {
+  "InstallOutcome": {
+    "FAILED": "安装失败，未检出当前安装登记",
+    "FAILED_REVIEW": "安装失败，后续安装结果待确认",
+    "RECOVERED": "此前安装失败，后续安装已成功",
+    "ROLLED_BACK": "补丁已卸载或回滚"
+  },
+  "ServicingState": {
+    "INSTALLED": "组件维护确认安装成功",
+    "REMOVED": "组件维护记录显示已卸载",
+    "FAILED": "组件维护报告安装失败",
+    "OTHER": "组件维护操作，未确认安装成功"
+  },
   "Download": {
     "QUERY_ONLY": "已实时查询 WSUS，未下载文件",
     "PLANNED": "已列出所需补丁，尚未下载",
@@ -69,7 +81,7 @@
     "UNPAIRED": "启动后记录成功，缺少匹配的安装开始时间",
     "ACROSS_BOOT": "安装跨越本次启动，需核实完成时间",
     "START_ONLY": "仅有安装开始记录，缺少本轮成功证据",
-    "CONFLICT": "安装记录时间不一致",
+    "CONFLICT": "安装记录或时间顺序存在冲突",
     "TIME_UNKNOWN": "启动或安装时间缺失或无效",
     "DATE_AFTER_BOOT": "仅有启动日之后的安装日期，缺少开始时间",
     "REGISTRATION_UNDATED": "当前安装日期未核实，无法关联历史成功事件",
