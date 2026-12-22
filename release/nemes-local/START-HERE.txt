@@ -1,7 +1,7 @@
 ﻿NemesIIS 本机安全自查 / Local security check
-CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.4
+CVE-2026-142748 + CVE-2026-105519 + CVE-2026-145705  |  Windows x64  |  nemes-local-v2.9.5
 
-2.9.4 三项检查 / Three independent checks
+2.9.5 三项检查 / Three independent checks
 
 先看第一行“漏洞修复”。完成适用更新及必要重启后重新扫描。
 绿色“漏洞修复完成”表示所有适用修复均已核实。已验证的热补丁可按要求免重启。
@@ -137,10 +137,10 @@ an unrecognized app, stop and have your security team check its origin and
 compare its SHA-256 with a trusted reference. A matching hash cannot establish
 publisher identity. Keep SmartScreen and existing security policies enabled.
 
-将 nemes-local-v2.9.4-windows-x86_64.zip 解压到待查服务器本机固定盘，
+将 nemes-local-v2.9.5-windows-x86_64.zip 解压到待查服务器本机固定盘，
 选择网站目录以外、仅授权人员可读写的文件夹。
 包内有 IIS-check.exe、START-HERE.txt、NOTICES.txt 和 oss-packages.example.csv。
-Extract nemes-local-v2.9.4-windows-x86_64.zip to a restricted, writable
+Extract nemes-local-v2.9.5-windows-x86_64.zip to a restricted, writable
 folder on a fixed local drive outside the web roots. The package contains
 IIS-check.exe, START-HERE.txt, NOTICES.txt and oss-packages.example.csv.
 
@@ -162,7 +162,7 @@ an external CSV or configure WSUS if needed.
 The scan runs offline without PowerShell or a configuration file.
 
 点击“开始扫描”时提示“跳过重解析点” / Reparse point warning at scan start
-从目录联接启动程序时，2.9.4 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
+从目录联接启动程序时，2.9.5 会优先核实当前运行的 IIS-check.exe 实际所在的本机路径，
 再用核实后的路径请求 Windows 提权（UAC）。若无法安全核实，请将发行包重新解压到
 本机固定盘上的普通目录，确保目录未同步、路径不经过联接或符号链接，再启动并重试。
 此项仅处理提权启动。扫描、配置文件、补丁目录和报告路径仍执行原有安全检查。
@@ -174,7 +174,7 @@ fixed local drive with no junctions or symbolic links in the path. Launch it
 there and retry. Path checks for scans, configuration files, package folders
 and report exports remain in place.
 
-2.9.4 本机复验 / Verify remediation
+2.9.5 本机复验 / Verify remediation
 
 Windows 更新事件 20 或 Setup 日志中的组件维护事件 3 表示当次安装失败。请以管理员身份复扫，在“修复方案”和“补丁生效时间线”按 KB 核对。对常规更新，若同一 KB 随后安装成功（事件 19），当前仍登记为已安装，安装完成后已整机重启且系统或组件版本达标，无需因历史失败重装。
 
@@ -312,6 +312,15 @@ packages (BLOCKED), even with an intermediate file in the cache.
 Download selected only stages checked files. Select any prerequisites manually.
 Staging for another machine leaves this device’s plan unchanged.
 
+先看“修复方案”顶部的“简明操作步骤”。按编号安装，重启复扫后按新结果继续。
+若只有前置条件不明确，可先手动尝试已核验的目标包。若因缺少前置更新安装失败，
+请按提示补装对应 KB 后重试。自动下载仍会跳过前置条件未核实的包。
+
+Read Quick steps at the top of Remediation. Follow the new list after a reboot
+and rescan. When only a prerequisite is uncertain, try the verified target
+package manually. If the installer reports a missing prerequisite, install
+the listed KB and retry. Automatic downloads still skip dependent packages.
+
 GPUI 和 Win32 均在“修复方案”显示“本机安装顺序”和每步重启要求。
 Rust、PowerShell 离线扫描也可制定计划。控制台、HTML、JSON 的
 InstallationPlan.Steps 和 CSV 末尾的“安装顺序与重启”及 EN_InstallationOrder
@@ -348,7 +357,7 @@ cumulative updates KB5062560, KB5062557 or KB5062572. If Windows permits, a
 single reboot can cover checkpoint KB5043080 and the next cumulative update.
 Whenever Windows prompts for a restart, reboot and rescan before continuing.
 
-2.9.4 单独下载前置包 / Download a prerequisite separately
+2.9.5 单独下载前置包 / Download a prerequisite separately
 ---------------------------------------------------------
 在“修复方案”中，每个前置 KB 单独排在目标补丁之前，标明必需或建议。
 Win32 每页最多显示 3 行，超过 3 行时翻页查看。先核对本机安装状态。

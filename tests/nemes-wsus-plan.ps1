@@ -200,6 +200,14 @@ function Test-WsusPlan([string]$Expected,[string]$States,[int]$Requests=0,[strin
             Assert-WsusPlan ($row.Order -eq $i+1 -and "$label $($row.Role) $($row.RebootAfter)" -ceq $case.Expected[$i] -and
                 $row.DependsOn -is [string[]] -and $row.ActionZh -and $row.ActionEn -and $row.RebootZh -and $row.RebootEn) "installation step $($case.Name) #$i"
         }
+        if ($case.QuickZh) {
+            Assert-WsusPlan ($plan.QuickSteps.Count -eq $case.QuickZh.Count) "quick step count $($case.Name)"
+            for ($i=0; $i -lt $plan.QuickSteps.Count; $i++) {
+                $line=$plan.QuickSteps[$i]
+                Assert-WsusPlan ($line.Order -eq $i+1 -and $line.TextZh -ceq $case.QuickZh[$i] -and
+                    $line.TextEn -and $line.TextEn -notmatch '[^\x00-\x7F]') "quick step $($case.Name) #$i $($line.TextZh)"
+            }
+        }
         if ($case.Name -eq '2019-interrupted') {
             $steps=@{}
             foreach ($row in $case.Items) { $steps[$row.ForKB]=@{Item=$row} }

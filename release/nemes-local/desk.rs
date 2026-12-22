@@ -690,6 +690,19 @@ pub fn windows_prerequisites(data: &Value, l: Lang) -> Option<String> {
     ))
 }
 
+// The engine decides which updates and reboots are needed. Keep this short
+// list independent of the detailed steps and the download button indices.
+pub fn quick_steps(data: &Value, l: Lang) -> Option<(String, Vec<String>)> {
+    let separator = if l == Lang::En { ". " } else { "、" };
+    let lines: Vec<_> = list(&data["InstallationPlan"]["QuickSteps"])
+        .map(|row| l.field(row, "Text"))
+        .filter(|text| !text.trim().is_empty())
+        .enumerate()
+        .map(|(i, text)| format!("{}{separator}{text}", i + 1))
+        .collect();
+    (!lines.is_empty()).then(|| (l.pair("简明操作步骤", "Quick steps"), lines))
+}
+
 // Installation steps include checks and restarts that have no download button.
 // Sort a separate projection so button indices still refer to Remediation.
 pub struct InstallationStep {
@@ -971,6 +984,33 @@ mod tests {
                 .unwrap()
                 .contains("KB5143584")
         );
+    }
+
+    #[test]
+    fn quick_steps_share_numbering_and_keep_the_engine_reboot_decision() {
+        let data = serde_json::json!({"InstallationPlan":{"QuickSteps":[
+            {"Order":1,"TextZh":"安装 KB5143584","TextEn":"Install KB5143584"},
+            {"Order":2,"TextZh":"重启并复扫","TextEn":"Restart and rescan"}
+        ]}});
+        let (title, zh) = quick_steps(&data, Lang::Zh).unwrap();
+        assert_eq!(title, "简明操作步骤");
+        assert_eq!(zh, ["1、安装 KB5143584", "2、重启并复扫"]);
+        let (title, en) = quick_steps(&data, Lang::En).unwrap();
+        assert_eq!(title, "Quick steps");
+        assert_eq!(en, ["1. Install KB5143584", "2. Restart and rescan"]);
+        let (_, both) = quick_steps(&data, Lang::Both).unwrap();
+        assert_eq!(both[0], "1、安装 KB5143584 / Install KB5143584");
+        assert_eq!(both[1], "2、重启并复扫 / Restart and rescan");
+        let no_reboot = serde_json::json!({"InstallationPlan":{"QuickSteps":[
+            {"Order":1,"TextZh":"无需操作","TextEn":"No action required"}
+        ]}});
+        assert_eq!(
+            quick_steps(&no_reboot, Lang::Zh).unwrap().1,
+            ["1、无需操作"]
+        );
+        assert!(quick_steps(&Value::Null, Lang::Both).is_none());
+        let empty = serde_json::json!({"InstallationPlan":{"QuickSteps":[]}});
+        assert!(quick_steps(&empty, Lang::Zh).is_none());
     }
 
     #[test]
